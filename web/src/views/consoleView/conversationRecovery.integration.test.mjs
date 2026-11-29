@@ -33,6 +33,7 @@ function harness(){
     activeConversationUuid:{get value(){return props.conversationUuid;}},isLocalConversation:{value:false},
     operationsById:{value:new Map()},orderedOpIds:{value:[]},revisionByOpId:{value:new Map()},lastFrameSeq:{value:40000},
     debugFrames(){},operationDebugRow:x=>x,
+    workItems:{schedule(){},changed(){},socketOpened(){},noteOperationFrame(){}},
     outboundSends:{current:null,checkDeadline(){}},
     Api:{conversationFrames:(uuid,after,limit)=>{const request={uuid,after,limit,...deferred()};requests.push(request);return request.promise;}},
     load:options=>{loads.push(options);stateReadStarted.resolve();return snapshot.promise;},

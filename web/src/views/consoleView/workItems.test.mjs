@@ -5,7 +5,7 @@ import postcss from "postcss";
 import {parse} from "@vue/compiler-sfc";
 import {Api} from "../../api.js";
 import {createWorkItemsStore} from "./workItems.js";
-import {turnTaskNumbers, workItemCallNumber, workItemToolPreview} from "./workItemsPresentation.js";
+import {isWorkItemMutationFrame, turnTaskNumbers, workItemCallNumber, workItemToolPreview} from "./workItemsPresentation.js";
 
 const read = name => readFileSync(new URL(name, import.meta.url), "utf8");
 
@@ -218,3 +218,72 @@ test("a file on another server names the server and offers no open action", () =
 	assert.match(drawer, /if \(entry\.server\) return false;/);
 	assert.equal((drawer.match(/<span v-if="entry\.server" class="wi-server">服务器 \{\{ entry\.server \}\}<\/span>/g) || []).length, 2);
 });
+
+test("work item mutation frames detect completed mutating WorkItem tool calls only", () => {
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "start", payload: {toolName: "WorkItem", status: "running", arguments: JSON.stringify({action: "start", number: "3.5"})}},
+		{opType: "tool", lifecycle: "active", status: "running", payload: {toolName: "WorkItem", arguments: JSON.stringify({action: "start", number: "3.5"})}},
+	), false);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({action: "complete", number: "3.4"})}},
+		{opType: "tool", lifecycle: "terminal", status: "completed", payload: {toolName: "WorkItem", arguments: JSON.stringify({action: "complete", number: "3.4"})}},
+	), true);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({ops: [{action: "complete", number: "3.4"}, {action: "start", number: "3.5"}]})}},
+	), true);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "failed", arguments: JSON.stringify({action: "ops", ops: [{action: "complete", number: "3.4"}]})}},
+	), true);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({action: "list"})}},
+	), false);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({action: "get", number: "3"})}},
+	), false);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "Edit", status: "completed"}},
+	), false);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "assistant_message", action: "end", payload: {toolName: "WorkItem", status: "completed"}},
+	), false);
+});
+
+test("ConsoleView refreshes work items after resume, WS reconnect, state sync, and replayed WorkItem frames", () => {
+	const consoleSource = read("./ConsoleView.vue");
+	assert.match(consoleSource, /if \(changed\) workItems\.noteOperationFrame\(frame, appliedOperation\);/);
+	assert.match(consoleSource, /workItems\.socketOpened\(uuid\);/);
+	assert.match(consoleSource, /if \(options\?\.fresh \|\| options\?\.replaceOperations\) workItems\.schedule\(\);/);
+});
+
+test("workItems store refreshes on WS reconnect and finished mutating frames without duplicating initial connect", async () => {
+	const original = Api.workItems;
+	let calls = 0;
+	Api.workItems = async () => { calls++; return {tasks: tree(), running: true, focus: {numbers: ["4.4"], current: "4.4.2"}}; };
+	try {
+		const store = createWorkItemsStore();
+		store.setConversation("c1");
+		await new Promise(resolve => setTimeout(resolve, 20));
+		assert.equal(calls, 1, "initial conversation selection fetches once");
+		store.socketOpened("c1");
+		await new Promise(resolve => setTimeout(resolve, 160));
+		assert.equal(calls, 1, "first WS open does not duplicate initial fetch");
+		store.socketOpened("c1");
+		await new Promise(resolve => setTimeout(resolve, 160));
+		assert.equal(calls, 2, "WS reconnect refreshes work items");
+		store.noteOperationFrame({opType: "tool", action: "start", payload: {toolName: "WorkItem", status: "running", arguments: JSON.stringify({action: "start", number: "4.4.3"})}});
+		await new Promise(resolve => setTimeout(resolve, 160));
+		assert.equal(calls, 2, "running WorkItem frame does not trigger early refresh");
+		store.noteOperationFrame({opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({action: "start", number: "4.4.3"})}});
+		await new Promise(resolve => setTimeout(resolve, 160));
+		assert.equal(calls, 3, "completed mutating WorkItem frame refreshes work items");
+		store.setConversation("c2");
+		await new Promise(resolve => setTimeout(resolve, 20));
+		assert.equal(calls, 4);
+		store.socketOpened("c2");
+		await new Promise(resolve => setTimeout(resolve, 160));
+		assert.equal(calls, 4, "first WS open after switching conversations does not duplicate");
+	} finally {
+		Api.workItems = original;
+	}
+});
+
