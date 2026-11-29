@@ -2806,6 +2806,7 @@ function applyOperationFrameMessage(frame, options = {}) {
 		return {applied: false, scrollImpact: "none"};
 	}
 	const appliedOperation = operationsById.value.get(frame.opId);
+	if (changed) workItems.noteOperationFrame(frame, appliedOperation);
 	const scrollImpact = operationScrollImpact(frame, appliedOperation, {visibleChanged: changed});
 	pendingProjectionOps = orderedOperationsList();
 	pendingScrollImpact = mergeScrollImpact(pendingScrollImpact, scrollImpact);
@@ -3961,6 +3962,7 @@ function handleWsMessage(raw, source = {}) {
 		}
 		replayBufferedOperationFrames(Number(state.frameSeq || state.facts?.latestFrameSeq || 0));
 		if (operationFrameBuffer.blocked) scheduleOperationStateResync({requiresFullState: true});
+		workItems.schedule();
 		const afterSignature = visibleEventSignatureForMessages(messages.value);
 		noteVisibleOutput(messages.value, {force: true});
 		if (autoScrollLocked.value && beforeSignature !== afterSignature) scrollBottom();
@@ -4054,6 +4056,7 @@ async function connectWs(conversationUuid = props.conversationUuid) {
 		if (ws !== socket || wsConversationUuid !== uuid || !componentMounted) return;
 		if (props.pageHost) socket.send(JSON.stringify({type: "page_host"}));
 		status.value = running.value ? status.value : "已连接";
+		workItems.socketOpened(uuid);
 		if (operationFrameBuffer.blocked) scheduleOperationStateResync({requiresFullState: true});
 	};
 	socket.onerror = () => {
@@ -4341,6 +4344,7 @@ async function load(options = {}) {
 			connectState: (uuid) => connectWs(uuid),
 		});
 		if (outcome.stage !== "complete" || !isCurrent()) return;
+		if (options?.fresh || options?.replaceOperations) workItems.schedule();
 		if (operationFrameBuffer.blocked && !operationResyncInFlight) scheduleOperationStateResync({requiresFullState: true});
 		if (scrollMode === "bottom" && bottomScroll === pendingLoadBottomScroll) {
 			if (lockOnBottom) autoScrollLocked.value = true;

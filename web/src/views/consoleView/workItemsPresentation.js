@@ -163,3 +163,25 @@ export function turnTaskNumbers(events, out = []) {
 	}
 	return out;
 }
+
+// Whether an applied operation frame represents a finished WorkItem tool call
+// that may have changed tasks or focus, used to refresh when an ephemeral WS
+// work_items.changed notice was missed during disconnect or replay.
+export function isWorkItemMutationFrame(frame, operation = null) {
+	const opType = String(operation?.opType || frame?.opType || "");
+	if (opType !== "tool") return false;
+	const payload = operation?.payload || frame?.payload || {};
+	const toolName = String(payload.toolName || payload.name || frame?.payload?.toolName || frame?.payload?.name || "");
+	if (toolName !== "WorkItem") return false;
+	const status = String(operation?.status || payload.status || frame?.payload?.status || "");
+	const terminal = frame?.action === "end"
+		|| operation?.lifecycle === "terminal"
+		|| (status !== "" && !["running", "queued", "pending", "starting"].includes(status));
+	if (!terminal) return false;
+	const rawArgs = payload.arguments ?? payload.args ?? frame?.payload?.arguments ?? frame?.payload?.args;
+	const args = parse(rawArgs);
+	if (Array.isArray(args.ops)) return true;
+	const action = String(args.action || "").trim().toLowerCase();
+	return action !== "list" && action !== "get";
+}
+

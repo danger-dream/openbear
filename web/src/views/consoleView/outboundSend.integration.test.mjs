@@ -148,6 +148,7 @@ for (const ackFirst of [true, false]) test(`first local send receives live outpu
     hasMoreBefore: {value: false}, nextBeforeDisplaySeq: {value: null}, searchWindowActive: {value: false},
     operationDebugRow: value => value, operationScrollImpact: () => 'none', mergeScrollImpact: () => 'none',
     mergeLedgerUsageIntoState() {}, mergeStatsUsageIntoState() {},
+    workItems: {schedule() {}, changed() {}, socketOpened() {}, noteOperationFrame() {}},
     orderedOperationsList: () => Array.from(c.orderedOpIds.value, id => c.operationsById.value.get(id)),
     scheduleProjectedMessagesFlush: () => {
       const operations = c.orderedOperationsList();
