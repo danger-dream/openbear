@@ -2,6 +2,7 @@
 // Used by the Python contract test; no browser, provider or production DB access.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {json} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
 import vm from 'node:vm';
 import {computed,nextTick,ref,reactive,watch,compile,proxyRefs} from 'vue';
@@ -91,5 +92,5 @@ export async function exerciseTurnPicker({source,currentConversation,pages,mode,
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
- console.log(JSON.stringify(await exerciseTurnPicker(JSON.parse(readFileSync(0,'utf8')))));
+ console.log(JSON.stringify(await exerciseTurnPicker(await json(process.stdin))));
 }

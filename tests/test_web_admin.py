@@ -6376,18 +6376,15 @@ async def test_agent_wait_user_interruption_returns_stable_instruction_id(web_en
     assert payload["userInstructionIds"] == [item["id"]]
 
 
-async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notification_is_durable(
+async def test_agent_wait_event_only_wakes_for_each_durable_sibling_completion(
     web_env,
     monkeypatch,
 ):
     cfg = _cfg()
     backend = FakeStreamBackend([
-        [
-            StreamEvent(kind="tool_call", tool_calls=[
-                ToolCall(id="wait-two-results", name="AgentWait", arguments='{"mode":"event_only"}'),
-            ]),
-            StreamEvent(kind="finish", finish_reason="tool_calls"),
-        ],
+        *[[StreamEvent(kind="tool_call", tool_calls=[
+            ToolCall(id=call_id, name="AgentWait", arguments='{"mode":"event_only"}'),
+        ]), StreamEvent(kind="finish", finish_reason="tool_calls")] for call_id in ("wait-first", "wait-second")],
         [StreamEvent(kind="content", text="两个 Agent 结果已统一汇总。"), StreamEvent(kind="finish", finish_reason="stop")],
     ])
     web_env.server.config = cfg
@@ -6411,7 +6408,7 @@ async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notificati
     # same-root controller bridge directly and keeps the fallback worker inert.
     monkeypatch.setattr(web_env.server, "_ensure_web_task_notification_worker", lambda *_a, **_k: None)
 
-    row = await web_env.server._create_web_conversation(123, title="last sibling wakes event-only", model="openai/gpt")
+    row = await web_env.server._create_web_conversation(123, title="each sibling wakes event-only", model="openai/gpt")
     chat_id = int(row["internal_chat_id"])
     conversation_uuid = str(row["conversation_uuid"])
     root_turn_uuid = "turn-last-sibling-wake"
@@ -6443,40 +6440,27 @@ async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notificati
         root_turn_uuid=root_turn_uuid,
     ))
     try:
-        for _ in range(300):
-            operations = await web_env.server._web_operations(conversation_uuid)
-            if any(
-                operation["opType"] == "agent_supervision" and operation["lifecycle"] == "active"
-                for operation in operations
-            ):
-                break
-            await asyncio.sleep(0.01)
-        else:
-            raise AssertionError("AgentWait did not enter event_only supervision")
+        for index, task_uuid in enumerate(task_uuids):
+            async with asyncio.timeout(5):
+                while not run.done():
+                    operations = await web_env.server._web_operations(conversation_uuid)
+                    cycles = [op for op in operations if op["opType"] == "agent_supervision"]
+                    if len(cycles) == index + 1 and any(op["lifecycle"] == "active" for op in cycles):
+                        break
+                    await asyncio.sleep(0.01)
+                else:
+                    raise AssertionError(f"AgentWait ended before sibling {index + 1} completed")
 
-        await web_env.server.agent_dao.update_task(
-            task_uuids[0],
-            status="completed",
-            current_status="任务完成",
-            output={"summary": "first result"},
-            finish=True,
-            expected_statuses=("running",),
-        )
-        # Simulate the strongest fallback: only the SQLite terminal trigger has
-        # persisted the result; the richer Python completion callback is absent.
-        await web_env.server._recover_web_task_notifications(conversation_uuid)
-        await asyncio.sleep(0.05)
-        assert run.done() is False
-
-        await web_env.server.agent_dao.update_task(
-            task_uuids[1],
-            status="completed",
-            current_status="任务完成",
-            output={"summary": "second result"},
-            finish=True,
-            expected_statuses=("running",),
-        )
-        await web_env.server._recover_web_task_notifications(conversation_uuid)
+            await web_env.server.agent_dao.update_task(
+                task_uuid,
+                status="completed",
+                current_status="任务完成",
+                output={"summary": ("first result", "second result")[index]},
+                finish=True,
+                expected_statuses=("running",),
+            )
+            # Only the SQLite terminal trigger has persisted the result; no Python completion callback.
+            await web_env.server._recover_web_task_notifications(conversation_uuid)
 
         assert await asyncio.wait_for(run, timeout=3) is True
     finally:
@@ -6484,19 +6468,20 @@ async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notificati
             run.cancel()
             await asyncio.gather(run, return_exceptions=True)
 
-    wait_result = next(
-        message
-        for message in backend.seen_convos[1]
-        if message.get("role") == "tool" and message.get("tool_call_id") == "wait-two-results"
-    )
-    payload = json.loads(str(wait_result["content"]))
-    assert payload["wakeReason"] == "task_notification"
-    assert payload["summary"] == {"running": 0, "waitingControl": 0, "terminal": 2, "total": 2}
-    assert not payload["reviewPending"]
-    assert all(not item["eventPage"]["hasMore"] for item in payload["agents"])
-    assert all(item["currentExecution"]["phase"] == "completed" for item in payload["agents"])
-    assert all(item["deliveryEvidence"]["known"] is False for item in payload["agents"])
-    assert {item["taskUuid"] for item in payload["notifications"]} == set(task_uuids)
+    for index, call_id in enumerate(("wait-first", "wait-second")):
+        wait_result = next(
+            message for message in backend.seen_convos[index + 1]
+            if message.get("role") == "tool" and message.get("tool_call_id") == call_id
+        )
+        payload = json.loads(str(wait_result["content"]))
+        assert payload["wakeReason"] == "task_notification"
+        assert payload["summary"] == {"running": 1 - index, "waitingControl": 0, "terminal": index + 1, "total": 2}
+        assert not payload["reviewPending"]
+        assert all(not item["eventPage"]["hasMore"] for item in payload["agents"])
+        finished = next(item for item in payload["agents"] if item["taskUuid"] == task_uuids[index])
+        assert finished["currentExecution"]["phase"] == "completed"
+        assert finished["deliveryEvidence"]["known"] is False
+        assert [item["taskUuid"] for item in payload["notifications"]] == [task_uuids[index]]
     assert web_env.server._web_task_notification_pending.get(conversation_uuid) in (None, [])
 
     cur = await web_env.db.conn.execute(
@@ -6506,7 +6491,7 @@ async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notificati
     notification_states = [str(item["state"] or "") for item in await cur.fetchall()]
     assert len(notification_states) >= 2
     assert set(notification_states) == {"delivered"}
-    assert backend.calls == 2
+    assert backend.calls == 3
 
 
 async def test_same_root_agent_notification_model_failure_pauses_durable_worker(web_env, monkeypatch):
