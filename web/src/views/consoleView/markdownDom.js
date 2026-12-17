@@ -1,4 +1,5 @@
 import morphdom from "morphdom";
+import {appendLiveParagraph} from "./liveParagraph.js";
 import {prepareArtifactCards, indexArtifactCards, isArtifactSlot, syncArtifactCards, unmountArtifactCards} from "../../artifacts/artifactCards.js";
 
 function indexImages(root, keys) {
@@ -52,7 +53,8 @@ export const vMarkdownHtml = {
 	updated(el, binding) {
 		const options = bindingOptions(binding);
 		const old = typeof binding.oldValue === "string" ? {html: binding.oldValue} : (binding.oldValue || {});
-		if (options.html !== old.html || options.artifactCards !== old.artifactCards) patchMarkdownDom(el, options.html, options);
+		if (options.artifactCards === old.artifactCards && (options.html === old.html || appendLiveParagraph(el, old.html, options.html))) return;
+		patchMarkdownDom(el, options.html, options);
 	},
 	beforeUnmount: unmountArtifactCards,
 };

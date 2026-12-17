@@ -93,13 +93,19 @@ test('shared elapsed directive uses header clock only when requested, updates an
   let now = 100000, tick, timers = 0, clears = 0;
   const ctx = vm.createContext({...helpers,Date:{now:()=>now},window:{setInterval:fn=>{tick=fn;timers++;return 1;},clearInterval:()=>{clears++;}}});
   vm.runInContext(read('./elapsedDirective.js').replace(/^import .*;\n/, '').replace('export const vElapsed', 'var vElapsed'),ctx);
-  const clock = {}, legacy = {}, hours = {}, unknown = {}, directive = ctx.vElapsed;
+  const writes = [];
+  const clock = {get textContent() {return writes.at(-1);}, set textContent(value) {writes.push(value);}};
+  const legacy = {}, hours = {}, unknown = {}, directive = ctx.vElapsed;
   directive.mounted(clock,{value:{startAt:58000,active:true,format:'clock'}});
   directive.mounted(legacy,{value:{startAt:58000,active:true}});
   directive.mounted(hours,{value:{startAt:58000,active:true,format:'hours-clock'}});
   directive.mounted(unknown,{value:{startAt:58000,active:true,format:'toString'}});
   assert.equal(clock.textContent,'00:42'); assert.equal(legacy.textContent,'42.0s'); assert.equal(hours.textContent,'00:42'); assert.equal(unknown.textContent,'42.0s'); assert.equal(timers,1);
-  now += 18000; tick(); assert.equal(clock.textContent,'01:00'); assert.equal(legacy.textContent,'1m00s'); assert.equal(hours.textContent,'01:00');
+  for (let i = 0; i < 3; i++) {now += 250; tick();}
+  assert.deepEqual(writes,['00:42'], 'unchanged seconds leave the clock text node alone');
+  assert.equal(legacy.textContent,'42.7s');
+  now += 250; tick(); assert.deepEqual(writes,['00:42','00:43']);
+  now += 17000; tick(); assert.equal(clock.textContent,'01:00'); assert.equal(legacy.textContent,'1m00s'); assert.equal(hours.textContent,'01:00');
   now += 3600000; tick(); assert.equal(clock.textContent,'61:00'); assert.equal(hours.textContent,'1:01:00');
   directive.beforeUnmount(hours); directive.beforeUnmount(unknown);
   directive.updated(clock,{value:{active:false,fallback:'00:00'}}); assert.equal(clock.textContent,'00:00');

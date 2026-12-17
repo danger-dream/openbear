@@ -137,6 +137,20 @@ export function normalizeOperations(operations = []) {
     .sort((a, b) => (Number(a.displaySeq || 0) || 0) - (Number(b.displaySeq || 0) || 0));
 }
 
+// The operation store already maintains display order. Other callers can still
+// pass unsorted or partial snapshots; projections never mutate the input list.
+function projectionOperations(operations) {
+  if (!Array.isArray(operations)) return normalizeOperations(operations);
+  let previous = -Infinity;
+  for (const op of operations) {
+    if (!op?.opId || typeof op !== 'object') return normalizeOperations(operations);
+    const seq = Number(op.displaySeq) || 0;
+    if (seq < previous) return normalizeOperations(operations);
+    previous = seq;
+  }
+  return operations;
+}
+
 function isPlainObject(value) {
   return value && typeof value === "object" && !Array.isArray(value);
 }
@@ -482,7 +496,7 @@ export function stableWaitingAgents(previous, next) {
 }
 
 export function deriveOperationRunState(operations = []) {
-  const ops = normalizeOperations(operations);
+  const ops = projectionOperations(operations);
   const active = ops.filter((op) => {
     const lifecycle = String(op.lifecycle || "");
     if (["terminal", "informational", "paused", "waiting_control"].includes(lifecycle)) return false;
@@ -567,6 +581,30 @@ export function withTransientIdleThinking(turnList = [], runState = {}, options 
       }],
     };
   });
+}
+
+// Only a live append to the already visible last reasoning row is local.
+// Earlier operation snapshots are immutable; any other change (including a
+// tool boundary or a different run) needs the full cross-turn projection.
+export function extendReasoningTail(previous, operations, messages) {
+  const op = operations.at(-1);
+  if (op?.opType !== "reasoning" || !op.liveRev || op.lifecycle !== "active" || op.status !== "running"
+    || !Array.isArray(op.payload?.textChunks) || op.payload.complete || !op.createdAtMs
+    || !previous || previous.length !== operations.length) return null;
+  const before = previous.at(-1);
+  const message = messages.at(-1);
+  const timeline = message?.localTimeline;
+  const event = timeline?.at(-1);
+  if (!before || event?.operation !== before || !event.reasoningActive || !event.message?.reasoning || event.message.content
+    || before.opId !== op.opId || before.revision !== op.revision || before.runId !== op.runId
+    || before.conversationUuid !== op.conversationUuid || opTurnId(before) !== opTurnId(op)
+    || before.createdAtMs !== op.createdAtMs || op.liveRev <= (before.liveRev || 0)) return null;
+  for (let i = 0; i < operations.length - 1; i++) if (previous[i] !== operations[i]) return null;
+  const reasoning = operationPayloadText(op.payload);
+  if (!reasoning.startsWith(event.message.reasoning) || reasoning === event.message.reasoning) return null;
+  const next = {...event, operation: op, ts: opTsMs(op), message: {...event.message, reasoning}};
+  const updated = {...message, localTimeline: [...timeline.slice(0, -1), next]};
+  return [...messages.slice(0, -1), updated];
 }
 
 function opTsSec(op) {
@@ -1028,7 +1066,7 @@ function agentMergedRootCallMap(operations = []) {
 
 export function projectOperationMessages(operations = [], options = {}) {
   const helpers = optionHelpers(options);
-  const ops = normalizeOperations(operations);
+  const ops = projectionOperations(operations);
   const taskInfoByUuid = agentTaskInfoMap(ops);
   const agentRootCallsByTarget = agentMergedRootCallMap(ops);
   const turns = [];

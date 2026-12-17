@@ -305,7 +305,7 @@ func TestLargeKeptThroughLoadAndRegained(t *testing.T) {
 	client.mu.Lock()
 	same := ep.current == second
 	client.mu.Unlock()
-	if !links() || !same || second.version != wire.LargeFrames {
+	if !links() || !same || second.version < wire.LargeFrames {
 		t.Fatal("not large again on the same new stream")
 	}
 	if n := refused.Load(); n != 0 {

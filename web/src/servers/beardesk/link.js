@@ -1,0 +1,306 @@
+// OpenBear native desktop transport client.
+// Connects via same-origin contextWebSocket (/api/servers/{id}/desktop/native), requests an
+// ephemeral per-connection ticket from the server hello, keeps it strictly in closure memory,
+// and negotiates pinned LAN/mesh WebTransport, WebRTC or the encrypted relay.
+import { contextWebSocket } from '../../sessionBoundary.js';
+import { unpackAudio } from './audio.js';
+import { directPaths } from './directPaths.js';
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const encode = s => enc.encode(s);
+export function nativeDesktopWsUrl(serverId, loc = typeof location !== 'undefined' ? location : { protocol: 'https:', host: 'localhost' }) {
+  const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${loc.host}/api/servers/${encodeURIComponent(serverId)}/desktop/native`;
+}
+
+async function makeCrypto(ticket, nonce, direction) {
+  const key = await crypto.subtle.importKey('raw', encode(ticket), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const bits = await crypto.subtle.sign('HMAC', key, encode(`BearDesk/1/${direction}/${nonce}`));
+  const encrypt = direction === 'in';
+  const aes = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, [encrypt ? 'encrypt' : 'decrypt']);
+  let seq = 0n;
+  return async data => {
+    const iv = new Uint8Array(12);
+    new DataView(iv.buffer).setBigUint64(4, ++seq);
+    const options = { name: 'AES-GCM', iv };
+    if (!encrypt) {
+      if (iv.some((v, i) => v !== data[i])) throw new Error('sequence');
+      return new Uint8Array(await crypto.subtle.decrypt(options, aes, data.subarray(12)));
+    }
+    const payload = await crypto.subtle.encrypt(options, aes, data);
+    const out = new Uint8Array(12 + payload.byteLength);
+    out.set(iv);
+    out.set(new Uint8Array(payload), 12);
+    return out;
+  };
+}
+
+export function connectNative({
+  serverId,
+  control = true,
+  rtc = true,
+  createSocket = contextWebSocket,
+  onState = () => {},
+  onPacket = () => {},
+  onMessage = () => {},
+} = {}) {
+  let stopped = false;
+  let timer;
+  let current;
+  let retries = 0;
+  const skipRoutes = new Set();
+  let requestControl = Boolean(control);
+
+  const emitState = (state, route = '', detail = '', code = '') => {
+    if (!stopped) onState({ state, route, detail, code });
+  };
+
+  function start() {
+    if (stopped) return;
+    if (!globalThis.crypto?.subtle) {
+      emitState('error', '', '当前浏览器环境不支持安全加密，请使用 HTTPS 或 localhost 访问。', 'insecure');
+      return;
+    }
+    let sock;
+    try {
+      sock = createSocket(nativeDesktopWsUrl(serverId));
+    } catch (err) {
+      emitState('error', '', err?.message || '无法建立桌面会话连接。', 'session_error');
+      return;
+    }
+    sock.binaryType = 'arraybuffer';
+
+    const abort = new AbortController();
+    let direct;
+    let switching;
+    let choosing = false;
+    let path = '';
+    let write;
+    let seal;
+    let open;
+    let tx = Promise.resolve();
+    let rx = Promise.resolve();
+    let last = Date.now();
+    let waiting = false;
+    let rtt = 0;
+    let online = false;
+    let ended = false;
+    let beat;
+    let hadError = '';
+    let hadCode = '';
+
+    const destroy = () => {
+      ended = true;
+      clearInterval(beat);
+      abort.abort();
+      switching?.finish(false);
+      seal = null;
+      open = null;
+      write = null;
+      try { sock.close(); } catch {}
+    };
+
+    function fail(fatal = '', skip = false, code = '') {
+      if (ended || stopped) return;
+      destroy();
+      if (fatal || retries >= 5) {
+        emitState('error', path, fatal || '连接已断开，请检查设备后重试。', code || hadCode);
+        return;
+      }
+      if (skip || !online) skipRoutes.add(path);
+      emitState('connecting', '', '连接中断，正在重新协商…');
+      timer = setTimeout(start, Math.min(5000, 1000 * 2 ** retries++));
+    }
+
+    const sendRaw = p => {
+      tx = tx.then(async () => {
+        if (!ended && write && seal) await write(await seal(p));
+      }).catch(() => fail('', true));
+    };
+
+    // Queue the cutover behind pending inputs. Until the relay acknowledges
+    // its final frame nothing is sent on the candidate except the path probe.
+    function promote(next) {
+      const code = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+      const change = async () => {
+        if (ended || !online || path !== 'relay' || next.closed) {
+          next.close();
+          return false;
+        }
+        const ack = new Promise(resolve => {
+          const timer = setTimeout(() => fail('', true), 5500);
+          switching = { code, finish(ok) { clearTimeout(timer); switching = null; resolve(ok); } };
+        });
+        await write(await seal(encode(JSON.stringify({ t: 'switch', action: next.via, code }))));
+        if (!await ack || ended) return false;
+        const resume = await seal(encode(JSON.stringify({ t: 'resume', code })));
+        if (ended) return false;
+        if (next.closed) {
+          await write(resume);
+          return false;
+        }
+        next.activate();
+        path = next.via;
+        write = next.write;
+        rtt = 0;
+        await write(resume);
+        if (!ended) emitState('open', path);
+        return true;
+      };
+      tx = tx.then(change).catch(() => { fail('', true); return false; });
+      return tx;
+    }
+
+    current = {
+      send(obj) {
+        if (!obj) return;
+        if (online && !ended) sendRaw(encode(JSON.stringify(obj)));
+      },
+      destroy,
+    };
+
+    function receive(b) {
+      if (ended) return;
+      rx = rx.then(async () => {
+        if (ended || !open) return;
+        const p = await open(b);
+        if (ended) return;
+        last = Date.now();
+        if (p[0] === 4 || p[0] === 5) {
+          onPacket(2, unpackAudio(p));
+          return;
+        }
+        if (p[0] !== 3) {
+          onPacket(p[0], p.subarray(1));
+          return;
+        }
+        const m = JSON.parse(dec.decode(p.subarray(1)));
+        if (m.t === 'policy' && !online) {
+          online = true;
+          onMessage(m);
+          emitState('open', path);
+          if (path === 'relay') direct?.watch(promote);
+          return;
+        }
+        if (m.t === 'switchReady') {
+          if (switching && m.code === switching.code) switching.finish(true);
+          return;
+        }
+        if (m.t === 'stop') {
+          online = false;
+          switching?.finish(false);
+          sendRaw(encode('{"t":"stopped"}'));
+          await tx;
+          destroy();
+          if (hadError) emitState('error', path, hadError, hadCode);
+          else emitState('closed', path, '对方已停止共享');
+          return;
+        }
+        if (m.t === 'error') {
+          hadError = m.message || '桌面服务报告错误';
+          hadCode = m.code || '';
+          onMessage(m);
+          if (m.code) {
+            fail(hadError, false, hadCode);
+          }
+          return;
+        }
+        if (m.t === 'pong') {
+          rtt = Math.max(0, last - m.time);
+          return;
+        }
+        if (m.t === 'stats') m.rtt = rtt;
+        if (m.t === 'display') {
+          retries = 0;
+          hadError = '';
+          hadCode = '';
+        }
+        onMessage(m);
+      }).catch(() => fail('会话校验或数据处理失败，请重新连接。', false, 'crypto_error'));
+    }
+
+    async function negotiate(hello) {
+      const ticket = typeof hello?.ticket === 'string' ? hello.ticket : '';
+      const nonce = typeof hello?.nonce === 'string' ? hello.nonce : '';
+      if (!/^[-\w]{43}$/.test(ticket) || !nonce) {
+        fail('会话握手参数无效，请重试。', false, 'invalid_hello');
+        return;
+      }
+      // Keep ticket strictly ephemeral inside this connection's key derivation only.
+      [seal, open] = await Promise.all(['in', 'out'].map(d => makeCrypto(ticket, nonce, d)));
+
+      if (ended) return;
+      direct = directPaths({ ...hello, rtc: rtc && hello.rtc }, {
+        sock, signal: abort.signal, receive, lost: () => fail('', true),
+        show: (route, hint) => emitState('connecting', route, hint),
+      });
+      choosing = true;
+      const selected = await direct.choose(skipRoutes);
+      choosing = false;
+      if (ended) return;
+      if (selected && !selected.closed) {
+        selected.activate();
+        path = selected.via;
+        write = selected.write;
+      } else {
+        path = 'relay';
+        write = b => sock.send(b);
+        emitState('connecting', path, '正在连接加密中继…');
+      }
+      last = Date.now();
+      sendRaw(encode('start'));
+    }
+
+    emitState('connecting', '', '正在验证 OpenBear 会话与设备权限…');
+    sock.onopen = () => {
+      if (!ended) sock.send(JSON.stringify({ t: 'open', control: requestControl }));
+    };
+    sock.onmessage = ({ data }) => {
+      if (ended) return;
+      if (typeof data !== 'string') {
+        if (path === 'relay') receive(new Uint8Array(data));
+        return;
+      }
+      let m;
+      try { m = JSON.parse(data); } catch { return; }
+      if (m.t === 'error') {
+        fail(m.message || '桌面暂不可用，请稍后重试。', false, m.code || 'error');
+      } else if (m.t === 'denied') {
+        fail(m.message || '没有远程桌面权限。', false, 'denied');
+      } else if (m.t === 'unavailable') {
+        fail(m.message || '设备桌面暂不可用。', false, 'not_ready');
+      } else if (m.t === 'waiting' && !waiting && !seal) {
+        waiting = true;
+        last = Date.now();
+        emitState('connecting', '', '正在启动远程桌面会话…');
+      } else if (m.t === 'hello') {
+        waiting = false;
+        last = Date.now();
+        negotiate(m).catch(() => fail('无法协商加密会话。', false, 'negotiate_failed'));
+      } else if (m.t === 'answer' || m.t === 'skip') {
+        direct?.signal(m);
+      }
+    };
+    sock.onclose = () => {
+      rx.finally(() => waiting ? fail('共享请求已断开，请重新连接。', false, 'ended') : fail(hadError, false, hadCode));
+    };
+    beat = setInterval(() => {
+      if (waiting && Date.now() - last > 20000) { fail('等待桌面服务响应超时，请重新连接。', false, 'not_ready'); return; }
+      if (!waiting && !choosing && Date.now() - last > (path ? 7500 : 16000)) { fail('', true); return; }
+      if (sock.readyState === 1 && path !== 'relay') sock.send('{"t":"ping"}');
+      if (online) current.send({ t: 'ping', time: Date.now(), rtt });
+    }, 1500);
+  }
+
+  queueMicrotask(start);
+  return {
+    send(obj) { current?.send(obj); },
+    setDesiredControl(v) { requestControl = Boolean(v); },
+    close() {
+      stopped = true;
+      clearTimeout(timer);
+      current?.destroy();
+    },
+  };
+}

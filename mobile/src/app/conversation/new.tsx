@@ -2,8 +2,7 @@
  * 新会话草稿（B3-35，B1-01 的发送部分）。
  * - 打开时读目录/全局默认运行配置（GET /api/conversations/defaults?folderId），模型列表就绪后解析成实际配置；
  *   读不到时显示原因与重试，并阻止发送（草稿保留）。
- * - 修改运行配置：普通草稿写全局默认（PATCH /api/conversations/defaults，按点击顺序串行）；
- *   项目目录（有目录级默认）或压缩策略只在本次草稿里临时覆盖（与 Web 相同）。
+ * - 修改只在当前草稿生效，不覆盖系统或目录默认配置。
  * - 首次发送：POST /api/conversations {title, runConfig, folderId} 建会话，迁移文字/附件草稿，进入对话页，
  *   由那里的输入区按正常链路上传附件并发送（见 composer/handoff.ts）。
  * - 打开方式（b1）：router.push({ pathname: '/conversation/new', params: { folderId } })；临时会话不带 folderId 或带 temporary: '1'。
@@ -37,26 +36,27 @@ export default function NewConversation() {
   const folderId = temporary ? '' : String(params.folderId || '');
 
   const [defaults, setDefaults] = useState<ConversationDefaults | null>(null);
-  const [folderDefaults, setFolderDefaults] = useState<Record<string, unknown>>({});
   const [overrides, setOverrides] = useState<Partial<ConversationDefaults>>({});
   const [loadError, setLoadError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const tail = useRef<Promise<void>>(Promise.resolve());
+  const requestId = useRef(0);
 
   const load = useCallback(async () => {
     if (!api) return;
+    const id = ++requestId.current;
     setLoadError('');
     setDefaults(null);
     try {
       const data: any = await api.conversationDefaults(folderId ? { folderId } : {});
-      setDefaults(data?.defaults || {});
-      setFolderDefaults(data?.folderDefaults && typeof data.folderDefaults === 'object' ? data.folderDefaults : {});
+      if (requestId.current === id) setDefaults(data?.defaults || {});
     } catch (error) {
+      if (id !== requestId.current) return;
       setLoadError(`无法读取会话默认配置：${apiError(error)}。草稿已保留，请检查连接后重试`);
     }
   }, [api, folderId]);
   useEffect(() => {
+    setOverrides({});
     void load();
+    return () => { ++requestId.current; };
   }, [load]);
 
   const runConfig: RunConfig | null = useMemo(
@@ -65,32 +65,11 @@ export default function NewConversation() {
   );
   const defaultsError = loadError || (models.error ? `无法读取模型列表：${models.error}` : '');
 
-  const onRunConfigChange = useCallback(
-    (patch: Partial<RunConfig>) => {
-      const dp = defaultsPatchFromRunConfig(patch);
-      const localOnly = Object.keys(folderDefaults || {}).length > 0 || 'contextStrategy' in dp;
-      tail.current = tail.current.then(async () => {
-        if (localOnly) {
-          setOverrides((o) => ({ ...o, ...dp }));
-          showToast(folderDefaults && Object.keys(folderDefaults).length ? '仅本次新会话生效（项目目录默认不变）' : '已为本次新会话设置');
-          return;
-        }
-        if (!api) return;
-        setSaving(true);
-        try {
-          const data: any = await api.updateConversationDefaults(dp);
-          setDefaults(data?.defaults || {});
-          setOverrides((o) => ('contextStrategy' in o ? { contextStrategy: o.contextStrategy } : {}));
-          showToast('已更新默认运行配置');
-        } catch (error) {
-          showToast(`保存失败：${apiError(error)}`);
-        } finally {
-          setSaving(false);
-        }
-      });
-    },
-    [api, folderDefaults],
-  );
+  const onRunConfigChange = useCallback((patch: Partial<RunConfig>) => {
+    const changes = defaultsPatchFromRunConfig(patch);
+    setOverrides((previous) => ({ ...previous, ...changes }));
+    showToast('仅本次新会话生效');
+  }, []);
 
   const create = useCallback(
     async (title: string) => {
@@ -109,7 +88,7 @@ export default function NewConversation() {
     draftKey: newDraftKey(folderId, temporary),
     runConfig,
     defaultsError,
-    saving,
+    saving: false,
     onRunConfigChange,
     create,
   };

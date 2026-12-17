@@ -6,6 +6,7 @@ from urllib.parse import urlencode, urlsplit
 
 from app.db.connection_router import SQLiteWriterTimeout
 from app.mcp.audit import record_audit
+from app.web_console.compression import AssetResponse
 from app.web_console.core import *
 from app.web_console.live_stream import *
 
@@ -267,7 +268,7 @@ class WebAdminAuthMixin:
             raise web.HTTPNotFound(text="asset not found") from None
         if not candidate.is_file():
             raise web.HTTPNotFound(text="asset not found")
-        return web.FileResponse(candidate, headers=_IMMUTABLE if _HASHED_ASSET.search(candidate.name) else None)
+        return AssetResponse(candidate, headers=_IMMUTABLE if _HASHED_ASSET.search(candidate.name) else None)
 
     async def handle_pwa_asset(self, request: web.Request) -> web.Response:
         resource = PWA_PUBLIC_FILES.get(request.path)
@@ -284,7 +285,7 @@ class WebAdminAuthMixin:
             raise web.HTTPNotFound(text="installation resource not found") from None
         if not candidate.is_file():
             raise web.HTTPNotFound(text="installation resource not found")
-        return web.FileResponse(candidate, headers={
+        return AssetResponse(candidate, headers={
             "Content-Type": resource[1],
             # Stable URLs must be revalidated on upgrades, never immutable/offline.
             "Cache-Control": "no-cache, max-age=0, must-revalidate",

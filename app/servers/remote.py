@@ -28,10 +28,13 @@ _CLIXML_STREAM = re.compile(r'<S S="(\w+)">([^<]*)</S>')
 _CLIXML_ESCAPE = re.compile(r'_x([0-9A-Fa-f]{4})_')
 
 
-def script(command, platform, cwd=''):
-    """(remote command line, stdin bytes) for one command."""
+def script(command, platform, cwd='', env=None):
+    """(remote command line, stdin bytes) for one command. env: variables set
+    by the script itself, so their values stay off every command line."""
+    env = env or {}
     if platform == 'windows':
-        body = (f'Set-Location -LiteralPath {ps(cwd)} -ErrorAction Stop\n' if cwd else '') + command + PS_EPILOGUE
+        body = (''.join(f'$env:{k} = {ps(v)}\n' for k, v in env.items())
+                + (f'Set-Location -LiteralPath {ps(cwd)} -ErrorAction Stop\n' if cwd else '') + command + PS_EPILOGUE)
         encoded = base64.b64encode(PS_BOOTSTRAP.encode('utf-16-le')).decode()
         line = ('powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text '
                 f'-EncodedCommand {encoded}')
@@ -39,6 +42,7 @@ def script(command, platform, cwd=''):
     # The braces make the shell read the whole command before running it, so
     # nothing in it can read the rest of the script as its input.
     body = (f'printf \'{MARKER}%s\\n\' "${{BASH_VERSION:+bash}}"\n'
+            + ''.join(f'export {k}={shlex.quote(v)}\n' for k, v in env.items())
             + (f'cd -- {shlex.quote(cwd)} || exit 1\n' if cwd else '')
             + '{\n' + command + '\n} </dev/null\n')
     return UNIX_COMMAND, body.encode()

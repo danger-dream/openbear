@@ -93,7 +93,7 @@ test('task drawer scopes pending add/edit/drop to conversation and item; add is 
   const props=Vue.reactive({conversationUuid:'A'}),pending=deferred(),calls=[];
   const state=Vue.reactive({tasks:[],revision:1});
   const store={state,find:number=>({number,title:number,children:[],status:'todo'}),refresh(){},setOpener(){}};
-  const h=harness('./views/consoleView/WorkItemsDrawer.vue',{defineProps:()=>props,useWorkItems:()=>store,
+  const h=harness('./views/consoleView/WorkItemsDrawer.vue',{defineProps:()=>props,useWorkItems:()=>store,useDrawerSheet:()=>({}),
     Api:{addWorkItem:async(...args)=>{calls.push(args);return pending.promise;}},isClosed:()=>false,statusOf:x=>x.status,
     FileText:{},GitCommitHorizontal:{},FlaskConical:{},Terminal:{},LinkIcon:{},StickyNote:{}});t.after(()=>h.close());
   h.run("stack.value=['1'];openAdd();addDraft.value.title='first'");

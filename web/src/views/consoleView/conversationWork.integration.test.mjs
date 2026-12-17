@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {register} from 'node:module';
 import {compileScript, parse} from '@vue/compiler-sfc';
+import postcss from 'postcss';
 import {createRenderer, h, nextTick, reactive, ref, shallowRef, toRaw} from 'vue';
 import {conversationTimelineEntries} from './conversationTimeline.js';
 import {createTimelineReuse} from './timelineReuse.js';
 import {deriveOperationRunState, projectOperationMessages, reduceOperationFrame, withTransientIdleThinking} from '../../timelineProjection.js';
-import {contextMeter, conversationWorkChunks, isInlineProcess, lastAnswerIndex, reasoningDuration, workDurationLabel, WORK_MOTION} from './conversationWork.js';
+import {contextMeter, conversationWorkChunks, finalAnswerIndices, isInlineProcess, lastAnswerIndex, reasoningDuration, workDurationLabel, WORK_MOTION} from './conversationWork.js';
 
 // Execute the real Vue components in memory, without a browser/layout engine.
 const files = ['ConversationWorkBlock.vue', 'ConversationProcessEvent.vue', 'ConversationRetryEvent.vue', 'WorkDisclosure.vue', 'ContextUsageMeter.vue', 'ConsoleToolEvent.vue', 'TurnList.vue', 'TurnEvent.vue', 'ModelOutputProgress.vue', 'MessageVisibilityAction.vue'];
@@ -160,6 +161,37 @@ test('interruption/progress-only runs do not fabricate a final answer or silentl
   assert.match(text(root),/暂时没有完成/); assert.equal(find(root,'work-heading').props['aria-expanded'],true);
 });
 
+test('historical answer with segmentBoundary followed only by trailing reasoning stays exposed outside the collapsed work block', async t => {
+  const trailingThought = {kind:'answer',id:'tail-thought',message:{content:'',reasoning:'加密思考（不可读）\nworkbuddy#v1:opaque'},operation:{opType:'reasoning',payload:{complete:true}}};
+  const longProgress = answer('progress','这是一段很长的中间排查汇报，字数远超最终结论正文，后面还要继续调工具核实细节。'.repeat(4),{operation:{payload:{segmentBoundary:true}}});
+  const finalShort = answer('final-short','结论：可用。',{operation:{payload:{segmentBoundary:true}}});
+  const events = [reasoning, longProgress, tool(), finalShort, trailingThought];
+  assert.equal(lastAnswerIndex(events), 3);
+  assert.deepEqual([...finalAnswerIndices(events)], [3]);
+  const root = mount(t, 'ConversationWorkBlock.vue', {turn:{events}, entries:conversationTimelineEntries(events), running:false, durationMs:192000}, rowSlot);
+  assert.equal(find(root, 'work-heading').props['aria-expanded'], false);
+  assert.match(text(root), /结论：可用。/);
+  assert.doesNotMatch(text(root), /很长的中间排查汇报|workbuddy#v1:opaque/);
+  find(root, 'work-heading').props.onClick(); await nextTick();
+  assert.match(text(root), /很长的中间排查汇报/);
+  assert.match(text(root), /结论：可用。/);
+});
+
+test('multiple unsegmented formal replies after the last tool stay exposed while pre-tool and AgentWait progress stay folded', t => {
+  const waitProgress = answer('wait-progress','后台还在跑，稍等收尾。',{operation:{payload:{segmentBoundary:true}}});
+  const formalReport = answer('formal-report','完整结论报告正文');
+  const bgNotice = {kind:'live_status',id:'notice-bg',status:'3 个后台任务完成',notification:true};
+  const tailThought = {kind:'answer',id:'tail-thought',message:{content:'',reasoning:'整理补充说明'}};
+  const addendum = answer('addendum','补充确认：后台任务已全部结束。');
+  const events = [tool(), waitProgress, formalReport, bgNotice, tailThought, addendum];
+  assert.deepEqual([...finalAnswerIndices(events)].sort((a,b) => a - b), [2, 5]);
+  const root = mount(t, 'ConversationWorkBlock.vue', {turn:{events}, entries:conversationTimelineEntries(events), running:false, durationMs:65000}, rowSlot);
+  assert.equal(find(root, 'work-heading').props['aria-expanded'], false);
+  assert.match(text(root), /完整结论报告正文/);
+  assert.match(text(root), /补充确认：后台任务已全部结束。/);
+  assert.doesNotMatch(text(root), /后台还在跑|整理补充说明/);
+});
+
 test('interactive, failure, retry and Agent entries retain exact positions outside collapsible chunks', () => {
   const ui = {kind:'user_interaction',id:'ui'};
   const retry = {kind:'model_retry',id:'retry'};
@@ -226,6 +258,19 @@ test('running indicator in the real TurnList retains the original three-dot anim
   assert.equal(dots.props['aria-label'],'正在思考');
   assert.equal(dots.children.filter(n => n.type === 'span').length,3);
   assert.equal(find(root,'process-waiting'),undefined);
+});
+
+test('waiting and active plan indicators animate without changing paint or layout properties', () => {
+  const css = fs.readFileSync(new URL('./conversationWork.css',import.meta.url),'utf8');
+  const plan = parse(fs.readFileSync(new URL('./AgentPlanWorkspace.vue',import.meta.url),'utf8')).descriptor;
+  const blocks = [...descriptors['TurnEvent.vue'].styles, ...plan.styles];
+  const styles = postcss.parse([css, ...blocks.map(style => style.content)].join('\n'));
+  const expected = new Set(['work-status-light', 'thinkingDotBreathe', 'thinkingSunSweep', 'current-step-breathe', 'step-status-pulse']);
+  styles.walkAtRules('keyframes', rule => {
+    if (!expected.delete(rule.params)) return;
+    rule.walkDecls(({prop}) => assert.ok(['transform','opacity'].includes(prop), `${rule.params}: ${prop}`));
+  });
+  assert.equal(expected.size, 0, `missing animation: ${[...expected]}`);
 });
 
 test('real TurnList displays streaming tool-input activity and restores dots when it ends', async t => {

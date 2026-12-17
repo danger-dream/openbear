@@ -29,7 +29,7 @@ function deferred() {let resolve, reject; const promise = new Promise((yes, no) 
 
 function harness({folderId = "project", getDefaults} = {}) {
   const props = {conversationUuid: "local:new", folderId};
-  const requests = [], patches = [], creates = [], resets = [], migrations = [];
+  const requests = [], creates = [], resets = [], migrations = [];
   const ref = value => ({value});
   const state = {
     props, DEFAULT_NEW_CONVERSATION_THINKING: "",
@@ -60,7 +60,6 @@ function harness({folderId = "project", getDefaults} = {}) {
         requests.push(params);
         return getDefaults ? getDefaults(params) : {defaults: params.folderId ? paid : cheap, folderDefaults: params.folderId ? paid : {}};
       },
-      async updateConversationDefaults(patch) {patches.push(patch); return {defaults: {...cheap, ...patch, revision: patches.length}};},
       async createConversation(data) {creates.push(data); return {conversation: {conversationUuid: "created"}};},
     },
   };
@@ -69,7 +68,7 @@ function harness({folderId = "project", getDefaults} = {}) {
   const run = code => vm.runInContext(code, context);
   // The fixture exposes the local send's captured owner through `pending`.
   // An empty object takes the early non-local return path.
-  return {state, requests, patches, creates, resets, migrations, run, config: () => JSON.parse(run("JSON.stringify(completeLocalRunConfig())"))};
+  return {state, requests, creates, resets, migrations, run, config: () => JSON.parse(run("JSON.stringify(completeLocalRunConfig())"))};
 }
 
 test("folder defaults populate all six controls and are the exact create payload", async () => {
@@ -85,25 +84,40 @@ test("folder defaults populate all six controls and are the exact create payload
   assert.deepEqual(h.migrations, [["local:new", "created"]]);
 });
 
-test("manual draft overrides retain other folder values without updating global preferences", async () => {
+test("manual draft overrides retain other folder values", async () => {
   const h = harness();
   await h.run("loadLocalRunDefaults()");
   await h.run("patchLocalRunDefaults({mainThinkingLevel:'medium'})");
   await h.run("patchLocalRunDefaults({agentFastMode:false})");
   assert.deepEqual(h.config(), {...paid, mainThinkingLevel: "medium", agentFastMode: false});
-  assert.deepEqual(h.patches, []);
   await h.run("patchLocalRunDefaults({mainModel:'cheap'})");
-  assert.deepEqual(h.config(), {...paid, mainModel: "cheap", mainThinkingLevel: "medium", mainFastMode: false, agentFastMode: false});
+  assert.deepEqual(h.config(), {...paid, mainModel: "cheap", mainThinkingLevel: "low", mainFastMode: false, agentFastMode: false});
 });
 
-test("temporary drafts and folders without overrides preserve the existing remembered-preference path", async () => {
+test("drafts without folder defaults keep their choices to themselves", async () => {
   for (const folderId of ["", "unconfigured"]) {
     const h = harness({folderId, getDefaults: () => ({defaults: cheap, folderDefaults: {}})});
     await h.run("loadLocalRunDefaults()");
     await h.run("patchLocalRunDefaults({mainThinkingLevel:'medium'})");
-    assert.equal(h.patches.length, 1);
     assert.deepEqual(h.config(), {...cheap, mainThinkingLevel: "medium"});
   }
+});
+
+test("a newly picked model starts at its default thinking level, and Agents follow the same rule", async () => {
+  const start = {...paid, mainThinkingLevel: "medium", mainFastMode: false, agentModel: "", agentThinkLevel: "medium", agentFastMode: null};
+  const h = harness({folderId: "", getDefaults: () => ({defaults: start, folderDefaults: {}})});
+  await h.run("loadLocalRunDefaults()");
+  await h.run("patchLocalRunDefaults({mainModel:'cheap'})");
+  assert.equal(h.config().mainThinkingLevel, "low");
+  // The Agent follows the main model, so it follows the main level again.
+  assert.equal(h.config().agentThinkLevel, "");
+  await h.run("patchLocalRunDefaults({agentModel:'paid'})");
+  assert.equal(h.config().agentThinkLevel, "high");
+  await h.run("patchLocalRunDefaults({agentModel:''})");
+  assert.equal(h.config().agentThinkLevel, "");
+  await h.run("patchLocalRunDefaults({mainThinkingLevel:'medium'})");
+  await h.run("patchLocalRunDefaults({mainModel:'cheap'})");
+  assert.equal(h.config().mainThinkingLevel, "medium");
 });
 
 test("changing folders while still local:new refreshes all six fields", async () => {
@@ -114,7 +128,6 @@ test("changing folders while still local:new refreshes all six fields", async ()
   await flush();
   assert.deepEqual(h.config(), cheap);
   assert.equal(h.requests.length, 2);
-  assert.equal(h.patches.length, 0);
 });
 
 test("late defaults from another folder cannot overwrite the new target", async () => {
@@ -191,7 +204,6 @@ test("a folder that sets the model restores its model settings after the draft i
     assert.deepEqual(h.config(), expected);
     await h.run("ensureServerConversationForSend('hello', pending)");
     assert.deepEqual(JSON.parse(JSON.stringify(h.creates[0].runConfig)), expected);
-    assert.deepEqual(h.patches, []);
   }
 });
 
@@ -244,7 +256,6 @@ test("temporary overrides populate creation, remain draft-only, and refresh afte
   const h = harness({folderId: "", getDefaults: () => ({defaults: current, folderDefaults: current})});
   await h.run("loadLocalRunDefaults()");
   await h.run("patchLocalRunDefaults({mainThinkingLevel:'medium'})");
-  assert.equal(h.patches.length, 0);
   current = {...paid, agentFastMode: false};
   h.run("handleFolderPropertiesChanged({detail:{folderId:'__temporary'}})");
   await flush();
@@ -273,58 +284,33 @@ test("temporary property changes do not refresh a project draft", async () => {
   assert.deepEqual(h.config(), paid);
 });
 
-test('a delayed model save followed by thinking keeps both choices without a refresh', async () => {
+test('a model choice followed at once by thinking keeps both choices', async () => {
   const h = harness({folderId: ''});
   await h.run('loadLocalRunDefaults()');
-  const gate = deferred();
-  let persisted = {...cheap, revision: 1};
-  h.state.Api.updateConversationDefaults = async patch => {
-    if (patch.mainModel) await gate.promise;
-    persisted = {...persisted, ...patch, revision: persisted.revision + 1};
-    return {defaults: {...persisted}};
-  };
   const model = h.run("patchLocalRunDefaults({mainModel:'paid'})");
-  await flush();
   const thinking = h.run("patchLocalRunDefaults({mainThinkingLevel:'medium'})");
-  await flush();
-  gate.resolve();
   await Promise.all([model, thinking]);
   assert.equal(h.config().mainModel, 'paid');
   assert.equal(h.config().mainThinkingLevel, 'medium');
-  assert.equal(h.config().mainModel, persisted.mainModel);
 });
 
-test('rapid model choices persist in click order even when the first request is delayed', async () => {
+test('rapid model choices apply in click order', async () => {
   const h = harness({folderId: ''});
   await h.run('loadLocalRunDefaults()');
-  const gate = deferred();
-  let persisted = {...cheap, revision: 1};
-  h.state.Api.updateConversationDefaults = async patch => {
-    if (patch.mainModel === 'paid') await gate.promise;
-    persisted = {...persisted, ...patch, revision: persisted.revision + 1};
-    return {defaults: {...persisted}};
-  };
   const first = h.run("patchLocalRunDefaults({mainModel:'paid'})");
-  await flush();
   const latest = h.run("patchLocalRunDefaults({mainModel:'cheap'})");
-  await flush();
-  gate.resolve();
   await Promise.all([first, latest]);
-  assert.equal(persisted.mainModel, 'cheap');
-  assert.equal(h.config().mainModel, persisted.mainModel);
+  assert.equal(h.config().mainModel, 'cheap');
+  assert.equal(h.config().mainThinkingLevel, 'low');
 });
 
 test('a failed draft save does not block the next selection', async () => {
-  const h = harness({folderId: ''});
+  let calls = 0;
+  const h = harness({folderId: '', getDefaults: () => {if (++calls <= 2) throw new Error('offline'); return {defaults: cheap, folderDefaults: {}};}});
   await h.run('loadLocalRunDefaults()');
-  const update = h.state.Api.updateConversationDefaults;
-  h.state.Api.updateConversationDefaults = async patch => {
-    if (patch.mainModel === 'paid') throw new Error('save_failed');
-    return update(patch);
-  };
   const failed = h.run("patchLocalRunDefaults({mainModel:'paid'})");
   const next = h.run("patchLocalRunDefaults({mainThinkingLevel:'medium'})");
-  await assert.rejects(failed, /save_failed/);
+  await assert.rejects(failed, /无法读取会话默认配置/);
   await next;
   assert.equal(h.config().mainModel, 'cheap');
   assert.equal(h.config().mainThinkingLevel, 'medium');
@@ -333,18 +319,11 @@ test('a failed draft save does not block the next selection', async () => {
 test('queued draft saves never retarget another folder after navigation', async () => {
   const h = harness({folderId: ''});
   await h.run('loadLocalRunDefaults()');
-  const gate = deferred(); const updates = [];
-  h.state.Api.updateConversationDefaults = async patch => {
-    updates.push(patch); await gate.promise;
-    return {defaults: {...cheap, ...patch, revision: 1}};
-  };
   const first = h.run("patchLocalRunDefaults({mainModel:'paid'})");
-  await flush();
   const queued = h.run("patchLocalRunDefaults({mainThinkingLevel:'medium'})");
   h.state.props.folderId = 'project';
   await h.run('loadLocalRunDefaults()');
-  gate.resolve(); await Promise.all([first, queued]);
-  assert.equal(updates.length, 1);
+  await Promise.all([first, queued]);
   assert.deepEqual(h.config(), paid);
 });
 

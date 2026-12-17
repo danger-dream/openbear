@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ func TestResolverMovesOnFromAnUpstreamThatNeverAnswers(t *testing.T) {
 	}
 	defer good.Close()
 	var asked atomic.Int32
+	var a, aaaa atomic.Int32
 	go func() {
 		b := make([]byte, 4096)
 		for {
@@ -48,9 +50,14 @@ func TestResolverMovesOnFromAnUpstreamThatNeverAnswers(t *testing.T) {
 			}
 			m.Header.Response, m.Header.RecursionAvailable = true, true
 			for _, q := range m.Questions {
-				if q.Type == dnsmessage.TypeA {
-					m.Answers = append(m.Answers, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class, TTL: 60},
-						Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 1}}})
+				h := dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class, TTL: 60}
+				switch q.Type {
+				case dnsmessage.TypeA:
+					a.Add(1)
+					m.Answers = append(m.Answers, dnsmessage.Resource{Header: h, Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 1}}})
+				case dnsmessage.TypeAAAA:
+					aaaa.Add(1)
+					m.Answers = append(m.Answers, dnsmessage.Resource{Header: h, Body: &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 1, 0xd, 0xb8, 15: 1}}})
 				}
 			}
 			out, _ := m.Pack()
@@ -73,7 +80,8 @@ func TestResolverMovesOnFromAnUpstreamThatNeverAnswers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	got, err := Resolver().LookupHost(ctx, "upstream.test.")
-	if err != nil || len(got) == 0 || got[0] != "192.0.2.1" || asked.Load() == 0 {
-		t.Fatalf("%v %v, the answering upstream asked %d times", got, err, asked.Load())
+	// Either family can be the one that initially tried the silent upstream.
+	if err != nil || !slices.Contains(got, "192.0.2.1") || !slices.Contains(got, "2001:db8::1") {
+		t.Fatalf("%v %v, answering upstream: %d requests (A=%d AAAA=%d)", got, err, asked.Load(), a.Load(), aaaa.Load())
 	}
 }

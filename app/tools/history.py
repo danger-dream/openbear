@@ -985,12 +985,18 @@ async def _execution_search(db: Any, args: dict[str, Any], ctx: Any) -> dict[str
     return out
 
 
+# Actions only the execution records have: asking for one names its source.
+_EXECUTION_ONLY_ACTIONS = {"index", "read_event", "read_events"}
+
+
 def register_history_tools(reg: ToolRegistry, db: Any) -> None:
     async def _history(args: dict[str, Any]) -> str:
         ctx = current_tool_context()
-        if "opId" in args and str(args.get("source") or "visible") != "visible":
+        action_name = str(args.get("action") or "").strip().lower()
+        source = str(args.get("source") or ("execution" if action_name in _EXECUTION_ONLY_ACTIONS else "visible"))
+        if "opId" in args and source != "visible":
             return "error: opId requires source=visible"
-        if str(args.get("source") or "visible") == "execution":
+        if source == "execution":
             from app.context.history import ControllerExecutionHistory
             from app.tools.agent_history import query_execution_history
             if ctx.task_uuid or str(ctx.source or "").startswith("agent:"):

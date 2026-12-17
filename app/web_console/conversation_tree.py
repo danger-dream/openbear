@@ -211,8 +211,7 @@ class WebAdminConversationTreeMixin:
         if not raw:
             return workspace, prompt, {}
         inherited, _sources = self._tree_effective_run_defaults_from_map(str(row.get("parent_uuid") or ""), folders)
-        _stored, fallback = await self._web_run_defaults_candidate(owner)
-        base = self._apply_folder_run_defaults(fallback, inherited)
+        base = self._apply_folder_run_defaults(self._web_system_run_defaults(), inherited)
         updates, error = self._validate_web_defaults_patch(raw, base)
         if not error and "promptTemplate" in raw:
             code = await prompt_template.selectable_error(self.db, prompt_template.normalize(raw["promptTemplate"]))
@@ -1237,7 +1236,7 @@ class WebAdminConversationTreeMixin:
         workspace, prompt, workspace_source, prompt_source = self._tree_effective_from_map(
             folder_id, folders, str(getattr(self, "workspace_dir", "") or "")
         )
-        _stored, fallback = await self._web_run_defaults_candidate(owner)
+        fallback = self._web_system_run_defaults()
         effective_run, sources = self._tree_effective_run_defaults_from_map(folder_id, folders)
         inherited_run, _inherited_sources = self._tree_effective_run_defaults_from_map(str(row.get("parent_uuid") or ""), folders)
         return web.json_response({

@@ -220,6 +220,12 @@ func (a *Agent) netCall(ctx context.Context, m envelope) (any, error) {
 	if m.Method == "net.http" {
 		return a.netHTTP(ctx, m.Params)
 	}
+	if m.Method == "net.dns" {
+		return a.netDNS(ctx, m.Params)
+	}
+	if m.Method == "net.smtp_banner" {
+		return a.netSMTPBanner(ctx, m.Params)
+	}
 	pm := a.netProbes()
 	if m.Method == "net.probe.start" {
 		return pm.start(m.Params)

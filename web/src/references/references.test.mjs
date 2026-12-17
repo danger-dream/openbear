@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {referenceToken,referenceUrl,referenceFromUrl,normalizeReference,textToDocument,documentToText,referencesInText,parseReferenceText,referenceDisplayText} from './codec.js';
-import {applyCatalogPacket,referenceCatalog,searchReferences,stopReferenceCatalog} from './catalog.js';
+import {applyCatalogPacket,loadReferencePinyin,referenceCatalog,searchReferences,stopReferenceCatalog} from './catalog.js';
 import {referenceChipOpen,referenceChipClose,escapeReferenceHtml} from './presentation.js';
+
+// Searches below match pinyin, which normally loads with the first search.
+await loadReferencePinyin();
 
 const doc={kind:'doc',id:'17',label:'测试文档',scope:'full'};
 const syntaxCases=JSON.parse(readFileSync(new URL('../../../tests/fixtures/reference_syntax.json',import.meta.url),'utf8'));

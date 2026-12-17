@@ -6,6 +6,7 @@ import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer, version as viteVersion} from 'vite';
 import vue from '@vitejs/plugin-vue';
+import {globalComponents} from '../globalComponents.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const temporaryRoot = fileURLToPath(new URL('../../workspace/browser-fixture-', import.meta.url));
@@ -161,7 +162,7 @@ export async function startBrowserTestServer(t, {name, plugins, entries, authMod
   await removeOrphanedCaches();
   const cacheDir = await mkdtemp(`${temporaryRoot}${process.pid}-`);
   openCaches.add(cacheDir);
-  const allPlugins = [vue(), authModePlugin(authMode), ...plugins, ...(sourceMapsOn ? [] : [noSourceMapsPlugin])];
+  const allPlugins = [vue(), globalComponents({srcDir: join(root, 'src')}), authModePlugin(authMode), ...plugins, ...(sourceMapsOn ? [] : [noSourceMapsPlugin])];
   const slot = depsCacheOn ? await depsSlot(name, allPlugins.map(plugin => plugin.name)) : null;
   const restored = slot ? await restoreDeps(slot, cacheDir) : null;
   let server;

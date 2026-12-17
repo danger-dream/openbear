@@ -31,6 +31,15 @@ export function ledgerTokenParts(usage = {}) {
   };
 }
 
+// Ledger rows from an earlier timeline page join those already held, once each, in time order.
+export function mergeLedgerRows(current = [], incoming = []) {
+  const held = Array.isArray(current) ? current : [];
+  if (!Array.isArray(incoming) || !incoming.length) return held;
+  const byId = new Map();
+  for (const row of [...held, ...incoming]) byId.set(row?.id, row);
+  return [...byId.values()].sort((a, b) => Number(a?.created_at || 0) - Number(b?.created_at || 0) || Number(a?.id || 0) - Number(b?.id || 0));
+}
+
 /**
  * Preserve the baseline Math.max fallbacks without adding overlapping totals.
  * A positive timeline aggregate is the full turns[].stats.durationMs sum and
@@ -40,12 +49,16 @@ export function ledgerTokenParts(usage = {}) {
 export function totalSessionDurationMs({
   turns = [],
   modelCalls = [],
+  modelCallsMs = null,
   liveMs = 0,
   timelineTotalDurationMs = 0,
   ledgerUsage = {},
 } = {}) {
   const turnMs = turns.reduce((sum, turn) => sum + Number(turn?.stats?.durationMs || 0), 0);
-  const rowMs = modelCalls.reduce((sum, row) => sum + Number(row?.total_time_ms || 0), 0);
+  // The server sends the ledger sum once the rows themselves are only the stats fallback.
+  const rowMs = modelCallsMs != null && Number.isFinite(Number(modelCallsMs))
+    ? Number(modelCallsMs)
+    : modelCalls.reduce((sum, row) => sum + Number(row?.total_time_ms || 0), 0);
   const timelineMs = nonNegativeInteger(timelineTotalDurationMs);
   const legacyLedgerMs = timelineMs > 0
     ? 0

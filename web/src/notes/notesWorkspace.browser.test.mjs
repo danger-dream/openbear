@@ -253,6 +253,32 @@ function createKbNotesBackend() {
         const doc = addRawNote({ title: 'Clash分流笔记', icon: '🌐', content: '## 规则策略\n\n已从 Markdown 导入。' });
         return { status: 200, json: { ok: true, createdCount: 1, importedAssets: 0, firstNoteUuid: doc.noteUuid } };
       }
+      if (request.path === '/api/kb-notes/assets' && request.method === 'POST') {
+        return {
+          status: 200,
+          json: {
+            ok: true,
+            asset: {
+              assetUuid: 'att-demo-001',
+              filename: 'aliyun-vps.pem',
+              mimeType: 'application/octet-stream',
+              isImage: false,
+              sizeBytes: 32,
+              url: '/api/kb-notes/assets/att-demo-001/aliyun-vps.pem',
+            },
+          },
+        };
+      }
+      if (request.path === '/api/kb-notes/assets/att-demo-001/aliyun-vps.pem' && request.method === 'GET') {
+        return {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': 'attachment; filename="aliyun-vps.pem"',
+          },
+          body: '-----BEGIN CERT-----\nTEST\n-----END CERT-----\n',
+        };
+      }
       return base.handle(request);
     },
   };
@@ -394,6 +420,60 @@ test('global tree notes workspace: WYSIWYG table/code/source toggle, lossless ed
     await memoArea.fill('下行 2110MHz（已校准）');
     await memoPopover.getByRole('button', { name: '关闭备注' }).click();
     await memoPopover.waitFor({ state: 'hidden' });
+
+    // 3d. Verify trailing empty paragraph exists after non-paragraph bottom block, allows typing below it, and attachment upload/click-download works
+    const trailingInfo = await page.evaluate(() => {
+      const root = document.querySelector('.sy-protyle-content');
+      const last = root?.lastElementChild;
+      return { tag: last?.tagName, text: (last?.textContent || '').trim() };
+    });
+    assert.equal(trailingInfo.tag, 'P', 'editor should reserve a trailing paragraph block at the bottom');
+    assert.equal(trailingInfo.text, '', 'trailing paragraph should start empty');
+    await page.locator('.sy-protyle-content > p:last-child').click();
+    await page.keyboard.type('底部新增内容 ');
+    const afterTypeLast = await page.evaluate(() => {
+      const root = document.querySelector('.sy-protyle-content');
+      const last = root?.lastElementChild;
+      return { tag: last?.tagName, text: (last?.textContent || '').trim() };
+    });
+    assert.equal(afterTypeLast.tag, 'P', 'a fresh trailing paragraph should remain reserved after typing');
+    assert.equal(afterTypeLast.text, '', 'the newly reserved trailing paragraph should be empty');
+
+    // Upload attachment via toolbar button / attachment file input, then click link to trigger download
+    await page.getByRole('toolbar', { name: '编辑格式工具栏' }).getByRole('button', { name: '上传附件' }).waitFor({ state: 'visible' });
+    const attachmentInput = page.locator('input[type="file"]:not([accept])');
+    await attachmentInput.setInputFiles({
+      name: 'aliyun-vps.pem',
+      mimeType: 'application/x-pem-file',
+      buffer: Buffer.from('-----BEGIN CERT-----\nTEST\n-----END CERT-----\n'),
+    });
+    const attLink = page.locator('.sy-protyle-content a.sy-attachment-link', { hasText: 'aliyun-vps.pem' });
+    await attLink.waitFor({ state: 'visible' });
+    const downloadPromise = page.waitForEvent('download');
+    await attLink.click();
+    const download = await downloadPromise;
+    assert.match(download.url(), /\/api\/kb-notes\/assets\/att-demo-001\/aliyun-vps\.pem\?download=1/);
+    assert.equal(download.suggestedFilename(), 'aliyun-vps.pem');
+
+    // Deliver a late upload while a different, already loaded note owns the editor.
+    const pending = new Promise((resolve) => {
+      void page.route('**/api/kb-notes/assets', (route) => resolve(route), { times: 1 });
+    });
+    await page.locator('.sy-protyle-content > p:last-child').click();
+    await attachmentInput.setInputFiles({name: 'late.txt', mimeType: 'text/plain', buffer: Buffer.from('ok')});
+    const delayed = await pending;
+    assert.ok(delayed.request().postDataBuffer().includes('kb-wwan'));
+    await recordRow.locator('.kb-row-main').click();
+    assert.equal(await page.locator('.sy-doc-title-input').inputValue(), '记录');
+    const savedLate = page.waitForResponse((r) => r.url().includes('/kb-notes/items/')
+      && r.request().postData()?.includes('late.txt'), {timeout: 8000});
+    await delayed.fulfill({json: {asset: {url: '/api/kb-notes/assets/late/late.txt', filename: 'late.txt', isImage: false}}});
+    const saved = await savedLate;
+    assert.ok(saved.ok());
+    assert.ok(saved.url().endsWith('/items/kb-wwan'));
+    assert.equal(await page.locator('.sy-protyle-content a', {hasText:'late.txt'}).count(), 0);
+    await wwanRow.locator('.kb-row-main').click();
+    await page.locator('.sy-protyle-content a', {hasText: 'late.txt'}).waitFor({state: 'visible'});
 
     // 4. Switch to Monaco source mode and back to WYSIWYG without losing table structure
     await page.getByRole('tab', { name: '源码' }).click();

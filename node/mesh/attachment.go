@@ -117,6 +117,7 @@ func routerConfig(c *Config) meshrouting.Config {
 		rc.Mode = r.Mode
 		rc.Bias = maps.Clone(r.Bias)
 		rc.NoTransit = slices.Clone(r.NoTransit)
+		rc.Quiet = r.Quiet
 		if r.Tuning != nil {
 			rc.Tuning = r.Tuning.router()
 		}

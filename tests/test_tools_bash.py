@@ -110,9 +110,9 @@ async def test_bash_clamps_timeout_before_start_and_reports_termination(monkeypa
     events = []
     spawn = bash._spawn
 
-    async def tracked_spawn(command, cwd):
+    async def tracked_spawn(command, cwd, *rest):
         events.append("spawn")
-        return await spawn(command, cwd)
+        return await spawn(command, cwd, *rest)
 
     async def progress(text):
         events.append(text)
@@ -148,10 +148,40 @@ async def test_bash_rejects_nonfinite_timeout_before_spawn(monkeypatch, timeout)
     assert out == "error: timeout must be a finite number of seconds"
 
 
+async def test_bash_runs_bash_syntax():
+    reg = ToolRegistry()
+    register_bash_tool(reg)
+    out = await reg.dispatch("Bash", json.dumps({"command": "x=abc; echo \"${x//b/Z}\"; [[ $x == a* ]] && echo matched"}))
+    assert "status: ok" in out
+    assert "aZc" in out and "matched" in out
+
+
+async def test_bash_command_text_is_not_in_any_process_command_line():
+    reg = ToolRegistry()
+    register_bash_tool(reg)
+    out = await reg.dispatch("Bash", json.dumps({"command": "pgrep -f ob-self-match-7f3c >/dev/null && echo self-matched || echo clean"}))
+    assert "clean" in out and "self-matched" not in out
+
+
+async def test_bash_runs_script_larger_than_pipe_buffer():
+    reg = ToolRegistry()
+    register_bash_tool(reg)
+    command = "\n".join(f"v{i}={i}" for i in range(20000)) + "\necho done-$v19999"
+    assert len(command) > 200_000
+    out = await reg.dispatch("Bash", json.dumps({"command": command, "timeout": 60}))
+    assert "done-19999" in out
+
+
+def test_bash_allows_short_sleep():
+    assert bash._detect_blocked_sleep("sleep 5 && curl -s localhost") is None
+    assert bash._detect_blocked_sleep("sleep 9") is None
+    assert bash._detect_blocked_sleep("sleep 10") == "sleep 10"
+
+
 async def test_bash_blocks_long_sleep_when_default_long():
     reg = ToolRegistry()
     register_bash_tool(reg, default_timeout_s=120.0)
-    out = await reg.dispatch("Bash", json.dumps({"command": "sleep 5"}))
+    out = await reg.dispatch("Bash", json.dumps({"command": "sleep 30"}))
     assert "blocked long sleep" in out
     # The hint gives waits that can be used as-is and are not blocked themselves.
     assert "Servers job_wait" in out and "Agent(action=wait)" in out

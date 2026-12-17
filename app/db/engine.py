@@ -10,7 +10,7 @@ from pathlib import Path
 import aiosqlite
 
 from app.db.agent_continuity_migration import migrate_agent_continuity
-from app.db.connection_router import SQLiteConnectionRouter, open_sqlite_connection
+from app.db.connection_router import SQLiteConnectionRouter, drain_cleanup, open_sqlite_connection
 from app.db.reference_schema import reference_schema
 from app.db.schema_migrations import (
     backfill_conversation_origins,
@@ -33,6 +33,7 @@ class DB:
         self._path = db_path
         self._conn: aiosqlite.Connection | SQLiteConnectionRouter | None = None
         self._connecting_reader: aiosqlite.Connection | None = None
+        self._file_registrations = None
 
     async def connect(self) -> None:
         if self._conn is not None:
@@ -66,6 +67,7 @@ class DB:
         await self._conn.executescript(_SCHEMA)
         await self._migrate_memory_document_order()
         await self._add_column_if_missing("collab_requests", "from_tool_call_id", "from_tool_call_id TEXT NOT NULL DEFAULT ''")
+        await self._add_column_if_missing("collab_requests", "authorization_json", "authorization_json TEXT NOT NULL DEFAULT ''")
         for name in ("kind", "subject_json", "verdict", "subject_changed", "related_request_uuid"):
             await self._drop_column_if_present("collab_requests", name)
         await self._add_column_if_missing("web_push_deliveries", "last_status", "last_status INTEGER NOT NULL DEFAULT 0")
@@ -93,6 +95,7 @@ class DB:
         await reader.execute("PRAGMA query_only=ON")
         await reader.execute("PRAGMA busy_timeout=5000")
         self._conn = SQLiteConnectionRouter(reader=reader, writer=writer)
+        self._file_registrations = None
         self._connecting_reader = None
         from app.webhooks.schema import migrate as migrate_webhooks
         await migrate_webhooks(self)
@@ -588,6 +591,8 @@ class DB:
 
     async def close(self) -> None:
         try:
+            if self._file_registrations is not None:
+                await drain_cleanup(self._file_registrations.close())
             if self._connecting_reader is not None:
                 await self._connecting_reader.close()
         finally:

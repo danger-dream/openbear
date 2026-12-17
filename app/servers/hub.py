@@ -12,6 +12,7 @@ import json
 import re
 import secrets
 import time
+import zlib
 from collections import deque
 
 from aiohttp import WSMsgType, web
@@ -33,7 +34,9 @@ CLOSE_REPLACED = 4409
 REPORT_INTERVAL = 3
 # Nodes drop a link that stays silent for 75 seconds.
 PING_INTERVAL = 25
-KIND_JSON, KIND_TERMINAL = 0, 1
+# KIND_REPORT: a periodic report as the next part of the session's one deflate stream, which a node
+# sends once the session config says reportStream; nothing else goes in that stream.
+KIND_JSON, KIND_TERMINAL, KIND_REPORT = 0, 1, 2
 # The node stops sending a terminal's output after this many unacknowledged bytes.
 OUTPUT_WINDOW = 256 * 1024
 ACK_EVERY = 64 * 1024
@@ -192,6 +195,43 @@ def clean_caps(raw):
     return {k: caps.get(k) is True for k in CAPS}
 
 
+DESKTOP_STATES = frozenset({'unavailable', 'not_installed', 'installing', 'updating', 'uninstalling', 'no_display',
+                            'missing_permissions', 'service_stopped', 'conflict', 'error', 'ready'})
+
+
+def clean_desktop_status(raw):
+    if not isinstance(raw, dict) or not isinstance(raw.get('state'), str) or raw['state'] not in DESKTOP_STATES:
+        return None
+    status = {'state': raw['state']}
+    if status['state'] == 'ready' and any(raw.get(k) is False for k in ('installed', 'running', 'ready')):
+        status['state'] = 'unavailable'
+    for key in ('installed', 'running', 'busy'):
+        if type(raw.get(key)) is bool:
+            status[key] = raw[key]
+    for key, limit in (('version', 64), ('reason', 64), ('detail', 256)):
+        if isinstance(raw.get(key), str):
+            status[key] = ' '.join(raw[key][:limit].split())
+    progress = raw.get('progress')
+    if type(progress) is int and 0 <= progress <= 100:
+        status['progress'] = progress
+    raw_perms = raw.get('permissions')
+    if isinstance(raw_perms, dict):
+        perms = {k: raw_perms[k] for k in ('screen', 'control', 'unlocked') if type(raw_perms.get(k)) is bool}
+        if perms:
+            status['permissions'] = perms
+    return status
+
+
+def apply_desktop_status(session, raw):
+    status = clean_desktop_status(raw)
+    if status is None:
+        return None
+    session.desktop_status = status
+    session.desktop_capable = status['state'] != 'no_display'
+    session.desktop_ready = status['state'] == 'ready'
+    return status
+
+
 def clean_features(raw):
     return frozenset(str(f)[:40] for f in raw[:50]) if isinstance(raw, list) else frozenset()
 
@@ -275,6 +315,8 @@ class Session:
     def __init__(self, server_id, ws, channel, remote):
         self.server_id, self.ws, self.channel, self.remote = server_id, ws, channel, remote
         self.connected_ms = now_ms()
+        self.registration = self.removal_attempt = None
+        self.greeted = False
         self.version = ''
         self.build = ''
         # The protocol range the node declared; protocol is its newest, protocol_min its oldest.
@@ -295,11 +337,17 @@ class Session:
         # front: the node takes itself for a front; front_access: what it serves as an exit.
         self.front = False
         self.front_access = {}
+        self.desktop_ready = self.desktop_capable = False
+        self.desktop_status = None
+        self.desktop_lan = ()
+        self.desktop_users = 0
+        self.desktop_changing = False
         self.forwarded = False
         self.inbound = Rate(INBOUND_BYTES_PER_S, INBOUND_BYTES_BURST)
         self.messages = Rate(MESSAGES_PER_S, MESSAGES_BURST)
         self.hellos = Rate(1 / HELLO_EVERY_S, HELLO_BURST)
         self.reports = Rate(1 / REPORT_EVERY_S, REPORT_BURST)
+        self.report_stream = zlib.decompressobj(-zlib.MAX_WBITS)
 
     def set_protocol(self, low, high):
         self.protocol_min, self.protocol = low, high
@@ -461,8 +509,12 @@ class NodeHub:
         s = self.sessions.get(server_id)
         if not s:
             return None
+        desktop = bool(s.caps.get('exec') and not s.incompatible and not getattr(s, 'info', {}).get('openwrt'))
+        ready = desktop and getattr(s, 'desktop_ready', False)
         return {'online': True, 'connectedAtMs': s.connected_ms, 'version': s.version, 'caps': s.caps, 'features': sorted(s.features),
                 'protocol': {'min': s.protocol_min, 'max': s.protocol, 'used': s.protocol_used}, 'incompatible': s.incompatible,
+                'desktopReady': ready, 'desktopCapable': ready or (desktop and getattr(s, 'desktop_capable', False)),
+                'desktopStatus': getattr(s, 'desktop_status', None) if desktop else None,
                 'at': s.sample_ms, 'm': s.sample}
 
     async def _handshake(self, ws, node_id, public_key):
@@ -600,8 +652,8 @@ class NodeHub:
         node_id = row['server_id']
         self._full_messages(request, ws)
         # Revocation or re-enrollment may have happened while the node signed.
-        current = await one(self.db.conn, 'SELECT public_key FROM server_nodes WHERE server_id=?', (node_id,))
-        if not current or current['public_key'] != row['public_key']:
+        current = await one(self.db.conn, 'SELECT public_key,enrolled_ms FROM server_nodes WHERE server_id=?', (node_id,))
+        if not current or current['public_key'] != row['public_key'] or current['enrolled_ms'] != row['enrolled_ms']:
             # A node from before notices would take a first message other than the config for a broken session.
             if hello.get('notices') is True:
                 with contextlib.suppress(ConnectionError, RuntimeError):
@@ -615,6 +667,7 @@ class NodeHub:
             await ws.close()
             return ws
         session = Session(node_id, ws, channel, request.remote or '')
+        session.registration = (row['public_key'], row['enrolled_ms'])
         session.features, session.caps = recalled(row['info_json'])
         session.forwarded = any(h in request.headers for h in FORWARD_HEADERS)
         session.version = str(hello.get('version', ''))[:40]
@@ -625,7 +678,7 @@ class NodeHub:
         try:
             if previous:
                 await previous.ws.close(code=CLOSE_REPLACED, message=b'replaced')
-            await channel.send_json({'t': 'config', 'interval': REPORT_INTERVAL, **self._terms(hello)})
+            await channel.send_json({'t': 'config', 'interval': REPORT_INTERVAL, 'reportStream': True, **self._terms(hello)})
             await self.service.node_seen(node_id, connected=True)
             keepalive = asyncio.create_task(self._keepalive(ws))
             async for message in ws:
@@ -644,6 +697,21 @@ class NodeHub:
                     if terminal:
                         terminal.feed(payload[4:])
                     continue
+                if kind == KIND_REPORT:
+                    try:
+                        payload = session.report_stream.decompress(payload, MAX_MESSAGE)
+                    except zlib.error:
+                        payload = b''
+                    if not payload or session.report_stream.unconsumed_tail:
+                        # A broken or oversized stream cannot be resumed: every later report depends on it.
+                        await ws.close(code=1008, message=b'bad report stream')
+                        break
+                    # What it inflates to counts against the node's budget too, as it would sent plain.
+                    wait = session.inbound.delay(len(payload))
+                    if wait:
+                        await asyncio.sleep(wait)
+                elif kind != KIND_JSON:
+                    continue
                 wait = session.messages.delay()
                 if wait:
                     await asyncio.sleep(wait)
@@ -651,7 +719,7 @@ class NodeHub:
                     data = json.loads(payload)
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
-                if not isinstance(data, dict):
+                if not isinstance(data, dict) or kind == KIND_REPORT and data.get('t') != 'report':
                     continue
                 if data.get('t') == 'report' and not session.reports.allow():
                     continue
@@ -695,6 +763,12 @@ class NodeHub:
     async def _message(self, session, data):
         kind = data.get('t')
         if kind == 'report':
+            session.desktop_status = clean_desktop_status(data.get('desktopStatus'))
+            lan = data['desktopStatus'].get('lan') if session.desktop_status else None
+            session.desktop_lan = tuple(v for v in lan[:16] if isinstance(v, str) and len(v) <= 18) if isinstance(lan, list) else ()
+            session.desktop_capable = data.get('desktopCapable') is True
+            session.desktop_ready = data.get('desktopReady') is True and (
+                session.desktop_status is None or session.desktop_status['state'] == 'ready')
             session.sample, session.sample_ms = clean_sample(data.get('m')), now_ms()
             session.recent.append(((session.sample_ms + 500) // 1000, session.sample))
             self.service.metrics.observe(session.server_id, session.sample)
@@ -713,6 +787,7 @@ class NodeHub:
             session.on_backup = data.get('backup') is True
             session.front = data.get('front') is True
             session.front_access = front_status(data.get('frontAccess'))
+            session.greeted = True
             await self.service.node_hello(session.server_id, session.info, session.caps, session.version)
         elif kind == 'ddns':
             if not session.incompatible:
@@ -788,6 +863,8 @@ class NodeHub:
             raise PermissionError(session.incompatible)
         if TUNNEL_FEATURE not in session.features or not session.caps.get('exec'):
             raise PermissionError('capability_disabled')
+        if getattr(sink, 'desktop_stream', False) and server_id in self.service.auto_dispatch:
+            raise PermissionError('desktop_busy')
         terminal = Terminal(session, session.next_sid, sink)
         session.next_sid += 1
         session.terminals[terminal.sid] = terminal

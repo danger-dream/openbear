@@ -348,3 +348,57 @@ async def test_batch_rejects_binary_without_modification_or_backup(tmp_path, mon
     assert _field(output, "phase") == "preflight"
     assert _field(output, "committed") == "false"
     assert path.read_bytes() == original
+
+
+_GO_SOURCE = """package config
+
+func Defaults() Settings {
+\treturn Settings{
+\t\tGlobalEnabled:  true,
+\t\tTrustedProxies: []string{},
+\t\tRealIPHeader:   "X-Forwarded-For",
+\t\tAccessLog:      true,
+\t}
+}
+"""
+
+
+async def test_missing_old_string_points_at_the_closest_lines(tmp_path):
+    path = tmp_path / "model.go"
+    path.write_text(_GO_SOURCE, encoding="utf-8")
+    # Written from memory: one line differs from the file.
+    remembered = "\t\tGlobalEnabled:  true,\n\t\tTrustedProxies: []string{\"127.0.0.1\"},\n\t\tRealIPHeader:   \"X-Forwarded-For\","
+    output = await _edit_batch(_reg(), path, [{"old_string": remembered, "new_string": "x"}])
+    assert _field(output, "code") == "old_string_not_found"
+    assert "最接近的一段是第 5–7 行（" in output
+    assert '     6\t\t\tTrustedProxies: []string{},' in output and "只差空白" not in output
+    edit = await _edit(_reg(), path, old_string=remembered, new_string="x")
+    assert "未找到 old_string" in edit and "第 5–7 行" in edit
+    assert path.read_text(encoding="utf-8") == _GO_SOURCE
+
+
+async def test_missing_old_string_with_other_indentation_says_so(tmp_path):
+    path = tmp_path / "model.go"
+    path.write_text(_GO_SOURCE, encoding="utf-8")
+    spaced = "    return Settings{\n        GlobalEnabled:  true,"
+    output = await _edit(_reg(), path, old_string=spaced, new_string="x")
+    assert "第 4–5 行，只差空白或缩进" in output and "     4\t\treturn Settings{" in output
+
+
+async def test_missing_old_string_with_nothing_alike_adds_no_hint(tmp_path):
+    path = tmp_path / "model.go"
+    path.write_text(_GO_SOURCE, encoding="utf-8")
+    output = await _edit_batch(_reg(), path, [{"old_string": "completely unrelated words here", "new_string": "x"}])
+    assert _field(output, "code") == "old_string_not_found" and "最接近" not in output
+
+
+def test_closest_lines_stays_quick_on_a_large_file_with_every_line_changed():
+    import time
+
+    lines = [f"    value_{i} = compute(item_{i}, limit={i % 97})  # step {i}" for i in range(5000)]
+    text = "\n".join(lines)
+    remembered = "\n".join(line + " # edited" for line in lines[3000:3200])
+    started = time.monotonic()
+    hint = file_state.closest_lines(text, remembered)
+    assert time.monotonic() - started < 5
+    assert hint.startswith("文件里最接近的一段是第 3001–3200 行")

@@ -337,13 +337,13 @@ func TestProtocolSamplesCoverEveryOneOnce(t *testing.T) {
 	// Each one is checked below; a new sample needs a check of its own here too.
 	want := []string{"browser", "call:browser.artifact", "call:browser.artifact/outside", "call:browser.call", "call:browser.call/not_started",
 		"call:browser.cdp", "call:browser.cdp/not_forwarded", "call:browser.config", "call:browser.restart", "call:browser.start", "call:browser.update",
-		"call:browser.status", "call:browser.upload", "enroll:fingerprint", "call:config.url", "call:config.url/unchanged", "call:exec", "call:exec/timeout", "call:fs.edit", "call:fs.edit/crlf",
+		"call:browser.status", "call:browser.upload", "enroll:fingerprint", "call:config.url", "call:config.url/unchanged", "call:exec", "call:exec/env", "call:exec/timeout", "call:fs.edit", "call:fs.edit/crlf",
 		"call:fs.edit/failures", "call:fs.edit/not_text", "call:fs.list", "call:fs.read", "call:fs.read/missing", "call:fs.stat", "call:fs.write",
 		"call:fs.write/partial", "call:fs.writeSafe", "call:fs.writeSafe/exists", "call:job.list", "call:job.start", "call:job.status", "call:job.stop", "call:no.such.method", "call:ping",
 		"call:uninstall", "call:update", "enroll:error", "enroll:request", "enroll:response", "entry", "info", "job", "msg:auth", "msg:auth.params",
 		"msg:call", "msg:challenge", "msg:close", "msg:config", "msg:hello", "msg:reply", "msg:reply/error", "msg:report", "msg:term.ack",
 		"msg:term.close", "msg:term.closed", "msg:term.open", "msg:term.opened", "msg:term.resize", "msg:welcome", "refusal:capability_disabled",
-		"call:front.serve", "frontAccess", "msg:term.open/dial"}
+		"call:front.serve", "frontAccess", "msg:term.open/dial", "call:desktop.status", "call:desktop.guide"}
 	sort.Strings(want)
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("samples changed: have %v\nchecked %v", names, want)
@@ -455,6 +455,7 @@ func TestProtocolSamplesCalls(t *testing.T) {
 			}
 		}
 		callSample(t, ch, "call:exec", subs)
+		callSample(t, ch, "call:exec/env", subs)
 		callSample(t, ch, "call:exec/timeout", subs)
 		job := callSample(t, ch, "call:job.start", subs)
 		subs["<job>"] = job["id"].(string)
@@ -472,6 +473,10 @@ func TestProtocolSamplesCalls(t *testing.T) {
 		callSample(t, ch, "call:ping", subs)
 		callSample(t, ch, "call:no.such.method", subs)
 		callSample(t, ch, "call:front.serve", subs)
+		callSample(t, ch, "call:desktop.status", subs)
+		if callSample(t, ch, "call:desktop.guide", subs)["sent"] != false {
+			t.Fatal("unexpected GUI request on a non-system node")
+		}
 		callSample(t, ch, "call:uninstall", subs)
 		ch.conn.Read() // the node ends the session after its reply
 	})

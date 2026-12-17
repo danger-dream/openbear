@@ -64,6 +64,7 @@ from app.tools.skills import filter_skills, load_skills, render_skills_block
 from app.tools.task_memory import register_task_memory_tool
 from app.tools.work_items import register_work_item_tool
 from app.tools.user_interaction import UserInteractionManager, register_user_interaction_tools
+from app.tools.wait import register_wait_tool
 from app.update.service import UpdateService
 
 log = get_logger("services")
@@ -186,6 +187,7 @@ class Services:
         # 工具注册
         self.file_state = FileStateStore(config.tools.file_state_max_entries)
         self.tools = ToolRegistry()
+        self.tools.conversation_files = (self.db, self.workspace_dir)
         self.tools.current_registry = lambda: self.tools
         register_file_tools(
             self.tools,
@@ -200,13 +202,15 @@ class Services:
                            output_limit=config.tools.bash_output_limit,
                            max_timeout_s=config.tools.bash_max_timeout_s,
                            spool_max_bytes=config.tools.bash_spool_max_bytes,
-                           auto_background_after_s=config.tools.bash_auto_background_after_s)
+                           auto_background_after_s=config.tools.bash_auto_background_after_s,
+                           secret_source=lambda: self.mem)
         register_memory_tools(self.tools, self.mem)
         register_task_memory_tool(self.tools, self.task_memories)
         register_work_item_tool(self.tools, self.work_items, limits=config.work_items)
         register_history_tools(self.tools, self.db)
         register_agent_history_tool(self.tools, self.db)
         register_user_interaction_tools(self.tools, self.interactions)
+        register_wait_tool(self.tools)
         register_openbear_control_tool(self.tools, self)
         register_extension_tool(self.tools, self.extensions)
         self._register_optional_feature_tools(config)
@@ -278,7 +282,7 @@ class Services:
         self.browser.nodes = self.servers.browsers if servers_on else None
         if servers_on:
             from app.tools.servers import register_server_tools
-            register_server_tools(self.tools, self.servers)
+            register_server_tools(self.tools, self.servers, secret_source=lambda: self.mem)
 
     async def _decide_optional_features(self) -> None:
         """One-time default for the 实例/主机 switches; see app.features."""
@@ -790,6 +794,7 @@ class Services:
         if not preserve_file_state:
             self.file_state = FileStateStore(config.tools.file_state_max_entries)
         self.tools = ToolRegistry()
+        self.tools.conversation_files = (self.db, self.workspace_dir)
         self.tools.current_registry = lambda: self.tools
         register_file_tools(
             self.tools,
@@ -804,13 +809,15 @@ class Services:
                            output_limit=config.tools.bash_output_limit,
                            max_timeout_s=config.tools.bash_max_timeout_s,
                            spool_max_bytes=config.tools.bash_spool_max_bytes,
-                           auto_background_after_s=config.tools.bash_auto_background_after_s)
+                           auto_background_after_s=config.tools.bash_auto_background_after_s,
+                           secret_source=lambda: self.mem)
         register_memory_tools(self.tools, self.mem)
         register_task_memory_tool(self.tools, self.task_memories)
         register_work_item_tool(self.tools, self.work_items, limits=config.work_items)
         register_history_tools(self.tools, self.db)
         register_agent_history_tool(self.tools, self.db)
         register_user_interaction_tools(self.tools, self.interactions)
+        register_wait_tool(self.tools)
         register_openbear_control_tool(self.tools, self)
         register_extension_tool(self.tools, self.extensions)
         self._register_optional_feature_tools(config)

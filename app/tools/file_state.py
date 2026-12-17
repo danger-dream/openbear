@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.conversation_files import capture
 from app.tools.base import current_tool_context
 from app.tools.truncate import truncate_tool_result
 
@@ -1079,7 +1080,8 @@ def edit_file_for_tool(
     new_norm = _normalize_newlines(new)
     count = text.count(old_norm)
     if count == 0:
-        raise FileToolError(f"未找到 old_string，未修改: {path_str}")
+        hint = closest_lines(text, old_norm)
+        raise FileToolError(f"未找到 old_string，未修改: {path_str}" + (f"\n{hint}" if hint else ""))
     if count > 1 and not replace_all:
         raise FileToolError(
             f"该原文出现多次（{count} 次），操作不安全已被拦截；"
@@ -1176,6 +1178,51 @@ def _decode_existing_for_edit_batch(path: Path) -> tuple[str, str, str, FileFing
     return _normalize_newlines(decoded), encoding, _newline_style(decoded), fp
 
 
+def closest_lines(text: str, needle: str, *, max_lines: int = 40, min_ratio: float = 0.4) -> str:
+    """Where the file has text most like a missing old_string, as numbered lines to copy from."""
+    lines = text.split("\n")
+    want = needle.strip("\n").split("\n")
+    n = min(len(want), len(lines))
+    if not needle.strip() or n == 0:
+        return ""
+    keys = {w.strip() for w in want if w.strip()}
+    hits = [1 if line.strip() in keys else 0 for line in lines]
+    score = sum(hits[:n])
+    windows = [(score, 0)]
+    for start in range(1, len(lines) - n + 1):
+        score += hits[start + n - 1] - hits[start - 1]
+        windows.append((score, start))
+    best_hits = max(windows)[0]
+    if best_hits:
+        candidates = [start for score, start in windows if score == best_hits][:10]
+    else:
+        # No line survives as it was: anchor on the first of its lines that has a near twin.
+        stripped = [line.strip() for line in lines]
+        candidates = []
+        for offset, line in [(i, w.strip()) for i, w in enumerate(want) if w.strip()][:3]:
+            twin = difflib.get_close_matches(line, stripped, n=1, cutoff=0.6)
+            if twin:
+                candidates = [max(0, min(stripped.index(twin[0]) - offset, len(lines) - n))]
+                break
+        if not candidates:
+            return ""
+    target = "\n".join(want)
+
+    def likeness(start: int) -> float:
+        # The first lines, bounded, are enough to tell the places apart and keep this quick.
+        return difflib.SequenceMatcher(None, "\n".join(lines[start:start + min(n, 20)])[:2000],
+                                       "\n".join(want[:20])[:2000], autojunk=False).ratio()
+    ratio, start = max((likeness(s), s) for s in candidates)
+    if ratio < min_ratio:
+        return ""
+    shown = lines[start:start + min(n, max_lines)]
+    same_but_spacing = " ".join("\n".join(lines[start:start + n]).split()) == " ".join(target.split())
+    note = "，只差空白或缩进" if same_but_spacing else ""
+    body = "\n".join(f"{start + i + 1:>6}\t{line}" for i, line in enumerate(shown))
+    more = f"\n（还有 {n - len(shown)} 行未显示）" if n > len(shown) else ""
+    return f"文件里最接近的一段是第 {start + 1}–{start + n} 行{note}（行号后的内容是原文）：\n{body}{more}"
+
+
 def _match_spans(text: str, needle: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     start = 0
@@ -1244,10 +1291,11 @@ def edit_file_batch_for_tool(
                     f"第 {index} 段只会在较早编辑应用后出现；批量编辑不允许顺序依赖。",
                     failed_edit_index=index,
                 )
+            hint = closest_lines(text, old)
             raise EditBatchError(
                 "old_string_not_found",
                 "preflight",
-                f"第 {index} 段未在原始文件快照中找到 old_string；未修改文件。",
+                f"第 {index} 段未在原始文件快照中找到 old_string；未修改文件。" + (f"\n{hint}" if hint else ""),
                 failed_edit_index=index,
             )
         if len(spans) > 1 and not replace_all:
@@ -1401,6 +1449,10 @@ def _format_write_result(meta: dict[str, Any], diff_preview: str) -> str:
         return "".join(out)
 
     status = str(meta.get("status") or "success")
+    if status == 'success':
+        detail = meta.get('diffPath') or ('diff:' + diff_preview if diff_preview else '')
+        capture.record(meta.get('resolvedPath'), 'write' if meta.get('type') == 'create' else 'edit',
+                       sha=meta.get('newSha256', ''), detail=detail)
     lines = [f"status: {status}"]
     for key, value in meta.items():
         if value is None or key == "status":

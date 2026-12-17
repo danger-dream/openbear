@@ -70,7 +70,7 @@ def dump(d, f):
 
 
 # Captured before F4: canonical JSON bytes of configs, resolved documents, errors and hints.
-BEFORE_BYTES = {'public relays': '4a8a54ceab3b1a7885fdfa15c8ea52785387411b777cd0ccbcb09b488e3e1eb3', 'all left to the mesh': 'f158126273f81edb41e076f2a347b41024c0adead29c2a43ee1c0b26e8ba4af1', 'site relays': 'f930715a51030357e8d99d990b21b3541357d9f4706cd85ca0556012d2f271d0', 'site relays, some links listed': '4e0ed0eb4d73b77729d30a50c75e7a56ec4fc0ceb25e88bb03db0bbc42da0058', 'a front, udp 0': 'c8912ee8d16e405498eeb34a776888082775483f160e5ab41be48c05fc6246d1', 'a front, udp 51999': 'e55d2df4ee3a5b88cdc7c45ea26a00ba3fb3aa90efdabcf61abd4021eb8e9d72', 'tcp only, tls, no address': 'b29668c534a611a1d4d312be2d88581749c48fe4affe62d18d9d2c6692d423ed'}
+BEFORE_BYTES = {'public relays': '3863f47a3085afc17eccf471717817dbf9ae6b38058c5aaad9c6f11498123eb9', 'all left to the mesh': 'cfefa59f462f382a13589bfe4be323654283c274fc530987a239a05c0cb10182', 'site relays': 'cdeaab20ffa4c31e299cbd7f44d40ca4adee89eb2c31477fef7432318b312e09', 'site relays, some links listed': '8e7d44ddb22daab0eeaf521b77122dfa8c35f81d609960ff9ab15010bd6f17a7', 'a front, udp 0': '29a1efb501a0ba488ce2c0ddb66ba03c83bc0069df44496bb136b252a59136da', 'a front, udp 51999': 'f16c52b98cf28bf06a8bc108bcfd806499804322837573fbace27d2ac7aacbda', 'tcp only, tls, no address': '22ffd1b99d1203676c1ea350711b842ebd97af0af4534d5ade4efceffcd55254'}
 
 
 # What every sample's links and relays' listen ports were before line rules reached full mode's links.

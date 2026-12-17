@@ -60,6 +60,11 @@ type owners struct {
 	verified uint64
 }
 
+// leaseSlack: a notice's lease may be up to this many times this node's
+// own. A new lease setting reaches the relays one after another, and the
+// ones still on the old would otherwise refuse the others' notices.
+const leaseSlack = 4
+
 func newOwners(s *store, lease time.Duration) *owners {
 	return &owners{store: s, lease: lease, relays: map[string]bool{}, expires: map[string]time.Time{}}
 }
@@ -71,15 +76,6 @@ func (o *owners) configure(revision int64, allowed map[string][]string, relays m
 	p := o.store.copy()
 	if revision < p.Revision {
 		return 0, errors.New("attachment config revision regressed")
-	}
-	for id, c := range p.Claims {
-		n := Notice{Member: id, Owner: c.Owner, Seq: c.Seq, Refresh: c.Refresh, Generation: c.Generation, LeaseMs: c.LeaseMs, MSig: c.MSig, OSig: c.OSig}
-		if signedNotice(network, n, keys) {
-			continue
-		}
-		delete(p.Claims, id)
-		delete(o.expires, id)
-		dropped++
 	}
 	changed := false
 	for id, old := range p.Authorized {
@@ -99,6 +95,18 @@ func (o *owners) configure(revision int64, allowed map[string][]string, relays m
 			}
 		}
 	}
+	for id, c := range p.Claims {
+		if !relays[c.Owner] || !slices.Contains(allowed[id], c.Owner) {
+			delete(p.Claims, id)
+			continue
+		}
+		n := Notice{Member: id, Owner: c.Owner, Seq: c.Seq, Refresh: c.Refresh, Generation: c.Generation, LeaseMs: c.LeaseMs, MSig: c.MSig, OSig: c.OSig}
+		if signedNotice(network, n, keys) {
+			continue
+		}
+		delete(p.Claims, id)
+		dropped++
+	}
 	p.Revision = revision
 	p.Authorized = map[string][]string{}
 	for id, a := range allowed {
@@ -108,7 +116,7 @@ func (o *owners) configure(revision int64, allowed map[string][]string, relays m
 		return 0, err
 	}
 	o.relays, o.network, o.keys = relays, network, keys
-	if changed {
+	if changed || dropped > 0 {
 		for id := range o.expires {
 			if _, ok := p.Claims[id]; !ok {
 				delete(o.expires, id)
@@ -120,7 +128,7 @@ func (o *owners) configure(revision int64, allowed map[string][]string, relays m
 
 func (o *owners) accept(from string, n Notice, now time.Time) (bool, error) {
 	p := o.store.copy()
-	if !o.relays[from] || !o.relays[n.Owner] || n.Generation < p.Revoked[n.Member] || !slices.Contains(p.Authorized[n.Member], n.Owner) || n.Seq == 0 || n.Refresh == 0 || n.LeaseMs <= 0 || time.Duration(n.LeaseMs)*time.Millisecond > o.lease {
+	if !o.relays[from] || !o.relays[n.Owner] || n.Generation < p.Revoked[n.Member] || !slices.Contains(p.Authorized[n.Member], n.Owner) || n.Seq == 0 || n.Refresh == 0 || n.LeaseMs <= 0 || time.Duration(n.LeaseMs)*time.Millisecond > leaseSlack*o.lease {
 		return false, errUnauthorized
 	}
 	old, exists := p.Claims[n.Member]

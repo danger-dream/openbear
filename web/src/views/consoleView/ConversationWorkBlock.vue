@@ -2,7 +2,7 @@
 import {computed, inject, ref, watch} from 'vue';
 import {ChevronRight} from '@lucide/vue';
 import WorkDisclosure from './WorkDisclosure.vue';
-import {conversationWorkChunks, lastAnswerIndex, workDurationLabel} from './conversationWork.js';
+import {conversationWorkChunks, finalAnswerIndices, workDurationLabel} from './conversationWork.js';
 import {collabStatusLabel, collabToolCall, useCollabRequests} from './collabRequests.js';
 import {AGENT_LOCATOR, agentEventIdentity} from './agentPanelState.js';
 import './conversationWork.css';
@@ -11,13 +11,14 @@ const props = defineProps({
 	turn: {type: Object, required: true}, entries: {type: Array, default: () => []},
 	running: Boolean, durationMs: {type: Number, default: 0},
 });
-const resultIndex = computed(() => lastAnswerIndex(props.turn.events));
-const chunks = computed(() => conversationWorkChunks(props.entries, resultIndex.value));
+const resultIndices = computed(() => finalAnswerIndices(props.turn.events));
+const hasResult = computed(() => resultIndices.value.size > 0);
+const chunks = computed(() => conversationWorkChunks(props.entries, resultIndices.value));
 const entryIndices = computed(() => new Map(props.entries.map((entry, index) => [entry, index])));
 const firstWork = computed(() => chunks.value.find(chunk => chunk.kind === 'work')?.key);
-const open = ref(props.running || resultIndex.value < 0);
+const open = ref(props.running || !hasResult.value);
 watch(() => props.running, running => {
-	open.value = running || resultIndex.value < 0;
+	open.value = running || !hasResult.value;
 }, {immediate: true});
 const agentLocator = inject(AGENT_LOCATOR, null);
 watch(() => agentLocator?.request.value.seq, () => {

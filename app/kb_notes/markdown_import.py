@@ -15,7 +15,9 @@ MAX_ZIP_ENTRIES = 5000
 MAX_ZIP_TOTAL_BYTES = 120 * 1024 * 1024
 
 _MD_IMAGE_RE = re.compile(r"(!\[[^\]]*\]\()(?P<url><[^>]+>|[^)\s]+)(?P<tail>(?:\s+[\"'][^\"']*[\"'])?\))")
+_MD_LINK_RE = re.compile(r"(?<!!)(\[[^\]]*\]\()(?P<url><[^>]+>|[^)\s]+)(?P<tail>(?:\s+[\"'][^\"']*[\"'])?\))")
 _HTML_IMG_RE = re.compile(r"(<img\b[^>]*?\bsrc=[\"'])(?P<url>[^\"']+)([\"'][^>]*>)", re.IGNORECASE)
+_HTML_A_RE = re.compile(r"(<a\b[^>]*?\bhref=[\"'])(?P<url>[^\"']+)([\"'][^>]*>)", re.IGNORECASE)
 _LEADING_H1_RE = re.compile(r"^\s*#\s+(?P<heading>[^\n]+)(?:\n+(?P<body>[\s\S]*))?$")
 # Same front matter shape the editor keeps verbatim (web/src/notes/markdownCodec.js).
 _FRONT_MATTER_RE = re.compile(r"^---\n(?=[A-Za-z0-9_-]+[ \t]*:)(?:[^\n]*\n)*?(?:---|\.\.\.)[ \t]*(?:\n|$)")
@@ -45,11 +47,16 @@ def strip_redundant_leading_h1(markdown: str, doc_title: str) -> str:
 def _extract_local_asset_refs(markdown: str) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
-    for match in [*_MD_IMAGE_RE.finditer(markdown), *_HTML_IMG_RE.finditer(markdown)]:
+    for match in [
+        *_MD_IMAGE_RE.finditer(markdown),
+        *_MD_LINK_RE.finditer(markdown),
+        *_HTML_IMG_RE.finditer(markdown),
+        *_HTML_A_RE.finditer(markdown),
+    ]:
         target = match.group("url").strip()
         if target.startswith("<") and target.endswith(">"):
             target = target[1:-1].strip()
-        if not target or target.startswith(("http://", "https://", "data:", "/api/")):
+        if not target or target.startswith(("http://", "https://", "mailto:", "tel:", "data:", "#", "/api/", "openbear://")):
             continue
         if target not in seen:
             seen.add(target)
@@ -76,7 +83,9 @@ def _rewrite_asset_refs(markdown: str, url_map: dict[str, str]) -> str:
         return f"{match.group(1)}{mapped}{match.group(3)}"
 
     out = _MD_IMAGE_RE.sub(replace_md, markdown)
-    return _HTML_IMG_RE.sub(replace_html, out)
+    out = _MD_LINK_RE.sub(replace_md, out)
+    out = _HTML_IMG_RE.sub(replace_html, out)
+    return _HTML_A_RE.sub(replace_html, out)
 
 
 async def import_from_markdown_or_zip(
@@ -109,7 +118,7 @@ async def import_from_markdown_or_zip(
         lower = norm.lower()
         if lower.endswith((".md", ".markdown", ".txt")):
             md_entries[norm] = data.decode("utf-8", errors="replace")
-        elif Path(norm).suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".svg"}:
+        else:
             asset_entries[norm] = data
 
     for filename, payload in files:

@@ -333,6 +333,33 @@ CREATE INDEX IF NOT EXISTS idx_web_artifacts_conversation_hash
   ON web_artifacts(conversation_uuid, sha256, file_name, deleted_at);
 
 
+-- File provenance is independent of context compaction. A read/reference may
+-- protect a file from deletion but must never grant access to its contents.
+CREATE TABLE IF NOT EXISTS conversation_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_uuid TEXT NOT NULL,
+  turn_uuid TEXT NOT NULL DEFAULT '',
+  task_uuid TEXT NOT NULL DEFAULT '',
+  call_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  path TEXT NOT NULL,
+  identity TEXT NOT NULL DEFAULT '',
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_files_scope ON conversation_files(conversation_uuid, id);
+CREATE INDEX IF NOT EXISTS idx_conversation_files_path ON conversation_files(path, conversation_uuid);
+CREATE INDEX IF NOT EXISTS idx_conversation_files_latest
+  ON conversation_files(conversation_uuid, path, id DESC, kind, created_at, sha256);
+CREATE INDEX IF NOT EXISTS idx_conversation_files_call ON conversation_files(conversation_uuid, call_id, kind);
+CREATE INDEX IF NOT EXISTS idx_web_artifacts_source ON web_artifacts(source_path);
+CREATE TRIGGER IF NOT EXISTS conversation_files_deleted AFTER DELETE ON web_conversations
+BEGIN
+  DELETE FROM conversation_files WHERE conversation_uuid=OLD.conversation_uuid;
+END;
+
 -- Web Event / Operation v2: append-only transport/audit frames.
 -- frame_seq is only a transport cursor inside one web conversation; it must not
 -- be used as the freshness/version ordering for one UI object.
@@ -433,6 +460,9 @@ AFTER DELETE ON web_conversations BEGIN
 END;
 CREATE INDEX IF NOT EXISTS idx_web_operations_conv_display
   ON web_operations(conversation_uuid, display_seq, id);
+CREATE INDEX IF NOT EXISTS idx_web_operations_resource_versions
+  ON web_operations(conversation_uuid, id, revision, op_type, op_id, status)
+  WHERE (op_type='tool' AND status='completed') OR op_type='assistant_message';
 -- The dashboard extracts reasoningMs only from stats snapshots in a bounded
 -- range; keep this partial index small as tool/answer operations accumulate.
 CREATE INDEX IF NOT EXISTS idx_web_operations_stats_conversation_time

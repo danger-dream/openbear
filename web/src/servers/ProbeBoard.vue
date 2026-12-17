@@ -2,20 +2,23 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import draggable from 'vuedraggable';
-import { Grid, List } from '@element-plus/icons-vue';
+import { Grid, List, Monitor } from '@element-plus/icons-vue';
 import { Api } from '../api.js';
+import { isInstalledMobile } from '../pwa/install.js';
 import { ok } from '../instances/instanceHelpers.js';
+import DesktopLink from './DesktopLink.vue';
 import PlatformMark from './PlatformMark.vue';
 import ServerCard from './ServerCard.vue';
 import { dragEdgeScroll } from './dragEdgeScroll.js';
 import { nodeStateTag, updateAllText, updateRunText, updateSummary } from './nodeVersions.js';
-import { bytes, daysLeft, expiryTone, flag, monthly, percent, rate, regionName, safeError, spendInCny, tone, noAutofill } from './serverHelpers.js';
+import { bytes, canDesktop, daysLeft, expiryTone, flag, monthly, percent, rate, regionName, safeError, spendInCny, tone, noAutofill } from './serverHelpers.js';
 import { latencyTone, lossText, lossTone, ms, pingTitle } from './detail/detailHelpers.js';
 import PingStrip from './PingStrip.vue';
 
 const props = defineProps({items: {type: Array, required: true}, now: {type: Number, required: true}, loading: Boolean,
   spark: {type: Object, default: () => ({})}, pings: {type: Object, default: () => ({})}, build: {type: Object, default: () => ({})}, fx: {type: Object, default: null}});
-const emit = defineEmits(['open', 'terminal', 'desktop', 'bgp', 'add', 'changed', 'reordered']);
+const emit = defineEmits(['open', 'terminal', 'bgp', 'add', 'changed', 'reordered']);
+const desktopTitle = isInstalledMobile(window) ? '打开远程桌面' : '在新标签页打开远程桌面';
 const VIEW = 'openbear.servers.view';
 const group = ref(''), region = ref(''), sort = ref('default'), query = ref(''), quick = ref(''), updating = ref(false);
 const view = ref(localStorage.getItem(VIEW) === 'list' ? 'list' : 'cards');
@@ -229,7 +232,7 @@ const trafficPct = i => i.traffic?.limit ? Math.round(percent(i.traffic.used, i.
       :disabled="!sortable || savingOrder" :move="sameSection" @update:model-value="dropped" @start="dragStart" @end="dragEnd">
       <template #item="{element: item}">
         <ServerCard :item="item" :now="now" :spark="spark[item.id]" :ping="pings[item.id] || null" :sortable="sortable" @open="emit('open', $event)" @terminal="emit('terminal', $event)"
-          @desktop="emit('desktop', $event)" @bgp="(item, anchor) => emit('bgp', item, anchor)" />
+          @bgp="(item, anchor) => emit('bgp', item, anchor)" />
       </template>
     </draggable>
     <draggable v-else :model-value="shown" item-key="id" class="pl" :class="{'has-ping': pinged}" role="table" aria-label="服务器列表" handle=".pb-grip" :animation="160" ghost-class="so-ghost" :scroll="false"
@@ -250,6 +253,9 @@ const trafficPct = i => i.traffic?.limit ? Math.round(percent(i.traffic.used, i.
           <span class="sv-flag" :class="{'pb-grip': sortable}" :title="sortable ? '拖动调整顺序' : undefined" aria-hidden="true">{{ flag(item.region) || '🖥' }}</span>
           <strong :title="item.name">{{ item.name }}</strong>
           <PlatformMark :item="item" />
+          <DesktopLink v-if="canDesktop(item)" :item="item" class="pb-icon pb-desktop" aria-label="打开远程桌面" :title="desktopTitle" @click.stop>
+            <el-icon><Monitor /></el-icon>
+          </DesktopLink>
           <small v-if="item.profile.group || item.profile.tags?.length">{{ [item.profile.group, ...(item.profile.tags || [])].filter(Boolean).join(' · ') }}</small>
           <span v-if="nodeStateTag(item.node)" class="pb-tag pl-state" :class="{'is-plain': !nodeStateTag(item.node).tone}" :data-tone="nodeStateTag(item.node).tone || null"
             :data-node-state="nodeStateTag(item.node).state" :title="nodeStateTag(item.node).title">{{ nodeStateTag(item.node).text }}</span>

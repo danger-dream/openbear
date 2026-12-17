@@ -799,6 +799,37 @@
   cursor: pointer;
 }
 
+.sy-attachment-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px 1px 6px;
+  border: 1px solid var(--ob-border-strong, rgba(128, 128, 128, 0.28));
+  border-radius: 6px;
+  background: var(--ob-code-bg, rgba(128, 128, 128, 0.08));
+  color: var(--ob-blue, #2563eb);
+  text-decoration: none;
+  font-size: 0.94em;
+  line-height: 1.5;
+  vertical-align: baseline;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.sy-attachment-link::before {
+  content: '📎';
+  font-size: 0.88em;
+  line-height: 1;
+}
+
+.sy-attachment-link:hover {
+  border-color: var(--ob-blue, #2563eb);
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.sy-protyle-content > p:last-child {
+  min-height: 1.75em;
+}
+
 .sy-raw-block {
   margin: 8px 0 12px;
   padding: 8px 12px;

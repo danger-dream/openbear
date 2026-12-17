@@ -60,6 +60,8 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch args[0] {
+	case "desktop-worker":
+		return node.RunDesktopWorker(args[1:])
 	case "browser-engine":
 		// Same length-prefixed stdin/stdout protocol as app/browser/pyworker.
 		return browser.Serve(ctx, os.Stdin, os.Stdout)

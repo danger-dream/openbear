@@ -169,6 +169,13 @@ TEST_CAPS = ("CHOWN", "FOWNER", "DAC_OVERRIDE")
 RERUN_LIMIT = 10
 
 
+def node_cpus(override: int | None = None, *, host_cpus: int | None = None) -> int:
+    if isinstance(override, int) and override >= 1:
+        return override
+    total = host_cpus if host_cpus is not None else (os.cpu_count() or 2)
+    return NODE_CPUS if total <= 8 else max(NODE_CPUS, min(16, total // 2))
+
+
 def failed_go_tests(text: str):
     """{package: [top-level tests]} that failed in `go test ./...` output, or None when the
     failure is not a plain test failure: a data race, a panic (a test timeout is one), a
@@ -208,17 +215,22 @@ def build_script(version: str) -> str:
 class NodeRunner(Runner):
     """Same run directory, state, receipts, cleanup and resume semantics as Runner."""
 
+    kind = "node"
+    prefix = TAG_PREFIX
+    assets = ASSETS
     versioning = VERSIONING
     resume_command = "scripts/release.py node resume"
 
     @property
     def tag(self) -> str:
-        return TAG_PREFIX + self.value["version"]
+        return self.prefix + self.value["version"]
 
     def preflight(self, approved: bool = False):
         if not self.github.token:
             raise ReleaseError("Provide GH_TOKEN (or GITHUB_TOKEN) in the environment; it is never read from application data")
-        self.command(["docker", "info", "--format", "{{.ServerVersion}}"], "docker-info")
+        self.docker_cmd(["info", "--format", "{{.ServerVersion}}"], "docker-info")
+        if self.remote:
+            self.remote.ensure_dirs()
         self.value["dockerReady"] = True
         self.state.save()
         self.command.recover_children()
@@ -227,32 +239,33 @@ class NodeRunner(Runner):
             permission = self.github.api("")
             if not permission.get("permissions", {}).get("push"):
                 raise ReleaseError("GitHub credential lacks push access for the requested repository")
-            version = versions.target(self.value["version"], "Node version")
+            version = versions.target(self.value["version"], self.kind.title() + " version")
             if self.github.api("/releases/tags/" + self.tag, missing=True) or self.github.api("/git/ref/tags/" + self.tag, missing=True):
-                raise ReleaseError("Node version/tag already exists; do not start a duplicate release")
-            published = remote_versions(self.github)
-            versions.require_newer(version, published, TAG_PREFIX)
+                raise ReleaseError(self.kind.title() + " version/tag already exists; do not start a duplicate release")
+            published = remote_versions(self.github) if self.kind == "node" else versions.published(self.github, self.prefix)
+            versions.require_newer(version, published, self.prefix)
             previous = versions.changelog_base(version, published)
             notes = self.value["notes"]
             if previous:
-                compare = f"https://github.com/{self.value['repository']}/compare/{TAG_PREFIX}{previous}...{self.tag}"
+                compare = f"https://github.com/{self.value['repository']}/compare/{self.prefix}{previous}...{self.tag}"
                 if "Full Changelog" in notes and compare not in notes:
                     raise ReleaseError("Release notes have an incorrect Full Changelog range")
                 if "Full Changelog" not in notes:
                     self.value["notes"] = notes.rstrip() + f"\n\n**Full Changelog**: {compare}\n"
-            self.value.update(previousNodeVersion=previous, publicBase=self.github.api("/git/ref/heads/main")["object"]["sha"])
+            self.value[f"previous{self.kind.title()}Version"] = previous
+            self.value.update(publicBase=self.github.api("/git/ref/heads/main")["object"]["sha"])
             (self.directory / "notes.md").write_text(self.value["notes"], encoding="utf-8")
             self.state.save()
         self.value["goImage"] = self.go_image()
         self.state.save()
 
     def go_image(self) -> str:
-        inspect = ["docker", "image", "inspect", build.GO_BASE, "--format", "{{.Id}}"]
+        inspect = ["image", "inspect", build.GO_BASE, "--format", "{{.Id}}"]
         try:
-            identity = self.command(inspect, "go-image")
+            identity = self.docker_cmd(inspect, "go-image")
         except ReleaseError:
-            self.command(["docker", "pull", build.GO_BASE], "go-pull")
-            identity = self.command(inspect, "go-image")
+            self.docker_cmd(["pull", build.GO_BASE], "go-pull")
+            identity = self.docker_cmd(inspect, "go-image")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
             raise ReleaseError("Invalid Go image identity")
         return identity
@@ -287,9 +300,11 @@ class NodeRunner(Runner):
 
     def deps_key(self) -> str:
         files = self.value["candidate"]["files"]
-        return fingerprint({"image": self.value["goImage"], "go.mod": files["node/go.mod"], "go.sum": files.get("node/go.sum")})
+        return fingerprint({"image": self.value["goImage"], "go.mod": files[self.kind + "/go.mod"], "go.sum": files.get(self.kind + "/go.sum")})
 
     def deps_valid(self, result) -> bool:
+        if self.remote:
+            return bool(result.get("ok") and result.get("key") == self.deps_key() and result.get("dir"))
         try:
             root = build.owned(self.cache, "go-node/" + result["key"])
             record = load(root / "complete.json")
@@ -298,7 +313,61 @@ class NodeRunner(Runner):
         except (OSError, ValueError, KeyError, build.ReleaseError):
             return False
 
+    def _remote_node_stage(self, stage_name: str, extra: dict | None = None) -> dict:
+        remote_run = self.remote.remote_run_dir
+        cfg = {
+            "schema": 1,
+            "runId": self.value["runId"],
+            "version": self.value["version"],
+            "goImage": self.value["goImage"],
+            "timeout": self.value.get("timeout", 1800),
+            "runDir": remote_run,
+            "cacheDir": self.remote.remote_cache_dir,
+            "candidate": self.value["candidate"],
+        }
+        if "nodeCpus" in self.remote.config:
+            cfg["nodeCpus"] = self.remote.config["nodeCpus"]
+        if extra:
+            cfg.update(extra)
+        local_cfg = self.directory / f"node-stage-{stage_name}-remote.json"
+        atomic_json(local_cfg, cfg)
+        remote_cfg = f"node-stage-{stage_name}.json"
+        self.remote.push_file(local_cfg, remote_cfg, label=f"remote-push-{stage_name}")
+        cmd = [
+            "env", f"PYTHONPATH={remote_run}/source/scripts",
+            self.remote.config["python"], "-m", "release_support.node_release",
+            "--remote-stage", stage_name,
+            "--config", f"{remote_run}/{remote_cfg}",
+        ]
+        error = None
+        try:
+            self.remote.run(cmd, "node-" + stage_name)
+        except ReleaseError as exc:
+            error = exc
+        finally:
+            self.remote.pull_dir("results/node-" + stage_name, self.directory / "results" / ("node-" + stage_name),
+                                 label="remote-pull-node-" + stage_name, check=False)
+        if error is None and stage_name == "build":
+            self.remote.pull_dir("assets", self.directory / "assets", label="remote-pull-node-assets", delete=True)
+        result_path = self.directory / "results" / ("node-" + stage_name) / "result.json"
+        if result_path.is_file():
+            result = self.remote.rewrite_paths(load(result_path), skip_keys={"dir"} if stage_name == "deps" else set())
+            atomic_json(result_path, result)
+        elif error is not None:
+            raise error
+        else:
+            raise ReleaseError(f"node-{stage_name} produced no result.json on remote host")
+        if error is not None:
+            raise error
+        if not result.get("ok"):
+            raise ReleaseError(f"node-{stage_name} failed on remote host")
+        if stage_name == "build" and not self.materialize(result):
+            raise ReleaseError("Node assets pulled from remote host failed verification")
+        return result
+
     def deps(self) -> dict:
+        if self.remote:
+            return self._remote_node_stage("deps")
         key = self.deps_key()
         root = build.owned(self.cache, "go-node/" + key)
         with build.locked(build.owned(self.cache, f"locks/go-node-{key}.lock")):
@@ -308,7 +377,7 @@ class NodeRunner(Runner):
                     raise ReleaseError(f"Go module cache is incomplete or changed; inspect it before removing: {root}")
                 return result
             stage = self.stage("node-deps")
-            self.contain(stage, DEPS_SCRIPT, [(self.directory / "source/node", "/inputs/node", True), (stage.out, "/out", False)], online=True)
+            self.contain(stage, DEPS_SCRIPT, [(self.directory / "source" / self.kind, "/inputs/node", True), (stage.out, "/out", False)], online=True)
             pending = build.owned(self.cache, f"go-node/.{key}.{stage.attempt}")
             pending.mkdir(parents=True)
             (stage.out / "gomod").replace(pending / "gomod")
@@ -318,22 +387,30 @@ class NodeRunner(Runner):
                     "outputs": {"log": str(stage.log_path), "logSha256": sha(stage.log_path.read_bytes())}}
 
     def test(self, deps) -> dict:
+        if self.remote:
+            return self._remote_node_stage("test", {"deps": deps})
         stage = self.stage("node-test")
-        mounts = [(self.directory / "source/node", "/inputs/node", True),
+        mounts = [(self.directory / "source" / self.kind, "/inputs/node", True),
                   (Path(deps["dir"]) / "gomod", "/inputs/gomod", True), (stage.out, "/out", False)]
+        cpus = node_cpus(self.value.get("nodeCpus"))
         flaky = []
         try:
-            self.contain(stage, TEST_SCRIPT, mounts, cpus=NODE_CPUS, caps=TEST_CAPS)
+            self.contain(stage, TEST_SCRIPT, mounts, cpus=cpus, caps=TEST_CAPS)
         except ReleaseError:
             failed = failed_go_tests(stage.log_path.read_text(errors="replace"))
             if not failed or sum(map(len, failed.values())) > RERUN_LIMIT:
                 raise
-            self.contain(stage, rerun_script(failed), mounts, cpus=NODE_CPUS, caps=TEST_CAPS)
+            self.contain(stage, rerun_script(failed), mounts, cpus=cpus, caps=TEST_CAPS)
             flaky = [f"{package}.{test}" for package, tests in sorted(failed.items()) for test in tests]
         return {"ok": True, "image": self.value["goImage"], "toolchain": (stage.out / "toolchain.txt").read_text().strip(), "flaky": flaky,
                 "outputs": {"log": str(stage.log_path), "logSha256": sha(stage.log_path.read_bytes())}}
 
+    def build_key(self):
+        return sha(build_script(self.value["version"]).encode())
+
     def build_binaries(self, deps) -> dict:
+        if self.remote:
+            return self._remote_node_stage("build", {"deps": deps})
         version = self.value["version"]
         source = self.directory / "source/node"
         try:
@@ -341,9 +418,9 @@ class NodeRunner(Runner):
         except ValueError as exc:
             raise ReleaseError(f"node/protocol.go: {exc}") from None
         stage = self.stage("node-build")
-        self.contain(stage, build_script(version), [(self.directory / "source/node", "/inputs/node", True),
+        self.contain(stage, build_script(version), [(self.directory / "source" / self.kind, "/inputs/node", True),
                                                     (Path(deps["dir"]) / "gomod", "/inputs/gomod", True), (stage.out, "/out", False)],
-                     cpus=NODE_CPUS)
+                     cpus=node_cpus(self.value.get("nodeCpus")))
         out = stage.out / "assets"
         check_binaries(out)
         reported = (stage.out / "version.txt").read_text().strip()
@@ -364,10 +441,10 @@ class NodeRunner(Runner):
         return result
 
     def materialize(self, result) -> bool:
-        """Verified build evidence -> exactly five run assets, restored after a candidate change."""
+        """Verified build evidence -> the exact asset set, restored after a candidate change."""
         try:
             assets = result["assets"]
-            if list(assets) != list(ASSETS):
+            if list(assets) != list(self.assets):
                 return False
             target = self.directory / "assets"
             if target.is_dir() and {p.name for p in target.iterdir()} == set(assets) and asset_metadata(target, assets):
@@ -399,7 +476,7 @@ class NodeRunner(Runner):
         value = self.value
         stages = value.get("stages", {})
         now = time.time()
-        result = {"kind": "node", "runId": value["runId"], "version": value["version"], "tag": self.tag,
+        result = {"kind": self.kind, "runId": value["runId"], "version": value["version"], "tag": self.tag,
                   "completed": bool(value.get("completed")),
                   "candidate": {k: v for k, v in value.get("candidate", {}).items() if k != "files"},
                   "stages": [{"stage": name, "status": item["status"], "seconds": round(item.get("finishedAt", now) - item["startedAt"], 3)}
@@ -423,13 +500,13 @@ class NodeRunner(Runner):
         self.state.save()
         try:
             self.preflight()
-            candidate.freeze(self.repo, self.directory, self.state, self.command, VERSIONING)
+            candidate.freeze(self.repo, self.directory, self.state, self.command, self.versioning)
             identity = self.value["candidate"]
             self.state.execute("source", identity["sourceFingerprint"],
-                lambda: candidate.export(self.repo, self.directory, self.state, self.command, label="node " + self.value["version"]),
+                lambda: candidate.export(self.repo, self.directory, self.state, self.command, label=self.kind + " " + self.value["version"]),
                 valid=lambda _: candidate.source_matches(self.directory / "source", identity))
             self.check_source()
-            self.push_candidate()
+            self.sync_remote_inputs(include_previous=False)
             node = fingerprint(self.node_files())
             deps = self.state.execute("node-deps", {"key": self.deps_key()}, self.deps, valid=self.deps_valid)
             tested = self.state.execute("node-test", {"node": node, "image": self.value["goImage"], "deps": deps["key"], "recipe": sha(TEST_SCRIPT.encode())},
@@ -438,14 +515,15 @@ class NodeRunner(Runner):
             if self.value["flakyTests"]:
                 print("Flaky (failed once, passed twice on its own; released, fix later): " + ", ".join(self.value["flakyTests"]), flush=True)
             built = self.state.execute("node-build", {"node": node, "image": self.value["goImage"], "deps": deps["key"],
-                                                      "recipe": sha(build_script(self.value["version"]).encode())},
+                                                      "recipe": self.build_key()},
                                        lambda: self.build_binaries(deps), valid=self.materialize)
-            if list(built["assets"]) != list(ASSETS):
-                raise ReleaseError("Node release must publish exactly: " + ", ".join(ASSETS))
+            if list(built["assets"]) != list(self.assets):
+                raise ReleaseError(self.kind.title() + " release must publish exactly: " + ", ".join(self.assets))
             candidate.assert_local(self.repo, self.value, self.command)
+            self.push_candidate()
             self.state.execute("publication", {"candidate": identity, "notes": self.value["notes"], "assets": built["assets"], "tag": self.tag},
                                lambda: publish(self.directory, self.state, self.command, self.github, tag=self.tag,
-                                               name="OpenBear Node " + self.value["version"], assets=built["assets"], latest=False,
+                                               name="OpenBear " + self.kind.title() + " " + self.value["version"], assets=built["assets"], latest=False,
                                                prerelease=versions.prerelease(self.value["version"])))
             self.value.pop("lastError", None)
             self.value["published"] = True
@@ -470,3 +548,43 @@ class NodeRunner(Runner):
             self.develop()
         finally:
             self.report()
+
+
+def run_remote_stage_cli(argv=None) -> int:
+    import argparse
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--remote-stage", required=True, choices=("deps", "test", "build"))
+    cli.add_argument("--config", required=True)
+    args = cli.parse_args(argv)
+    cfg = load(Path(args.config))
+    run_dir = Path(cfg["runDir"]).resolve()
+    value = {
+        "schema": 1,
+        "kind": "node",
+        "runId": cfg["runId"],
+        "repository": "remote/worker",
+        "version": cfg["version"],
+        "goImage": cfg["goImage"],
+        "timeout": cfg.get("timeout", 1800),
+        "candidate": cfg["candidate"],
+        "stages": {},
+    }
+    if "nodeCpus" in cfg:
+        value["nodeCpus"] = cfg["nodeCpus"]
+    worker = NodeRunner(run_dir / "source", run_dir, value)
+    worker.cache = Path(cfg["cacheDir"]).resolve()
+    result_dir = run_dir / "results" / ("node-" + args.remote_stage)
+    result_dir.mkdir(parents=True, exist_ok=True)
+    if args.remote_stage == "deps":
+        result = worker.deps()
+    elif args.remote_stage == "test":
+        result = worker.test(cfg["deps"])
+    else:
+        result = worker.build_binaries(cfg["deps"])
+    atomic_json(result_dir / "result.json", result)
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_remote_stage_cli())

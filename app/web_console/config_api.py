@@ -201,6 +201,38 @@ class WebAdminSettingsChannelsMixin:
             "catalog": catalog.status(),
         })
 
+    async def handle_api_models_dev_search(self, request: web.Request) -> web.Response:
+        catalog = self._models_dev_catalog()
+        if catalog is None:
+            return web.json_response({"ok": True, "items": [], "catalog": {"available": False, "lastError": "catalog_unavailable"}})
+        query = str(request.query.get("q") or "")
+        try:
+            limit = int(request.query.get("limit") or 30)
+        except ValueError:
+            limit = 30
+        return web.json_response({
+            "ok": True,
+            "items": catalog.search_models(query, limit=limit),
+            "catalog": catalog.status(),
+        })
+
+    async def handle_api_models_dev_match(self, request: web.Request) -> web.Response:
+        catalog = self._models_dev_catalog()
+        body = await self._json_body(request)
+        if catalog is None:
+            return web.json_response({"ok": True, "items": [], "catalog": {"available": False, "lastError": "catalog_unavailable"}})
+        raw_ids = body.get("modelIds") if isinstance(body.get("modelIds"), list) else None
+        if raw_ids is None:
+            single = str(body.get("modelId") or body.get("model_id") or "").strip()
+            raw_ids = [single] if single else []
+        items = [catalog.match_model_source(str(mid or "").strip()) for mid in raw_ids[:200]]
+        return web.json_response({
+            "ok": True,
+            "items": items,
+            "match": items[0] if len(items) == 1 else None,
+            "catalog": catalog.status(),
+        })
+
     async def handle_api_channel_model_models_dev_preview(self, request: web.Request) -> web.Response:
         catalog = self._models_dev_catalog()
         name = str(request.match_info.get("name") or "")
@@ -442,7 +474,7 @@ class WebAdminSettingsChannelsMixin:
     async def handle_api_channel_create(self, request: web.Request) -> web.Response:
         body = await self._json_body(request)
         try:
-            mutator = channel_admin.create_provider_mutator(body)
+            mutator = channel_admin.create_provider_mutator(body, catalog=self._models_dev_catalog())
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         resp = await self._mutate_config_api(request, mutator, audit_kind="channels.create", detail={"name": body.get("name")})
@@ -469,7 +501,7 @@ class WebAdminSettingsChannelsMixin:
         name = str(request.match_info.get("name") or "")
         body = await self._json_body(request)
         try:
-            mutator = channel_admin.update_provider_mutator(name, body)
+            mutator = channel_admin.update_provider_mutator(name, body, catalog=self._models_dev_catalog())
             new_name = name
             if "name" in body and str(body.get("name") or "").strip() != name:
                 new_name = channel_admin.validate_provider_name(str(body.get("name") or ""))
@@ -589,7 +621,9 @@ class WebAdminSettingsChannelsMixin:
             rows = payload
         if not isinstance(rows, list):
             return web.json_response({"ok": False, "error": "models_response_invalid"}, status=502)
-        models: list[dict[str, str]] = []
+        catalog = self._models_dev_catalog()
+        catalog_ready = bool(catalog is not None and catalog.status().get("available"))
+        models: list[dict[str, Any]] = []
         seen: set[str] = set()
         for item in rows:
             if isinstance(item, str):
@@ -603,7 +637,26 @@ class WebAdminSettingsChannelsMixin:
             if not mid or mid in seen:
                 continue
             seen.add(mid)
-            models.append({"id": mid, "name": label})
+            entry: dict[str, Any] = {"id": mid, "name": label}
+            upstream_meta = channel_admin.extract_upstream_model_metadata(item) if isinstance(item, dict) else {}
+            if upstream_meta:
+                entry["upstreamMetadata"] = upstream_meta
+            if catalog_ready:
+                matched = catalog.match_model_source(mid)
+                if matched.get("source"):
+                    meta = matched.get("metadata") or {}
+                    entry["match"] = {
+                        "confidence": matched["confidence"],
+                        "reason": matched["reason"],
+                        "source": matched["source"],
+                        "summary": {
+                            "contextWindow": int(upstream_meta.get("contextWindow") or meta.get("contextWindow") or 0),
+                            "maxTokens": int(upstream_meta.get("maxTokens") or meta.get("maxTokens") or 0),
+                            "reasoning": bool(upstream_meta.get("reasoning") if "reasoning" in upstream_meta else meta.get("reasoning", False)),
+                            "input": list(upstream_meta.get("input") or meta.get("input") or []),
+                        },
+                    }
+            models.append(entry)
         await self.audit("channels.models.fetch", actor="web", chat_id=session.chat_id, ip=request.remote or "", detail={"provider": name, "baseUrl": base_url, "endpoint": used_endpoint, "count": len(models)})
         return web.json_response({"ok": True, "models": models, "count": len(models), "endpoint": used_endpoint})
 
@@ -611,7 +664,7 @@ class WebAdminSettingsChannelsMixin:
         name = str(request.match_info.get("name") or "")
         body = await self._json_body(request)
         try:
-            mutator = channel_admin.create_model_mutator(name, body)
+            mutator = channel_admin.create_model_mutator(name, body, catalog=self._models_dev_catalog())
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         return await self._mutate_config_api(request, mutator, audit_kind="channels.model.create", detail={"provider": name, "model": body.get("id")})
@@ -621,7 +674,7 @@ class WebAdminSettingsChannelsMixin:
         model_id = str(request.match_info.get("model_id") or "")
         body = await self._json_body(request)
         try:
-            mutator = channel_admin.update_model_mutator(name, model_id, body)
+            mutator = channel_admin.update_model_mutator(name, model_id, body, catalog=self._models_dev_catalog())
             new_model_id = model_id
             if "id" in body and str(body.get("id") or "").strip() != model_id:
                 new_model_id = channel_admin.validate_model_id(str(body.get("id") or ""))

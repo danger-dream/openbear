@@ -73,6 +73,8 @@ type filter struct {
 	flows    *lru[flowKey, flowState]
 	incoming *lru[flowKey, flowState]
 	frags    *lru[fragKey, fragment]
+	dirty    bool // new flow, state change to established, or expired entry removed
+	touched  bool // an existing flow had its expiry refreshed
 }
 
 func newFilter(rules []Rule) *filter {
@@ -123,7 +125,12 @@ func (f *filter) outbound(p ipv4) {
 	flow := f.flows.get(k, now)
 	if in := f.incoming.get(k, now); in != nil && flow == nil {
 		// A reply on a flow the peer started.
-		in.v.established = in.v.established || !tcpFlag(p, tcpRST)
+		if !in.v.established && !tcpFlag(p, tcpRST) {
+			in.v.established = true
+			f.dirty = true
+		} else {
+			f.touched = true
+		}
 		in.expires = now.Add(f.timeout(p.proto, in.v))
 		f.incoming.touch(in)
 		return
@@ -135,6 +142,9 @@ func (f *filter) outbound(p ipv4) {
 	}
 	if flow == nil {
 		flow = f.flows.add(k, flowState{}, now)
+		f.dirty = true
+	} else {
+		f.touched = true
 	}
 	flow.expires = now.Add(f.timeout(p.proto, flow.v))
 	f.flows.touch(flow)
@@ -173,6 +183,9 @@ func (f *filter) inbound(p ipv4) bool {
 		e := f.incoming.get(v.reply, now)
 		if e == nil {
 			e = f.incoming.add(v.reply, flowState{}, now)
+			f.dirty = true
+		} else {
+			f.touched = true
 		}
 		e.expires = now.Add(f.timeout(p.proto, e.v))
 		f.incoming.touch(e)
@@ -195,6 +208,9 @@ func (f *filter) answer(k flowKey, p ipv4, now time.Time) bool {
 		// The flow lives on from this member's last packet.
 		e.expires = e.expires.Add(f.timeout(k.proto, flowState{true}) - f.timeout(k.proto, e.v))
 		e.v.established = true
+		f.dirty = true
+	} else {
+		f.touched = true
 	}
 	f.flows.touch(e)
 	return true
@@ -322,9 +338,13 @@ func inRanges(ranges [][2]uint16, port uint16) bool {
 func (f *filter) expire() {
 	now := f.now()
 	f.mu.Lock()
+	before := f.flows.len() + f.incoming.len()
 	f.flows.expire(now)
 	f.incoming.expire(now)
 	f.frags.expire(now)
+	if f.flows.len()+f.incoming.len() != before {
+		f.dirty = true
+	}
 	f.mu.Unlock()
 }
 

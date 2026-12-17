@@ -1,6 +1,9 @@
 <script setup>
 import {computed, onBeforeUnmount, ref, watch} from "vue";
 import {renderMarkdown} from "./markdown.js";
+import {markdownLibsVersion} from "./markdownLibs.js";
+import {LIVE_CARET, renderLiveParagraph} from "./liveParagraph.js";
+import "./markdownLibsVue.js";
 import {vMarkdownHtml} from "./markdownDom.js";
 import {artifactFromUrl, openArtifactPreview} from "../../artifacts/artifactFiles.js";
 import {onArtifactDownload} from "../../artifacts/artifactDownload.js";
@@ -26,6 +29,7 @@ const imageViewerOpen = ref(false);
 const imageViewerUrls = ref([]);
 const imageViewerIndex = ref(0);
 let liveTimer = 0;
+let liveParagraph = null;
 let liveFrame = 0;
 let lastLivePaintAt = 0;
 let livePauseUntil = 0;
@@ -38,6 +42,7 @@ function nowMs() {
 }
 
 function cancelLivePaint() {
+	liveParagraph = null;
 	if (liveTimer) window.clearTimeout(liveTimer);
 	if (liveFrame) window.cancelAnimationFrame(liveFrame);
 	liveTimer = 0;
@@ -197,7 +202,8 @@ onBeforeUnmount(cancelLivePaint);
 
 function appendLiveCaret(rendered) {
 	if (!rendered || !props.live || !displayedText.value) return rendered;
-	const caret = `<span class="md-live-caret" aria-hidden="true"></span>`;
+	const caret = LIVE_CARET;
+	if (rendered.endsWith("</p>\n")) return `${rendered.slice(0, -5)}${caret}</p>\n`;
 	let insertAt = -1;
 	for (const needle of ["</code>", "</p>", "</li>", "</td>", "</th>", "</blockquote>"]) {
 		insertAt = Math.max(insertAt, rendered.lastIndexOf(needle));
@@ -206,7 +212,11 @@ function appendLiveCaret(rendered) {
 	return `${rendered}${caret}`;
 }
 
-const html = computed(() => appendLiveCaret(renderMarkdown(displayedText.value, {live: props.live, references: props.references})));
+const html = computed(() => {
+	if (!props.live) return renderMarkdown(displayedText.value, {references: props.references});
+	liveParagraph = renderLiveParagraph(liveParagraph, displayedText.value, props.references, markdownLibsVersion(), renderMarkdown);
+	return appendLiveCaret(liveParagraph.html);
+});
 
 function onMarkdownClick(event) {
 	const chip = event.target?.closest?.("[data-reference]");

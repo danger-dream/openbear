@@ -15,6 +15,7 @@ from aiohttp import WSMsgType, web
 
 from app.reference_policy import CONVERSATION_CONTENT_LIMIT, catalog_history_sizes
 from app.web_console.core import _WEB_SESSION_KEY, log
+from app.web_console.websockets import PeerDisconnected, send_text
 
 
 def catalog_preview(value: str) -> str:
@@ -184,6 +185,7 @@ class GlobalRealtime:
         self.wake = asyncio.Event()
         self.lock = asyncio.Lock()
         self.clients: dict[asyncio.Queue, dict] = {}
+        self.writers: set[asyncio.Task] = set()
         self.task: asyncio.Task | None = None
         self._stopping = False
         self.serial = 0
@@ -469,7 +471,12 @@ class WebAdminRealtimeMixin:
         await self.global_realtime.close()
 
     async def _realtime_shutdown(self, app):
-        await self.global_realtime.close()
+        hub = self.global_realtime
+        await hub.close()
+        # Give authenticated subscribers a chance to receive reconnect + 1012
+        # before the generic WebSocket sweep. Never wait on a stalled client.
+        if hub.writers:
+            await asyncio.wait(tuple(hub.writers), timeout=0.25)
 
     async def handle_api_reference_catalog(self, request):
         session = request[_WEB_SESSION_KEY]
@@ -489,27 +496,31 @@ class WebAdminRealtimeMixin:
 
         async def writer():
             try:
-                while True:
+                while not ws.closed:
                     # Check both idle subscriptions and queued outgoing metadata.
                     try:
-                        packet = await asyncio.wait_for(queue.get(), 20)
+                        async with asyncio.timeout(20):
+                            packet = await queue.get()
                     except TimeoutError:
                         packet = {"type": "ping"}
                     if await self.session_from_request(request) is None:
                         await ws.close(code=1008, message=b"session expired")
                         return
-                    await ws.send_json(packet)
+                    await send_text(ws, json.dumps(packet))
                     if packet.get("type") == "reconnect":
                         await ws.close(code=1012)
                         return
             except asyncio.CancelledError:
                 raise
+            except PeerDisconnected:
+                await ws.close()
             except Exception:
                 log.exception("Global WebSocket writer failed")
                 with contextlib.suppress(Exception):
                     await ws.close(code=1011, message=b"metadata writer failed; reconnect")
 
         task = asyncio.create_task(writer())
+        hub.writers.add(task)
         try:
             async for message in ws:
                 if message.type != WSMsgType.TEXT:
@@ -538,9 +549,12 @@ class WebAdminRealtimeMixin:
                     ):
                         await hub.watch_overview(queue, conversation_uuid, subscription_id)
                 elif data.get("type") == "ping":
-                    await ws.send_json({"type": "pong"})
+                    await send_text(ws, json.dumps({"type": "pong"}))
+        except PeerDisconnected:
+            pass
         finally:
             hub.clients.pop(queue, None)
+            hub.writers.discard(task)
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task

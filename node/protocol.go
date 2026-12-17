@@ -17,7 +17,7 @@ const ProtocolMin = 1
 
 // Features names the methods added after protocol 1, so the controller can
 // tell an older node apart before calling one.
-var Features = []string{"fs.edit", "jobs", "exec.shell", "mesh", "net", "access.mesh", "net.ports", "ddns", "http.local", "mesh.confirmed", "fs.transfer", "fs.write.noReplace", "host", "host.processIdentity", "net.http", "front", "latency", "latency.http", "mesh.standby", "browser.update", "mesh.proxy.entries", "mesh.routing.members", "mesh.routing.paths", "mesh.routing.paths.backup", "mesh.routing.paths.probe", "mesh.routing.noTransit", "mesh.routing.tuning", "mesh.routing.smooth", "mesh.fastPorts", "mesh.forwards"}
+var Features = []string{"fs.edit", "jobs", "exec.shell", "mesh", "net", "access.mesh", "net.ports", "ddns", "http.local", "mesh.confirmed", "fs.transfer", "fs.write.noReplace", "host", "host.processIdentity", "net.http", "net.http.v2", "net.dns", "net.smtp_banner", "front", "latency", "latency.http", "mesh.standby", "browser.update", "mesh.proxy.entries", "mesh.routing.members", "mesh.routing.paths", "mesh.routing.paths.backup", "mesh.routing.paths.probe", "mesh.routing.noTransit", "mesh.routing.tuning", "mesh.routing.smooth", "mesh.routing.quiet", "mesh.fastPorts", "mesh.forwards", "exec.env", "desktop.builtin", "desktop.guide"}
 
 type Info struct {
 	Hostname string `json:"hostname"`

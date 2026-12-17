@@ -69,8 +69,7 @@ async def test_new_temporary_conversation_uses_all_six_fields_without_mutating_g
         assert not row["folder_uuid"]
     manual = await create(env, runConfig=CHEAP)
     assert manual["state"]["model"] == "openai/cheap"
-    _row, remembered = await env.server._web_run_defaults_candidate(123)
-    assert remembered == fallback
+    assert env.server._web_system_run_defaults() == fallback
     assert await env.server._conversation_row(123, old_uuid) == old_row
     assert (await defaults(env))["folderDefaults"] == PAID
 

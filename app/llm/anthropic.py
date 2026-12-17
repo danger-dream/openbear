@@ -26,7 +26,8 @@ from app.llm.client import HTTPClient
 from app.llm.error_payloads import error_event, read_error
 from app.llm.events import StreamEvent, ToolCall, Usage
 from app.llm.image_limits import prepare_image_payload
-from app.llm.multimodal import text_from_content, to_anthropic_content
+from app.llm.multimodal import for_model_media, text_from_content, to_anthropic_content
+from app.llm.tool_arguments import safe_tool_arguments_dict
 from app.llm.tool_input import ToolInputTracker
 from app.logging import get_logger
 from app.models.thinking import api_effort, normalize_think_level
@@ -101,15 +102,11 @@ def _to_anthropic(messages: list[Message], *, include_thinking: bool = True) -> 
             if m.get("content"):
                 blocks.append({"type": "text", "text": text_from_content(m.get("content"))})
             for i, tc in enumerate(m.get("tool_calls") or []):
-                try:
-                    inp = json.loads(tc.arguments) if tc.arguments else {}
-                except json.JSONDecodeError:
-                    inp = {}
                 blocks.append({
                     "type": "tool_use",
                     "id": tc.id or f"call_{i}",
                     "name": tc.name,
-                    "input": inp,
+                    "input": safe_tool_arguments_dict(tc.arguments),
                 })
             out.append({"role": "assistant", "content": blocks or ""})
         elif role == "tool":
@@ -274,6 +271,7 @@ class AnthropicBackend(LLMBackend):
                  service_tier: str | None = None,
                  fast_request: Any = None, *, model: str = "", cache_ttl: str | None = None) -> dict[str, Any]:
         level = normalize_think_level(think_level) if think_level else None
+        messages = for_model_media(messages, self, model)
         active_tool_turn = _active_tool_turn_start(messages) is not None
         payload: dict[str, Any] = {
             "model": model or None,

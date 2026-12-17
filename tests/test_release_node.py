@@ -655,7 +655,7 @@ def test_build_produces_five_assets_and_build_node_manifest(tmp_path, monkeypatc
     runner, deps = build_runner(tmp_path)
     result = runner.build_binaries(deps)
     assert list(result["assets"]) == EXPECTED_ASSETS
-    assert calls[0]["cpus"] == 6 and calls[0]["caps"] == ()
+    assert calls[0]["cpus"] == node_release.node_cpus() and calls[0]["caps"] == ()
     assets = runner.directory / "assets"
     assert sorted(p.name for p in assets.iterdir()) == sorted(EXPECTED_ASSETS)
     text = (assets / "manifest.json").read_text()
@@ -762,7 +762,7 @@ def test_container_stages_use_offline_go_image_and_cached_modules(tmp_path, monk
     assert deps_call["online"] and deps_call["script"] == node_release.DEPS_SCRIPT
     assert not test_call["online"] and test_call["script"] == node_release.TEST_SCRIPT
     # Ownership-handover tests really run (not skip) and get most of the host.
-    assert test_call["cpus"] == 6 and test_call["caps"] == ("CHOWN", "FOWNER", "DAC_OVERRIDE")
+    assert test_call["cpus"] == node_release.node_cpus() and test_call["caps"] == ("CHOWN", "FOWNER", "DAC_OVERRIDE")
     assert deps_call["cpus"] == 2 and deps_call["caps"] == ()
     assert (Path(deps["dir"]) / "gomod", "/inputs/gomod", True) in test_call["mounts"]
     (Path(deps["dir"]) / "gomod/cache/download/golang.org/x/sys/@v/v0.38.0.zip").chmod(0o644)
@@ -897,7 +897,7 @@ def test_a_go_test_that_passes_twice_on_its_own_is_released_as_flaky(tmp_path, m
                                                 "openbear/node/mesh/health.TestEncryptedControlPrepareCommitAndHotFailover"]
     rerun = calls[-1]
     assert "-count=2 -run '^(TestEncryptedControlPrepareCommitAndHotFailover)$' openbear/node/mesh/health" in rerun["script"]
-    assert rerun["caps"] == node_release.TEST_CAPS and rerun["cpus"] == node_release.NODE_CPUS
+    assert rerun["caps"] == node_release.TEST_CAPS and rerun["cpus"] == node_release.node_cpus()
 
 
 @pytest.mark.parametrize("outcomes", [[GO_FAILURE, GO_FAILURE], [GO_FAILURE + "WARNING: DATA RACE\n"]])

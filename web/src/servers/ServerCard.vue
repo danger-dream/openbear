@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { relativeTime } from '../instances/instanceHelpers.js';
+import DesktopLink from './DesktopLink.vue';
 import PlatformMark from './PlatformMark.vue';
 import { nodeStateTag } from './nodeVersions.js';
 import { CELL_ICONS, latencyTone, lossText, lossTone, ms, pingTitle } from './detail/detailHelpers.js';
@@ -14,7 +15,7 @@ import { addressNetworks, asnText, bytes, canDesktop as checkDesktop, daysLeft, 
 // ping: its last half hour of latency (one cell a minute), when that is measured.
 const props = defineProps({item: {type: Object, required: true}, now: {type: Number, required: true}, spark: {type: Object, default: null},
   ping: {type: Object, default: null}, sortable: Boolean});
-const emit = defineEmits(['open', 'terminal', 'desktop', 'bgp']);
+const emit = defineEmits(['open', 'terminal', 'bgp']);
 // Off screen a card keeps what it last showed and is not redrawn with every live sample; it reads them
 // again as it comes back near the screen.
 const root = ref(null);
@@ -133,9 +134,9 @@ const hasFoot = computed(() => Boolean(price.value || props.item.profile.group |
           <svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in CELL_ICONS[mk.icon]" :key="d" :d="d" /></svg></span>
         <span v-if="item.node?.joinPending" class="pb-tag" data-tone="warn" data-join-pending :title="item.node.joinPending.name ? `和「${item.node.joinPending.name}」像是同一台，打开详情确认` : '打开详情确认'">待确认接入</span>
       </span>
-      <button v-if="canDesktop" type="button" class="pb-icon pb-desktop" title="打开远程桌面" aria-label="打开远程桌面" @click.stop="emit('desktop', item)">
+      <DesktopLink v-if="canDesktop" :item="item" class="pb-icon pb-desktop" title="打开远程桌面" aria-label="打开远程桌面" @click.stop>
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2" /><path d="M8 21h8M12 17v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
-      </button>
+      </DesktopLink>
       <button v-if="canTerminal" type="button" class="pb-icon" title="打开终端" aria-label="打开终端" @click.stop="emit('terminal', item)">&gt;_</button>
       <span class="pb-dot" :data-tone="{online: 'ok', offline: 'bad', none: 'off'}[state]" :title="statusText" aria-hidden="true"></span>
     </header>

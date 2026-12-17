@@ -28,10 +28,17 @@ package wire
 // Version 4 lets a node say in its control messages that it takes large
 // frames: on a TCP or TLS stream of version 4 between two that do, a data
 // frame may hold a packet of up to LargeMTU bytes. Nothing else changes.
+//
+// Version 5 sends control messages in a binary form between two nodes that
+// speak it (health/compact.go): the same messages, without the network and
+// ends the authenticated path already names. Nothing else changes.
 const (
-	Protocol    = 4
+	Protocol    = 5
 	ProtocolMin = 2
 )
+
+// CompactControl is the first version with compact control messages.
+const CompactControl = 5
 
 // LargeFrames is the first version with large frames, and LargeMTU the
 // largest packet one holds.

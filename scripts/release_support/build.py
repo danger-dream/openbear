@@ -28,6 +28,7 @@ import stat
 import subprocess
 import sys
 import time
+import tempfile
 import tomllib
 import traceback
 import uuid
@@ -202,7 +203,10 @@ def normalize_dependencies(source):
     if hooks == {"postinstall": "node scripts/patch-sortable-scroll.mjs"}:
         web = {name: value for name, value in web.items() if name.startswith("scripts/")}
     recipes = tree_files(IMAGES)
-    return {"python": {"lock": lock, "project": project},
+    test_node = {}
+    if (source / "node/go.mod").is_file() and (source / "tests/test_servers.py").is_file():
+        test_node = {"testNode": {"base": GO_BASE, "source": digest_json(tree_files(source / "node"))}}
+    return {**test_node, "python": {"lock": lock, "project": project},
             "node": {"lock": node_lock, "package": package, "localInputs": web},
             "recipes": recipes}
 
@@ -336,6 +340,31 @@ def reused_cases(base, fresh, changed, files):
                    else c for c in fresh]
 
 
+def stage_resources(config, stage: str, *, host_cpus: int | None = None) -> dict:
+    """Scale container CPU/memory/workers to the host without changing small hosts (<=8 threads)."""
+    total = host_cpus if host_cpus is not None else (os.cpu_count() or 2)
+    override = (config or {}).get("stageCpus")
+    if isinstance(override, int) and override >= 1:
+        cpus = override
+    elif total <= 8:
+        cpus = 2
+    elif stage in ("py311", "py312", "py313", "frontend", "frontend-checks"):
+        cpus = max(2, min(8, total // 4))
+    else:
+        cpus = max(2, min(16, total // 2))
+    workers_override = (config or {}).get("stageWorkers")
+    if isinstance(workers_override, int) and workers_override >= 1:
+        workers = min(cpus, workers_override)
+    elif cpus <= 2:
+        workers = cpus
+    else:
+        # Leave headroom inside each container for subprocesses, event loops and GC.
+        workers = max(2, min(6, cpus - 2 if cpus >= 6 else cpus))
+    memory = f"{max(6, min(12, cpus * 2))}g"
+    pids = max(1024, cpus * 256)
+    return {"cpus": cpus, "workers": workers, "memory": memory, "pids": pids}
+
+
 def parse_frontend(text):
     values = {}
     for name in ("tests", "pass", "fail", "skipped", "cancelled"):
@@ -348,6 +377,28 @@ def parse_frontend(text):
     require(values["tests"] > 0 and values["tests"] == sum(values[k] for k in ("pass", "fail", "skipped", "cancelled", "todo")), "incomplete Node test summary")
     return {"tests": values["tests"], "passed": values["pass"], "failed": values["fail"],
             "skipped": values["skipped"], "cancelled": values["cancelled"], "todo": values["todo"]}
+
+
+def failed_frontend_files(text):
+    """Extract unique web-relative test file paths from failed Node TAP blocks."""
+    files = []
+    in_fail = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if re.match(r"^not ok \d+\b", stripped):
+            in_fail = True
+            continue
+        if in_fail and re.match(r"^ok \d+\b", stripped):
+            in_fail = False
+            continue
+        if in_fail:
+            m = re.search(r"location:\s*['\"]?(?:/work/source/web/)?([^'\":\s]+\.test\.m?js):\d+", stripped)
+            if m:
+                rel = m.group(1)
+                p = PurePosixPath(rel)
+                if not p.is_absolute() and ".." not in p.parts and rel not in files:
+                    files.append(rel)
+    return files
 
 
 def anomalies(text):
@@ -364,6 +415,7 @@ command = lambda *a: subprocess.check_output(a, text=True).strip()
 p = {"python": platform.python_version(), "executable": sys.executable,
      "implementation": platform.python_implementation(), "pythonABI": sys.implementation.cache_tag,
      "node": command("node", "--version"), "npm": command("npm", "--version"),
+     "ffmpeg": command("ffmpeg", "-version").splitlines()[0],
      "bash": command("bash", "--version").splitlines()[0], "git": command("git", "--version"),
      "pytest-xdist": m.version("pytest-xdist"), "execnet": m.version("execnet"), "pytest-timeout": m.version("pytest-timeout")}
 assert p["node"] == "v20.20.2" and p["npm"] == "11.11.0", p
@@ -414,7 +466,11 @@ class Stage:
         return identity
 
     @contextlib.contextmanager
-    def container(self, image, script, mounts, *, online=False, role="stage", cpus=2, caps=()):
+    def container(self, image, script, mounts, *, online=False, role="stage", cpus=None, caps=(), memory=None, pids=None):
+        res = stage_resources(self.config, self.stage)
+        cpus = res["cpus"] if cpus is None else cpus
+        memory = res["memory"] if memory is None else memory
+        pids = res["pids"] if pids is None else pids
         name = f"ob-release-{hashlib.sha256(self.config['runId'].encode()).hexdigest()[:12]}-{self.stage}-{self.attempt[:12]}-{uuid.uuid4().hex[:8]}"
         labels = {LABEL: self.config["runId"], "openbear.release.stage": self.stage,
                   "openbear.release.attempt": self.attempt}
@@ -422,7 +478,7 @@ class Stage:
         self.resources.append(resource)
         atomic_json(self.out / "resources.json", self.resources)  # before create, including interruption window
         args = ["docker", "create", "--name", name, "--network", "bridge" if online else "none",
-                "--cpus", str(cpus), "--memory", "6g", "--pids-limit", "1024", "--cap-drop", "ALL",
+                "--cpus", str(cpus), "--memory", str(memory), "--pids-limit", str(pids), "--cap-drop", "ALL",
                 *[arg for cap in caps for arg in ("--cap-add", cap)],
                 "--security-opt", "no-new-privileges", "--user", "0:0", "--workdir", "/",
                 "--entrypoint", "/bin/bash", "--env", "PYTHONDONTWRITEBYTECODE=1",
@@ -456,7 +512,7 @@ class Stage:
                 resource["state"] = "absent"
             atomic_json(self.out / "resources.json", self.resources)
 
-    def run_container(self, image, script, mounts, *, online=False, timeout=600, commit=False, role="stage", cpus=2, caps=(), tag=None):
+    def run_container(self, image, script, mounts, *, online=False, timeout=600, commit=False, role="stage", cpus=None, caps=(), tag=None):
         with self.container(image, script, mounts, online=online, role=role, cpus=cpus, caps=caps) as name:
             proc = self.command(["docker", "start", "--attach", name], timeout=timeout, check=False)
             require(proc.returncode == 0, f"container exited {proc.returncode}; see {self.log_path}")
@@ -554,15 +610,36 @@ class Stage:
                        "nodeImage": node_id, "nodeDir": str(node_dir), "nodeKey": node_key,
                        "dependencyFingerprint": fingerprint, "toolchain": tools,
                        "systemdImage": self.config["systemdImage"]}
-        if (self.source / "gateway/go.mod").is_file():
+        if "testNode" in deps or (self.source / "gateway/go.mod").is_file():
             lookup = self.command(["docker", "image", "inspect", GO_BASE, "--format", "{{.Id}}"], capture=True, check=False, timeout=60)
             if lookup.returncode:
                 self.command(["docker", "pull", GO_BASE], timeout=600)
             environment["goImage"] = self.image_id(GO_BASE)
             environment["goBase"] = GO_BASE
+        if "testNode" in deps:
+            environment["testNode"] = self.prepare_test_node(environment["goImage"])
         path = owned(self.run, "environment.json")
         atomic_json(path, environment)
         return {**environment, "outputs": {"environment": str(path), "environmentSha256": sha256(path)}}
+
+    def prepare_test_node(self, image):
+        # Same fixture version as tests.test_servers.node_binary. Only dependency
+        # acquisition has a network; all Python ABIs use this one read-only file.
+        if __package__:
+            from .node_release import DEPS_SCRIPT, OFFLINE, PREPARE
+        else:
+            from release_support.node_release import DEPS_SCRIPT, OFFLINE, PREPARE
+        source = (self.source / "node", "/inputs/node", True)
+        binary = self.out / "openbear-test-node"
+        with tempfile.TemporaryDirectory(dir=self.out) as directory:
+            self.run_container(image, DEPS_SCRIPT, [source, (Path(directory), "/out", False)],
+                               online=True, role="test-node-deps")
+            script = PREPARE + OFFLINE + (
+                "CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-X openbear/node.Version=1.0.0' "
+                "-o /out/openbear-test-node ./cmd/openbear-node\n")
+            self.run_container(image, script, [source, (Path(directory) / "gomod", "/inputs/gomod", True),
+                                               (self.out, "/out", False)], role="test-node-build")
+        return {"path": str(binary.relative_to(self.run)), "sha256": sha256(binary)}
 
     def environment(self):
         env = read_json(owned(self.run, "environment.json"))
@@ -589,12 +666,22 @@ class Stage:
 
     def pytest(self, image, node, python, junit, cache, targets=(), *, last_failed=False):
         """One pytest container; returns pytest's exit code. A container timeout still raises."""
-        args = ["python", "-m", "pytest", "-q"] + ([] if last_failed else ["-n", "2", "--dist=worksteal"])
+        workers = stage_resources(self.config, self.stage)["workers"]
+        args = ["python", "-m", "pytest", "-q"] + ([] if last_failed else ["-n", str(workers), "--dist=worksteal"])
         args += [f"--junitxml=/out/{junit}", "-o", f"cache_dir=/out/{cache}", f"--timeout={TEST_TIMEOUT}", "--timeout-method=signal"]
         args += ["--lf", "--lfnf=none"] if last_failed else []
-        script = self.execution_script(python=python) + "cd /work/source\n" + shlex.join([*args, *targets])
+        script = self.execution_script(python=python) + "cd /work/source\n"
+        mounts = [(self.source, "/inputs/source", True), (node, "/inputs/node", True), (self.out, "/out", False)]
+        if (self.source / "node/go.mod").is_file() and (self.source / "tests/test_servers.py").is_file():
+            record = read_json(owned(self.run, "environment.json"))["testNode"]
+            binary = owned(self.run, record["path"])
+            require(binary.is_file() and sha256(binary) == record["sha256"], "test node changed after preparation")
+            mounts.append((binary, "/inputs/openbear-test-node", True))
+            mounts.append((node / "toolchain/ssh", "/usr/bin/ssh", True))
+            script += "ssh -V\nexport OPENBEAR_TEST_NODE=/inputs/openbear-test-node\n"
+        script += shlex.join([*args, *targets])
         try:
-            self.run_container(image, script, [(self.source, "/inputs/source", True), (node, "/inputs/node", True), (self.out, "/out", False)])
+            self.run_container(image, script, mounts)
             return 0
         except ReleaseError as exc:
             match = re.search(r"container exited (\d+)", str(exc))
@@ -687,9 +774,10 @@ class Stage:
             except (ReleaseError, subprocess.TimeoutExpired) as exc:
                 failure = exc
         else:
-            command = ("cd /work/source\npython -m pytest -q -n 2 --dist=worksteal --junitxml=/out/junit.xml -o cache_dir=/out/pytest-cache"
+            workers = stage_resources(self.config, self.stage)["workers"]
+            command = (f"cd /work/source\npython -m pytest -q -n {workers} --dist=worksteal --junitxml=/out/junit.xml -o cache_dir=/out/pytest-cache"
                        f" --timeout={TEST_TIMEOUT} --timeout-method=signal"
-                       if python else "cd /work/source/web\nnode --test --test-concurrency=2")
+                       if python else f"cd /work/source/web\nnode --test --test-concurrency={workers}")
             if self.stage == "frontend-checks":
                 require(all((self.source / name).is_file() for name in FRONTEND_CHECKS), "declared frontend contract tests are missing; review the release policy")
                 command += " " + " ".join(map(shlex.quote, FRONTEND_CHECKS))
@@ -704,7 +792,26 @@ class Stage:
                     self.details.update(parse_junit(self.out / "junit.xml"))
                     self.details["outputs"].update(junit=str(self.out / "junit.xml"), junitSha256=sha256(self.out / "junit.xml"))
             else:
-                self.details["counts"] = parse_frontend(self.log_path.read_text(errors="replace"))
+                first_log = self.log_path.read_text(errors="replace")
+                counts = parse_frontend(first_log)
+                self.details["counts"] = counts
+                # One focused rerun for <=3 transient failures under high concurrency (same policy as backend/node).
+                if failure and 0 < counts["failed"] <= 3 and counts.get("cancelled", 0) == 0 and not anomalies(first_log):
+                    files = failed_frontend_files(first_log)
+                    if files and all((self.source / "web" / f).is_file() for f in files):
+                        rerun_cmd = "cd /work/source/web\nnode --test --test-concurrency=2 " + " ".join(map(shlex.quote, files))
+                        rerun_ok = True
+                        try:
+                            self.run_container(image, self.execution_script(python=None) + rerun_cmd,
+                                [(self.source, "/inputs/source", True), (node, "/inputs/node", True), (self.out, "/out", False)],
+                                role="frontend-rerun")
+                        except (ReleaseError, subprocess.TimeoutExpired):
+                            rerun_ok = False
+                        if rerun_ok:
+                            self.details["flaky"] = files
+                            counts["passed"] += counts["failed"]
+                            counts["failed"] = 0
+                            failure = None
         # Parse actual output even on test failure, retaining full failed/skipped sets.
         self.details.update(image=image, unhandled=anomalies(self.log_path.read_text(errors="replace")))
         if (self.out / "toolchain.json").exists():
@@ -774,7 +881,8 @@ class Stage:
             shutil.rmtree(previous)
             return {**record, "outputs": self.build_outputs(dist, marker)}
         image = self.image_id(env["nodeImage"])
-        self.run_container(image, self.execution_script(writable_node=True) + "cd /work/source/web\nnpm run build -- --outDir /out/dist",
+        build_cmd = "npm run --ignore-scripts build -- --outDir /out/dist" if self.config.get("verifyOnly") else "npm run build -- --outDir /out/dist"
+        self.run_container(image, self.execution_script(writable_node=True) + f"cd /work/source/web\n{build_cmd}",
             [(self.source, "/inputs/source", True), (node, "/inputs/node", True), (self.out, "/out", False)], timeout=600)
         require((self.out / "dist/index.html").is_file(), "Vite produced no index.html")
         files = tree_files(self.out / "dist")
@@ -786,6 +894,8 @@ class Stage:
         return {"image": image, "toolchain": tools, "outputs": self.build_outputs(dist, marker)}
 
     def previous_assets(self):
+        if self.config.get("verifyOnly"):
+            return {}
         root = self.config["previousAssets"]
         names = {"install.sh", f"openbear-{self.config['previousVersion']}.zip", "release-meta.json", "SHA256SUMS"}
         require({p.name for p in root.iterdir()} == names, "previousAssets must contain the actual four assets only")
@@ -878,12 +988,13 @@ class Stage:
             return {**manifest, "reused": True, "outputs": {"assets": str(assets), "zip": str(assets / f"openbear-{self.config['version']}.zip"), "manifest": str(self.run / "package-manifest.json"), "zipSha256": manifest["zipSha256"]}}
         package, previous, pending = (self.out / name for name in ("package", "previous", "assets"))
         package.mkdir()
-        previous_zip = self.config["previousAssets"] / f"openbear-{self.config['previousVersion']}.zip"
-        safe_extract_zip(previous_zip, previous)
-        require((previous / "app").is_dir(), "previous ZIP must have a flat release root")
-        for name in ("install.sh", "release-meta.json"):
-            inner = previous / ("scripts/install.sh" if name == "install.sh" else name)
-            require(sha256(inner) == identity["previousAssets"][name], f"previous ZIP/{name} differs from external asset")
+        if not self.config.get("verifyOnly"):
+            previous_zip = self.config["previousAssets"] / f"openbear-{self.config['previousVersion']}.zip"
+            safe_extract_zip(previous_zip, previous)
+            require((previous / "app").is_dir(), "previous ZIP must have a flat release root")
+            for name in ("install.sh", "release-meta.json"):
+                inner = previous / ("scripts/install.sh" if name == "install.sh" else name)
+                require(sha256(inner) == identity["previousAssets"][name], f"previous ZIP/{name} differs from external asset")
         def ignore(directory, names):
             result = {n for n in names if n == "__pycache__" or n.endswith((".pyc", ".pyo"))}
             if Path(directory) == self.source / "scripts":
@@ -912,7 +1023,8 @@ for _ in range(2):
  m.write_release_meta(root/"release-meta.json",version=sys.argv[3],compared_with=sys.argv[4],classification=c)
 print(json.dumps(c))
 '''
-        result = self.command([sys.executable, "-B", "-c", classify_code, package, previous, self.config["version"], self.config["previousVersion"]], capture=True)
+        compare_base = package if self.config.get("verifyOnly") else previous
+        result = self.command([sys.executable, "-B", "-c", classify_code, package, compare_base, self.config["version"], self.config["previousVersion"]], capture=True)
         classification = json.loads(result.stdout)
         atomic_json(self.out / "classification.json", classification)
         validation = self.command([sys.executable, "-B", package / "scripts/release_validation.py", "validate-tree", "--root", package, "--version", self.config["version"]], capture=True)

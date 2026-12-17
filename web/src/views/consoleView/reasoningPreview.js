@@ -18,6 +18,7 @@ export function createReasoningPreview(viewport, initialValue, env = window) {
 	const media = env.matchMedia?.('(prefers-reduced-motion: reduce)');
 	const desktopMedia = env.matchMedia?.('(min-width: 761px) and (hover: hover) and (pointer: fine)');
 	let desktop = Boolean(desktopMedia?.matches), desktopLeft = 0, desktopTail = null;
+	let trackWidth = null, viewportWidth = null, afterLayout = null;
 	const originalTransform = track.style?.transform || '', originalWillChange = track.style?.willChange || '';
 	let target = '', visible = [], pending = [], consumed = 0;
 	let frame = 0, previousTime = null, credit = 0, disposed = false, encrypted = false;
@@ -28,7 +29,9 @@ export function createReasoningPreview(viewport, initialValue, env = window) {
 	// Desktop uses subpixel compositor motion, not scrollLeft read/write on every
 	// frame. Geometry changes only with text or a resize; don't remeasure a still strip.
 	const measureTail = () => Math.max(0, (track.scrollWidth || 0) - (viewport.clientWidth || 0));
-	const tail = () => desktop ? (desktopTail ??= measureTail()) : measureTail();
+	const hasWidths = () => trackWidth !== null && viewportWidth > 0;
+	const tail = () => hasWidths() ? Math.max(0, trackWidth - viewportWidth)
+		: desktop ? (desktopTail ??= measureTail()) : measureTail();
 	const left = () => desktop ? desktopLeft : (viewport.scrollLeft || 0);
 	const move = position => {
 		if (desktop) {
@@ -43,7 +46,7 @@ export function createReasoningPreview(viewport, initialValue, env = window) {
 	const releaseLayer = () => { if (desktop && track.style) track.style.willChange = originalWillChange; };
 	const stop = () => {
 		if (frame) env.cancelAnimationFrame?.(frame);
-		frame = 0; previousTime = null; credit = 0;
+		frame = 0; previousTime = null; credit = 0; afterLayout = null;
 		releaseLayer();
 	};
 	const writeText = text => {
@@ -62,7 +65,9 @@ export function createReasoningPreview(viewport, initialValue, env = window) {
 			const before = track.scrollWidth || 0, position = left();
 			visible = visible.slice(-768);
 			writeText(visible.join(''));
-			move(Math.max(0, position - (before - (track.scrollWidth || 0))));
+			const width = track.scrollWidth || 0;
+			if (hasWidths()) trackWidth = width;
+			move(Math.max(0, position - (before - width)));
 		}
 	};
 	const primeEncryptedLine = () => {
@@ -84,13 +89,15 @@ export function createReasoningPreview(viewport, initialValue, env = window) {
 		stop();
 		visible = visible.concat(pending.slice(consumed));
 		pending = []; consumed = 0;
-		paint(); move(tail()); mask();
+		paint(); move(measureTail()); mask();
 	};
 	const tick = now => {
 		frame = 0;
 		if (disposed) return;
 		const elapsed = previousTime === null ? 16 : Math.min(64, Math.max(0, now - previousTime));
 		previousTime = now;
+		// A space or zero-width character may not have produced a resize notification.
+		afterLayout = null;
 		const remaining = pending.length - consumed;
 		if (remaining) {
 			// Readable reasoning catches up after packet bursts. Opaque payloads
@@ -103,15 +110,21 @@ export function createReasoningPreview(viewport, initialValue, env = window) {
 				visible = visible.concat(pending.slice(consumed, consumed + count));
 				consumed += count; credit -= count;
 				paint();
+				if (hasWidths()) afterLayout = elapsed;
 			}
 			if (consumed === pending.length) { pending = []; consumed = 0; credit = 0; }
 		}
-		const destination = tail(), distance = destination - left();
-		move(Math.abs(distance) <= .5 ? destination : left() + distance * (1 - Math.exp(-elapsed / 55)));
+		if (afterLayout !== null) schedule();
+		else follow(elapsed);
+	};
+	function follow(elapsed) {
+		afterLayout = null;
+		const destination = tail(), position = left(), distance = destination - position;
+		move(Math.abs(distance) <= .5 ? destination : position + distance * (1 - Math.exp(-elapsed / 55)));
 		mask();
 		if (pending.length > consumed || Math.abs(destination - left()) > .5) schedule();
 		else { move(destination); mask(); previousTime = null; releaseLayer(); }
-	};
+	}
 	function schedule() {
 		if (disposed) return;
 		if (!canAnimate()) { finishImmediately(); return; }
@@ -140,7 +153,7 @@ export function createReasoningPreview(viewport, initialValue, env = window) {
 			} else {
 				// Readable mount/reopen/replaced snapshots keep their current tail.
 				visible = Array.from(text).slice(-768);
-				paint(); move(tail()); mask();
+				paint(); move(measureTail()); mask();
 			}
 			return;
 		}
@@ -161,12 +174,28 @@ export function createReasoningPreview(viewport, initialValue, env = window) {
 	media?.addEventListener?.('change', onMotionChange);
 	desktopMedia?.addEventListener?.('change', onDesktopChange);
 	const Observer = env.ResizeObserver || globalThis.ResizeObserver;
-	const observer = typeof Observer === 'function' ? new Observer(() => { desktopTail = null; schedule(); }) : null;
+	// ResizeObserver runs after layout and before paint. Use the measured line
+	// in the same frame instead of forcing layout immediately after appendData.
+	const observer = typeof Observer === 'function' ? new Observer(entries => {
+		if (disposed) return;
+		desktopTail = null;
+		if (!entries?.length) trackWidth = viewportWidth = null;
+		for (const entry of entries || []) {
+			if (entry.target === track) trackWidth = Math.round(entry.contentRect.width);
+			if (entry.target === viewport) viewportWidth = Math.round(entry.contentRect.width);
+		}
+		if (afterLayout !== null) follow(afterLayout);
+		else schedule();
+	}) : null;
 	observer?.observe(viewport); observer?.observe(track);
 	update(initialValue);
 	return {
 		update,
-		sync: () => { desktopTail = null; schedule(); },
+		sync: () => {
+			desktopTail = null;
+			if (hasWidths()) { trackWidth = track.scrollWidth; viewportWidth = viewport.clientWidth; }
+			schedule();
+		},
 		dispose() {
 			disposed = true; stop(); pending = []; consumed = 0; visible = []; target = '';
 			observer?.disconnect(); media?.removeEventListener?.('change', onMotionChange);

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from app.web_console.auth_api import PWA_PUBLIC_FILES
+from app.web_console.compression import compression_middleware
 from app.web_console.core import *
 from app.web_console.live_stream import *
+from app.web_console.websockets import WebSockets
 
 
 class WebAdminAppMixin:
@@ -55,7 +57,7 @@ class WebAdminAppMixin:
         return self._request_is_https(request) or _origin_key(self.config.web.custom_url).startswith("https://")
 
     def make_app(self) -> web.Application:
-        app = web.Application(middlewares=[self._auth_middleware])
+        app = web.Application(middlewares=[compression_middleware, self._auth_middleware])
         from app.webhooks.http import install as install_webhooks
         install_webhooks(app, self)
         from app.cron.http import install as install_cron
@@ -73,7 +75,11 @@ class WebAdminAppMixin:
             install_ddns(app, self, self.servers)
         app.cleanup_ctx.append(self._realtime_context)
         app.cleanup_ctx.append(self._web_push_context)
+        sockets = WebSockets()
+        app.on_response_prepare.append(sockets.prepare)
+        app.on_shutdown.append(sockets.stop_accepting)
         app.on_shutdown.append(self._realtime_shutdown)
+        app.on_shutdown.append(sockets.close)
         app.add_routes([
             web.get("/health", self.handle_health),
             web.get("/", self.handle_index),
@@ -131,6 +137,7 @@ class WebAdminAppMixin:
             web.put("/api/conversation-folders/{folder_uuid}/extensions", self.handle_api_folder_extensions_update),
             web.post("/api/conversation-folders/{folder_uuid}/delete", self.handle_api_conversation_folder_delete),
             web.post("/api/conversations/batch", self.handle_api_conversation_batch),
+            web.post("/api/conversations/resources/cleanup-preview", self.handle_api_cleanup_preview),
             web.get("/api/conversations/defaults", self.handle_api_conversation_defaults),
             web.patch("/api/conversations/defaults", self.handle_api_conversation_defaults_patch),
             web.get("/api/conversations/{conversation_uuid}/properties", self.handle_api_conversation_properties),
@@ -156,6 +163,11 @@ class WebAdminAppMixin:
             web.get("/api/conversations/{conversation_uuid}/operations/{operation_id}/window", self.handle_api_conversation_operation_window),
             web.get("/api/conversations/{conversation_uuid}/compactions/{summary_id:\\d+}", self.handle_api_conversation_compaction),
             web.get("/api/conversations/{conversation_uuid}/frames", self.handle_api_conversation_frames),
+            web.get("/api/conversations/{conversation_uuid}/resources", self.handle_api_conversation_resources),
+            web.get("/api/conversations/{conversation_uuid}/resources/{resource_id}", self.handle_api_resource_file),
+            web.get("/api/conversations/{conversation_uuid}/resources/{resource_id}/content", self.handle_api_resource_file),
+            web.get("/api/conversations/{conversation_uuid}/resources/{resource_id}/thumbnail", self.handle_api_resource_file),
+            web.get("/api/conversations/{conversation_uuid}/resources/{resource_id}/diff", self.handle_api_resource_diff),
             web.get("/api/conversations/{conversation_uuid}/artifacts", self.handle_api_conversation_artifacts),
             web.get("/api/conversations/{conversation_uuid}/artifacts/{artifact_uuid}", self.handle_api_conversation_artifact),
             web.get("/api/conversations/{conversation_uuid}/artifacts/{artifact_uuid}/content", self.handle_api_conversation_artifact_content),
@@ -269,6 +281,8 @@ class WebAdminAppMixin:
             web.post("/api/models-dev/refresh", self.handle_api_models_dev_refresh),
             web.get("/api/models-dev/providers", self.handle_api_models_dev_providers),
             web.get("/api/models-dev/provider-models", self.handle_api_models_dev_provider_models),
+            web.get("/api/models-dev/search", self.handle_api_models_dev_search),
+            web.post("/api/models-dev/match", self.handle_api_models_dev_match),
             web.get("/api/channels", self.handle_api_channels),
             web.post("/api/channels", self.handle_api_channel_create),
             web.post("/api/channels/reorder", self.handle_api_channels_reorder),

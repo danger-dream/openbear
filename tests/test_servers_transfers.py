@@ -64,6 +64,8 @@ async def test_node_transfer_tool_large_round_trip_overwrite_and_artifact(transf
     assert downloaded['state'] == 'done' and downloaded['verified']
     assert dest.read_bytes() == source.read_bytes() and downloaded['artifact'] == 'workspace/artifacts/downloads/test.bin'
     assert not {'data', 'content', 'contentBase64'} & downloaded.keys()
+    files = await e.db.conn.execute("SELECT path,sha256 FROM conversation_files WHERE conversation_uuid='conv-transfer' AND kind='download'")
+    assert [tuple(row) for row in await files.fetchall()] == [(str(dest), downloaded['sha256'])]
     refused = await e.transfer_tool('download_file', remotePath=str(remote), localPath=str(dest))
     assert refused['error'] == 'file_exists'
     dest.chmod(0o640)

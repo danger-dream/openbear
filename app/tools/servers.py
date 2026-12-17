@@ -26,6 +26,7 @@ from app.servers.mesh_trend import RANGES as TREND_RANGES
 from app.servers.service import BATCH_PARALLEL, JOB_WAIT_MAX, clip_output
 from app.servers.transfers import TERMINAL as TRANSFER_ENDED
 from app.servers.transfers import WAIT_MAX as TRANSFER_WAIT_MAX
+from app.tools import secret_refs
 from app.tools.base import current_tool_context
 from app.tools.describe import unknown_action
 from app.webhooks.repository import many, one
@@ -179,6 +180,7 @@ def _row(item, today):
     expires = billing.get('expiresAt') if billing.get('cycle') != -1 else ''
     return {
         'id': item['id'], 'name': item['name'], 'group': item['profile'].get('group', ''), **({'tags': item['profile']['tags']} if item['profile'].get('tags') else {}),
+        **({'remark': item['profile']['remark']} if item['profile'].get('remark') else {}),
         'region': item.get('region', ''),
         'platform': (node.get('info') or {}).get('platform') or (item.get('ssh') or {}).get('platform') or ('linux' if node else ''),
         'state': 'online' if online else 'offline' if node else 'no_node',
@@ -1321,8 +1323,18 @@ def _sample_indices(count, limit):
 
 
 class ServersTool:
-    def __init__(self, service):
+    def __init__(self, service, secret_source=None):
         self.service = service
+        self.secret_source = secret_source
+
+    async def secret_env(self, params):
+        """The command's secrets as environment values; they reach the node only, never a record."""
+        try:
+            return await secret_refs.resolve(self.secret_source() if self.secret_source else None, params.get('secrets'))
+        except secret_refs.SecretRefError as exc:
+            error = InstanceError(exc.code)
+            error.message = exc.message
+            raise error from None
 
     async def owner(self, ctx):
         self.service.instances.require_controller()
@@ -1597,7 +1609,7 @@ class ServersTool:
         filtered = len(rows) != len(all_rows) or any(k in params for k in ('group', 'region', 'tag', 'state', 'updateState', 'needsUpdate', 'serverIds', 'serverId', 'query'))
         if params.get('compact') is True or fields is not None:
             if params.get('compact') is True and fields is None:
-                rows = [{k: r.get(k) for k in ('id', 'name', 'group', 'region', 'state', 'ip', 'cpuPct', 'memPct', 'diskPct') if r.get(k) not in (None, '')}
+                rows = [{k: r.get(k) for k in ('id', 'name', 'group', 'remark', 'region', 'state', 'ip', 'cpuPct', 'memPct', 'diskPct') if r.get(k) not in (None, '')}
                         | ({'nodeVersion': r['node'].get('version'), 'updateState': r['node'].get('updateState')} if r.get('node') else {})
                         for r in rows]
             if fields is not None:
@@ -1919,11 +1931,18 @@ class ServersTool:
         return _bounded_read(await self.service.net.addresses(owner, server_id))
 
     async def do_ip_intel(self, owner, server_id, params, ctx):
-        return _bounded_read(await self.service.intel.report(owner, server_id))
+        family = params.get('family')
+        if family is not None and (type(family) is not int or family not in (4, 6)):
+            raise InstanceError('invalid_family')
+        report = await (self.service.intel.report(owner, server_id, family=family) if family is not None else self.service.intel.report(owner, server_id))
+        return _bounded_read(report)
 
     async def do_ip_ports(self, owner, server_id, params, ctx):
+        family = params.get('family')
+        if family is not None and (type(family) is not int or family not in (4, 6)):
+            raise InstanceError('invalid_family')
         # report also discards ports cached for a previous address; scan would actively probe ports.
-        report = await self.service.intel.report(owner, server_id)
+        report = await (self.service.intel.report(owner, server_id, family=family) if family is not None else self.service.intel.report(owner, server_id))
         return _bounded_read({'ok': True, 'ip': report.get('ip'), 'ports': report.get('ports')})
 
     async def do_bgp(self, owner, server_id, params, ctx):
@@ -2027,7 +2046,7 @@ class ServersTool:
     async def do_remove_node(self, owner, server_id, params, ctx):
         result = await self.service.revoke(owner, server_id, uninstall=params.get('uninstall') is True)
         return {'ok': result.get('ok', True), 'uninstalled': result.get('uninstalled', False),
-                **{k: result[k] for k in ('work', 'note') if k in result}}
+                **{k: result[k] for k in ('work', 'note', 'uninstallPending') if k in result}}
 
     async def do_delete(self, owner, server_id, params, ctx):
         return await self.service.delete(owner, server_id)
@@ -2080,11 +2099,12 @@ class ServersTool:
         if wait is not None and (type(wait) is not int or not 0 <= wait <= JOB_WAIT_MAX):
             raise InstanceError('invalid_wait')
         self.pattern(until)
+        env = await self.secret_env(params)
         origin = await self.origin(ctx)
         if not any(k in params for k in ('serverIds', 'group', 'all')):
             sid = self.need_server(server_id)
             started = await self.service.job_start(owner, sid, params.get('command'), cwd=params.get('cwd') or '', stdin=params.get('stdin') or '',
-                                                   source='ai', origin=origin)
+                                                   source='ai', origin=origin, env=env)
             if not wait:
                 return started
             try:
@@ -2100,7 +2120,7 @@ class ServersTool:
 
         async def start_one(server):
             started = await self.service.job_start(owner, server['id'], params.get('command'), cwd=params.get('cwd') or '',
-                                                   stdin=params.get('stdin') or '', source='ai', origin=origin)
+                                                   stdin=params.get('stdin') or '', source='ai', origin=origin, env=env)
             if not wait:
                 return {'serverId': server['id'], 'name': server['name'], **started}
             try:
@@ -3208,6 +3228,8 @@ class ServersTool:
             raise InstanceError('command_required')
         if type(timeout) is not int or not 1 <= timeout <= 3600:
             raise InstanceError('invalid_timeout')
+        env = await self.secret_env(params)
+        mask = secret_refs.OutputMask(env)
         servers = await self.targets(owner, params)
         # Only servers named explicitly may fall back to SSH; group and all pick online nodes.
         explicit = not params.get('all') and not params.get('group')
@@ -3220,15 +3242,15 @@ class ServersTool:
             async with gate:
                 try:
                     return await self.service.exec(owner, server['id'], command, timeout=timeout, cwd=str(params.get('cwd') or ''),
-                                                   stdin=str(params.get('stdin') or ''), source='ai', ssh_fallback=explicit, origin=origin)
+                                                   stdin=str(params.get('stdin') or ''), source='ai', ssh_fallback=explicit, origin=origin, env=env)
                 except InstanceError as exc:
                     return {'ok': False, 'error': exc.error, 'effectState': 'not_started'}
         values = await asyncio.gather(*(one_server(server) for server in servers))
         results = []
         for server, value in zip(servers, values):
             # Cut here, the start and the end are kept around a mark naming the bytes left out.
-            stdout, cut_out = clip_output(value.get('stdout'), budget * 2 // 3)
-            stderr, cut_err = clip_output(value.get('stderr'), budget // 3)
+            stdout, cut_out = clip_output(mask.text(value.get('stdout') or ''), budget * 2 // 3)
+            stderr, cut_err = clip_output(mask.text(value.get('stderr') or ''), budget // 3)
             results.append(_untrusted({'serverId': server['id'], 'name': server['name'], **{k: value[k] for k in ('ok', 'exitCode', 'timedOut', 'durationMs', 'error', 'effectState', 'via', 'shell', 'note') if k in value},
                                        **({'stdout': stdout} if stdout else {}), **({'stderr': stderr} if stderr else {}),
                                        **({'truncated': True} if cut_out or cut_err or value.get('truncated') else {}),
@@ -3240,6 +3262,10 @@ class ServersTool:
         return describe(topic)
 
 
+SECRETS_CONTRACT = ('optional {ENV_NAME: "secret" | "secret.field"} from the credential store (the field may be left out when the secret has one): '
+                    'the values reach the command as environment variables ($ENV_NAME, PowerShell $env:ENV_NAME) and appear in its output as '
+                    '[凭据:ENV_NAME]; arguments and records keep only the names. Use it instead of writing a credential into the command. '
+                    'A node without this feature answers node_update_required (update the node)')
 SSH_FIELDS = ('{host, port (default 22), username, auth: password|key, password (auth=password) | keyRef {secret, field} from ssh_keys (auth=key), '
               'relay (optional serverId, \'\' to clear): SSH goes through a TCP tunnel that server\'s node opens (host as it reaches it), for a login only '
               'some networks may reach; another server with a node, not local and not a front (invalid_ssh_relay; offline: ssh_relay_offline)}; '
@@ -3255,8 +3281,10 @@ READ_CONTRACTS = {
                   'returns': 'processes, count (node total), returned, limit, truncated; net may include interfaces and netns instead of per-process traffic'},
     'host_details': {'serverId': 'required', 'returns': 'details: the host.details hardware, OS, mounts, disks and interfaces report'},
     'addresses': {'serverId': 'required', 'returns': 'interfaces with addrs, scope/egress, publicIPv4/publicIPv6 and meshAddress'},
-    'ip_intel': {'serverId': 'required', 'returns': 'IP intelligence (rdns, httpbl, ASN/network) and last saved ports; no active port scan'},
-    'ip_ports': {'serverId': 'required', 'returns': 'ip and ports {atMs, ip, checked, fromSelf, open}; null when unavailable or for an old IP; no scan'},
+    'ip_intel': {'serverId': 'required', 'family': 'optional integer 4|6 (default: IPv4, falling back to IPv6)',
+                 'returns': 'IP intelligence (rdns, httpbl, ASN/network) and last saved ports; no active port scan'},
+    'ip_ports': {'serverId': 'required', 'family': 'optional integer 4|6',
+                 'returns': 'ip and ports {atMs, ip, checked, fromSelf, open}; null when unavailable or for an old IP; no scan'},
     'bgp': {'serverId': 'required', 'family': 'integer 4 (default)|6', 'returns': 'BGP prefix, origin AS and upstream graph as on the page; cached where available'},
     'traffic_history': {'serverId': 'required', 'unit': 'hour: last 48 hours | day (default): last 31 days | month: last 12 months, as on the page',
                         'start|end': 'optional inclusive Unix seconds filtering bucket start times within that unit window (not arbitrary older history)',
@@ -3278,7 +3306,8 @@ CONTRACTS = {
                                                                                'query: case-insensitive match on name/IP/region/group/tags/id, serverIds: IDs or unique names)',
              'fields': 'optional field projection (list or comma-separated, supports dot paths like node.version, traffic.usedGB); id is always kept',
              'offset|limit': 'optional pagination (offset >= 0, limit 1..200); also engages automatically at 100+ servers with page {offset, returned, total, hasMore, nextOffset}',
-             'compact': 'optional true: lean summary rows (id, name, group, region, state, ip, cpuPct, memPct, diskPct, nodeVersion, updateState); fields wins when both are given',
+             'compact': 'optional true: lean summary rows (id, name, group, remark, region, state, ip, cpuPct, memPct, diskPct, nodeVersion, updateState); fields wins when both are given',
+             'remark': 'the owner\'s note on a server (shown when set), e.g. what it cannot be used for: read it before choosing a server for a task',
              'node': 'version, build (first 12 of its sha256), source local|release|prerelease|dev|unknown, updateState current|required|available|'
                      'mismatch|ahead (required: missingFeatures, protocol or withdrawn version; ahead: the node is newer than the target), '
                      'downgrade true when the target is older than the node (never updated without update_node downgrade), target {version, source, build} (lifted to nodeTarget when shared)'},
@@ -3294,6 +3323,7 @@ CONTRACTS = {
                             'Never retried: a dropped connection or timeout gives effectState unknown, the command may still be running. '
                             'stdin is refused over SSH (ssh_fallback_stdin_unsupported)',
              'timeoutSeconds': '1..3600, default 120', 'cwd': 'optional', 'stdin': 'optional text',
+             'secrets': SECRETS_CONTRACT,
              'output': 'long stdout/stderr keep their start and end with "…（省略 N 字节）…" in between and truncated true; '
                        'outputNote says when the node had already cut it'},
     'list_dir': {'serverId': 'required', 'path': 'absolute directory; on Windows "/" lists the drives, then C:/dir'},
@@ -3316,7 +3346,7 @@ CONTRACTS = {
     'file_op_status': {'serverId': 'required', 'jobId': 'from file_op'},
     'job_start': {'serverId|serverIds|group|all': 'target server (ID or unique name) or batch targets (group/all pick online servers)',
                   'command': 'as in exec (bash -l / sh, Windows PowerShell), run in the background',
-                  'cwd': 'optional', 'stdin': 'optional text',
+                  'cwd': 'optional', 'stdin': 'optional text', 'secrets': SECRETS_CONTRACT,
                   'until': 'optional regex as in job_wait: after starting, wait in this same call until the output matches',
                   'waitSeconds': f'optional 0..{JOB_WAIT_MAX} (default 60 when until is given): wait until the output matches until, the job '
                                  f'ends or the time is up; 0 or neither parameter returns at once',
@@ -3544,8 +3574,8 @@ def describe(topic=None):
     return {'ok': False, **unknown_action(topic, ACTIONS), 'topics': list(TOPICS)}
 
 
-def register_server_tools(registry, service):
-    tool = ServersTool(service)
+def register_server_tools(registry, service, secret_source=None):
+    tool = ServersTool(service, secret_source)
 
     async def handler(args):
         try:

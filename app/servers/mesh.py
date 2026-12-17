@@ -42,6 +42,7 @@ from app.servers.mesh_config import (
     NO_TRANSIT_FEATURE,
     PATHS_BACKUP_FEATURE,
     PATHS_FEATURE,
+    QUIET_FEATURE,
     SMOOTH_FEATURE,
     STANDBY_FEATURE,
     TUNING_FEATURE,
@@ -89,6 +90,7 @@ DATA_PLANE_FEATURES = frozenset({
     NO_TRANSIT_FEATURE,
     TUNING_FEATURE,
     SMOOTH_FEATURE,
+    QUIET_FEATURE,
     mesh_fast.FAST_FEATURE,
     mesh_forward.FEATURE,
     'mesh.routing.paths',
@@ -226,7 +228,7 @@ def _running_features(features, reads):
     # Unknown legacy member/path capabilities keep existing routes intact. New routing controls
     # and port services need confirmed data-plane support, not just a newly updated openbear-node.
     missing = DATA_PLANE_FEATURES - reads if reads is not None else {
-        NO_TRANSIT_FEATURE, TUNING_FEATURE, SMOOTH_FEATURE, mesh_fast.FAST_FEATURE, mesh_forward.FEATURE}
+        NO_TRANSIT_FEATURE, TUNING_FEATURE, SMOOTH_FEATURE, QUIET_FEATURE, mesh_fast.FAST_FEATURE, mesh_forward.FEATURE}
     return frozenset(features) - missing
 
 

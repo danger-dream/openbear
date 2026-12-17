@@ -74,6 +74,95 @@ class WebAdminChatStateMixin:
         )
         return [dict(r) for r in await cur.fetchall()]
 
+    async def _chat_model_calls_ms(self, chat_id: int, session_uuid: str) -> int:
+        """The session-total input the Web always derived from these rows: the first 500 calls."""
+        if not session_uuid:
+            return 0
+        cur = await self.db.conn.execute(
+            """
+            SELECT CAST(TOTAL(total_time_ms) AS INTEGER) AS ms FROM (
+              SELECT total_time_ms FROM model_calls
+              WHERE chat_id=? AND session_uuid=?
+              ORDER BY created_at ASC, id ASC
+              LIMIT 500
+            )
+            """,
+            (chat_id, session_uuid),
+        )
+        row = await cur.fetchone()
+        return max(0, int((row["ms"] if row else 0) or 0))
+
+    async def _turn_fallback_calls(
+        self, chat_id: int, session_uuid: str, operations: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Ledger rows for the page's runs that have no stats snapshot.
+
+        The timeline shows a run's own stats operation; only a run without one
+        (interrupted, still running) is measured by bucketing these rows by
+        time. Rows from its first operation to the next run's are returned, a
+        superset of the span the Web assigns to that turn.
+        """
+        if not session_uuid:
+            return [], []
+        runs: dict[tuple[str, str], list[Any]] = {}
+        for op in operations:
+            turn = str(op.get("turnId") or op.get("turnUuid") or "")
+            ms = int(op.get("createdAtMs") or 0)
+            if not turn or ms <= 0:
+                continue
+            entry = runs.setdefault((turn, str(op.get("runId") or "")), [ms, False])
+            entry[0] = min(entry[0], ms)
+            entry[1] = entry[1] or str(op.get("opType") or "") == "stats"
+        # Runs starting together share an interval. Keep it if any run needs the ledger.
+        starts: dict[int, bool] = {}
+        for start, has_stats in runs.values():
+            starts[start] = starts.get(start, True) and has_stats
+        times = sorted(starts)
+        spans: list[tuple[int, int | None]] = []
+        for index, start in enumerate(times):
+            if starts[start]:
+                continue
+            first = start // 1000 - 1
+            end = times[index + 1] // 1000 + 2 if index + 1 < len(times) else None
+            if spans and spans[-1][1] >= first:
+                first = spans.pop()[0]
+            spans.append((first, end))
+        # Disjoint, ordered spans keep both limits global without duplicate rows across batches.
+        model_rows, tool_rows = [], []
+        for offset in range(0, len(spans), 200):
+            if len(model_rows) == 500 and len(tool_rows) == 1000:
+                break
+            batch = spans[offset:offset + 200]
+            where = " OR ".join("(created_at>=?" + (" AND created_at<?)" if end is not None else ")") for _, end in batch)
+            span_args = [value for start, end in batch for value in ((start,) if end is None else (start, end))]
+            model_rows.extend(await (await self.db.conn.execute(
+                f"""
+                SELECT id, created_at, model, protocol, think_level, call_kind,
+                       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                       cost_usd, connect_ms, first_token_ms, total_time_ms, status, error_type,
+                       model_call_count, model_ok_count, model_retry_count, model_fail_count,
+                       peak_tps, min_tps,
+                       last_input_tokens, last_cache_read_tokens, last_cache_write_tokens,
+                       expert_input_tokens, expert_output_tokens,
+                       expert_cache_read_tokens, expert_cache_write_tokens, expert_tool_calls
+                FROM model_calls
+                WHERE chat_id=? AND session_uuid=? AND ({where})
+                ORDER BY created_at ASC, id ASC
+                LIMIT {500 - len(model_rows)}
+                """,
+                (chat_id, session_uuid, *span_args),
+            )).fetchall())
+            tool_rows.extend(await (await self.db.conn.execute(
+                f"""
+                SELECT id, created_at FROM tool_calls
+                WHERE chat_id=? AND session_uuid=? AND ({where})
+                ORDER BY created_at ASC, id ASC
+                LIMIT {1000 - len(tool_rows)}
+                """,
+                (chat_id, session_uuid, *span_args),
+            )).fetchall())
+        return [dict(r) for r in model_rows], [dict(r) for r in tool_rows]
+
     def _model_thinking_levels(self, model_label: str) -> list[str]:
         resolved = self.config.models.resolve(model_label)
         if not resolved:
@@ -613,6 +702,11 @@ class WebAdminChatStateMixin:
         # conversation falls back to raw messages; ``recent()`` intentionally has
         # no implicit row limit, so legacy history is never silently truncated.
         message_rows = [] if operation_page.get("hasAnyOperations") else await messages.recent(chat_id)
+        if operation_page.get("hasAnyOperations"):
+            model_call_rows, tool_call_rows = await self._turn_fallback_calls(chat_id, session_uuid, operations)
+        else:
+            model_call_rows = await self._chat_model_calls(chat_id, session_uuid)
+            tool_call_rows = await self._chat_tool_calls(chat_id, session_uuid)
         return {
             "ok": True,
             "chatId": chat_id,
@@ -665,8 +759,9 @@ class WebAdminChatStateMixin:
             "windowTriggerRatio": float(self.config.agent.compact_ratio or 0.7),
             "showThinking": show_thinking,
             "messages": [self._message_json(r) for r in message_rows],
-            "modelCalls": await self._chat_model_calls(chat_id, session_uuid),
-            "toolCalls": await self._chat_tool_calls(chat_id, session_uuid),
+            "modelCalls": model_call_rows,
+            "toolCalls": tool_call_rows,
+            "modelCallsMs": await self._chat_model_calls_ms(chat_id, session_uuid),
             "pendingConfirmations": self._pending_web_confirmations(conv_uuid),
             "pendingSteering": pending_steering,
             "promptSuggestions": self._prompt_suggestions_public(conversation),

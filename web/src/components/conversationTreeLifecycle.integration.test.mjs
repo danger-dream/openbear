@@ -24,6 +24,7 @@ function harness({rows=[local(),conv('saved')],active='local:new',confirm=async(
   consoleViewRef:ref(mounted?{discardConversationDraft:id=>calls.clears.push(id)}:null),
   attachmentDrafts:{remove:async()=>{}},
   ElMessageBox:{confirm:(...args)=>{calls.confirms.push(args);return confirm();}},
+  confirmConversationDeletion:async titles=>{calls.confirms.push([...titles.keys()]);await confirm();return null;},
   ElMessage:Object.fromEntries(['success','error','warning'].map(k=>[k,v=>calls[k].push(v)])),apiError:String,
   Api:{deleteConversation:async id=>{calls.deletes.push(id);return remove(id);},conversationTreeChildren:async options=>{calls.lookups.push(options);return children(options);}},
   conversationTitle:r=>r.title||'新会话',isRunning:r=>Boolean(r?.running||r?.status==='running'),closeSidebar(){},syncRoute(){},refreshConsoleAfterPropSync:async()=>{},

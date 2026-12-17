@@ -8,7 +8,7 @@ const TOOL_LABELS = {
 	Bash: '终端', Read: '读取', Write: '写入', Edit: '修改', EditBatch: '修改',
 	Browser: '浏览器', History: '查阅历史', AgentHistory: '查阅历史',
 	Memory: '记忆', TaskMemory: '会话记忆', WorkItem: '任务', Process: '进程', OpenBearControl: 'OpenBear 控制',
-	UserInteraction: '用户交互', ContextCompaction: '上下文压缩',
+	Wait: '等待', UserInteraction: '用户交互', ContextCompaction: '上下文压缩',
 	Agent: '助手', AgentContinue: '继续助手', AgentInfo: '助手信息', AgentMessage: '助手消息',
 	AgentStop: '停止助手', AgentWait: '等待助手', AgentPlanDecision: '计划审批',
 	AgentPlanSubmit: '提交计划', AgentPlanProgress: '计划进度',
@@ -555,6 +555,11 @@ export function toolActionSummary(name, value) {
 	if (!Object.keys(data).length) return '';
 	let summary = '';
 	if (name === 'Bash') summary = text(data.description) || text(String(data.command || '').split(/\r?\n/, 1)[0]);
+	else if (name === 'Wait') {
+		const seconds = count(data.seconds);
+		const duration = !seconds ? '' : seconds % 3600 === 0 ? `${seconds / 3600} 小时` : seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+		summary = join(duration, text(data.reason));
+	}
 	else if (name === 'Read') summary = text(data.description || data.path) || readsSummary(data.reads);
 	else if (name === 'Write') summary = text(data.path);
 	else if (name === 'Edit') summary = Array.isArray(data.edits) ? `批量编辑 ${data.edits.length} 段` : text(data.path);

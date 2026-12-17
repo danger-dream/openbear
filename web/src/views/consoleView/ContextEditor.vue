@@ -3,15 +3,17 @@ import {computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, toRaw,
 import {Api} from '../../api.js';
 import {randomUuid} from '../../utils/randomUuid.js';
 import './contextEditor/style.css';
-import {assertDocument, callImpact, clone, deleteCall, deleteEntries, deleteReasoning, diffDocument, exportPackage, importPackage, isClaudeNative, localIssues, nativeCall, reasoningImpact, reconcileMessage, relations} from './contextEditor/operations.js';
+import {assertDocument, callImpact, clone, deleteCall, deleteEntries, deleteReasoning, diffDocument, entryDeletionPreview, exportPackage, importPackage, isClaudeNative, localIssues, nativeCall, rangeBefore, rangeFrom, reasoningImpact, reconcileMessage, relations, shiftSelectionRange, turnRange} from './contextEditor/operations.js';
 import {canMoveBlock, messageSequence, moveBlock, replaceBlock} from './contextEditor/sequence.js';
 const props = defineProps({conversationUuid: {type: String, default: ''}, busy: {type: Boolean, default: false}});
-const emit = defineEmits(['created', 'saved', 'open-change']);
+const emit = defineEmits(['saved', 'open-change']);
 const CodeEditor = defineAsyncComponent(() => import('./contextEditor/CodeEditor.vue'));
 const entityEditor = ref(null), entityError = ref(''), toolSearch = ref(''), diffId = ref('');
 const opened = ref(false), state = shallowRef(null), loading = ref(false), pending = ref(''), error = ref(''), notice = ref('');
 const selected = ref('system'), tab = ref('structured'), search = ref(''), checked = ref([]), raw = ref(''), rawError = ref('');
-const dialog = ref(null), deleteMode = ref('paired'), thinkingScope = ref('suffix'), branchTitle = ref(''), importInput = ref(null);
+const onlyErrors = ref(false), lastCheckedId = ref(''), moreDeleteOpen = ref(false), moreDeleteWrap = ref(null), impactExpanded = ref(false);
+const IMPACT_PREVIEW_LIMIT = 10;
+const dialog = ref(null), deleteMode = ref('paired'), thinkingScope = ref('suffix'), importInput = ref(null);
 const cache = new Map(); let generation = 0, disposed = false;
 const editorShell = ref(null), compactViewport = ref(false), compactPanel = ref('document');
 // Observe the actual space left by the mobile shell, not CSS media-query
@@ -37,20 +39,74 @@ const entry = computed(() => doc.value?.entries.find(e => e.entryId === selected
 const entryIndex = computed(() => doc.value?.entries.findIndex(e => e.entryId === selected.value) ?? -1);
 const changes = computed(() => state.value ? diffDocument(state.value.baseline, state.value.working) : []);
 const hints = computed(() => doc.value ? localIssues(doc.value) : []);
+const errorReasonsByEntry = computed(() => {
+  const map = new Map();
+  for (const issue of hints.value) {
+    if (issue.severity !== 'error' || !issue.entryId) continue;
+    if (!map.has(issue.entryId)) map.set(issue.entryId, []);
+    map.get(issue.entryId).push(issue.text);
+  }
+  return map;
+});
+const errorEntryCount = computed(() => errorReasonsByEntry.value.size);
+watch(errorEntryCount, count => { if (!count) onlyErrors.value = false; });
+watch(moreDeleteOpen, (open, _, onCleanup) => {
+  if (!open || typeof document === 'undefined') return;
+  const onPointerDown = event => { if (!moreDeleteWrap.value?.contains(event.target)) moreDeleteOpen.value = false; };
+  const onKeyDown = event => { if (event.key === 'Escape') moreDeleteOpen.value = false; };
+  document.addEventListener('pointerdown', onPointerDown);
+  document.addEventListener('keydown', onKeyDown);
+  onCleanup(() => { document.removeEventListener('pointerdown', onPointerDown); document.removeEventListener('keydown', onKeyDown); });
+});
 const pairs = computed(() => doc.value ? relations(doc.value).pairs : []);
-const filtered = computed(() => (doc.value?.entries || []).filter(e => !search.value || JSON.stringify(e).toLowerCase().includes(search.value.toLowerCase())));
+const linkedResultsByEntry = computed(() => {
+  const sets = new Map();
+  for (const p of pairs.value) {
+    if (!sets.has(p.entryId)) sets.set(p.entryId, new Set());
+    p.results.forEach(id => sets.get(p.entryId).add(id));
+  }
+  const counts = new Map();
+  for (const [id, set] of sets.entries()) counts.set(id, set.size);
+  return counts;
+});
+const currentLinkedCount = computed(() => linkedResultsByEntry.value.get(selected.value) || 0);
+const filtered = computed(() => (doc.value?.entries || []).filter(e => {
+  if (onlyErrors.value && errorEntryCount.value > 0 && !errorReasonsByEntry.value.has(e.entryId)) return false;
+  return !search.value || JSON.stringify(e).toLowerCase().includes(search.value.toLowerCase());
+}));
+const filterActive = computed(() => Boolean(search.value.trim()) || (onlyErrors.value && errorEntryCount.value > 0));
+const allFilteredChecked = computed(() => filtered.value.length > 0 && filtered.value.every(e => checked.value.includes(e.entryId)));
+const fromHerePreview = computed(() => entry.value ? entryDeletionPreview(doc.value, rangeFrom(doc.value, selected.value)) : null);
+const turnPreview = computed(() => entry.value ? entryDeletionPreview(doc.value, turnRange(doc.value, selected.value)) : null);
+const beforeHerePreview = computed(() => entry.value ? entryDeletionPreview(doc.value, rangeBefore(doc.value, selected.value)) : null);
+const dialogImpactItems = computed(() => {
+  if (!dialog.value || ['refresh', 'apply'].includes(dialog.value.kind)) return [];
+  if (dialog.value.kind === 'call') {
+    return deleteMode.value === 'only'
+      ? dialog.value.impact.remove.filter(p => !dialog.value.impact.pair.results.some(id => p === `${id}.message`))
+      : dialog.value.impact.remove;
+  }
+  return dialog.value.impact || [];
+});
+const visibleImpactItems = computed(() => impactExpanded.value ? dialogImpactItems.value : dialogImpactItems.value.slice(0, IMPACT_PREVIEW_LIMIT));
+const hiddenImpactCount = computed(() => Math.max(0, dialogImpactItems.value.length - visibleImpactItems.value.length));
 const previewReady = computed(() => Boolean(state.value?.preview && state.value.previewEpoch === state.value.epoch));
-const savingContext = computed(() => ['create', 'apply'].includes(pending.value));
-const saveReady = computed(() => !pending.value && !loading.value && !props.busy && state.value?.mode === 'compatible' && previewReady.value && state.value.preview.payload != null && !serverErrors.value.length && !hints.value.some(i => i.severity === 'error') && !state.value.latestSource);
+const savingContext = computed(() => pending.value === 'apply');
+const rawObject = computed(() => selected.value === 'system' ? {system: doc.value?.system} : selected.value === 'tools' ? doc.value?.tools : entry.value?.message);
+const rawDirty = computed(() => raw.value !== JSON.stringify(rawObject.value ?? {}, null, 2));
+const hasChanges = computed(() => Boolean(state.value) && (
+  changes.value.length > 0
+  || (tab.value === 'raw' && rawDirty.value)
+  || Boolean(state.value.targetModel && state.value.targetModel !== (state.value.sourceModel || state.value.baseline.origin?.modelLabel || state.value.targetModel))
+));
+const saveReady = computed(() => !pending.value && !loading.value && !props.busy && state.value?.mode === 'compatible' && !state.value.latestSource && hasChanges.value);
 const serverIssues = computed(() => previewReady.value ? state.value.preview.issues || [] : []);
 const serverErrors = computed(() => serverIssues.value.filter(i => i.severity === 'error'));
 const automaticRepair = computed(() => serverIssues.value.find(i => i.code === 'reasoning_cleanup'));
 const payloadText = computed(() => previewReady.value && state.value.preview.payload != null ? JSON.stringify(state.value.preview.payload, null, 2) : '服务器未返回可预览的 payload');
-const rawObject = computed(() => selected.value === 'system' ? {system: doc.value?.system} : selected.value === 'tools' ? doc.value?.tools : entry.value?.message);
 const label = computed(() => selected.value === 'system' ? '系统提示词' : selected.value === 'tools' ? '工具定义' : `${entry.value?.message.role || '消息'} · 第 ${entryIndex.value + 1} 条`);
 const toolRows = computed(() => (doc.value?.tools || []).map((tool, index) => ({tool, index})).filter(({tool}) => !toolSearch.value || `${tool.name} ${tool.description || ''}`.toLowerCase().includes(toolSearch.value.toLowerCase())));
 const currentPairs = computed(() => pairs.value.filter(p => p.entryId === selected.value || p.results.includes(selected.value)));
-const rawDirty = computed(() => raw.value !== JSON.stringify(rawObject.value ?? {}, null, 2));
 const extraFields = computed(() => ['reasoning', 'signature', 'native_output_items'].filter(field => entry.value && Object.hasOwn(entry.value.message, field)));
 const sequence = computed(() => messageSequence(entry.value?.message || {}));
 const targetProtocol = computed(() => state.value?.models.find(m => m.model === state.value.targetModel)?.protocol || '');
@@ -66,9 +122,29 @@ function snippet(message) {
 function contentLanguage(value) { try { JSON.parse(value); return 'json'; } catch { return 'plaintext'; } }
 const display = v => v === undefined ? '（不存在）' : typeof v === 'string' ? v : JSON.stringify(v, null, 2);
 const failure = e => e?.response?.status === 409 ? `冲突（409）：${e?.response?.data?.message || e?.response?.data?.error || '源快照过期、会话运行中或草稿修订已变化'}。草稿仍保留；请导出并核对源会话，不会覆盖。` : String(e?.response?.data?.message || e?.response?.data?.error || e?.message || '请求失败');
-function resetSelection() { selected.value = 'system'; tab.value = 'structured'; checked.value = []; search.value = ''; diffId.value = ''; refreshRaw(); }
+function resetSelection() { selected.value = 'system'; tab.value = 'structured'; checked.value = []; lastCheckedId.value = ''; search.value = ''; onlyErrors.value = false; moreDeleteOpen.value = false; diffId.value = ''; refreshRaw(); }
 function refreshRaw() { raw.value = JSON.stringify(rawObject.value ?? {}, null, 2); rawError.value = ''; }
-function choose(id) { if (!applyPendingRaw()) return; selected.value = id; refreshRaw(); compactPanel.value = 'document'; }
+function choose(id) { if (!applyPendingRaw()) return; moreDeleteOpen.value = false; selected.value = id; refreshRaw(); compactPanel.value = 'document'; }
+function clearChecked() { checked.value = []; lastCheckedId.value = ''; }
+function toggleCheck(entryId, event) {
+  const want = event ? Boolean(event.target.checked) : !checked.value.includes(entryId);
+  const range = event?.shiftKey && lastCheckedId.value
+    ? shiftSelectionRange(filtered.value.map(e => e.entryId), lastCheckedId.value, entryId)
+    : [entryId];
+  const next = new Set(checked.value);
+  for (const id of range) { if (want) next.add(id); else next.delete(id); }
+  checked.value = [...next];
+  lastCheckedId.value = entryId;
+}
+function toggleSelectFiltered() {
+  const ids = filtered.value.map(e => e.entryId);
+  if (!ids.length) return;
+  const next = new Set(checked.value);
+  if (allFilteredChecked.value) ids.forEach(id => next.delete(id));
+  else ids.forEach(id => next.add(id));
+  checked.value = [...next];
+  lastCheckedId.value = '';
+}
 function issueTarget(issue) {
   if (issue?.entryId && doc.value?.entries.some(e => e.entryId === issue.entryId)) return issue.entryId;
   if (/^system(?:\.|$)/.test(issue?.path || '')) return 'system';
@@ -136,7 +212,7 @@ watch(uuid, () => { opened.value = false; generation++; loading.value = false; s
 watch(opened, value => emit('open-change', value), {flush: 'sync'});
 onBeforeUnmount(() => { disposed = true; generation++; emit('open-change', false); });
 function open() { if (!uuid.value) return; if (props.busy) { notice.value = '运行中无法编辑上下文'; return; } opened.value = true; if (!loading.value) load(); }
-function close() { if (!applyPendingRaw()) return; opened.value = false; dialog.value = null; entityEditor.value = null; }
+function close() { if (!applyPendingRaw()) return; opened.value = false; dialog.value = null; entityEditor.value = null; moreDeleteOpen.value = false; }
 defineExpose({open, close});
 function change(next) {
   if (savingContext.value) throw Error('上下文保存中，暂不能继续改动');
@@ -160,16 +236,43 @@ function addEntry(role) { if (!applyPendingRaw()) return; const id = `edited-${r
 function addTool() { openEntity('tool', -1); }
 function addCall() { openEntity('call', -1); }
 function move(offset) { if (!applyPendingRaw()) return; const i = entryIndex.value; if (i >= 0 && i + offset >= 0 && i + offset < doc.value.entries.length) mutate(d => { [d.entries[i], d.entries[i+offset]] = [d.entries[i+offset], d.entries[i]]; }); }
-function askCall(call) { try { deleteMode.value = 'paired'; dialog.value = {kind: 'call', id: selected.value, callId: call.id, impact: callImpact(doc.value, selected.value, call.id)}; } catch (e) { error.value = e.message; } }
-function askThinking() { const impact = reasoningImpact(doc.value, selected.value); if (!impact.length) return; thinkingScope.value = 'suffix'; dialog.value = {kind: 'thinking', id: selected.value, impact}; }
-function askEntries(ids) { if (!applyPendingRaw()) return; const affected = new Set(ids), impact = []; for (const p of pairs.value) { if (affected.has(p.entryId)) p.results.forEach(id => affected.add(id)); else if (p.results.some(id => affected.has(id))) impact.push(`${p.entryId}.tool_calls[${p.call.id}]`); } dialog.value = {kind: 'entries', ids, impact: [...affected].map(id => `${id}.message`).concat(impact)}; }
+function askCall(call) { try { deleteMode.value = 'paired'; impactExpanded.value = false; dialog.value = {kind: 'call', id: selected.value, callId: call.id, impact: callImpact(doc.value, selected.value, call.id)}; } catch (e) { error.value = e.message; } }
+function askThinking() { const impact = reasoningImpact(doc.value, selected.value); if (!impact.length) return; thinkingScope.value = 'suffix'; impactExpanded.value = false; dialog.value = {kind: 'thinking', id: selected.value, impact}; }
+function askEntries(ids, summary = '') {
+  if (!applyPendingRaw()) return;
+  moreDeleteOpen.value = false;
+  const preview = entryDeletionPreview(doc.value, ids);
+  if (!preview.selectedIds.length) return;
+  const defaultSummary = preview.linkedResultCount > 0
+    ? `将删除 ${preview.selectedIds.length} 条已选消息及 ${preview.linkedResultCount} 条关联工具结果（共 ${preview.removedIds.length} 条），不补造工具结果。可通过撤销恢复。`
+    : `将删除 ${preview.removedIds.length} 条消息${preview.orphanedCalls.length ? `并同步移除 ${preview.orphanedCalls.length} 个关联工具调用` : ''}，不补造工具结果。可通过撤销恢复。`;
+  impactExpanded.value = false;
+  dialog.value = {kind: 'entries', ids: preview.selectedIds, impact: preview.impact, summary: summary || defaultSummary};
+}
+function askRangeDelete(kind) {
+  if (!entry.value) return;
+  const pos = entryIndex.value + 1;
+  if (kind === 'from') {
+    const ids = rangeFrom(doc.value, selected.value);
+    const preview = entryDeletionPreview(doc.value, ids);
+    askEntries(ids, `将删除第 #${pos} 条及之后共 ${preview.removedIds.length} 条消息，不补造工具结果。可通过撤销恢复。`);
+  } else if (kind === 'turn') {
+    const ids = turnRange(doc.value, selected.value);
+    const preview = entryDeletionPreview(doc.value, ids);
+    askEntries(ids, `将删除第 #${pos} 条所在整轮对话共 ${preview.removedIds.length} 条消息，不补造工具结果。可通过撤销恢复。`);
+  } else if (kind === 'before') {
+    const ids = rangeBefore(doc.value, selected.value);
+    if (!ids.length) return;
+    const preview = entryDeletionPreview(doc.value, ids);
+    askEntries(ids, `将删除第 #${pos} 条之前共 ${preview.removedIds.length} 条消息${preview.linkedResultCount ? `（含 ${preview.linkedResultCount} 条关联结果）` : ''}，不补造工具结果。可通过撤销恢复。`);
+  }
+}
 function confirmDelete() {
   const action = dialog.value;
-  if (action.kind === 'apply') { dialog.value = null; return saveOriginal(); }
   if (action.kind === 'refresh') useLatestSource();
   else if (action.kind === 'call') { mutate(d => { d.entries = deleteCall(d, action.id, action.callId, deleteMode.value === 'only').entries; }); if (deleteMode.value === 'only') setting('mode', 'raw'); }
   else if (action.kind === 'thinking') mutate(d => { d.entries = deleteReasoning(d, action.id, thinkingScope.value === 'suffix').entries; });
-  else if (action.kind === 'entries') mutate(d => { d.entries = deleteEntries(d, action.ids).entries; checked.value = []; });
+  else if (action.kind === 'entries') mutate(d => { d.entries = deleteEntries(d, action.ids).entries; clearChecked(); });
   else if (action.kind === 'tool') mutate(d => { d.tools.splice(action.index, 1); });
   dialog.value = null;
 }
@@ -209,21 +312,32 @@ async function saveDraft() {
 }
 function validateOriginalSave() {
   if (!applyPendingRaw() || !state.value || pending.value) return false;
-  if (props.busy) { error.value = '会话运行中不能保存到原会话；草稿保留'; return false; }
-  if (state.value.latestSource) { error.value = '源会话已有新内容，请先加载最新上下文；当前编辑稿可保存或导出'; return false; }
+  if (props.busy) { error.value = '会话运行中不能保存；草稿保留'; return false; }
+  if (state.value.latestSource) { error.value = '源会话已有新内容，请先加载最新上下文；当前编辑稿可保存草稿或导出'; return false; }
   if (state.value.mode !== 'compatible') { error.value = '原始实验稿只可保存草稿或导出，不可应用到会话'; return false; }
-  if (!previewReady.value) { error.value = '编辑或目标变化后须重新运行服务器预览'; return false; }
-  if (state.value.preview.payload == null || serverErrors.value.length || hints.value.some(i => i.severity === 'error')) { error.value = '请先处理结构错误并生成实际请求载荷'; return false; }
+  if (!hasChanges.value) { error.value = '尚未修改上下文'; return false; }
+  if (hints.value.some(i => i.severity === 'error')) { tab.value = 'preview'; error.value = '请先处理结构错误后再保存'; return false; }
   return true;
-}
-function askSaveOriginal() {
-  if (validateOriginalSave()) dialog.value = {kind: 'apply', impact: []};
 }
 async function saveOriginal() {
   if (!validateOriginalSave()) return;
   const key = uuid.value, stamp = generation, s = state.value;
   pending.value = 'apply'; error.value = '';
   try {
+    let previewResult = previewReady.value ? s.preview : null;
+    if (!previewResult) {
+      previewResult = await Api.previewContextEditor(key, requestData(s));
+      if (disposed || stamp !== generation || uuid.value !== key || state.value?.epoch !== s.epoch) return;
+      if (!previewResult?.ok) throw Error('服务器校验失败');
+      setState({...state.value, preview: previewResult, previewEpoch: s.epoch});
+    }
+    const blocking = (previewResult.issues || []).filter(i => i.severity === 'error');
+    if (previewResult.payload == null || blocking.length) {
+      tab.value = 'preview';
+      compactPanel.value = 'document';
+      error.value = blocking[0]?.text ? `校验未通过：${blocking[0].text}` : '请先处理结构错误后再保存';
+      return;
+    }
     const result = await Api.saveContextEditor(key, {...requestData(s), snapshotToken: s.snapshotToken, revision: s.revision});
     if (disposed) return;
     if (!result?.ok || !result.baseline || !result.snapshotToken) throw Error('服务器未返回已保存的上下文');
@@ -234,30 +348,19 @@ async function saveOriginal() {
       else if (current) cache.set(key, {...current, latestSource: {...result, models: s.models}, preview: null, previewEpoch: -1});
       return;
     }
+    const repairNote = (result.issues || previewResult.issues || []).find(i => i.code === 'reasoning_cleanup')?.text;
+    const hiddenCount = Number(result.hiddenCount || 0);
     setState(next); resetSelection();
-    notice.value = '已保存到原会话，下一次消息使用新上下文；原始聊天与执行记录未改动';
-    emit('saved', result.conversation);
+    notice.value = hiddenCount > 0
+      ? `已保存到当前会话，已同步隐藏 ${hiddenCount} 条已删界面记录（可在「隐藏内容」中查看）${repairNote ? `；${repairNote}` : ''}`
+      : `已保存到当前会话，下一次消息使用新上下文；原始聊天与执行记录未改动${repairNote ? `（${repairNote}）` : ''}`;
+    emit('saved', result.conversation, {visibility: result.visibility, hiddenCount});
   } catch (e) { if (stamp === generation && uuid.value === key) error.value = failure(e); }
   finally { if (stamp === generation) pending.value = ''; }
 }
-async function createBranch() {
-  if (!applyPendingRaw()) return;
-  const key = uuid.value, stamp = generation, s = state.value;
-  if (!s || pending.value) return;
-  if (props.busy) { error.value = '会话运行中不能创建分支；草稿保留'; return; }
-  if (s.latestSource) { error.value = '源会话已有新内容，请先加载最新上下文；当前编辑稿可保存或导出'; return; }
-  if (s.mode !== 'compatible') { error.value = '原始实验稿只可保存或导出，不可执行'; return; }
-  if (!previewReady.value) { error.value = '编辑或目标变化后须重新运行服务器预览'; return; }
-  if (s.preview.payload == null) { error.value = '服务器未生成实际请求载荷，不能创建分支'; return; }
-  if (serverErrors.value.length || hints.value.some(i => i.severity === 'error')) { error.value = '请先处理服务端或本地结构错误'; return; }
-  if (!branchTitle.value.trim()) { error.value = '请输入分支标题'; return; }
-  pending.value = 'create'; error.value = '';
-  try { const result = await Api.createContextEditorBranch(key, {...requestData(s), snapshotToken: s.snapshotToken, title: branchTitle.value.trim()});
-    if (disposed || stamp !== generation || uuid.value !== key) return;
-    if (!result?.ok || !result.conversation) throw Error('服务器未返回分支会话');
-    close(); emit('created', result.conversation);
-  } catch (e) { if (stamp === generation && uuid.value === key) error.value = failure(e); }
-  finally { if (stamp === generation) pending.value = ''; }
+function saveCompact() {
+  if (state.value?.mode === 'raw') return saveDraft();
+  return saveOriginal();
 }
 function download() { if (!state.value || !applyPendingRaw()) return; const blob = new Blob([JSON.stringify(exportPackage(state.value.baseline, doc.value, state.value.mode, state.value.targetModel), null, 2)], {type:'application/json;charset=utf-8'}); const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = 'openbear-context-edit.json'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 async function upload(event) {
@@ -369,11 +472,11 @@ function saveEntity() {
       <button type="button" :aria-pressed="compactPanel === 'outline'" @click="switchCompactPanel('outline')">目录</button>
       <button type="button" :aria-pressed="compactPanel === 'document'" @click="switchCompactPanel('document')">正文</button>
       <button type="button" :aria-pressed="compactPanel === 'controls'" @click="switchCompactPanel('controls')">操作</button>
-      <button type="button" class="ce-primary" :disabled="!doc || !!pending || loading" @click="saveDraft">{{ pending === 'save' ? '保存中…' : '保存草稿' }}</button>
+      <button type="button" class="ce-primary" :disabled="state?.mode === 'raw' ? (!doc || !!pending || loading) : !saveReady" @click="saveCompact">{{ ['save', 'apply'].includes(pending) ? '保存中…' : state?.mode === 'raw' ? '保存草稿' : '保存' }}</button>
     </nav>
     <div class="ce-content">
     <header class="ce-heading">
-      <div><h2>上下文编辑</h2><small>可保存副本或应用到原会话，不改原始聊天记录</small></div>
+      <div><h2>上下文编辑</h2><small>修改后可直接保存到当前会话，不改原始聊天记录</small></div>
       <div class="ce-actions"><button type="button" @click="close">← 返回对话</button><button type="button" @click="importInput?.click()">导入</button><button type="button" :disabled="!doc" @click="download">导出完整包</button><input ref="importInput" type="file" accept=".json,application/json" hidden @change="upload"></div>
     </header>
     <div v-if="loading" class="ce-placeholder">正在读取会话上下文…</div>
@@ -393,17 +496,23 @@ function saveEntity() {
           <div class="ce-outline-scroll">
             <button type="button" class="ce-outline-link" :class="{active: selected === 'system'}" :aria-current="selected === 'system' ? 'page' : undefined" @click="choose('system')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6v18h12V7l-4-4Zm0 0v5h4M9 12h6M9 16h6"/></svg><span>系统提示词</span><span class="ce-chevron">›</span></button>
             <button type="button" class="ce-outline-link" :class="{active: selected === 'tools'}" :aria-current="selected === 'tools' ? 'page' : undefined" @click="choose('tools')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5-6 7 6 7m8-14 6 7-6 7M14 3l-4 18"/></svg><span>工具定义</span><small>{{ doc.tools.length }}</small><span class="ce-chevron">›</span></button>
-            <div class="ce-group">消息序列 <span v-if="search">· {{ filtered.length }} 条匹配</span></div>
-            <div v-for="item in filtered" :key="item.entryId" class="ce-tree-item" :class="{active: selected === item.entryId}">
-              <input v-model="checked" type="checkbox" :value="item.entryId" :aria-label="`选择 ${item.entryId}`">
-              <button type="button" :aria-current="selected === item.entryId ? 'page' : undefined" @click="choose(item.entryId)"><span class="ce-message-label"><span class="ce-role" :class="item.message.role">{{ item.message.role }}</span><small>#{{ doc.entries.indexOf(item) + 1 }}</small></span><small class="ce-snippet" :title="snippet(item.message)">{{ snippet(item.message) }}</small></button>
+            <div class="ce-group">
+              <span>消息序列 <span v-if="filterActive">· {{ filtered.length }} 条匹配</span></span>
+              <span class="ce-group-actions">
+                <button v-if="errorEntryCount > 0" type="button" class="ce-filter-pill" :class="{active: onlyErrors}" :aria-pressed="onlyErrors" @click="onlyErrors = !onlyErrors">仅看异常 ({{ errorEntryCount }})</button>
+                <button v-if="filterActive && filtered.length" type="button" class="ce-text-action" @click="toggleSelectFiltered">{{ allFilteredChecked ? '取消匹配' : '全选匹配' }}</button>
+              </span>
             </div>
-            <p v-if="search && !filtered.length" class="ce-empty">没有匹配的消息</p>
+            <div v-for="item in filtered" :key="item.entryId" class="ce-tree-item" :class="{active: selected === item.entryId, 'has-error': errorReasonsByEntry.has(item.entryId)}">
+              <input type="checkbox" :checked="checked.includes(item.entryId)" :aria-label="`选择 ${item.entryId}`" @click="toggleCheck(item.entryId, $event)">
+              <button type="button" :aria-current="selected === item.entryId ? 'page' : undefined" @click="choose(item.entryId)"><span class="ce-message-label"><span class="ce-role" :class="item.message.role">{{ item.message.role }}</span><span class="ce-message-tags"><span v-if="errorReasonsByEntry.has(item.entryId)" class="ce-badge-error" :title="errorReasonsByEntry.get(item.entryId).join('；')">异常</span><small>#{{ doc.entries.indexOf(item) + 1 }}</small></span></span><small class="ce-snippet" :title="snippet(item.message)">{{ snippet(item.message) }}</small></button>
+            </div>
+            <p v-if="filterActive && !filtered.length" class="ce-empty">没有匹配的消息</p>
           </div>
-          <div v-if="checked.length" class="ce-selection"><span>已选 {{ checked.length }} 条</span><button type="button" @click="checked = []">取消</button><button type="button" class="ce-danger" @click="askEntries(checked)">删除…</button></div>
+          <div v-if="checked.length" class="ce-selection"><span>已选 {{ checked.length }} 条</span><button type="button" @click="clearChecked">取消</button><button type="button" class="ce-danger" @click="askEntries(checked)">删除…</button></div>
         </aside>
         <main class="ce-document" aria-label="正文编辑">
-          <div class="ce-document-title"><strong>{{ label }}</strong><div v-if="entry" class="ce-actions"><button type="button" :disabled="entryIndex === 0" @click="move(-1)">上移</button><button type="button" :disabled="entryIndex === doc.entries.length - 1" @click="move(1)">下移</button><button type="button" class="ce-danger" @click="askEntries([selected])">删除消息</button></div><small v-else>{{ selected === 'system' ? `${doc.system.length.toLocaleString()} 字符` : `${doc.tools.length} 个定义` }}</small></div>
+          <div class="ce-document-title"><div class="ce-title-main"><strong>{{ label }}</strong><small v-if="entry && currentLinkedCount > 0" class="ce-linked-note">含 {{ currentLinkedCount }} 条关联结果（删除时联动清除）</small></div><div v-if="entry" class="ce-actions"><button type="button" :disabled="entryIndex === 0" @click="move(-1)">上移</button><button type="button" :disabled="entryIndex === doc.entries.length - 1" @click="move(1)">下移</button><button type="button" class="ce-danger" @click="askEntries([selected])">删除消息</button><div ref="moreDeleteWrap" class="ce-more-wrap"><button type="button" class="ce-more-trigger" aria-haspopup="menu" :aria-expanded="moreDeleteOpen" @click="moreDeleteOpen = !moreDeleteOpen">更多删除 ▾</button><div v-if="moreDeleteOpen" class="ce-more-menu" role="menu" aria-label="快捷范围删除"><button type="button" role="menuitem" class="ce-danger" @click="askRangeDelete('from')"><span>删除此条及之后</span><small>共 {{ fromHerePreview?.removedIds.length || 0 }} 条</small></button><button type="button" role="menuitem" @click="askRangeDelete('turn')"><span>删除本轮对话</span><small>共 {{ turnPreview?.removedIds.length || 0 }} 条</small></button><button type="button" role="menuitem" :disabled="!beforeHerePreview?.selectedIds.length" @click="askRangeDelete('before')"><span>删除此条之前</span><small>共 {{ beforeHerePreview?.removedIds.length || 0 }} 条</small></button></div></div></div><small v-else>{{ selected === 'system' ? `${doc.system.length.toLocaleString()} 字符` : `${doc.tools.length} 个定义` }}</small></div>
           <nav class="ce-tabs" aria-label="编辑视图"><button v-for="item in [['structured','结构化'],['raw','完整 JSON'],['diff','差异'],['preview','请求预览']]" :key="item[0]" type="button" :class="{active: tab === item[0]}" :aria-pressed="tab === item[0]" @click="switchTab(item[0])">{{ item[1] }}<small v-if="item[0] === 'diff' && changes.length">{{ changes.length }}</small></button></nav>
           <div class="ce-document-scroll">
             <template v-if="tab === 'structured'">
@@ -475,8 +584,8 @@ function saveEntity() {
         </main>
       </div>
       <footer class="ce-footer">
-        <div class="ce-actions"><button type="button" :disabled="!state.undo.length" @click="history('undo')">撤销</button><button type="button" :disabled="!state.redo.length" @click="history('redo')">重做</button><small>{{ changes.length }} 项改动 · {{ state.savedEpoch === state.epoch ? '已保存 / 未改动' : '未保存' }}</small></div>
-        <div class="ce-actions ce-submit"><button type="button" :disabled="!!pending" @click="saveDraft">{{ pending === 'save' ? '保存中…' : '保存草稿' }}</button><button type="button" :disabled="!!pending" @click="preview">校验并预览</button><input v-model="branchTitle" aria-label="副本标题" placeholder="副本标题"><button type="button" :disabled="!saveReady" @click="createBranch">{{ pending === 'create' ? '保存中…' : '保存副本' }}</button><button type="button" class="ce-primary ce-save-original" :disabled="!saveReady" @click="askSaveOriginal">{{ pending === 'apply' ? '保存中…' : '保存到原会话' }}</button></div>
+        <div class="ce-actions"><button type="button" :disabled="!state.undo.length" @click="history('undo')">撤销</button><button type="button" :disabled="!state.redo.length" @click="history('redo')">重做</button><small>{{ changes.length }} 项改动 · {{ hasChanges ? '待保存' : '未改动' }}</small></div>
+        <div class="ce-actions ce-submit"><button type="button" :disabled="!!pending" @click="saveDraft">{{ pending === 'save' ? '保存中…' : '保存草稿' }}</button><button type="button" class="ce-primary ce-save-original" :disabled="!saveReady" @click="saveOriginal">{{ pending === 'apply' ? '保存中…' : '保存' }}</button></div>
       </footer>
     </template>
     </div>
@@ -497,13 +606,13 @@ function saveEntity() {
       </template>
       <template #footer><div class="ce-actions"><small>保存前不会改动编辑稿</small><button type="button" @click="entityEditor = null">取消</button><button type="button" class="ce-primary" @click="saveEntity">保存修改</button></div></template>
     </el-dialog>
-    <el-dialog :model-value="!!dialog" class="ce-dialog ce-delete-dialog ce-surface mobile-viewport-dialog" width="min(560px, calc(100vw - 32px))" top="16px" :title="dialog?.kind === 'refresh' ? '加载最新上下文' : dialog?.kind === 'apply' ? '保存到原会话' : '确认删除'" append-to-body destroy-on-close :close-on-click-modal="false" @update:model-value="value => { if (!value) dialog = null; }">
+    <el-dialog :model-value="!!dialog" class="ce-dialog ce-delete-dialog ce-surface mobile-viewport-dialog" width="min(560px, calc(100vw - 32px))" top="16px" :title="dialog?.kind === 'refresh' ? '加载最新上下文' : '确认删除'" append-to-body destroy-on-close :close-on-click-modal="false" @update:model-value="value => { if (!value) dialog = null; }">
       <template v-if="dialog">
-        <p v-if="dialog.kind === 'apply'">将当前 {{ doc.entries.length }} 条消息、系统提示词和工具定义保存到原会话，目标模型为 {{ state.targetModel }}。下一次消息会使用此上下文；原始聊天和工具执行记录不变，不会重新执行历史工具。保存后沿用冻结快照规则，不自动注入新的任务记忆。</p><p v-else-if="dialog.kind === 'refresh'">这会放弃当前页的编辑并载入源会话最新上下文。原会话和已保存的服务器草稿不会被删除；只有再次保存新稿时才会替换服务器草稿。</p><p v-else-if="dialog.kind === 'call'">按本批次 call ID 关联，保留其余并行调用。历史工具不会重新执行。</p><p v-else-if="dialog.kind === 'thinking'">删除整组思考，不伪造或重签。当前工具回合原样回放限制仍由服务器校验。</p><p v-else-if="dialog.kind === 'tool'">仅从编辑稿移除此工具定义，不卸载工具，也不删除历史调用。</p><p v-else>以下关联项将联动删除，不补造工具结果。可通过撤销恢复。</p>
+        <p v-if="dialog.kind === 'refresh'">这会放弃当前页的编辑并载入源会话最新上下文。原会话和已保存的服务器草稿不会被删除；只有再次保存新稿时才会替换服务器草稿。</p><p v-else-if="dialog.kind === 'call'">按本批次 call ID 关联，保留其余并行调用。历史工具不会重新执行。</p><p v-else-if="dialog.kind === 'thinking'">删除整组思考，不伪造或重签。当前工具回合原样回放限制仍由服务器校验。</p><p v-else-if="dialog.kind === 'tool'">仅从编辑稿移除此工具定义，不卸载工具，也不删除历史调用。</p><p v-else>{{ dialog.summary || '以下关联项将联动删除，不补造工具结果。可通过撤销恢复。' }}</p>
         <label v-if="dialog.kind === 'call'"><input v-model="deleteMode" type="radio" value="paired"> 删除调用及关联返回</label><label v-if="dialog.kind === 'call'"><input v-model="deleteMode" type="radio" value="only"> 仅删调用，保留返回（自动转原始实验模式）</label><label v-if="dialog.kind === 'thinking'"><input v-model="thinkingScope" type="radio" value="suffix" @change="dialog.impact = reasoningImpact(doc,dialog.id,true)"> 本条及之后思考</label><label v-if="dialog.kind === 'thinking'"><input v-model="thinkingScope" type="radio" value="one" @change="dialog.impact = reasoningImpact(doc,dialog.id,false)"> 仅本条（后续签名需另行核对）</label>
-        <div v-if="!['refresh', 'apply'].includes(dialog.kind)" class="ce-impact"><div v-for="path in dialog.kind === 'call' && deleteMode === 'only' ? dialog.impact.remove.filter(p => !dialog.impact.pair.results.some(id => p === `${id}.message`)) : dialog.kind === 'call' ? dialog.impact.remove : dialog.impact" :key="path">删除 · <code>{{ path }}</code></div><template v-if="dialog.kind === 'call'"><div v-for="id in dialog.impact.retain" :key="id">保留并行调用 · <code>{{ id }}</code></div><template v-if="deleteMode === 'only'"><div v-for="id in dialog.impact.pair.results" :key="id">保留孤儿结果 · <code>{{ id }}</code></div></template></template></div>
+        <div v-if="dialog.kind !== 'refresh'" class="ce-impact"><div v-for="path in visibleImpactItems" :key="path">删除 · <code>{{ path }}</code></div><button v-if="hiddenImpactCount > 0 || (impactExpanded && dialogImpactItems.length > IMPACT_PREVIEW_LIMIT)" type="button" class="ce-impact-toggle" @click="impactExpanded = !impactExpanded">{{ impactExpanded ? '收起列表' : `展开其余 ${hiddenImpactCount} 项（共 ${dialogImpactItems.length} 项）` }}</button><template v-if="dialog.kind === 'call'"><div v-for="id in dialog.impact.retain" :key="id">保留并行调用 · <code>{{ id }}</code></div><template v-if="deleteMode === 'only'"><div v-for="id in dialog.impact.pair.results" :key="id">保留孤儿结果 · <code>{{ id }}</code></div></template></template></div>
       </template>
-      <template #footer><div class="ce-actions"><button type="button" @click="dialog = null">取消</button><button type="button" class="ce-primary" @click="confirmDelete">{{ dialog?.kind === 'refresh' ? '放弃本页编辑并加载' : dialog?.kind === 'apply' ? '保存到原会话' : '确认删除' }}</button></div></template>
+      <template #footer><div class="ce-actions"><button type="button" @click="dialog = null">取消</button><button type="button" class="ce-primary" @click="confirmDelete">{{ dialog?.kind === 'refresh' ? '放弃本页编辑并加载' : '确认删除' }}</button></div></template>
     </el-dialog>
   </section>
 </template>

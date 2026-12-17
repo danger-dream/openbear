@@ -17,6 +17,8 @@ const WEB_SHIMS = {
   // App 用替身（普通对象 + 会话层自己的 WS）。fuse.js / pinyin-pro / markdown-it 是纯 JS 包，按 Web 锁定的版本装在 mobile/，
   // 指向它们的 ESM 入口（Metro 与 node --test 共用）。
   vue: path.join(shimRoot, 'vue.js'),
+  ...Object.fromEntries(['settingNames.js', 'serverNames.js'].map(name =>
+    [path.join(webSrc, 'views/consoleView', name), path.join(shimRoot, 'displayNames.js')])),
   [path.join(webSrc, 'sessionBoundary.js')]: path.join(shimRoot, 'sessionBoundary.js'),
   'fuse.js': nodeModule('fuse.js/dist/fuse.mjs'),
   'pinyin-pro': nodeModule('pinyin-pro/dist/index.mjs'),

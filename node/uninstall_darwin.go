@@ -3,6 +3,7 @@
 package node
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,12 @@ func inService() bool { return os.Getenv("XPC_SERVICE_NAME") == launchLabel }
 // the installed binary. From inside the job, the bootout runs in its own
 // process group so launchd does not kill it along with this process.
 func Uninstall(configPath string, fromCLI bool) error {
+	if fromCLI {
+		m := &desktopManager{endpointAddr: desktopLocalAddr}
+		if err := m.cleanupForNode(context.Background(), configPath); err != nil {
+			return err
+		}
+	}
 	uninstallMesh(configPath)
 	service := inService()
 	_, plistErr := os.Stat(plistPath)

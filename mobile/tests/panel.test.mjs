@@ -111,3 +111,9 @@ test('标题逐字帧：字素不拆开', () => {
   assert.equal(frames.length, 3);
   assert.equal(frames.at(-1), '改名👨‍👩‍👧');
 });
+
+test('server duration covers model calls omitted from the current page', () => {
+  const rows = {timelineTotalDurationMs: 7000, modelCalls:[{total_time_ms: 2000}]};
+  assert.equal(statsView(statsFromState({...rows, modelCallsMs:12500})).durationMs, 12500);
+  assert.equal(statsView(statsFromState(rows)).durationMs, 7000);
+});

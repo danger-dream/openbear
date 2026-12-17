@@ -3,6 +3,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -65,6 +66,12 @@ func systemctl(args ...string) { exec.Command("systemctl", args...).Run() }
 // controller-requested uninstall outside the service only removes the config
 // it ran with.
 func Uninstall(configPath string, fromCLI bool) error {
+	if fromCLI {
+		m := &desktopManager{endpointAddr: desktopLocalAddr}
+		if err := m.cleanupForNode(context.Background(), configPath); err != nil {
+			return err
+		}
+	}
 	uninstallMesh(configPath)
 	if bypassInstalled() || bypassLeft() {
 		removeBypass()

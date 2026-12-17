@@ -7,6 +7,7 @@ import {contextCompactionView} from "./agentPlanPresentation.js";
 import {serversEditDiff, toolArgumentsRawPayload} from "./toolArgumentsPresentation.js";
 import {toolDisplayState, toolResultText} from "./display.js";
 import {highlightCodeHtml} from "./markdown.js";
+import "./markdownLibsVue.js";
 import {detailIsAtLeast, useToolDetailCache} from "./toolDetailCache.js";
 import {agentInfoResultView, shortAgentId} from "./agentInstancePresentation.js";
 import {openArtifactPreview} from "../../artifacts/artifactFiles.js";

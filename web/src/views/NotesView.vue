@@ -546,6 +546,18 @@ function onEditorChangeIcon(newIcon) {
   scheduleSave(detail.noteUuid);
 }
 
+let disposed = false;
+function commitUpload(id, original, insert) {
+  const detail = noteDetails[id];
+  if (disposed || !detail || detail.content !== original || detail.isReadonly || savingStates[id] === 'conflict') return false;
+  if (activeNoteUuid.value === id) return insert(true);
+  const markdown = insert(false);
+  if (!markdown || markdown === original) return false;
+  detail.content = markdown;
+  scheduleSave(id);
+  return true;
+}
+
 function onEditorChangeContent(newContent) {
   const detail = activeNote.value;
   if (!detail) return;
@@ -951,6 +963,7 @@ onActivated(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   emit('mobile-header-ready', false);
   window.removeEventListener('keydown', onGlobalKeydown);
   window.removeEventListener('openbear:open-kb-note', onExternalOpenNote);
@@ -1196,6 +1209,7 @@ onBeforeUnmount(() => {
           v-if="activeNote"
           ref="editorRef"
           :note="activeNote"
+          :commit-upload="commitUpload"
           :saving-state="savingStates[activeNote.noteUuid] || 'saved'"
           :phone="isPhone"
           @change-title="onEditorChangeTitle"

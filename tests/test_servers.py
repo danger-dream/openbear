@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import time
 import unittest.mock
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -57,6 +58,10 @@ def _build_node(out, version=None):
 def node_binary(tmp_path_factory):
     """The real node, for the end-to-end test (and the live tests). Versioned, so it can update
     to a rebuild of itself."""
+    if binary := os.environ.get('OPENBEAR_TEST_NODE'):
+        path = Path(binary)
+        assert path.is_file() and os.access(path, os.X_OK)
+        return path
     return _build_node(tmp_path_factory.mktemp('node-bin') / 'openbear-node', '1.0.0')
 
 
@@ -214,6 +219,18 @@ async def test_node_enrolls_reports_executes_and_is_revoked(env):
     result = await e.servers.exec(123, server_id, 'printf "%s" "$((6*7))"; exit 2')
     assert result['stdout'] == '42' and result['exitCode'] == 2 and result['ok'] is False and result['effectState'] == 'observed'
 
+    # Credentials reach the command as environment and come back masked; the record has the command only.
+    secret = await e.servers.exec(123, server_id, 'printf "%s|" "$OB_SECRET"', env={'OB_SECRET': 's3cr3t-value'})
+    assert secret['stdout'] == '[凭据:OB_SECRET]|' and secret['ok'] is True
+    log = (await api(e, 'GET', f'/api/servers/{server_id}'))['item']['execLog']
+    assert log[0]['command'] == 'printf "%s|" "$OB_SECRET"' and not any('s3cr3t-value' in r['command'] for r in log)
+    session = e.servers.hub.sessions[server_id]
+    features, session.features = session.features, [f for f in session.features if f != 'exec.env']
+    with pytest.raises(InstanceError) as older:
+        await e.servers.exec(123, server_id, 'true', env={'OB_SECRET': 's3cr3t-value'})
+    assert older.value.error == 'node_update_required'
+    session.features = features
+
     # A used code cannot enroll a second machine.
     again = await e.app.post('/api/server-nodes/v1/enroll', json={'code': code, 'publicKey': base64.b64encode(b'k' * 32).decode()})
     assert again.status == 403
@@ -263,6 +280,9 @@ async def test_real_node_enrolls_executes_moves_files_and_updates(env, node_bina
 
     result = await e.servers.exec(123, server_id, 'printf "%s" "$((6*7))"; exit 2')
     assert result['stdout'] == '42' and result['exitCode'] == 2 and result['ok'] is False and result['effectState'] == 'observed'
+    assert 'exec.env' in session.features
+    secret = await e.servers.exec(123, server_id, 'printf "%s|" "$OB_SECRET"; printf "%s" "$OB_SECRET" >&2', env={'OB_SECRET': 's3cr3t-value'})
+    assert secret['stdout'] == '[凭据:OB_SECRET]|' and secret['stderr'] == '[凭据:OB_SECRET]'
 
     folder = e.tmp / 'real-node-files'
     folder.mkdir()
@@ -840,6 +860,61 @@ async def test_controller_pings_a_node_that_keeps_reporting(env, monkeypatch):
             finally:
                 reporter.cancel()
             assert pings == 3 and server_id in e.servers.hub.sessions
+
+
+async def test_reports_come_as_one_deflate_stream_and_a_broken_one_ends_the_session(env):
+    e = env
+    server_id = (await api(e, 'POST', '/api/servers', {'name': 'squeezed'}))['item']['id']
+    code = (await api(e, 'POST', f'/api/servers/{server_id}/enrollment'))['code']
+    key = Ed25519PrivateKey.generate()
+    enrolled = await e.app.post('/api/server-nodes/v1/enroll', json={'code': code, 'publicKey': base64.b64encode(key.public_key().public_bytes_raw()).decode()})
+    controller = Ed25519PublicKey.from_public_bytes(base64.b64decode((await enrolled.json())['controllerKey']))
+    async with aiohttp.ClientSession() as http:
+        async with http.ws_connect(e.url + '/api/server-nodes/v1/connect', headers={'X-OpenBear-Node': server_id}) as ws:
+            channel = await _node_handshake(ws, server_id, key, controller)
+            assert json.loads(channel.open((await ws.receive()).data)[1])['reportStream'] is True
+            deflate = zlib.compressobj(6, zlib.DEFLATED, -zlib.MAX_WBITS)
+
+            async def streamed(value):
+                data = json.dumps(value).encode()
+                await channel.send(hub_module.KIND_REPORT, deflate.compress(data) + deflate.flush(zlib.Z_SYNC_FLUSH))
+            # Only reports belong in the stream: anything else in it is dropped.
+            await streamed({'t': 'hello', 'info': {'hostname': 'smuggled'}, 'caps': {}})
+            for cpu in (11.0, 12.5):
+                await streamed({'t': 'report', 'm': {'cpu': cpu}})
+            async with asyncio.timeout(3):
+                while (server_id not in e.servers.hub.sessions or not e.servers.hub.sessions[server_id].sample
+                       or e.servers.hub.sessions[server_id].sample.get('cpu') != 12.5):
+                    await asyncio.sleep(0.05)
+            assert e.servers.hub.sessions[server_id].info.get('hostname') != 'smuggled'
+            await channel.send(hub_module.KIND_REPORT, b'not deflate at all')
+            async with asyncio.timeout(3):
+                while not ws.closed:
+                    await ws.receive()
+            assert ws.close_code == 1008
+
+
+async def test_a_streamed_report_costs_the_node_what_it_inflates_to(env, monkeypatch):
+    e = env
+    monkeypatch.setattr(hub_module, 'INBOUND_BYTES_PER_S', 1)
+    server_id = (await api(e, 'POST', '/api/servers', {'name': 'padded'}))['item']['id']
+    code = (await api(e, 'POST', f'/api/servers/{server_id}/enrollment'))['code']
+    key = Ed25519PrivateKey.generate()
+    enrolled = await e.app.post('/api/server-nodes/v1/enroll', json={'code': code, 'publicKey': base64.b64encode(key.public_key().public_bytes_raw()).decode()})
+    controller = Ed25519PublicKey.from_public_bytes(base64.b64decode((await enrolled.json())['controllerKey']))
+    async with aiohttp.ClientSession() as http:
+        async with http.ws_connect(e.url + '/api/server-nodes/v1/connect', headers={'X-OpenBear-Node': server_id}) as ws:
+            channel = await _node_handshake(ws, server_id, key, controller)
+            channel.open((await ws.receive()).data)
+            deflate = zlib.compressobj(6, zlib.DEFLATED, -zlib.MAX_WBITS)
+            data = json.dumps({'t': 'report', 'm': {'cpu': 7.0}, 'pad': 'x' * 4_000_000}).encode()
+            part = deflate.compress(data) + deflate.flush(zlib.Z_SYNC_FLUSH)
+            assert len(part) < 50_000
+            await channel.send(hub_module.KIND_REPORT, part)
+            async with asyncio.timeout(3):
+                while server_id not in e.servers.hub.sessions or (e.servers.hub.sessions[server_id].sample or {}).get('cpu') != 7.0:
+                    await asyncio.sleep(0.05)
+            assert e.servers.hub.sessions[server_id].inbound.tokens <= hub_module.INBOUND_BYTES_BURST - len(data)
 
 
 async def _node_handshake(ws, server_id, key, controller=None, **extra):

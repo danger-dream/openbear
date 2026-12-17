@@ -66,7 +66,7 @@ func TestUnauthenticatedSlotsShareBySource(t *testing.T) {
 		first = append(first, c)
 	}
 	slots := len(first)
-	if slots < 2 || slots%2 != 0 {
+	if slots < 3 {
 		t.Fatalf("%d slots", slots)
 	}
 
@@ -83,12 +83,12 @@ func TestUnauthenticatedSlotsShareBySource(t *testing.T) {
 	if !open(newcomer) {
 		t.Fatal("the newcomer was closed")
 	}
-	// 127.0.0.2 now holds one less than 127.0.0.3: it does not get it back.
+	// 127.0.0.2 now holds at most as many as 127.0.0.3 (one less when slots is even): it does not get a slot back.
 	again := dial("127.0.0.2")
 	if open(again) {
 		t.Fatal("a source took a slot back from one holding as many")
 	}
-	if w := waiting(); w["127.0.0.2"] != slots/2-1 || w["127.0.0.3"] != slots/2 {
+	if w := waiting(); w["127.0.0.2"] != (slots+1)/2-1 || w["127.0.0.3"] != slots/2 || w["127.0.0.4"] != 1 {
 		t.Fatalf("waiting %v", w)
 	}
 }

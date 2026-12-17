@@ -229,15 +229,22 @@ func TestSchedulerCoDelPerFlow(t *testing.T) {
 	s, c, drops := testScheduler(8 << 20)
 	rate := 8.0 // 1 MB/s
 	s.setRate(&rate)
-	id := uint16(0)
+	bulk := s.classify(flowPacket(1000, 1400, 0))
+	id, sport := uint16(0), uint16(3000)
 	smallSent := 0
 	for step := 0; step < 1000; step++ {
-		for n := 0; n < 100 && s.buckets[s.classify(flowPacket(1000, 1400, 0))].bytes < 100_000; n++ { // 100 ms standing
+		for n := 0; n < 100 && s.buckets[bulk].bytes < 100_000; n++ { // 100 ms standing
 			id++
 			s.enqueue(flowPacket(1000, 1400, id))
 		}
 		if step%5 == 0 {
-			s.enqueue(flowPacket(uint16(3000+step), 100, 1))
+			// A sparse flow hashed into the bulk flow's bucket waits behind
+			// it, as fair queueing has it; these have buckets of their own.
+			for s.classify(flowPacket(sport, 100, 1)) == bulk {
+				sport++
+			}
+			s.enqueue(flowPacket(sport, 100, 1))
+			sport++
 		}
 		for {
 			b, _, n := s.next()

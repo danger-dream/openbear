@@ -76,9 +76,34 @@ test('servers page layout: board, detail, background jobs, join requests, cards'
     await detail.locator('.ix-more').click();
     await h.page.getByRole('menuitem', {name: '移除节点…'}).click();
     const dialog = h.page.getByRole('dialog', {name: '移除节点'});
-    await dialog.getByRole('button', {name: '移除'}).click();
+    assert.equal(await dialog.getByRole('checkbox').count(), 0);
+    await dialog.getByRole('button', {name: '确认移除'}).click();
     await dialog.waitFor({state: 'hidden'});
     await h.close();
+  });
+
+  await t.test('offline removal confirms once and can be cancelled from detail', {timeout: 90000}, async t => {
+    for (const phone of [false, true]) {
+      const h = await setup(t, phone ? {width: 390, height: 844, touch: true, dark: true} : {});
+      const page = h.page, form = phone ? 'phone' : 'desktop';
+      await page.locator('.pb-card').filter({hasText: 'GoldenCloud-1212'}).click();
+      await page.locator('.sv-detail:visible .ix-more').click();
+      await page.getByRole('menuitem', {name: '移除节点…'}).click();
+      const dialog = page.getByRole('dialog', {name: '移除节点'});
+      await dialog.waitFor();
+      assert.equal(await dialog.getByRole('checkbox').count(), 0);
+      await shot(page, `uninstall-${form}`);
+      await dialog.getByRole('button', {name: '确认移除'}).click();
+      const pending = page.locator('[data-uninstall-pending]');
+      await pending.waitFor();
+      assert.equal(h.calls.find(c => c.method === 'DELETE' && c.path.endsWith('/srv-golf/node')).query.uninstall, '1');
+      await shot(page, `pending-${form}`);
+      await noOverflow(page);
+      await pending.getByRole('button', {name: '取消卸载'}).click();
+      await pending.waitFor({state: 'detached'});
+      assert.ok(h.calls.find(c => c.method === 'POST' && c.path.endsWith('/srv-golf/node/cancel-uninstall')));
+      await h.close();
+    }
   });
 
   await t.test('background jobs: list, output panel with earlier output, stop; phone sheet and no overflow', {timeout: 120000}, async t => {

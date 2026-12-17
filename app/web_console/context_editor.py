@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 
 from aiohttp import web
@@ -34,6 +35,191 @@ from app.task_memory import (
     task_memory_runtime_epoch,
 )
 from app.web_console.core import _WEB_SESSION_KEY
+from app.web_console.message_visibility import VISIBILITY_TYPES, visibility_snapshot
+
+
+def _chunked(items, size=400):
+    seq = list(items)
+    for idx in range(0, len(seq), size):
+        yield seq[idx:idx + size]
+
+
+def _origin_message_id(message) -> int | None:
+    if not isinstance(message, dict):
+        return None
+    meta = message.get('openbear_context_source') or {}
+    if not isinstance(meta, dict):
+        return None
+    for key in ('origin_message_id', 'message_id'):
+        raw = meta.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw
+        if isinstance(raw, str) and raw.isdigit() and int(raw) > 0:
+            return int(raw)
+    for key in ('derived_from', 'id'):
+        raw = str(meta.get(key) or '')
+        if raw.startswith('message:'):
+            tail = raw[len('message:'):]
+            if tail.isdigit() and int(tail) > 0:
+                return int(tail)
+    return None
+
+
+def _origin_turn_uuid(message) -> str:
+    if not isinstance(message, dict):
+        return ''
+    meta = message.get('openbear_context_source') or {}
+    if not isinstance(meta, dict):
+        return ''
+    return str(meta.get('turn_uuid') or '').strip()
+
+
+async def _resolve_removed_operation_ids(
+    conn,
+    *,
+    conv: str,
+    chat: int,
+    baseline_entries: list[dict],
+    working_entries: list[dict],
+) -> list[str]:
+    kept_entry_ids = {str(e.get('entryId') or '') for e in (working_entries or [])}
+    removed_entries = [e for e in (baseline_entries or []) if str(e.get('entryId') or '') not in kept_entry_ids]
+    if not removed_entries:
+        return []
+    kept_entries = [e for e in (baseline_entries or []) if str(e.get('entryId') or '') in kept_entry_ids]
+    kept_mids = {mid for e in kept_entries if (mid := _origin_message_id(e.get('message')))}
+    removed_mids = {mid for e in removed_entries if (mid := _origin_message_id(e.get('message')))} - kept_mids
+    if not removed_mids:
+        return []
+
+    removed_turns = {tu for e in removed_entries if (tu := _origin_turn_uuid(e.get('message')))}
+    kept_turns = {tu for e in kept_entries if (tu := _origin_turn_uuid(e.get('message')))}
+    for chunk in _chunked(removed_mids | kept_mids):
+        slots = ','.join('?' for _ in chunk)
+        cur = await conn.execute(
+            f'SELECT id, turn_uuid FROM messages WHERE chat_id=? AND id IN ({slots})',
+            (chat, *chunk),
+        )
+        for row in await cur.fetchall():
+            tu = str(row['turn_uuid'] or '').strip()
+            if not tu:
+                continue
+            mid = int(row['id'])
+            if mid in kept_mids:
+                kept_turns.add(tu)
+            elif mid in removed_mids:
+                removed_turns.add(tu)
+
+    # Sliding windows can omit independent messages even when every editor row
+    # for a turn was removed. Such a turn cannot lose its ancillary operations.
+    incomplete_turns = set()
+    for chunk in _chunked(removed_turns):
+        slots = ','.join('?' for _ in chunk)
+        cur = await conn.execute(f'SELECT id,turn_uuid FROM messages WHERE chat_id=? AND turn_uuid IN ({slots})',
+                                 (chat, *chunk))
+        for row in await cur.fetchall():
+            if row['id'] not in removed_mids and row['id'] not in kept_mids:
+                incomplete_turns.add(row['turn_uuid'])
+
+    # 1. Direct op_ids linked to removed messages via web_operation_messages.
+    candidate_ops: set[str] = set()
+    for chunk in _chunked(removed_mids):
+        slots = ','.join('?' for _ in chunk)
+        cur = await conn.execute(
+            f'SELECT DISTINCT op_id FROM web_operation_messages WHERE conversation_uuid=? AND message_id IN ({slots})',
+            (conv, *chunk),
+        )
+        for row in await cur.fetchall():
+            candidate_ops.add(str(row['op_id']))
+
+    # Exclude any op that also belongs to a kept message (e.g. a shared container).
+    shared_ops: set[str] = set()
+    if candidate_ops:
+        for chunk in _chunked(candidate_ops):
+            slots = ','.join('?' for _ in chunk)
+            cur = await conn.execute(
+                f'SELECT op_id, message_id FROM web_operation_messages WHERE conversation_uuid=? AND op_id IN ({slots})',
+                (conv, *chunk),
+            )
+            for row in await cur.fetchall():
+                if int(row['message_id']) not in removed_mids:
+                    shared_ops.add(str(row['op_id']))
+
+    direct_ops = candidate_ops - shared_ops
+    visible_types = tuple(sorted(VISIBILITY_TYPES))
+    type_slots = ','.join('?' for _ in visible_types)
+
+    hidden_meta: dict[str, tuple[int, str]] = {}
+    if direct_ops:
+        for chunk in _chunked(direct_ops):
+            slots = ','.join('?' for _ in chunk)
+            cur = await conn.execute(
+                f'''SELECT op_id, display_seq, turn_uuid FROM web_operations
+                    WHERE conversation_uuid=? AND internal=0 AND op_type IN ({type_slots}) AND op_id IN ({slots})''',
+                (conv, *visible_types, *chunk),
+            )
+            for row in await cur.fetchall():
+                hidden_meta[str(row['op_id'])] = (int(row['display_seq'] or 0), str(row['turn_uuid'] or '').strip())
+
+    # 2. Ancillary visible ops (e.g. assistant-error, reasoning, model_retry) in fully removed turns.
+    full_removed_turns = removed_turns - kept_turns - incomplete_turns
+    if full_removed_turns:
+        for chunk in _chunked(full_removed_turns):
+            slots = ','.join('?' for _ in chunk)
+            cur = await conn.execute(
+                f'''SELECT o.op_id, o.display_seq, o.turn_uuid FROM web_operations o
+                    WHERE o.conversation_uuid=? AND o.internal=0 AND o.op_type IN ({type_slots})
+                      AND o.turn_uuid IN ({slots})
+                      AND NOT EXISTS (SELECT 1 FROM web_operation_messages l
+                          WHERE l.conversation_uuid=o.conversation_uuid AND l.op_id=o.op_id)''',
+                (conv, *visible_types, *chunk),
+            )
+            for row in await cur.fetchall():
+                op_id = str(row['op_id'])
+                if op_id not in shared_ops:
+                    hidden_meta[op_id] = (int(row['display_seq'] or 0), str(row['turn_uuid'] or '').strip())
+
+    # 3. Trailing ancillary ops (e.g. assistant-error bubble) when the tail of a turn was deleted.
+    partial_turns = (removed_turns & kept_turns) - incomplete_turns
+    if partial_turns and hidden_meta:
+        kept_ops_by_turn: dict[str, int] = {}
+        if kept_mids:
+            for chunk in _chunked(kept_mids):
+                slots = ','.join('?' for _ in chunk)
+                cur = await conn.execute(
+                    f'''SELECT o.turn_uuid, MAX(o.display_seq) AS max_seq
+                        FROM web_operation_messages l
+                        JOIN web_operations o ON o.conversation_uuid=l.conversation_uuid AND o.op_id=l.op_id
+                        WHERE l.conversation_uuid=? AND l.message_id IN ({slots})
+                          AND o.internal=0 AND o.op_type IN ({type_slots})
+                        GROUP BY o.turn_uuid''',
+                    (conv, *chunk, *visible_types),
+                )
+                for row in await cur.fetchall():
+                    tu = str(row['turn_uuid'] or '').strip()
+                    seq = int(row['max_seq'] or 0)
+                    if tu and seq > kept_ops_by_turn.get(tu, 0):
+                        kept_ops_by_turn[tu] = seq
+        for tu in partial_turns:
+            max_kept_seq = kept_ops_by_turn.get(tu, 0)
+            if not any(t == tu and seq > max_kept_seq for seq, t in hidden_meta.values()):
+                continue
+            cur = await conn.execute(
+                f'''SELECT o.op_id, o.display_seq FROM web_operations o
+                    WHERE o.conversation_uuid=? AND o.turn_uuid=? AND o.internal=0
+                      AND o.op_type IN ({type_slots}) AND o.display_seq > ?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM web_operation_messages l
+                        WHERE l.conversation_uuid=o.conversation_uuid AND l.op_id=o.op_id
+                      )''',
+                (conv, tu, *visible_types, max_kept_seq),
+            )
+            for row in await cur.fetchall():
+                op_id = str(row['op_id'])
+                if op_id not in shared_ops:
+                    hidden_meta[op_id] = (int(row['display_seq'] or 0), tu)
+
+    return [op_id for op_id, _ in sorted(hidden_meta.items(), key=lambda kv: (kv[1][0], kv[0]))]
 
 
 def response(data, status=200):
@@ -197,7 +383,7 @@ class WebAdminContextEditorMixin:
                 return response({'ok': False, 'error': 'busy'}, 409)
             row = await self._conversation_row(request[_WEB_SESSION_KEY].chat_id, conv, require=True)
             try:
-                _, token = await self._editor_snapshot(row)
+                original, token = await self._editor_snapshot(row)
                 if body.get('snapshotToken') != token:
                     return response({'ok': False, 'error': 'context_source_changed'}, 409)
                 doc, issues, _, label, _, _ = await self._editor_compile(row, body)
@@ -207,12 +393,15 @@ class WebAdminContextEditorMixin:
                 edit_id = str(uuid.uuid4())
                 for index, message in enumerate(history):
                     prior = message.get('openbear_context_source') or {}
+                    origin_mid = _origin_message_id(message)
                     # Edited context is a new lineage, never a rewrite of an original event.
                     message['openbear_context_source'] = {
                         **prior, 'id': f'context-edit:{edit_id}:{index}', 'derived_from': prior.get('id', ''),
                         'kind': 'human' if message['role'] == 'user' else 'execution',
                         'reference_only': False, 'task_uuid': '',
                     }
+                    if origin_mid is not None:
+                        message['openbear_context_source']['origin_message_id'] = origin_mid
                     message['openbear_context_source'].pop('message_id', None)
                     message.pop(BUNDLE_FIELD, None)
                 dao = MessageDAO(self.db)
@@ -241,7 +430,34 @@ class WebAdminContextEditorMixin:
                         ON CONFLICT(conversation_uuid) DO UPDATE SET settings_json=excluded.settings_json,document_json=excluded.document_json''',
                         (conv, conv, json.dumps(settings, ensure_ascii=False), json.dumps(package, ensure_ascii=False), now_ts()))
                     await conn.execute('UPDATE sessions SET system_snapshot=?,updated_at=? WHERE chat_id=?', (doc['system'], now_ts(), chat))
-                    await conn.execute('UPDATE web_conversations SET model=?,updated_at=? WHERE conversation_uuid=?', (label, now_ts(), conv))
+                    await conn.execute(
+                        '''UPDATE web_conversations
+                           SET model=?,
+                               status=CASE WHEN status='error' THEN 'idle' ELSE status END,
+                               current_status=CASE WHEN status='error' THEN '就绪' ELSE current_status END,
+                               last_error='',
+                               updated_at=?
+                           WHERE conversation_uuid=?''',
+                        (label, now_ts(), conv),
+                    )
+                    await conn.execute('DELETE FROM web_controller_context_snapshots WHERE chat_id=?', (chat,))
+                    hidden_op_ids = await _resolve_removed_operation_ids(
+                        conn,
+                        conv=conv,
+                        chat=chat,
+                        baseline_entries=original['entries'],
+                        working_entries=body.get('working', {}).get('entries') or [],
+                    )
+                    newly_hidden = 0
+                    if hidden_op_ids:
+                        now_ms = int(time.time() * 1000)
+                        for op_id in hidden_op_ids:
+                            cur = await conn.execute(
+                                'INSERT OR IGNORE INTO web_hidden_operations(conversation_uuid, op_id, hidden_at_ms) VALUES(?,?,?)',
+                                (conv, op_id, now_ms),
+                            )
+                            newly_hidden += int(cur.rowcount or 0)
+                    visibility = await visibility_snapshot(self.db, conv)
                     await dao.save_controller_model_context(chat, conversation_uuid=conv, session_id=sid,
                         protocol=self.config.models.resolve(label)[0].protocol, model=self.config.models.resolve(label)[1].id,
                         model_label=label, state={'messages': serialize_messages(history)})
@@ -256,9 +472,15 @@ class WebAdminContextEditorMixin:
                 return response({'ok': False, 'error': 'context_source_changed'}, 409)
             except (ValueError, TypeError, KeyError) as exc:
                 return response({'ok': False, 'error': str(exc)}, 400)
+            if newly_hidden:
+                await self._live_for(row).publish(
+                    {'type': 'message_visibility.changed', 'visibility': visibility},
+                    persist=False,
+                )
             return response({'ok': True, 'conversation': self._web_conversation_json(row, live=self._live_for(row)),
                 'baseline': baseline, 'snapshotToken': token, 'targetModel': label,
-                'draft': {**draft, 'revision': revision + 1}, 'issues': issues})
+                'draft': {**draft, 'revision': revision + 1}, 'issues': issues,
+                'visibility': visibility, 'hiddenCount': newly_hidden})
 
     async def handle_api_context_editor_branch(self, request):
         row = await self._conversation_from_request(request)
@@ -270,10 +492,13 @@ class WebAdminContextEditorMixin:
                 return response({'ok': False, 'error': 'busy'}, 409)
             row = await self._conversation_row(request[_WEB_SESSION_KEY].chat_id, row['conversation_uuid'], require=True)
             try:
-                _, token = await self._editor_snapshot(row)
+                original, token = await self._editor_snapshot(row)
                 if body.get('snapshotToken') != token:
                     return response({'ok': False, 'error': 'context_source_changed'}, 409)
                 doc, issues, _, label, backend, model = await self._editor_compile(row, body)
+                original_calls = {(call.id, call.name, call.arguments)
+                                  for message in deserialize_messages([e['message'] for e in original['entries']])
+                                  for call in message.get('tool_calls') or []}
                 if any(x['severity'] == 'error' for x in issues):
                     return response({'ok': False, 'error': 'context_validation_failed', 'issues': issues}, 400)
                 title = body.get('title') or f"{row['title']} · 上下文分支"
@@ -300,6 +525,7 @@ class WebAdminContextEditorMixin:
                         history = deserialize_messages([e['message'] for e in doc['entries']])
                         turn = str(uuid.uuid4())
                         tool_ops = {}
+                        inherited = []
                         for m in history:
                             if m['role'] == 'user':
                                 turn = str(uuid.uuid4())
@@ -326,6 +552,8 @@ class WebAdminContextEditorMixin:
                             for call in m.get('tool_calls') or []:
                                 op_id = f'edit-tool:{mid}:{call.id}'
                                 tool_ops[call.id] = op_id
+                                if (call.id, call.name, call.arguments) in original_calls:
+                                    inherited.append((bid, turn, row['conversation_uuid'], call.id))
                                 await self._publish_operation(bid, internal_chat_id=chat, op_id=op_id, op_type='tool',
                                     action='start', turn_uuid=turn, run_root_turn_uuid=turn, lifecycle='active', status='running',
                                     payload={'toolCallId': call.id, 'name': call.name, 'arguments': call.arguments, 'contextEdited': True}, conn=conn)
@@ -343,6 +571,14 @@ class WebAdminContextEditorMixin:
                                 'turn_uuid': turn, 'run_root_turn_uuid': turn, 'task_uuid': ''}
                             # Contents have already been materialized in the editor.
                             m.pop(BUNDLE_FIELD, None)
+                        # Only actual calls retained from the server snapshot can carry
+                        # file access. A branch never owns its parent's scratch paths.
+                        if inherited:
+                            await conn.executemany('''INSERT INTO conversation_files
+                                (conversation_uuid,turn_uuid,call_id,kind,path,identity,size_bytes,sha256,detail,created_at)
+                                SELECT ?,?,call_id,kind,path,identity,size_bytes,sha256,detail,created_at
+                                FROM conversation_files WHERE conversation_uuid=? AND call_id=? AND task_uuid=''
+                                ORDER BY id''', inherited)
                         store = WindowStore(self.db, ContextOwner.controller(chat_id=chat, session_uuid=sid, conversation_uuid=bid))
                         manager = ContextManager(store, WindowPolicy(self.llm_factory.context_window(label)), backend=backend, model=model, model_label=label)
                         await manager.checkpoint(history)

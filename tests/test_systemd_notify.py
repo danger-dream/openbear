@@ -154,7 +154,7 @@ def entrypoint(monkeypatch):
         return call
 
     bot = SimpleNamespace(
-        session=SimpleNamespace(close=mark("bot-close")),
+        session=SimpleNamespace(close=mark("bot-close"), middleware=Mock()),
         delete_webhook=mark("delete-webhook"), set_webhook=mark("set-webhook"),
     )
     service = SimpleNamespace(startup=mark("service-start"), shutdown=mark("service-stop"))

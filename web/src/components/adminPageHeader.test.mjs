@@ -13,7 +13,7 @@ import {Plus, Refresh, InfoFilled} from '@element-plus/icons-vue';
 const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 const header = parse(read('./AdminPageHeader.vue')).descriptor;
 const app = parse(read('../App.vue')).descriptor;
-const names = ['Memory', 'Secrets', 'Docs', 'Skills', 'Mcp'];
+const names = ['Skills', 'Mcp'];
 const pages = Object.fromEntries(names.map(n => [n, parse(read(`../views/${n}View.vue`)).descriptor]));
 const walk = nodes => (nodes || []).flatMap(n => [n, ...walk(Array.isArray(n.children) ? n.children : []), ...walk(n.component?.subTree ? [n.component.subTree] : [])]);
 const ast = sfc => walk(baseParse(sfc.template.content).children);
@@ -116,12 +116,22 @@ test('inline actions remain visible on phones without a redundant more menu', as
   assert.equal((view.html.match(/>全部已读</g) || []).length, 1);
 });
 
-test('all five pages forward navigation/readiness and retain existing primary, refresh and toggle handlers', async () => {
+test('asset pages share a header with navigation, refresh, create and archive actions, never a global reveal', () => {
+  const library = parse(read('./AssetLibrary.vue')).descriptor;
+  const header = ast(library).find(n => n.tag === 'AdminPageHeader');
+  for(const part of ['#mobile-navigation', 'mobile-header-ready', 'refresh()', 'edit(null)', 'update:archived']) assert.ok(header.loc.source.includes(part),part);
+  for(const name of ['Memory','Secrets','Docs']) {
+    const view = read(`../views/${name}View.vue`);
+    for (const part of ['<AssetLibrary', '#mobile-navigation', '@mobile-header-ready', ':start-edit="openEdit"', ':refresh="refresh"', 'v-model:archived']) assert.ok(view.includes(part), name+part);
+    assert.doesNotMatch(view,/showSecretValues/);
+  }
+});
+
+test('skill and MCP pages forward navigation/readiness and retain primary, refresh and toggle handlers', async () => {
   const HeaderSlots = {props:['title','subtitle','description'], emits:['mobile-header-ready'], render() {return Vue.h('header', [this.title, this.subtitle, ...Object.values(this.$slots).flatMap(slot => slot())]);}};
   for (const name of names) {
     const node = ast(pages[name]).find(n => n.tag === 'AdminPageHeader'); assert.ok(node, name);
     const called = [], scope = Vue.reactive({
-      isAdminPhone:false, showArchived:false, showSecretValues:false, tagFilter:[], tagNames:['生产'], usageFilter:'', STALE_DAYS:90, mobileSelectOptions:() => ({}), archivedCount:7, enabledCount:12, expandedEntries:[{},{}], expandedTokens:107, totalTokens:4096,
       summary:{enabled:true}, mcpToggling:false, settingsEntryAvailable:true, settingsHref:'/settings?section=system-settings&setting=mcp.installDir', mcpSettingPaths:['mcp.installDir'], loading:false, reloading:false, installOpen:false,
       emit:(...args) => called.push(args), openEdit:row => called.push(['edit', row]), refresh:() => called.push(['refresh']), load:() => called.push(['load']), clearSelection:() => called.push(['clear']), reloadSkills:() => called.push(['reloadSkills']), reloadMcp:() => called.push(['reloadMcp']), setMcpEnabled:value => called.push(['setMcpEnabled', value]),
       $slots:{'mobile-navigation':() => [Vue.h('button', {'aria-label':'打开导航'}, '导航')]},
@@ -130,13 +140,6 @@ test('all five pages forward navigation/readiness and retain existing primary, r
     assert.match(view.html, /aria-label="打开导航"/);
     view.tree.props.onMobileHeaderReady(true); assert.deepEqual(called.shift(), ['mobile-header-ready', true]);
     for (const button of view.nodes.filter(n => n.type === ElButton)) button.props.onClick();
-    if (['Memory','Secrets','Docs'].includes(name)) {
-      assert.deepEqual(called, [['refresh'],['edit',null]]);
-      const checkbox = view.nodes.find(n => n.type === ElCheckbox);
-      checkbox.props['onUpdate:modelValue'](true); assert.equal(scope.showArchived,true);
-      if (checkbox.props.onChange) {checkbox.props.onChange(); assert.deepEqual(called.slice(-2), [['load'],['clear']]);}
-    }
-    if (name === 'Secrets') {view.nodes.find(n => n.type === ElSwitch).props['onUpdate:modelValue'](true); assert.equal(scope.showSecretValues,true);}
     if (name === 'Skills') {assert.equal(scope.installOpen,true); assert.deepEqual(called,[['reloadSkills']]);}
     if (name === 'Mcp') {
       assert.deepEqual(called,[['load'],['reloadMcp']]);
@@ -145,7 +148,6 @@ test('all five pages forward navigation/readiness and retain existing primary, r
       assert.doesNotMatch(node.loc.source, /MCP 是 OpenBear 接入/);
       assert.match(pages.Mcp.template.content, /<details class="mcp-help admin-inline-help">/);
     }
-    if (name === 'Memory') for (const text of ['启用 12 条','展开 2 条','107 tk','4,096 tk']) assert.ok(view.html.includes(text),text);
   }
 });
 

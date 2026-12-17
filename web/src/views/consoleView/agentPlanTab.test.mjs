@@ -228,7 +228,9 @@ test("managed tasks with a real Plan keep the tab, default selection, recent act
   assert.equal(card.bindings.panelTab.value, "plan");
   assert.equal(tabIds(card.bindings).includes("plan"), true);
   assert.equal(card.bindings.activityLoaded.value, true, "Plan workspace keeps its recent activity feed");
-  assert.ok(requests.eventCalls.length >= 1);
+  assert.equal(requests.eventCalls.length, 1, 'the counts and recent activity share the same events page');
+  assert.equal(card.bindings.monitorTotal.value, 1);
+  assert.deepEqual(card.bindings.activityLines.value.map(line => line.seq), [1]);
 
   snapshot = plannedSnapshot(2);
   await card.bindings.loadWorkspace(true);
@@ -238,6 +240,23 @@ test("managed tasks with a real Plan keep the tab, default selection, recent act
   assert.equal(card.bindings.hasPlan.value, true);
   assert.equal(card.bindings.panelTab.value, "plan");
   assert.equal(tabIds(card.bindings).includes("plan"), true);
+});
+
+test('a failed shared event read is released for retry, and other cursors stay independent', async (t) => {
+  installApi(async () => plannedSnapshot());
+  let calls = 0;
+  Api.rathTaskEvents = async () => {
+    if (++calls === 1) throw new Error('unavailable');
+    return {ok:true, events:[], total:0, monitorTotal:0, hasMore:false};
+  };
+  const card = createCard({taskUuid:'retry',planMode:'managed',status:'running'});
+  t.after(card.stop);
+  await flushAsync();
+  assert.equal(calls, 1);
+  assert.equal(card.bindings.activityLoaded.value, false);
+  await card.bindings.ensurePlanRecentActivity();
+  assert.equal(calls, 2);
+  assert.equal(card.bindings.activityLoaded.value, true);
 });
 
 test("managed and legacy tasks hide a resolved no-Plan tab and fall back to prepared activity", async (t) => {

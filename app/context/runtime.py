@@ -69,8 +69,16 @@ class ContextManager:
         frozen_system: bool = False,
         image_one_turn_resolver: Callable[[], Awaitable[dict[str, bool]]] | None = None,
         rebuild_system: Callable[[str], Awaitable[str]] | None = None,
+        cache_ttl_s: float = 0,
+        cache_expired_min_tokens: int = 0,
     ) -> None:
+        """cache_ttl_s: how long the provider keeps this owner's prompt cache. A
+        request after that, with more than cache_expired_min_tokens of context,
+        compacts first: the whole prefix is written again anyway, so it might as
+        well be small, and so is every read after it."""
         self.store = store
+        self.cache_ttl_s = cache_ttl_s
+        self.cache_expired_min_tokens = cache_expired_min_tokens
         self.policy = policy
         self.backend = backend
         self.model = model
@@ -365,7 +373,13 @@ class ContextManager:
         # into text eviction/summary if there is no older media to replace.
         if retired_media:
             exact = 0
-        needed = not self.media_overflow and (force or self.pending or bool(threshold and max(measured.tokens, exact) >= threshold))
+        last_request = int(((saved or {}).get("state") or {}).get("lastRequestAt") or (saved or {}).get("updated_at") or 0)
+        expired = bool(not force and self.cache_ttl_s and last_request and time.time() - last_request > self.cache_ttl_s
+                       and max(measured.tokens, exact) > self.cache_expired_min_tokens)
+        over = bool(threshold and max(measured.tokens, exact) >= threshold)
+        needed = not self.media_overflow and (force or expired or self.pending or over)
+        # Compacting only for a lapsed cache is worth skipping when it cannot be done, never failing for.
+        optional = expired and not (force or self.pending or over)
         selected = None
         artifact_detail = {"externalizedToolResults": 0, "toolResultTokensSaved": 0}
         outgoing = messages
@@ -387,7 +401,7 @@ class ContextManager:
                 "strategy": self.active_strategy, "scope": "agent" if self.store.owner.kind == "agent" else "root",
                 "ownerKind": self.store.owner.kind, "ownerId": self.store.owner.key,
                 "compactionId": f"context-compaction:{uuid.uuid4()}", "status": "running", "active": True,
-                "source": source or ("overflow" if force else "model_return" if self.pending else "pre_model_request"),
+                "source": source or ("overflow" if force else "cache_expired" if expired else "model_return" if self.pending else "pre_model_request"),
                 "beforeEstimateTokens": measured.tokens, "estimateOnly": True,
             }
             if self.on_state:
@@ -417,18 +431,25 @@ class ContextManager:
             strategy = self.strategies.get(self.active_strategy)
             if strategy is None:
                 raise ContextCompressionError(f"context_strategy_unavailable:{self.active_strategy}")
-            selected = await strategy.compress(CompressionRequest(
-                working, estimator, self.policy.target(attempt), ceiling,
-                active_task_uuid=self.store.owner.task_uuid if self.store.owner.kind == "agent" else "",
-                active_run_root_turn_uuid=self.active_run_root_turn_uuid,
-                dialogue_target=self.policy.dialogue_target(attempt),
-            ))
-            outgoing = selected.messages
-            for message in outgoing:
-                if source_of(message).get("kind") == "required_runtime":
-                    message["openbear_context_source"] = {**source_of(message), "kind": "runtime"}
-            measured = estimator(outgoing)
-            self.last_estimate = measured
+            try:
+                selected = await strategy.compress(CompressionRequest(
+                    working, estimator, self.policy.target(attempt), ceiling,
+                    active_task_uuid=self.store.owner.task_uuid if self.store.owner.kind == "agent" else "",
+                    active_run_root_turn_uuid=self.active_run_root_turn_uuid,
+                    dialogue_target=self.policy.dialogue_target(attempt),
+                ))
+            except ContextCompressionError:
+                if not optional:
+                    raise
+                selected = None
+                artifact_detail = {"externalizedToolResults": 0, "toolResultTokensSaved": 0}
+            if selected is not None:
+                outgoing = selected.messages
+                for message in outgoing:
+                    if source_of(message).get("kind") == "required_runtime":
+                        message["openbear_context_source"] = {**source_of(message), "kind": "runtime"}
+                measured = estimator(outgoing)
+                self.last_estimate = measured
         if ceiling and measured.tokens > ceiling:
             raise RequiredContextTooLarge(measured.tokens, ceiling)
         compressed = bool(selected and (selected.changed or serialize_messages(outgoing) != serialize_messages(messages)))

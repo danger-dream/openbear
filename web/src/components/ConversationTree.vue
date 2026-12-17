@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   Aim, Box, ArrowDown, ArrowRight, ChatLineRound, Check, Clock, Connection, Delete, DocumentCopy,
-  EditPen, Finished, Folder, FolderAdd, FolderOpened, InfoFilled, Loading, MagicStick, MoreFilled,
+  EditPen, Files, Finished, Folder, FolderAdd, FolderOpened, InfoFilled, Loading, MagicStick, MoreFilled,
   Plus, Refresh, RefreshLeft, Search, Star, StarFilled, Timer, SetUp, Tools, UserFilled, User,
 } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -28,6 +28,7 @@ import { referenceCatalog, referenceItem, acceptActivityReadReceipt } from "../r
 import { REFERENCE_MIME, referenceToken } from "../references/codec.js";
 import AnimatedConversationTitle from "./AnimatedConversationTitle.vue";
 import ConversationSelectionBar from "./ConversationSelectionBar.vue";
+import {cleanupPreviewExpired, confirmConversationDeletion, showDeletionResult} from './conversationDeletion.js';
 import { automaticRow, batchMessage, rangeSelection, selectableRow } from "./conversationTreeSelection.js";
 import { modelDefaultThinking, modelThinkingLevels } from "../views/consoleView/display.js";
 import {
@@ -42,7 +43,7 @@ const props = defineProps({
   // Off while a page that must keep its own route (e.g. instances) is shown.
   autoOpenSelected: { type: Boolean, default: true },
 });
-const emit = defineEmits(["open", "new-conversation", "rows", "selected-folder", "refresh-list", "delete-conversation", "conversations-deleted", "folder-removed", "conversation-properties", "activity-status", "show-pending"]);
+const emit = defineEmits(["open", "new-conversation", "rows", "selected-folder", "refresh-list", "delete-conversation", "conversations-deleted", "folder-removed", "view-resources", "conversation-properties", "activity-status", "show-pending"]);
 
 defineExpose({
   refresh: (options = {}) => refreshTree({ preserve: true, ...options }),
@@ -951,18 +952,25 @@ function showBatchResult(verb, result) {
 async function batchDelete() {
   const ids = [...selection.value.keys()];
   if (!ids.length || selectionBusy.value) return;
-  try {
-    await ElMessageBox.confirm(`确定删除选中的 ${ids.length} 个会话吗？所有消息和历史记录将被清除，不可恢复。`, "批量删除会话", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
-  } catch { return; }
   selectionBusy.value = true;
   try {
-    const result = await Api.batchConversations({ action: "delete", conversationIds: ids });
+    const titles = new Map(selectedRows.value.map(row => [row.conversationUuid, liveConversationTitle(row)]));
+    let tokens, result;
+    for (;;) {
+      try { tokens = await confirmConversationDeletion(titles, true, Boolean(tokens)); } catch { return; }
+      try {
+        result = await Api.batchConversations({ action: "delete", conversationIds: ids, ...(tokens ? {cleanupTokens: tokens} : {}) });
+        break;
+      } catch (error) {
+        if (!tokens || !cleanupPreviewExpired(error)) throw error;
+      }
+    }
     const deleted = (result.results || []).filter(item => item.ok).map(item => item.conversationUuid);
     for (const uuid of deleted) forgetConversation(uuid);
     dropSelection(deleted);
     if (deleted.length) emit("conversations-deleted", deleted);
     await refreshTree({ preserve: true, trackActive: false });
-    showBatchResult("删除", result);
+    showDeletionResult(batchMessage('删除', result), result.results || [], tokens);
   } catch (error) { ElMessage.error(apiError(error)); }
   finally { selectionBusy.value = false; }
 }
@@ -1738,6 +1746,7 @@ async function runMenuAction(action) {
     else if (action === "properties" && row.kind === "group") groupProperties.value = { open: true, groupId: row.groupId };
     else if (action === "properties") await showProperties(row);
     else if (action === "conversation-properties") emit('conversation-properties', row);
+    else if (action === "view-resources" && !row.local) emit('view-resources', row);
     else if (action === "refresh-prompt" && !row.local && !running(row)) {
       promptRow.value = { ...row };
       promptDialog.value = true;
@@ -2043,6 +2052,7 @@ onBeforeUnmount(() => {
             <button v-if="!menu.row?.assistant" role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('move')"><el-icon><FolderOpened /></el-icon><span>移动到…</span></button>
             <button role="menuitem" :disabled="menu.row?.local || running(menu.row)" @click="runMenuAction('refresh-prompt')"><el-icon><Refresh /></el-icon><span>更新系统提示词…</span></button>
             <button role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('archive')"><el-icon><component :is="menu.row?.archived ? RefreshLeft : Box" /></el-icon><span>{{ menu.row?.archived ? '取消归档' : '归档' }}</span></button>
+            <button role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('view-resources')"><el-icon><Files /></el-icon><span>查看资源</span></button>
             <button role="menuitem" @click="runMenuAction('conversation-properties')"><el-icon><InfoFilled /></el-icon><span>会话属性</span></button>
             <hr />
             <button class="danger" role="menuitem" :disabled="running(menu.row)" @click="runMenuAction('delete-conversation')"><el-icon><Delete /></el-icon><span>删除会话</span></button>

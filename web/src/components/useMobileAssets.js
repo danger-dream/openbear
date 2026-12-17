@@ -1,83 +1,75 @@
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
-import { apiError } from "../api";
-import { useAdminPhone } from "../adminViewport.js";
-import "../mobile-assets.css";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { Api, apiError } from '../api';
+import { useAdminPhone } from '../adminViewport.js';
 
-// Presentation state only. Reads and mutations stay with the owning asset page.
-export function useMobileAssets({ items, loadDetail, isSelected, setSelected, clearSelection, actions }) {
-  const isAdminPhone = useAdminPhone();
-  const mobileMode = ref("browse");
-  const mobileId = ref(null);
-  const mobileOpen = ref(false);
-  const mobileView = ref("detail");
-  const mobileDetail = ref(null);
-  const mobileLoading = ref(false);
-  const mobileError = ref("");
-  const mobileBusy = ref(false);
-  const mobileItem = computed(() => items.value.find(row => row.id === mobileId.value) || null);
-  let request = 0;
-  let alive = true;
-  function closeMobileAsset() {
-    request++;
-    mobileOpen.value = false;
-    mobileDetail.value = null;
-    mobileLoading.value = false;
-    mobileError.value = "";
-  }
-  function setMobileMode(mode) {
-    closeMobileAsset();
-    clearSelection();
-    mobileMode.value = mode;
-  }
-  async function reloadMobileDetail() {
-    const item = mobileItem.value;
-    if (!item || !mobileOpen.value) return;
-    const current = ++request;
-    mobileLoading.value = true;
-    mobileError.value = "";
+// Both layouts share the same selection; only an open phone sheet may retain its detail.
+export function useAssetDetail(kind, items, editing, scope = items) {
+  const phone = useAdminPhone();
+  const open = ref(false), id = ref(null), detail = shallowRef(null), error = ref(''), loading = ref(false);
+  // A full-text search may temporarily have no matches while its bodies reload.
+  const selected = computed(() => phone.value
+    ? scope.value.find(row => row.id === id.value)
+    : items.value.find(row => row.id === id.value) || items.value[0]);
+  let generation = 0;
+  async function read() {
+    const request = ++generation;
+    const item = selected.value;
+    detail.value = null;
+    loading.value = false;
+    error.value = '';
+    if (editing.value || !item || (phone.value && !open.value)) return;
+    loading.value = true;
     try {
-      const result = await loadDetail(item.id);
-      if (result?.ok === false || !result?.item) throw new Error(result?.error || "条目不存在");
-      if (alive && current === request) mobileDetail.value = result.item;
-    } catch (error) {
-      if (alive && current === request) mobileError.value = apiError(error);
-    } finally {
-      if (alive && current === request) mobileLoading.value = false;
-    }
+      const result = await Api[{ mem: 'entry', doc: 'doc', secret: 'secret' }[kind]](item.id);
+      if (request !== generation) return;
+      if (!result?.item || result.ok === false || result.item.id !== item.id) throw new Error(result?.error || '条目不存在');
+      detail.value = result.item;
+    } catch (err) {
+      if (request === generation) error.value = apiError(err);
+    } finally { if (request === generation) loading.value = false; }
   }
-  async function openMobileAsset(item, view = "detail") {
-    if (!isAdminPhone.value || mobileBusy.value) return;
-    if (mobileMode.value === "select") { setSelected(item.id, !isSelected(item.id)); return; }
-    if (mobileMode.value === "sort") return;
-    closeMobileAsset();
-    mobileId.value = item.id;
-    mobileView.value = view;
-    mobileOpen.value = true;
-    if (view === "detail") await reloadMobileDetail();
+  function select(item) {
+    id.value = item.id;
+    if (phone.value) open.value = true;
   }
-  async function runMobileAction(action) {
-    const item = mobileItem.value;
-    if (!item || mobileBusy.value) return;
-    if (action === "more") { mobileView.value = "actions"; return; }
-    if (!actions[action]) return;
-    mobileBusy.value = true;
-    try {
-      if (action === "edit") {
-        closeMobileAsset();
-        await nextTick();
-        if (!alive || !isAdminPhone.value) return;
+  watch(phone, isPhone => { open.value = isPhone && editing.value; });
+  watch(selected, item => {
+    if (!item && !editing.value) open.value = false;
+  });
+  watch([selected, open, editing, phone], read, { immediate: true });
+  onBeforeUnmount(() => { generation++; });
+  return { phone, open, id, selected, detail, error, loading, read, select };
+}
+
+// The list endpoint only returns document metadata. Build a local index on first search,
+// bounded to this list revision. A new keystroke reuses the same in-flight reads.
+export function useDocumentBodies(items, query) {
+  const bodies = shallowRef(new Map()), pending = ref(false), failed = ref(false);
+  let revision = 0, started = false;
+  async function index() {
+    if (pending.value) return;
+    const run = revision;
+    started = true;
+    failed.value = false;
+    pending.value = true;
+    const next = new Map(bodies.value);
+    const queue = items.value.filter(row => !next.has(row.id));
+    let cursor = 0;
+    async function worker() {
+      while (cursor < queue.length && run === revision) {
+        const row = queue[cursor++];
+        try {
+          const { item } = await Api.doc(row.id);
+          if (!item || item.id !== row.id) throw new Error('文档不存在');
+          next.set(row.id, item.content || '');
+        } catch { if (run === revision) failed.value = true; }
       }
-      await actions[action](item);
-      if (alive && ["archive", "remove"].includes(action)) closeMobileAsset();
-    } catch (error) {
-      if (alive && error !== "cancel" && error !== "close") ElMessage.error("操作失败: " + apiError(error));
-    } finally { mobileBusy.value = false; }
+    }
+    await Promise.all(Array.from({length: Math.min(queue.length, 4)}, worker));
+    if (run === revision) { bodies.value = next; pending.value = false; }
   }
-  watch(mobileOpen, open => { if (!open) closeMobileAsset(); });
-  watch(mobileItem, item => { if (!item) closeMobileAsset(); });
-  watch(isAdminPhone, () => setMobileMode("browse"));
-  onBeforeUnmount(() => { alive = false; closeMobileAsset(); });
-  return { isAdminPhone, mobileMode, mobileOpen, mobileView, mobileItem, mobileDetail, mobileLoading, mobileError, mobileBusy,
-    openMobileAsset, closeMobileAsset, setMobileMode, runMobileAction, reloadMobileDetail };
+  watch(items, () => { revision++; started = false; pending.value = false; failed.value = false; bodies.value = new Map(); });
+  watch([items, query], () => { if (!started && query.value && items.value.length) index(); });
+  onBeforeUnmount(() => { revision++; });
+  return { bodies, pending, failed, index };
 }

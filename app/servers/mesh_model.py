@@ -108,6 +108,9 @@ def upgrade(doc):
     if doc.get('lineRules') and doc['relayLinks']['mode'] == 'full':
         doc.setdefault('_fullLineRules', False)
     doc['settings'].setdefault('reachability', {'stun': []})
+    health = doc['settings'].get('health')
+    if isinstance(health, dict) and all(health.get(k) == v for k, v in mesh_config.OLD_LEASE.items()):
+        health.update({k: HEALTH[k] for k in mesh_config.OLD_LEASE})
     doc['settings'].setdefault('proxy', mesh_proxy.default_settings())
     # A mesh from before auto links keeps the links it has until the user turns them on.
     doc['settings'].setdefault('autoLinks', {**mesh_autolinks.default_settings(), 'enabled': False})

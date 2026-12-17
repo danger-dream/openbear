@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {ref, nextTick} from 'vue';
+import {ref, reactive, watch, nextTick} from 'vue';
 import {parse} from '@vue/compiler-sfc';
 import postcss from 'postcss';
 
@@ -19,6 +19,23 @@ function css(file,selector,width=390){const styles=parse(read(file)).descriptor.
     rule.walkDecls(d=>out[d.prop]=d.value);
   });return out;
 }
+test('turn navigation follows a new position, not every stream update to the same turn',async t=>{
+  const script=parse(read('./TurnMinimap.vue')).descriptor.scriptSetup.content;
+  const props=reactive({activeTurnIndex:2,turns:[{id:'a'},{id:'b'},{id:'c'}]});
+  let calls=0;
+  const rail=ref({querySelector:()=>({scrollIntoView(){calls++;}})});
+  const stop=vm.runInNewContext(script.slice(script.indexOf('watch('),script.indexOf('function turnNavLabel')),{watch,props,nextTick,rail});
+  t.after(stop);
+  const settled=()=>new Promise(resolve=>setImmediate(resolve));
+  await settled();assert.equal(calls,1);
+  props.turns=props.turns.map(turn=>({...turn,events:[{}]}));
+  await settled();assert.equal(calls,1);
+  props.activeTurnIndex=0;
+  await settled();assert.equal(calls,2);
+  props.turns.push({id:'d'});
+  await settled();assert.equal(calls,3);
+});
+
 function geometry(){
   const el={scrollHeight:2000,clientHeight:500,scrollTop:1500};
   const c=vm.createContext({scroller:ref(el),scrollerOverflow:ref(false),scrollerAwayFromBottom:ref(false),SCROLL_BOTTOM_THRESHOLD:80});

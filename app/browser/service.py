@@ -19,6 +19,7 @@ from app.browser.cdp import CDP
 from app.browser.connection import probe_connection
 from app.browser.contract import ACTIONS, LOCAL_ACTIONS, SUMMARIES, Request, StepError, usage
 from app.browser.worker import Worker, WorkerError
+from app.conversation_files import capture
 from app.interaction_data import explicit_authorization
 
 
@@ -973,6 +974,7 @@ class BrowserService:
             if actual.stat().st_size > self.cfg.max_artifact_bytes:
                 actual.unlink()
                 raise RuntimeError("artifact_too_large")
+            capture.record(actual, 'browser')
             reference = "workspace/" + actual.relative_to(self.workspace).as_posix()
             result["artifact"] = reference
             result["link"] = f"[{actual.name}]({reference})"

@@ -6,18 +6,21 @@ originals only), blocked, or error when the answers prove nothing either way."""
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
 import time
 from urllib.parse import urlsplit
 
 from app.instances.contracts import InstanceError
+from app.servers import ip_direct
 from app.servers.checks import ServerChecks
 from app.webhooks.repository import one
 
 # Bump when the checks or verdicts change: summaries made by an older one are made again.
 VERSION = 1
 FEATURE = 'net.http'
+DNS_FEATURE = 'net.dns'
 SERVICES = ('google', 'youtube', 'openai', 'anthropic', 'gemini', 'netflix', 'spotify', 'reddit', 'tiktok')
 # Each server every six hours, and as soon as its address changes.
 EVERY_S = 6 * 3600
@@ -26,20 +29,42 @@ UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 PAGE = {'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9'}
 # Google's consent page would stand in for YouTube's own outside the EU's reach too.
 CONSENT = 'SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjUwNzMwLjA1X3AwGgJlbiACGgYIgPC_xAY'
-# Cloudflare's interstitial: the service behind it never saw the request.
-CHALLENGE = ('cf_chl_opt', '_cf_chl', 'just a moment', 'cf-browser-verification', 'enable javascript and cookies to continue')
+# Multi-vendor WAF / anti-bot interstitial markers: the service behind them never saw the request.
+CHALLENGE_CF = (
+    'cf_chl_opt', '_cf_chl', 'just a moment', 'cf-browser-verification', 'enable javascript and cookies to continue',
+    'challenges.cloudflare.com/turnstile', '/cdn-cgi/challenge-platform/', 'attention required! | cloudflare',
+)
+CHALLENGE_WAF = ('_incapsula_resource', 'px-captcha', 'captcha-delivery.com', 'sec-cpt-if')
+CHALLENGE = CHALLENGE_CF + CHALLENGE_WAF
 NETFLIX_LICENSED, NETFLIX_ORIGINAL = '70143836', '80197526'
 GEMINI_REFUSED = {'RU', 'BY', 'CN', 'KP', 'IR', 'CU', 'SY'}
 SPOTIFY_REFUSED = {'CN', 'RU', 'BY', 'KP', 'IR', 'CU', 'SY'}
+_SHARED_V4 = ipaddress.ip_network('100.64.0.0/10')
+_MULTIPART_SLD = {'co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'ne', 'or'}
+_NX_PREFIX = 'openbear-nx-check'
+_SERVICE_REQUESTS = {
+    'google': ('google',),
+    'youtube': ('youtube',),
+    'openai': ('openai', 'openai.trace'),
+    'anthropic': ('anthropic', 'anthropic.api'),
+    'gemini': ('gemini',),
+    'netflix': ('netflix', 'netflix.original'),
+    'spotify': ('spotify',),
+    'reddit': ('reddit',),
+    'tiktok': ('tiktok',),
+}
 
 
 def _request(rid, url, *, headers=None, find=None, contains=None, json_paths=None, method='GET', body=''):
     """find: {name: (pattern, last)}; contains: {name: [texts]} (any of them); json_paths: {name: path}."""
-    find, contains, json_paths = find or {}, {**(contains or {}), 'challenge': CHALLENGE}, json_paths or {}
+    find = find or {}
+    contains = {**(contains or {}), 'challenge': CHALLENGE_CF, 'waf': CHALLENGE_WAF}
+    json_paths = json_paths or {}
     texts = [(name, text) for name, group in contains.items() for text in group]
     return {'id': rid, 'url': url, 'method': method, 'body': body, 'headers': {**PAGE, **(headers or {})},
             'find': [{'re': pattern, 'last': last} for pattern, last in find.values()],
             'contains': [text for _, text in texts], 'json': list(json_paths.values()),
+            'responseHeaders': list(ip_direct.WAF_HEADERS),
             '_names': (list(find), [name for name, _ in texts], list(json_paths))}
 
 
@@ -108,6 +133,7 @@ class Answer:
         self.status = raw.get('status') if isinstance(raw.get('status'), int) else 0
         self.url, self.size = str(raw.get('url') or ''), raw.get('size') if isinstance(raw.get('size'), int) else 0
         self.error = str(raw.get('error') or '') or ('' if self.status else 'no_answer')
+        self.headers = {str(k).lower(): str(v).strip() for k, v in (raw.get('headers') or {}).items()} if isinstance(raw.get('headers'), dict) else {}
 
         def listed(key, n):
             value = raw.get(key)
@@ -122,12 +148,28 @@ class Answer:
     def ok(self):
         return 200 <= self.status < 400
 
+    def waf_kind(self):
+        if self.headers.get('cf-mitigated', '').lower() == 'challenge':
+            return 'challenge'
+        if self.headers.get('x-amzn-waf-action', '').lower() in ('challenge', 'captcha') or self.headers.get('x-dd-b'):
+            return 'waf'
+        if self.status in (403, 429, 503):
+            if self.has.get('challenge'):
+                return 'challenge'
+            if self.headers.get('x-datadome') or self.has.get('waf'):
+                return 'waf'
+        return ''
+
+    def is_waf_challenge(self):
+        return bool(self.waf_kind())
+
     def problem(self, *, text=True):
         """Why this answer says nothing about the service, or ''."""
         if self.error:
             return 'timeout' if self.error == 'timeout' else 'failed'
-        if self.status in (403, 429, 503) and self.has.get('challenge'):
-            return 'challenge'
+        kind = self.waf_kind()
+        if kind:
+            return kind
         if self.status == 429 or self.status >= 500 or self.status < 200:
             return 'http'
         if text and not self.size:
@@ -220,7 +262,7 @@ def judge(results):
         _verdict('blocked' if where in SPOTIFY_REFUSED else 'ok', where)
 
     r, where = a['reddit'], a['reddit.region'].find['region']
-    if r.error or (r.status in (403, 429, 503) and r.has['challenge']):
+    if r.error or r.is_waf_challenge():
         out['reddit'] = _verdict('error', note=r.problem())
     elif r.has['blocked'] or r.status == 403:
         # Reddit turns away hosting ranges whatever their country.
@@ -244,6 +286,184 @@ def now_ms():
     return int(time.time() * 1000)
 
 
+def _parse_ips(answers):
+    out = []
+    for raw in answers or []:
+        try:
+            out.append(ipaddress.ip_address(str(raw)))
+        except ValueError:
+            pass
+    return out
+
+
+def _is_routable_ip(addr):
+    if not addr.is_global or addr.is_private or addr.is_multicast:
+        return False
+    if addr.version == 4 and addr in _SHARED_V4:
+        return False
+    return True
+
+
+def _narrow_bucket(addr):
+    return ('v4', addr.packed[:3]) if addr.version == 4 else ('v6', addr.packed[:6])
+
+
+def _wide_bucket(addr):
+    return ('v4', addr.packed[:2]) if addr.version == 4 else ('v6', addr.packed[:4])
+
+
+def _registrable_root(host):
+    labels = [p for p in host.lower().strip('.').split('.') if p]
+    if len(labels) <= 2:
+        return '.'.join(labels)
+    if len(labels[-1]) == 2 and labels[-2] in _MULTIPART_SLD and len(labels) >= 3:
+        return '.'.join(labels[-3:])
+    return '.'.join(labels[-2:])
+
+
+def classify_dns_host(host, sys_rec, sys_wc, pub_rec, pub_wc):
+    """Four-stage native-vs-DNS unlock check for one hostname:
+    1) /etc/hosts or non-public/CGNAT IP -> dns
+    2) Wildcard non-existent subdomain hijacking -> dns
+    3) Narrow subnet match -> native; public CNAME stripped locally -> dns
+    4) Wide-divergent apex domain -> candidate for cross-service SNI-proxy convergence."""
+    sys_ips = _parse_ips((sys_rec or {}).get('answers'))
+    if not sys_ips:
+        return ('unknown', None)
+    if (sys_rec or {}).get('fromHosts') or any(not _is_routable_ip(ip) for ip in sys_ips):
+        return ('dns', None)
+
+    wc_ips = _parse_ips((sys_wc or {}).get('answers'))
+    if wc_ips:
+        pub_wc_ok = isinstance(pub_wc, dict) and not pub_wc.get('error')
+        pub_wc_ips = _parse_ips((pub_wc or {}).get('answers'))
+        if pub_wc_ok and not pub_wc_ips:
+            return ('dns', None)
+        if not pub_wc_ok and not (sys_rec or {}).get('hasCname') and ({_narrow_bucket(a) for a in wc_ips} & {_narrow_bucket(b) for b in sys_ips}):
+            return ('dns', None)
+
+    pub_ips = _parse_ips((pub_rec or {}).get('answers'))
+    if not pub_ips:
+        return ('unknown', None)
+    if {_narrow_bucket(a) for a in sys_ips} & {_narrow_bucket(b) for b in pub_ips}:
+        return ('native', None)
+    pub_cname = bool((pub_rec or {}).get('hasCname'))
+    sys_cname = bool((sys_rec or {}).get('hasCname'))
+    if pub_cname and not sys_cname:
+        return ('dns', None)
+    if not pub_cname and not ({_wide_bucket(a) for a in sys_ips} & {_wide_bucket(b) for b in pub_ips}):
+        return ('divergent', (_registrable_root(host), sorted({_narrow_bucket(a) for a in sys_ips})))
+    return ('native', None)
+
+
+def evaluate_unlock_modes(service_hosts, host_checks):
+    """Fold per-host DNS checks into per-service 'native' | 'dns', upgrading divergent apex
+    domains that converge onto the same /24 or /48 SNI-proxy subnet across different roots."""
+    modes = {}
+    apex_seen = {}  # subnet -> [(svc, root)]
+    for svc, hosts in service_hosts.items():
+        any_known = False
+        chosen = ''
+        for host in hosts:
+            kind, meta = host_checks.get(host, ('unknown', None))
+            if kind == 'dns':
+                chosen = 'dns'
+                break
+            if kind == 'native':
+                any_known = True
+            elif kind == 'divergent' and meta:
+                any_known = True
+                root, subnets = meta
+                converged = False
+                for sub in subnets:
+                    entries = apex_seen.setdefault(sub, [])
+                    for prev_svc, prev_root in entries:
+                        if prev_root != root:
+                            converged = True
+                            modes[prev_svc] = 'dns'
+                    if all(s != svc for s, _ in entries):
+                        entries.append((svc, root))
+                if converged:
+                    chosen = 'dns'
+                    break
+        if chosen:
+            modes[svc] = chosen
+        elif any_known:
+            modes[svc] = 'native'
+    return modes
+
+
+def _hosts_for_services(verdicts, results):
+    by_id = {r.get('id'): r for r in (results or []) if isinstance(r, dict)}
+    req_by_id = {r['id']: r['url'] for r in REQUESTS}
+    out = {}
+    for svc, v in verdicts.items():
+        if v.get('state') not in ('ok', 'limited'):
+            continue
+        hosts = []
+        for rid in _SERVICE_REQUESTS.get(svc, ()):
+            for raw_url in ((by_id.get(rid) or {}).get('url'), req_by_id.get(rid)):
+                host = (urlsplit(str(raw_url or '')).hostname or '').lower().rstrip('.')
+                if host and host not in hosts:
+                    try:
+                        ipaddress.ip_address(host)
+                    except ValueError:
+                        hosts.append(host)
+        if hosts:
+            out[svc] = hosts
+    return out
+
+
+async def attach_dns_unlock_modes(service, owner, server_id, family, verdicts, results, has_v4, has_v6):
+    """Run differential DNS checks on unlocked services when the node supports net.dns."""
+    service_hosts = _hosts_for_services(verdicts, results)
+    if not service_hosts:
+        return
+    baselines = ['1.1.1.1', '8.8.8.8'] if has_v4 else (['2606:4700:4700::1111', '2001:4860:4860::8888'] if has_v6 else [])
+    if not baselines:
+        return
+    qtype = 'AAAA' if family == 6 else 'A'
+    all_hosts = sorted({h for hs in service_hosts.values() for h in hs})
+    queries = []
+    for h in all_hosts:
+        queries.append({'id': f'sys:{h}', 'name': h, 'type': qtype, 'checkHosts': True, 'timeoutMs': 2500})
+        queries.append({'id': f'wc:{h}', 'name': f'{_NX_PREFIX}.{h}', 'type': qtype, 'timeoutMs': 2500})
+        queries.append({'id': f'pub:{h}', 'name': h, 'type': qtype, 'server': baselines[0], 'timeoutMs': 2500})
+    try:
+        reply = await service._node_call(owner, server_id, 'net.dns', {'queries': queries[:60]}, timeout=20)
+    except Exception:
+        return
+    by_id = {r.get('id'): r for r in (reply or {}).get('results') or [] if isinstance(r, dict)}
+
+    # Only query baseline wildcard or fallback baseline when needed to keep DNS traffic minimal.
+    extra = []
+    for h in all_hosts:
+        wc = by_id.get(f'wc:{h}') or {}
+        if wc.get('answers'):
+            extra.append({'id': f'pubwc:{h}', 'name': f'{_NX_PREFIX}.{h}', 'type': qtype, 'server': baselines[0], 'timeoutMs': 2500})
+        pub = by_id.get(f'pub:{h}') or {}
+        if (pub.get('error') or not pub.get('answers')) and len(baselines) > 1:
+            extra.append({'id': f'pub2:{h}', 'name': h, 'type': qtype, 'server': baselines[1], 'timeoutMs': 2500})
+    if extra:
+        try:
+            reply2 = await service._node_call(owner, server_id, 'net.dns', {'queries': extra[:60]}, timeout=15)
+            for r in (reply2 or {}).get('results') or []:
+                if isinstance(r, dict) and r.get('id'):
+                    by_id[r['id']] = r
+        except Exception:
+            pass
+
+    checks = {}
+    for h in all_hosts:
+        pub = by_id.get(f'pub:{h}')
+        if not pub or pub.get('error') or not pub.get('answers'):
+            pub = by_id.get(f'pub2:{h}') or pub
+        checks[h] = classify_dns_host(h, by_id.get(f'sys:{h}'), by_id.get(f'wc:{h}'), pub, by_id.get(f'pubwc:{h}'))
+    for svc, mode in evaluate_unlock_modes(service_hosts, checks).items():
+        if svc in verdicts:
+            verdicts[svc]['mode'] = mode
+
+
 class UnlockChecks(ServerChecks):
     """Runs the checks on the nodes that have net.http and keeps each server's newest result in
     its node record, under unlock: {v, at, ips, v4?, v6?} (the families it has an address in)."""
@@ -260,7 +480,8 @@ class UnlockChecks(ServerChecks):
 
     async def check(self, server_id):
         """Run the checks now; the new summary. The record keeps its last one when the node cannot be asked."""
-        if server_id not in self.service.hub.sessions:
+        session = self.service.hub.sessions.get(server_id)
+        if not session:
             raise InstanceError('node_offline', 409)
         if not self.capable(server_id):
             raise InstanceError('node_update_required', 409)
@@ -270,6 +491,7 @@ class UnlockChecks(ServerChecks):
         info = json.loads(row['info_json'] or '{}').get('info') or {}
         ips = addresses(info)
         families = [f for f, ip in ((4, ips[0]), (6, ips[1])) if ip] or [4]
+        has_dns = DNS_FEATURE in session.features
 
         async def family(f):
             try:
@@ -278,7 +500,11 @@ class UnlockChecks(ServerChecks):
                 if exc.error == 'unsupported_method':
                     raise InstanceError('node_update_required', 409) from None
                 raise
-            return f'v{f}', judge(reply.get('results'))
+            results = reply.get('results')
+            judged = judge(results)
+            if has_dns:
+                await attach_dns_unlock_modes(self.service, row['owner'], server_id, f, judged, results, bool(ips[0]), bool(ips[1]))
+            return f'v{f}', judged
         summary = {'v': VERSION, 'at': now_ms(), 'ips': ips, **dict(await asyncio.gather(*(family(f) for f in families)))}
         await self._save(server_id, summary)
         # The detail page's full list is measured each time these are.

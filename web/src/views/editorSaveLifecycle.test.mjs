@@ -5,7 +5,6 @@ import vm from 'node:vm';
 import * as Vue from 'vue';
 import {parse} from '@vue/compiler-sfc';
 import {parse as parseJs} from '@babel/parser';
-import {mobileAssetsRuntime} from '../testing/mobileAssets.mjs';
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return {promise, resolve, reject}; };
@@ -32,7 +31,6 @@ function editor(name, overrides = {}) {
   const context = vm.createContext({...Vue,
     onMounted: () => {}, onBeforeUnmount: fn => unmount.push(fn),
     defineProps: () => ({activeType: 'memory'}), defineEmits: () => () => {},
-    useMobileAssets: mobileAssetsRuntime({onBeforeUnmount: fn => unmount.push(fn)}).useMobileAssets,
     usePageSubject: () => () => {}, useResourceChanges: () => {},
     openRequest: Vue.ref(null), takeOpenRequest: () => null,
     Api: api, apiError: error => error.message || String(error),
@@ -175,7 +173,7 @@ for (const asset of assets) {
   async function setup(api = {}) { const e = editor(asset.name, api); await e.run('openEdit()'); e.run(asset.initialize); return e; }
   test(`${asset.name}: new asset preserves later edits, records returned ID, and next save updates rather than creates again`, async () => {
     const gate = deferred(); const e = await setup({[asset.create]: () => gate.promise, [asset.update]: async () => ({ok: true, item: {id: 99}})});
-    const pending = e.run('save()'); await e.run('save()');
+    const pending = e.run('save()'); await e.run('save()'); await settle();
     assert.equal(e.requests.filter(r => r.method === asset.create).length, 1);
     e.run(asset.mutate); gate.resolve({ok: true, item: {id: 99}}); await pending;
     assert.equal(e.get('dialogOpen.value'), true); assert.equal(e.get('editing.value.id'), 99);
@@ -190,7 +188,7 @@ for (const asset of assets) {
   });
   test(`${asset.name}: save never closes or changes a subsequently opened editor`, async () => {
     const gate = deferred(); const e = await setup({[asset.create]: () => gate.promise});
-    const pending = e.run('save()'); e.run('dialogOpen.value = false'); await e.run('openEdit()'); e.run(asset.initialize); e.run(asset.mutate);
+    const pending = e.run('save()'); await settle(); e.run('dialogOpen.value = false'); await e.run('openEdit()'); e.run(asset.initialize); e.run(asset.mutate);
     const before = clone(e.get('editing.value')), baseline = e.get('original.value');
     gate.resolve({ok: true, item: {id: 99}}); await pending;
     assert.deepEqual(clone(e.get('editing.value')), before); assert.equal(e.get('original.value'), baseline); assert.equal(e.get('dialogOpen.value'), true); e.unmount();
@@ -203,7 +201,18 @@ for (const asset of assets) {
   });
   test(`${asset.name}: unmounted editor ignores successful write response`, async () => {
     const gate = deferred(); const e = await setup({[asset.create]: () => gate.promise});
-    const baseline = e.get('original.value'), pending = e.run('save()'); e.unmount(); gate.resolve({ok: true, item: {id: 99}}); await pending;
-    assert.equal(e.get('original.value'), baseline); assert.equal(e.get('editing.value.id'), null); assert.equal(e.requests.length, 1); assert.equal(e.notices.length, 0);
+    const baseline = e.get('original.value'), pending = e.run('save()'); await settle();
+    assert.equal(e.requests.at(-1).method,asset.create); const sent=e.requests.length; e.unmount(); gate.resolve({ok: true, item: {id: 99}}); await pending;
+    assert.equal(e.get('original.value'), baseline); assert.equal(e.get('editing.value.id'), null); assert.equal(e.requests.length, sent); assert.equal(e.notices.length, 0);
   });
 }
+
+
+test('Docs: the derived name cannot silently overwrite an archived document', async () => {
+  const e = editor('Docs', {docs: async archived => ({items: archived ? [{name:'同名-文档', archived:1}] : []})});
+  await e.run('openEdit()'); e.run('editing.value.title="同名 文档"'); await e.run('save()');
+  assert.equal(e.get('dialogOpen.value'), true); assert.deepEqual(e.requests.map(r=>r.method), ['docs']);
+  assert.match(e.notices[0].text,/引用名已存在/);
+  e.run('editing.value.title="另一篇 文档"'); await e.run('save()');
+  assert.equal(e.requests.find(r=>r.method==='createDoc').args[0].name,'另一篇-文档');e.unmount();
+});

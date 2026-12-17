@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import * as Vue from 'vue';
 import { parse } from '@vue/compiler-sfc';
+import { isInstalledMobile } from './pwa/install.js';
 const source = fs.readFileSync(new URL('./lazyView.js', import.meta.url), 'utf8');
 const stateSource = parse(fs.readFileSync(new URL('./components/LazyViewState.vue', import.meta.url), 'utf8')).descriptor;
 let stateProps, stateEmits;
@@ -112,7 +113,7 @@ test('App retains route behavior across management navigation/popstate and front
   const appSource = fs.readFileSync(new URL('./App.vue', import.meta.url), 'utf8');
   const between = (start, end) => { const a = appSource.indexOf(start), b = appSource.indexOf(end, a + start.length); assert.ok(a >= 0 && b > a); return appSource.slice(a, b); };
   const pushes = [], location = { pathname: '/chat', search: '?id=A', href: 'https://example.invalid/chat?id=A', reload() { pushes.push('reload'); } };
-  let confirmation = 'cancel'; const c = vm.createContext({ ...Vue, URL, URLSearchParams, location,
+  let confirmation = 'cancel'; const c = vm.createContext({ ...Vue, URL, URLSearchParams, location, isInstalledMobile,
     window: { location, history: { pushState(_, __, path) { pushes.push(path); }, replaceState(_, __, path) { pushes.push(path); } } },
     ElMessageBox: { confirm: async () => { if (confirmation === 'cancel') throw 'cancel'; } },
     isLoginPath: false, sidebarOpen: Vue.ref(true), active: Vue.ref('console'), activeConversationUuid: Vue.ref('A'), memoryType: Vue.ref('identity'), settingsSection: Vue.ref('channels'), frontendRefreshRequired: Vue.ref(false),

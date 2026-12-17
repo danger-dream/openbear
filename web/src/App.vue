@@ -6,6 +6,7 @@ import {forgetExtensionDraft} from "./views/consoleView/extensionDrafts.js";
 import { defineLazyView } from "./lazyView.js";
 import { installMobileViewport } from "./mobileViewport.js";
 import {installPushNavigation, installPushPresence} from "./pwa/pushClient.js";
+import { isInstalledMobile } from './pwa/install.js';
 import NotificationOnboarding from "./pwa/NotificationOnboarding.vue";
 import LoginView from "./views/LoginView.vue";
 import { authMode, loadAuthMode, canManageInstances } from './authMode.js';
@@ -14,6 +15,7 @@ import { requestDdns } from './ddns/ddnsLink.js';
 import { userStorage } from './sessionBoundary.js';
 import BearLogoPreview from "./components/BearLogoPreview.vue";
 import ConversationTree from "./components/ConversationTree.vue";
+import {cleanupPreviewExpired, confirmConversationDeletion, showDeletionResult} from './components/conversationDeletion.js';
 import PendingConversations from "./components/PendingConversations.vue";
 import ConversationPropertiesDialog from "./components/ConversationPropertiesDialog.vue";
 import MobileSidebarResources from "./components/MobileSidebarResources.vue";
@@ -70,6 +72,7 @@ const WebhooksView = defineLazyView(() => import('./views/WebhooksView.vue'), '�
 const InstancesView = defineLazyView(() => import('./views/InstancesView.vue'), '实例管理');
 // Kept alive while away, so open terminals survive a visit to a conversation.
 const ServersView = defineLazyView(() => import('./views/ServersView.vue'), '服务器', 'ServersPage');
+const DesktopPage = defineLazyView(() => import('./servers/DesktopPage.vue'), '远程桌面');
 const FeatureDisabledView = defineLazyView(() => import('./views/FeatureDisabledView.vue'), '可选功能');
 const allNav = [
   { key: "memory", label: "记忆管理", shortLabel: "记忆", icon: "Collection", component: MemoryView },
@@ -125,6 +128,9 @@ const CONTROLLER_PAGES = ['instances', 'servers'];
 // 实例/主机 stay routable when switched off (a direct link shows how to turn them on); only the menus hide them.
 const listedNav = computed(() => nav.value.filter((item) => featurePageListed(item.key)));
 const activeFeatureState = computed(() => featurePageState(active.value));
+const mobileApp = isInstalledMobile(window);
+const desktopPath = ref('');
+const showingDesktop = computed(() => active.value === 'servers' && activeFeatureState.value === 'on' && !!desktopPath.value);
 function openFeatureSettings(path) {
   navigateToUrl(`/settings?section=system-settings&setting=${encodeURIComponent(path)}`);
 }
@@ -151,6 +157,7 @@ function referenceNavKey(event,key){if(event.key==='ArrowRight'&&['memory','secr
 function insertShelfReference(reference){window.dispatchEvent(new CustomEvent('openbear:insert-reference',{detail:{reference}}));closeReferenceShelf();}
 watch(active,closeReferenceShelf);
 watch(active, (value) => {
+  if (value !== 'servers') desktopPath.value = '';
   document.documentElement.toggleAttribute('data-openbear-console', value === 'console');
 }, {immediate: true});
 const channelStatsText = ref("系统就绪");
@@ -170,6 +177,8 @@ const memoryType = ref("identity");
 const settingsSection = ref("channels");
 const cronFolderId = ref('');
 const cronLeaveGuard = shallowRef(null);
+const assetLeaveGuard = shallowRef(null);
+provide('assetLeaveGuard', assetLeaveGuard);
 function handleOpenCron(event) {
   cronFolderId.value = String(event?.detail?.folderId || '');
   selectNav('cron');
@@ -371,8 +380,10 @@ function writeRoute(url, replace = false) {
 function navigateFromCron(commit, nextPage = '') {
   if (restoringPosition !== null || historyNavigationPending) return false;
   const sequence = ++navigationSequence;
-  if (active.value !== 'cron' || nextPage === 'cron') return commit();
-  return Promise.resolve(cronLeaveGuard.value?.() ?? true).then(allowed => {
+  const guard = active.value === 'cron' ? cronLeaveGuard.value
+    : ['memory', 'docs', 'secrets'].includes(active.value) ? assetLeaveGuard.value : null;
+  if (!guard || nextPage === active.value) return commit();
+  return Promise.resolve(guard()).then(allowed => {
     if (!allowed || sequence !== navigationSequence || restoringPosition !== null) return false;
     return commit();
   });
@@ -382,6 +393,7 @@ function currentRouteConversationUuid() {
   return new URLSearchParams(window.location.search).get("id") || "";
 }
 function routeForCurrentState() {
+  if (active.value === 'servers' && desktopPath.value) return desktopPath.value;
   const path = pageToPath[active.value] || "/chat";
   const params = new URLSearchParams();
   if (active.value === "console" && activeConversationUuid.value) params.set("id", activeConversationUuid.value);
@@ -416,6 +428,13 @@ function applyRouteFromLocation(options = {}) {
   const requested = pathToPage[url.pathname] || 'console';
   const page = CONTROLLER_PAGES.includes(requested) && ['managed', 'gateway'].includes(authMode.value) ? 'console' : requested;
   active.value = page;
+  desktopPath.value = mobileApp && page === 'servers' && url.pathname === '/servers' && url.searchParams.has('desktop')
+    ? url.pathname + url.search : '';
+  if (options.replaceUnknown && desktopPath.value && !routePosition) {
+    // A cold launch from a desktop link has no in-app entry for the system Back gesture.
+    writeRoute('/servers', true);
+    writeRoute(desktopPath.value);
+  }
   if (page === "console") activeConversationUuid.value = url.searchParams.get("id") || activeConversationUuid.value || "";
   if (page === "memory") memoryType.value = url.searchParams.get("type") || "identity";
   if (page === 'cron') cronFolderId.value = url.searchParams.get('folderId') || '';
@@ -444,9 +463,11 @@ function handleHistoryNavigation() {
     routeLocation = `${window.location.pathname}${window.location.search}`;
   };
   const targetPage = pathToPage[window.location.pathname] || 'console';
-  if (active.value !== 'cron' || targetPage === 'cron') return apply();
+  const guard = active.value === 'cron' ? cronLeaveGuard.value
+    : ['memory', 'docs', 'secrets'].includes(active.value) ? assetLeaveGuard.value : null;
+  if (!guard || targetPage === active.value) return apply();
   historyNavigationPending = true;
-  return Promise.resolve(cronLeaveGuard.value?.() ?? true).then(allowed => {
+  return Promise.resolve(guard()).then(allowed => {
     if (sequence !== navigationSequence) return;
     if (allowed) return apply();
     historyNavigationPending = false;
@@ -729,6 +750,12 @@ async function handleTreeOpen(row) {
     consoleViewRef.value?.focusPendingInteraction(target);
   }
 }
+async function viewConversationResources(row) {
+  if (!row?.conversationUuid || isLocalConversation(row)) return;
+  await openConversation(row);
+  await nextTick();
+  if (active.value === 'console' && activeConversationUuid.value === row.conversationUuid) consoleViewRef.value?.openResources();
+}
 function currentDraftConversation() { return conversations.value.find(isLocalConversation) || null; }
 async function openConversation(row) {
   if (!row?.conversationUuid || Date.now() < suppressConversationOpenUntil) return;
@@ -884,17 +911,29 @@ async function deleteConversation(row) {
   deletingConversations.add(uuid);
   try {
     const local = isLocalConversation(row);
-    try {
-      await ElMessageBox.confirm(
-        local ? "确定移除这个未发送的新会话吗？其中的草稿文字和待发送附件会一并清除。" : `确定删除会话「${conversationTitle(row)}」吗？所有消息和历史记录将被清除。`,
-        "删除会话",
-        { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" },
-      );
-    } catch { return; }
-    const current = conversations.value.find((item) => item.conversationUuid === uuid);
-    if (local && !current) return; // It may have become a persisted conversation while the dialog was open.
-    if (isRunning(current || row)) return ElMessage.warning("运行中的会话不能删除");
-    if (!local) await Api.deleteConversation(uuid);
+    let tokens, result;
+    if (local) {
+      try {
+        await ElMessageBox.confirm("确定移除这个未发送的新会话吗？其中的草稿文字和待发送附件会一并清除。", "删除会话",
+          { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" });
+      } catch { return; }
+      const current = conversations.value.find((item) => item.conversationUuid === uuid);
+      if (!current) return; // It may have become a persisted conversation while the dialog was open.
+      if (isRunning(current)) return ElMessage.warning("运行中的会话不能删除");
+    } else {
+      const titles = new Map([[uuid, conversationTitle(row)]]);
+      for (;;) {
+        try { tokens = await confirmConversationDeletion(titles, false, Boolean(tokens)); } catch { return; }
+        const current = conversations.value.find((item) => item.conversationUuid === uuid);
+        if (isRunning(current || row)) return ElMessage.warning("运行中的会话不能删除");
+        try {
+          result = await Api.deleteConversation(uuid, tokens?.[uuid]);
+          break;
+        } catch (error) {
+          if (!tokens || !cleanupPreviewExpired(error)) throw error;
+        }
+      }
+    }
     const wasActive = activeConversationUuid.value === uuid;
     const next = wasActive ? await conversationAfterRemoval(row) : null;
     // Clear the mounted editor before changing its prop; otherwise its navigation
@@ -918,7 +957,8 @@ async function deleteConversation(row) {
       } else await navigateFromCron(() => focusLocalConversation());
     }
     if (!local && !revealed) await loadConversations({ trackActive: false });
-    ElMessage.success(local ? "草稿会话已移除" : "会话已删除");
+    if (tokens) showDeletionResult({type: 'success', text: '会话已删除'}, [{ok: true, conversationUuid: uuid, cleanup: result?.cleanup}], tokens);
+    else ElMessage.success(local ? "草稿会话已移除" : "会话已删除");
   } catch (error) {
     ElMessage.error(apiError(error));
   } finally { deletingConversations.delete(uuid); }
@@ -1172,8 +1212,8 @@ if (isLocalConversation(activeConversationUuid.value)) {
   setConversationsIfChanged([localConversation(draftFolderId.value)]);
 }
 
-watch(pageDocumentTitle, (title) => {
-  if (typeof document !== "undefined") document.title = title;
+watch([pageDocumentTitle, showingDesktop], ([title, desktop]) => {
+  if (!desktop && typeof document !== "undefined") document.title = title;
 }, {immediate: true});
 
 let stopMobileViewport = null;
@@ -1243,8 +1283,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <DesktopPage v-if="showingDesktop" :key="desktopPath" in-app />
   <LoginView v-if="isLoginPath" />
-  <div v-else class="app-shell h-full flex" :class="{'is-console': active === 'console', 'is-settings': active === 'settings' && pageHeaderReady, 'is-admin': ['memory', 'secrets', 'docs', 'notes', 'cron', 'skills', 'mcp', 'instances', 'servers'].includes(active) && pageHeaderReady}">
+  <div v-else v-show="!showingDesktop" class="app-shell h-full flex" :class="{'is-console': active === 'console', 'is-settings': active === 'settings' && pageHeaderReady, 'is-admin': ['memory', 'secrets', 'docs', 'notes', 'cron', 'skills', 'mcp', 'instances', 'servers'].includes(active) && pageHeaderReady}">
     <NotificationOnboarding />
     <div class="mobile-app-bar">
       <button
@@ -1351,7 +1392,7 @@ onBeforeUnmount(() => {
           ref="conversationTreeRef"
           :active-conversation-uuid="activeConversationUuid"
           :draft-conversation="currentDraftConversation()"
-          :auto-open-selected="active !== 'instances' && active !== 'skills' && active !== 'notes'"
+          :auto-open-selected="active !== 'instances' && active !== 'skills' && active !== 'notes' && (active !== 'servers' || !mobileApp)"
           @open="handleTreeOpen"
           @activity-status="treeActivityStatus = $event"
           @show-pending="pendingConversationsOpen = true"
@@ -1363,6 +1404,7 @@ onBeforeUnmount(() => {
           @conversations-deleted="handleTreeConversationsDeleted"
           @folder-removed="handleTreeFolderRemoved"
           @conversation-properties="openConversationProperties"
+          @view-resources="viewConversationResources"
         />
         <!-- legacy flat-list implementation retained below only as source compatibility; hidden and not mounted -->
         <div v-if="false">
@@ -1653,7 +1695,7 @@ onBeforeUnmount(() => {
         </template>
       </FeatureDisabledView>
       <component
-        v-else
+        v-else-if="!showingDesktop"
         :is="activeView"
         :section="settingsSection"
         :navigation-obscured="sidebarOpen || pendingConversationsOpen"

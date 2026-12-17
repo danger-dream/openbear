@@ -49,6 +49,33 @@ const batchModelsDevPreviewing = ref(false);
 const batchModelsDevSyncing = ref(false);
 let batchModelsDevPreviewRequest = 0;
 
+// 渠道弹窗：模型勾选清单与主力切换守护
+const providerModelItems = ref([]);
+const providerModelSearch = ref("");
+const providerTextMode = ref(false);
+const providerFetchHint = ref("");
+const providerNewPrimary = ref("");
+
+// 单模型弹窗：实时匹配与全目录搜索
+const modelCatalogQuery = ref("");
+const modelCatalogResults = ref([]);
+const modelCatalogSearching = ref(false);
+const modelCatalogDropdownOpen = ref(false);
+const modelMatchLoading = ref(false);
+const modelMatchSuggestion = ref(null);
+const modelSelectedSource = ref(null);
+let modelIdMatchTimer = 0;
+let modelCatalogSearchTimer = 0;
+let modelIdMatchSeq = 0;
+let modelCatalogSearchSeq = 0;
+
+// 批量同步弹窗：行内全目录搜索
+const batchRowSearchResults = reactive({});
+const batchRowSearching = reactive({});
+const batchRowSearchTimers = new Map();
+let batchRowSearchSeq = 0;
+const THINKING_SUFFIX_RE = /-(minimal|low|medium|med|high|xhigh|max|thinking|reasoning|think)$/i;
+
 // Presentation state only: desktop keeps all existing panels visible.
 const channelToolsOpen = ref(false);
 const channelOverviewOpen = ref(false);
@@ -173,6 +200,7 @@ const modelForm = reactive({
   name: "",
   capText: true,
   capImage: false,
+  otherInputs: [],
   reasoning: false,
   reasoningOptions: [],
   thinkingLevels: "",
@@ -224,7 +252,97 @@ const modelDefaultSourceCandidate = computed(() => defaultSourceCandidate(
   modelSourceMatch.value?.defaultProviderId,
 ));
 const batchModelsDevSelectedCount = computed(() => batchModelsDevItems.value.filter((item) => batchSourceFor(item)).length);
-const batchModelsDevUnresolvedCount = computed(() => batchModelsDevItems.value.filter((item) => !item.currentSource && item.candidates?.length > 1 && !item.selectedProviderId).length);
+const batchModelsDevUnresolvedCount = computed(() => batchModelsDevItems.value.filter((item) => !batchSourceFor(item)).length);
+const unboundModels = computed(() => (selectedProvider.value?.models || []).filter((m) => !m?.modelsDev?.bound));
+function isPlaceholderDefaultModel(row) {
+  if (!row || row.modelsDev?.bound) return false;
+  const ctx = Number(row.contextWindow || 128000);
+  const maxOut = Number(row.maxTokens || 8192);
+  const cost = row.cost || {};
+  const hasCost = ["input", "output", "cacheRead", "cacheWrite"].some((k) => Number(cost[k] || 0) > 0);
+  return ctx === 128000 && maxOut === 8192 && !row.reasoning && !hasCost;
+}
+const placeholderDefaultModels = computed(() => (selectedProvider.value?.models || []).filter((m) => isPlaceholderDefaultModel(m)));
+const providerCheckedItems = computed(() => providerModelItems.value.filter((item) => item.checked));
+const providerVisibleModelItems = computed(() => {
+  const q = String(providerModelSearch.value || "").trim().toLowerCase();
+  if (!q) return providerModelItems.value;
+  return providerModelItems.value.filter((item) => (
+    String(item.id || "").toLowerCase().includes(q)
+    || String(item.name || "").toLowerCase().includes(q)
+  ));
+});
+const providerAutoMatchCount = computed(() => providerCheckedItems.value.filter((item) => !item.existing && (item.upstreamMetadata || item.match?.source)).length);
+const providerCurrentPrimaryId = computed(() => {
+  if (providerMode.value !== "edit" || !selectedName.value) return "";
+  const prefix = `${selectedName.value}/`;
+  return primaryModel.value.startsWith(prefix) ? primaryModel.value.slice(prefix.length) : "";
+});
+function parseModelsTextLocal(text) {
+  const rows = [];
+  let id = "", label = "", inLabel = false;
+  for (const token of `${text || ""}\n`.match(/\\[\\:,;]|[\s\S]/g)) {
+    if (/^[,;\n]$/.test(token)) {
+      if (id.trim()) rows.push({id: id.trim(), name: label.trim() || id.trim()});
+      id = label = "";
+      inLabel = false;
+    } else if (token === ":" && !inLabel) inLabel = true;
+    else if (inLabel) label += token.at(-1);
+    else id += token.at(-1);
+  }
+  return rows;
+}
+function modelsTextFromFetched(rows = []) {
+  const escape = value => String(value).replace(/[\\:,;]/g, "\\$&").replace(/[\r\n]+/g, " ");
+  return rows.map(m => `${escape(m.id)}:${escape(m.name || m.id)}`).join("\n");
+}
+const providerActiveModelsForPrimary = computed(() => {
+  if (!providerForm.enabled) return [];
+  if (providerTextMode.value) return parseModelsTextLocal(providerForm.modelsText);
+  return providerCheckedItems.value.map((item) => ({ id: item.id, name: item.name || item.id }));
+});
+const providerPrimaryMissing = computed(() => {
+  const oldId = providerCurrentPrimaryId.value;
+  if (!oldId) return false;
+  if (!providerForm.enabled) return true;
+  return !providerActiveModelsForPrimary.value.some((item) => item.id === oldId);
+});
+const providerPrimaryFallbackOptions = computed(() => {
+  const targetName = String(providerForm.name || selectedName.value || "").trim() || selectedName.value;
+  const opts = [];
+  if (providerForm.enabled) {
+    for (const item of providerActiveModelsForPrimary.value) {
+      opts.push({
+        value: `${targetName}/${item.id}`,
+        label: `${targetName}/${item.id}${item.name && item.name !== item.id ? ` (${item.name})` : ""}`,
+      });
+    }
+  }
+  for (const p of providers.value) {
+    if (!p?.enabled || p.name === selectedName.value) continue;
+    for (const m of (p.models || [])) {
+      opts.push({
+        value: `${p.name}/${m.id}`,
+        label: `${p.name}/${m.id}（其他渠道）`,
+      });
+    }
+  }
+  return opts;
+});
+function ensureProviderNewPrimary() {
+  if (!providerPrimaryMissing.value) {
+    providerNewPrimary.value = "";
+    return;
+  }
+  const opts = providerPrimaryFallbackOptions.value;
+  if (opts.some((o) => o.value === providerNewPrimary.value)) return;
+  const baseId = providerCurrentPrimaryId.value.toLowerCase().replace(THINKING_SUFFIX_RE, "");
+  const targetPrefix = `${String(providerForm.name || selectedName.value || "").trim().toLowerCase()}/`;
+  const best = opts.find((o) => o.value.toLowerCase() === `${targetPrefix}${baseId}`)
+    || opts.find((o) => o.value.toLowerCase().endsWith(`/${baseId}`))
+    || opts[0];
+  providerNewPrimary.value = best ? best.value : "";
+}
 const modelsDevStatusText = computed(() => {
   if (modelsDevRefreshing.value || modelsDev.value?.refreshing) return "刷新中";
   if (modelsDev.value?.available) return "已缓存";
@@ -496,9 +614,6 @@ function providerTone(provider) {
   if (provider?.primary) return "is-primary";
   return "is-enabled";
 }
-function modelsTextFromFetched(rows = []) {
-  return rows.map((m) => `${m.id}:${m.name || m.id}`).join("\n");
-}
 function normalizeThinkingLevel(raw) {
   const key = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
   const map = {
@@ -556,7 +671,7 @@ function numericValue(label, value, { min = 0, integer = false } = {}) {
 }
 function validateModelForm() {
   if (!String(modelForm.id || "").trim()) throw new Error("模型 ID 不能为空");
-  if (!modelForm.capText && !modelForm.capImage) throw new Error("模型能力至少选择文本或图片之一");
+  if (!modelForm.capText && !modelForm.capImage && !modelForm.otherInputs.length) throw new Error("模型能力至少选择文本或图片之一");
   const contextWindow = numericValue("上下文窗口", modelForm.contextWindow, { min: 1, integer: true });
   const maxTokens = numericValue("最大输出", modelForm.maxTokens, { min: 1, integer: true });
   const rolloverTriggerTokens = numericValue("压缩触发 Token", modelForm.rolloverTriggerTokens, { min: 0, integer: true });
@@ -607,7 +722,8 @@ function metadataFromModel(row) {
     version: 2,
     metadata: {
       capText: inputs.includes("text") || inputs.length === 0,
-      capImage: inputs.some((x) => x !== "text"),
+      capImage: inputs.includes("image"),
+      otherInputs: inputs.filter((x) => x !== "text" && x !== "image"),
       reasoning: Boolean(row?.reasoning),
       reasoningOptions: Array.isArray(row?.reasoningOptions) ? row.reasoningOptions : [],
       thinkingLevels: Array.isArray(row?.thinkingLevels) ? row.thinkingLevels.join(",") : "",
@@ -623,10 +739,12 @@ function metadataFromModel(row) {
   };
 }
 function applyModelMetadata(meta) {
+  cancelModelMatch();
   const data = meta?.metadata || meta || {};
   const patch = {
     capText: Boolean(data.capText ?? true),
     capImage: Boolean(data.capImage ?? false),
+    otherInputs: Array.isArray(data.otherInputs) ? data.otherInputs : modelForm.otherInputs,
     reasoning: Boolean(data.reasoning),
     reasoningOptions: Array.isArray(data.reasoningOptions) ? data.reasoningOptions : [],
     thinkingLevels: String(data.thinkingLevels || ""),
@@ -665,6 +783,7 @@ function payloadWithMetadataForRow(row, meta) {
   const input = [];
   if (data.capText ?? true) input.push("text");
   if (data.capImage) input.push("image");
+  input.push(...(Array.isArray(data.otherInputs) ? data.otherInputs : (row.input || []).filter((v) => !["text", "image"].includes(v))));
   const reasoning = Boolean(data.reasoning);
   const fast = hasCompleteFastMetadata(data) ? data : row;
   return {
@@ -793,12 +912,26 @@ async function onManualSourceModelChanged() {
 }
 function batchSourceFor(item) {
   if (!item) return null;
+  if (item.manualSource?.providerId && item.manualSource?.modelId) {
+    return { providerId: item.manualSource.providerId, modelId: item.manualSource.modelId };
+  }
   if (item.currentSource && item.currentSource.modelId !== item.modelId) return { ...item.currentSource };
   const providerId = String(item.selectedProviderId || "").trim();
   const candidate = Array.isArray(item.candidates)
     ? item.candidates.find((entry) => entry?.providerId === providerId)
     : null;
-  return candidate ? { providerId: candidate.providerId, modelId: candidate.modelId } : null;
+  if (candidate) return { providerId: candidate.providerId, modelId: candidate.modelId };
+  if (item.suggestedSource?.providerId && item.suggestedSource?.modelId && providerId === item.suggestedSource.providerId) {
+    return { providerId: item.suggestedSource.providerId, modelId: item.suggestedSource.modelId };
+  }
+  return null;
+}
+function batchMatchKindFor(item) {
+  if (!item) return "";
+  if (item.manualSource?.providerId) return "manual";
+  if (item.currentSource) return "";
+  if (item.matchConfidence === "suggested") return "suggested";
+  return "";
 }
 function batchPreviewFor(modelId) {
   return (batchModelsDevPreview.value?.items || []).find((item) => item?.localModelId === modelId) || null;
@@ -829,15 +962,156 @@ function batchSourceUsesDefault(item) {
 }
 function batchSourceLabel(item) {
   const source = batchSourceFor(item);
-  if (!source) return item?.candidates?.length ? "请选择提供者" : "目录中没有同名模型";
-  const candidate = (item?.candidates || []).find((entry) => entry?.providerId === source.providerId);
-  return candidate ? batchCandidateLabel(candidate) : `${source.providerId} · ${source.modelId}`;
+  if (!source) return item?.candidates?.length ? "请选择提供者" : "未匹配，可直接在上方搜索目录";
+  if (item.manualSource?.providerName) return `${item.manualSource.providerName} · ${item.manualSource.modelName || source.modelId}`;
+  const candidate = (item?.candidates || []).find((entry) => entry?.providerId === source.providerId && entry?.modelId === source.modelId);
+  if (candidate) return `${batchCandidateLabel(candidate)} · ${candidate.modelName || candidate.modelId}`;
+  return `${source.providerId} · ${source.modelId}`;
 }
 function batchPreviewPayload() {
   return batchModelsDevItems.value
-    .map((item) => ({ item, source: batchSourceFor(item) }))
+    .map((item) => ({ item, source: batchSourceFor(item), matchKind: batchMatchKindFor(item) }))
     .filter(({ source }) => source)
-    .map(({ item, source }) => ({ localModelId: item.modelId, source }));
+    .map(({ item, source, matchKind }) => ({
+      localModelId: item.modelId,
+      source,
+      ...(matchKind ? { matchKind } : {}),
+    }));
+}
+function catalogSourceKey(providerId, modelId) {
+  const p = String(providerId || "").trim();
+  const m = String(modelId || "").trim();
+  return p && m ? `${p}\u0000${m}` : "";
+}
+function parseCatalogSourceKey(key) {
+  const raw = String(key || "");
+  const idx = raw.indexOf("\u0000");
+  if (idx <= 0) return null;
+  const providerId = raw.slice(0, idx).trim();
+  const modelId = raw.slice(idx + 1).trim();
+  return providerId && modelId ? { providerId, modelId } : null;
+}
+function catalogOptionDisplayLabel(item) {
+  if (!item) return "";
+  const prov = String(item.providerName || item.providerId || "").trim();
+  const name = String(item.name || item.modelName || item.modelId || "").trim();
+  const id = String(item.modelId || "").trim();
+  return name && id && name !== id ? `${prov} · ${name} (${id})` : `${prov} · ${name || id}`;
+}
+function batchRowSelectKey(item) {
+  const source = batchSourceFor(item);
+  return source ? catalogSourceKey(source.providerId, source.modelId) : "";
+}
+function batchRowSelectOptions(item) {
+  if (!item) return [];
+  const list = [];
+  const seen = new Set();
+  const pushOption = (opt) => {
+    const key = catalogSourceKey(opt?.providerId, opt?.modelId);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    list.push({
+      key,
+      providerId: opt.providerId,
+      providerName: opt.providerName || opt.providerId,
+      modelId: opt.modelId,
+      name: opt.name || opt.modelName || opt.modelId,
+      isDefault: Boolean(opt.isDefault),
+      contextWindow: Number(opt.contextWindow || 0),
+      maxTokens: Number(opt.maxTokens || 0),
+      label: catalogOptionDisplayLabel(opt),
+    });
+  };
+  const current = batchSourceFor(item);
+  if (current) {
+    const fromManual = item.manualSource?.providerId === current.providerId && item.manualSource?.modelId === current.modelId
+      ? item.manualSource
+      : null;
+    const fromCand = (item.candidates || []).find((c) => c?.providerId === current.providerId && c?.modelId === current.modelId);
+    const fromSuggested = item.suggestedSource?.providerId === current.providerId && item.suggestedSource?.modelId === current.modelId
+      ? item.suggestedSource
+      : null;
+    pushOption(fromManual || fromCand || fromSuggested || current);
+  }
+  const searched = Array.isArray(batchRowSearchResults[item.modelId]) ? batchRowSearchResults[item.modelId] : [];
+  const q = String(item.searchQuery || "").trim().toLowerCase();
+  if (q) {
+    const terms = q.split(/\s+/).filter(Boolean);
+    searched.filter((opt) => {
+      const hay = `${opt?.providerId || ""} ${opt?.providerName || ""} ${opt?.modelId || ""} ${opt?.name || ""}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    }).forEach(pushOption);
+  } else {
+    (item.candidates || []).forEach(pushOption);
+    if (item.suggestedSource) pushOption(item.suggestedSource);
+    searched.forEach(pushOption);
+  }
+  return list;
+}
+function remoteSearchBatchRow(item, query = "") {
+  if (!item) return;
+  item.searchQuery = String(query || "").trim();
+  void runBatchRowSearch(item);
+}
+function onBatchRowDropdownVisible(item, visible) {
+  if (!item || !visible) return;
+  if (!batchRowSearchResults[item.modelId]) {
+    item.searchQuery = "";
+    void runBatchRowSearch(item);
+  }
+}
+function onBatchRowSelectChanged(item, key) {
+  if (!item) return;
+  if (!key) {
+    clearBatchRowSource(item);
+    return;
+  }
+  const parsed = parseCatalogSourceKey(key);
+  if (!parsed) return;
+  const cand = (item.candidates || []).find((c) => c?.providerId === parsed.providerId && c?.modelId === parsed.modelId);
+  const searched = (batchRowSearchResults[item.modelId] || []).find((c) => c?.providerId === parsed.providerId && c?.modelId === parsed.modelId);
+  if (cand && (!item.suggestedSource || item.matchConfidence === "exact")) {
+    item.manualSource = null;
+    item.selectedProviderId = cand.providerId;
+  } else if (item.suggestedSource && item.suggestedSource.providerId === parsed.providerId && item.suggestedSource.modelId === parsed.modelId) {
+    item.manualSource = null;
+    item.selectedProviderId = parsed.providerId;
+  } else {
+    const picked = searched || cand || parsed;
+    item.manualSource = {
+      providerId: parsed.providerId,
+      providerName: picked.providerName || parsed.providerId,
+      modelId: parsed.modelId,
+      modelName: picked.name || picked.modelName || parsed.modelId,
+      contextWindow: Number(picked.contextWindow || 0),
+      maxTokens: Number(picked.maxTokens || 0),
+    };
+    item.selectedProviderId = parsed.providerId;
+  }
+  item.searchQuery = "";
+  void refreshBatchModelsDevPreview();
+}
+async function runBatchRowSearch(item) {
+  if (!item) return;
+  const key = item.modelId;
+  const seq = ++batchRowSearchSeq;
+  batchRowSearching[key] = true;
+  try {
+    const data = okOrThrow(await Api.modelsDevSearch({ q: item.searchQuery || "", limit: 20 }));
+    if (data.catalog) modelsDev.value = data.catalog;
+    if (seq === batchRowSearchSeq || !batchRowSearchResults[key]) {
+      batchRowSearchResults[key] = Array.isArray(data.items) ? data.items : [];
+    }
+  } catch { /* keep silent during incremental search */ }
+  finally { batchRowSearching[key] = false; }
+}
+function clearBatchRowSource(item) {
+  if (!item) return;
+  item.manualSource = null;
+  item.currentSource = null;
+  item.selectedProviderId = "";
+  item.searchQuery = "";
+  void refreshBatchModelsDevPreview();
 }
 async function refreshBatchModelsDevPreview() {
   const requestId = ++batchModelsDevPreviewRequest;
@@ -874,15 +1148,22 @@ async function openModelsDevBatch() {
       const candidates = Array.isArray(item.candidates) ? item.candidates : [];
       const currentSource = item.currentSource || null;
       const sameIdCurrent = currentSource?.modelId === item.modelId ? currentSource : null;
+      const suggested = !currentSource && item.matchConfidence === "suggested" ? item.suggestedSource : null;
       const automatic = !currentSource
         ? (candidates.length === 1 ? candidates[0] : defaultSourceCandidate(candidates, item.defaultProviderId))
         : null;
-      return {
+      const row = {
         ...item,
         candidates,
         currentSource,
-        selectedProviderId: sameIdCurrent?.providerId || automatic?.providerId || "",
+        suggestedSource: suggested,
+        manualSource: null,
+        searchQuery: "",
+        searchOpen: false,
+        selectedProviderId: sameIdCurrent?.providerId || suggested?.providerId || automatic?.providerId || "",
       };
+      row.remoteSearch = (q) => remoteSearchBatchRow(row, q);
+      return row;
     });
     await refreshBatchModelsDevPreview();
   } catch (error) {
@@ -968,21 +1249,114 @@ async function loadProvider(name) {
     ElMessage.error(apiError(error));
   } finally { detailLoading.value = false; }
 }
+let providerFetchSeq = 0;
+function invalidateProviderFetch() {
+  providerFetchSeq++;
+  fetchingModels.value = false;
+}
 function openCreateProvider() {
+  invalidateProviderFetch();
   providerMode.value = "create";
   Object.assign(providerForm, { name: "", baseUrl: "", apiKey: "", protocol: "chat", enabled: true, modelsText: "", modelsDevProviderId: "" });
-  void loadModelsDevProviders();
+  providerModelItems.value = [];
+  providerModelSearch.value = "";
+  providerTextMode.value = false;
+  providerFetchHint.value = "";
+  providerNewPrimary.value = "";
   providerDialog.value = true;
 }
+function existingProviderModelRow(m, extra = {}) {
+  return {
+    id: m.id,
+    name: m.name || m.id,
+    checked: true,
+    existing: true,
+    existingBound: Boolean(m.modelsDev?.bound),
+    existingSource: m.modelsDev?.bound
+      ? { providerId: m.modelsDev.providerId, modelId: m.modelsDev.modelId }
+      : null,
+    existingSummary: {
+      contextWindow: Number(m.contextWindow || 0),
+      maxTokens: Number(m.maxTokens || 0),
+      reasoning: Boolean(m.reasoning),
+      placeholder: isPlaceholderDefaultModel(m),
+    },
+    status: "existing",
+    upstreamMetadata: null,
+    match: null,
+    ...extra,
+  };
+}
 function openEditProvider() {
+  invalidateProviderFetch();
   const p = selectedProvider.value;
   if (!p) return;
   providerMode.value = "edit";
-  Object.assign(providerForm, { name: p.name, baseUrl: p.baseUrl, apiKey: "", protocol: p.protocol, enabled: p.enabled, modelsText: (p.models || []).map((m) => `${m.id}:${m.name || m.id}`).join("\n"), modelsDevProviderId: p.modelsDevProviderId || "" });
-  void loadModelsDevProviders();
+  Object.assign(providerForm, { name: p.name, baseUrl: p.baseUrl, apiKey: "", protocol: p.protocol, enabled: p.enabled, modelsText: modelsTextFromFetched(p.models || []), modelsDevProviderId: p.modelsDevProviderId || "" });
+  providerModelItems.value = (p.models || []).map((m) => existingProviderModelRow(m));
+  providerModelSearch.value = "";
+  providerTextMode.value = false;
+  providerFetchHint.value = "";
+  providerNewPrimary.value = "";
   providerDialog.value = true;
 }
+function checkAllProviderModels(checked) {
+  for (const item of providerModelItems.value) {
+    item.checked = checked;
+  }
+  ensureProviderNewPrimary();
+}
+function onProviderItemChecked() {
+  ensureProviderNewPrimary();
+}
+function toggleProviderTextMode() {
+  invalidateProviderFetch();
+  if (!providerTextMode.value) {
+    providerForm.modelsText = modelsTextFromFetched(providerCheckedItems.value);
+    providerTextMode.value = true;
+  } else {
+    const parsed = parseModelsTextLocal(providerForm.modelsText);
+    const prevById = new Map(providerModelItems.value.map((item) => [item.id, item]));
+    providerModelItems.value = parsed.map((entry) => {
+      const prev = prevById.get(entry.id);
+      if (prev) return { ...prev, name: entry.name || prev.name, checked: true };
+      return { id: entry.id, name: entry.name || entry.id, checked: true, existing: false, existingBound: false, status: "new", match: null };
+    });
+    providerTextMode.value = false;
+    void hydrateProviderItemMatches();
+  }
+  ensureProviderNewPrimary();
+}
+async function hydrateProviderItemMatches() {
+  const pending = providerModelItems.value.filter((item) => !item.existing && !item.match);
+  if (!pending.length || !modelsDev.value?.available) return;
+  try {
+    const data = okOrThrow(await Api.modelsDevMatch({ modelIds: pending.map((item) => item.id) }));
+    const byId = new Map((data.items || []).map((entry) => [entry.modelId, entry]));
+    for (const item of pending) {
+      const matched = byId.get(item.id);
+      if (matched?.source) {
+        const meta = matched.metadata || {};
+        item.match = {
+          confidence: matched.confidence,
+          reason: matched.reason,
+          source: matched.source,
+          summary: {
+            contextWindow: Number(meta.contextWindow || 0),
+            maxTokens: Number(meta.maxTokens || 0),
+            reasoning: Boolean(meta.reasoning),
+          },
+        };
+      }
+    }
+  } catch { /* non-blocking hint */ }
+}
 async function fetchProviderModels() {
+  const seq = ++providerFetchSeq;
+  const {baseUrl, protocol, apiKey} = providerForm;
+  const provider = selectedName.value;
+  const current = () => seq === providerFetchSeq && providerDialog.value && provider === selectedName.value
+    && baseUrl === providerForm.baseUrl && protocol === providerForm.protocol && apiKey === providerForm.apiKey;
   fetchingModels.value = true;
   try {
     const data = okOrThrow(await Api.fetchChannelModels({
@@ -991,29 +1365,138 @@ async function fetchProviderModels() {
       apiKey: providerForm.apiKey,
       protocol: providerForm.protocol,
     }));
-    providerForm.modelsText = modelsTextFromFetched(data.models || []);
+    if (!current()) return;
+    const fetched = Array.isArray(data.models) ? data.models : [];
+    if (providerMode.value === "create") {
+      const autoCheck = fetched.length <= 15;
+      providerModelItems.value = fetched.map((m) => ({
+        id: m.id,
+        name: m.name || m.id,
+        checked: autoCheck,
+        existing: false,
+        existingBound: false,
+        status: "new",
+        upstreamMetadata: m.upstreamMetadata || null,
+        match: m.match || null,
+      }));
+      providerFetchHint.value = autoCheck
+        ? `已获取 ${fetched.length} 个模型（≤15 个已默认全选），保存时将优先采用上游元数据并用目录补全费率。`
+        : `上游返回 ${fetched.length} 个模型（超过 15 个默认不勾选，避免模型列表杂乱），请勾选要用的模型或点「全选」。`;
+    } else {
+      const currentModels = selectedProvider.value?.models || [];
+      const existingById = new Map(currentModels.map((m) => [m.id, m]));
+      const fetchedIds = new Set(fetched.map((m) => m.id));
+      const nextItems = [];
+      for (const m of fetched) {
+        if (!existingById.has(m.id)) {
+          nextItems.push({
+            id: m.id,
+            name: m.name || m.id,
+            checked: true,
+            existing: false,
+            existingBound: false,
+            status: "new",
+            upstreamMetadata: m.upstreamMetadata || null,
+            match: m.match || null,
+          });
+        }
+      }
+      for (const m of fetched) {
+        const old = existingById.get(m.id);
+        if (old) {
+          nextItems.push(existingProviderModelRow(old, {
+            name: old.name || m.name || old.id,
+            upstreamMetadata: m.upstreamMetadata || null,
+            match: m.match || null,
+          }));
+        }
+      }
+      for (const old of currentModels) {
+        if (!fetchedIds.has(old.id)) {
+          nextItems.push(existingProviderModelRow(old, {
+            status: "removed",
+          }));
+        }
+      }
+      providerModelItems.value = nextItems;
+      const added = nextItems.filter((x) => x.status === "new").length;
+      const removed = nextItems.filter((x) => x.status === "removed").length;
+      providerFetchHint.value = `已获取 ${fetched.length} 个上游模型：新增 ${added} 个，上游本次未返回 ${removed} 个，已保留。`;
+    }
+    providerForm.modelsText = modelsTextFromFetched(providerCheckedItems.value);
+    providerTextMode.value = false;
+    ensureProviderNewPrimary();
     ElMessage.success(`已获取 ${data.count || 0} 个模型`);
   } catch (error) {
-    ElMessage.error(apiError(error));
+    if (current()) ElMessage.error(apiError(error));
   } finally {
-    fetchingModels.value = false;
+    if (seq === providerFetchSeq) fetchingModels.value = false;
   }
 }
 async function saveProvider() {
+  ensureProviderNewPrimary();
+  let modelsPayload;
+  if (providerTextMode.value) {
+    const previous = new Map(providerModelItems.value.map(item => [item.id, item]));
+    modelsPayload = parseModelsTextLocal(providerForm.modelsText).map(item => {
+      const metadata = previous.get(item.id)?.upstreamMetadata;
+      return metadata ? {...item, upstreamMetadata: metadata} : item;
+    });
+  } else {
+    const chosen = providerCheckedItems.value;
+    if (!chosen.length) {
+      ElMessage.warning("请至少勾选一个模型，或切换到文本模式输入");
+      return;
+    }
+    modelsPayload = chosen.map((item) => ({
+      id: item.id,
+      name: item.name || item.id,
+      ...(item.upstreamMetadata ? { upstreamMetadata: item.upstreamMetadata } : {}),
+    }));
+  }
+  if (!modelsPayload.length) {
+    ElMessage.warning("模型列表不能为空");
+    return;
+  }
+  if (new Set(modelsPayload.map(item => item.id)).size !== modelsPayload.length) {
+    ElMessage.warning("请移除重复的模型 ID");
+    return;
+  }
+  if (providerPrimaryMissing.value && !providerNewPrimary.value) {
+    ElMessage.warning("请先选择一个替代主力模型再保存");
+    return;
+  }
+  invalidateProviderFetch();
   providerSaving.value = true;
   try {
     if (providerMode.value === "create") {
-      const data = okOrThrow(await Api.createChannel({ ...providerForm, models: providerForm.modelsText }));
+      const data = okOrThrow(await Api.createChannel({
+        name: providerForm.name,
+        baseUrl: providerForm.baseUrl,
+        apiKey: providerForm.apiKey,
+        protocol: providerForm.protocol,
+        enabled: providerForm.enabled,
+        models: modelsPayload,
+        autoBindMetadata: true,
+      }));
       providerDialog.value = false;
       await loadList(data.provider?.name || providerForm.name);
-      ElMessage.success("渠道已创建");
+      ElMessage.success("渠道已创建，已为匹配到的模型自动补全元数据");
     } else {
-      const body = { name: providerForm.name, baseUrl: providerForm.baseUrl, protocol: providerForm.protocol, enabled: providerForm.enabled, models: providerForm.modelsText, modelsDevProviderId: providerForm.modelsDevProviderId };
+      const body = {
+        name: providerForm.name,
+        baseUrl: providerForm.baseUrl,
+        protocol: providerForm.protocol,
+        enabled: providerForm.enabled,
+        models: modelsPayload,
+        autoBindMetadata: true,
+      };
       if (providerForm.apiKey) body.apiKey = providerForm.apiKey;
+      if (providerPrimaryMissing.value && providerNewPrimary.value) body.newPrimary = providerNewPrimary.value;
       okOrThrow(await Api.updateChannel(selectedName.value, body));
       providerDialog.value = false;
       await loadList(providerForm.name);
-      ElMessage.success("渠道已保存");
+      ElMessage.success(providerPrimaryMissing.value ? "渠道已保存，主力模型已平滑切换" : "渠道已保存");
     }
   } catch (error) { ElMessage.error(apiError(error)); }
   finally { providerSaving.value = false; }
@@ -1028,29 +1511,221 @@ async function removeProvider() {
     await loadList("");
   } catch (error) { ElMessage.error(apiError(error)); }
 }
+function applyCatalogMetadataToModelForm(metadata, source, { matchKind = "manual", reason = "", preserveName = false } = {}) {
+  if (!metadata || typeof metadata !== "object") return;
+  const inputs = Array.isArray(metadata.input) ? metadata.input.map((x) => String(x).toLowerCase()) : ["text"];
+  if (!preserveName && metadata.name && (!modelForm.name || modelForm.name === modelForm.id)) {
+    modelForm.name = String(metadata.name);
+  }
+  modelForm.capText = inputs.includes("text") || inputs.length === 0;
+  modelForm.capImage = inputs.includes("image");
+  modelForm.otherInputs = inputs.filter((x) => x !== "text" && x !== "image");
+  modelForm.reasoning = Boolean(metadata.reasoning);
+  modelForm.reasoningOptions = Array.isArray(metadata.reasoningOptions) ? metadata.reasoningOptions : [];
+  modelForm.thinkingLevels = Array.isArray(metadata.thinkingLevels) ? metadata.thinkingLevels.join(",") : "";
+  modelForm.defaultThinkingLevel = Array.isArray(metadata.thinkingLevels) && metadata.thinkingLevels.length
+    ? metadata.thinkingLevels[metadata.thinkingLevels.length - 1]
+    : "";
+  modelForm.supportsFast = Boolean(metadata.supportsFast);
+  modelForm.fastCost = cloneCostTable(metadata.fastCost);
+  modelForm.fastRequest = cloneFastRequest(metadata.fastRequest);
+  if (Number(metadata.contextWindow) > 0) modelForm.contextWindow = Number(metadata.contextWindow);
+  if (Number(metadata.maxTokens) > 0) modelForm.maxTokens = Number(metadata.maxTokens);
+  if (metadata.rolloverTriggerTokens !== undefined) modelForm.rolloverTriggerTokens = Number(metadata.rolloverTriggerTokens || 0);
+  if (metadata.cost && typeof metadata.cost === "object") {
+    modelForm.cost = {
+      input: Number(metadata.cost.input || 0),
+      output: Number(metadata.cost.output || 0),
+      cacheRead: Number(metadata.cost.cacheRead || 0),
+      cacheWrite: Number(metadata.cost.cacheWrite || 0),
+      tiers: Array.isArray(metadata.cost.tiers) ? metadata.cost.tiers.map((t) => ({ ...t })) : [],
+    };
+  }
+  if (source?.providerId && source?.modelId) {
+    modelSelectedSource.value = {
+      providerId: source.providerId,
+      providerName: source.providerName || source.providerId,
+      modelId: source.modelId,
+      modelName: source.modelName || source.name || source.modelId,
+      matchKind,
+      reason,
+    };
+    modelForm.modelsDevProviderId = source.providerId;
+    modelForm.modelsDevModelId = source.modelId;
+  }
+  syncThinkingLevelsFromText({ forceLast: false });
+}
+function cancelModelMatch() {
+  ++modelIdMatchSeq;
+  if (modelIdMatchTimer) window.clearTimeout(modelIdMatchTimer);
+  modelIdMatchTimer = 0;
+  modelMatchLoading.value = false;
+  modelMatchSuggestion.value = null;
+}
+function scheduleModelIdAutoMatch() {
+  cancelModelMatch();
+  if (modelMode.value === "create") clearModelSelectedSource();
+  const id = String(modelForm.id || "").trim();
+  if (!id || !modelsDev.value?.available) {
+    modelMatchSuggestion.value = null;
+    if (modelMode.value === "create") modelSelectedSource.value = null;
+    return;
+  }
+  const draft = JSON.stringify(modelForm);
+  modelIdMatchTimer = window.setTimeout(() => {
+    void runModelIdMatch(id, { autoApply: modelMode.value === "create" && draft === JSON.stringify(modelForm) });
+  }, 220);
+}
+async function runModelIdMatch(id, { autoApply = false } = {}) {
+  const targetId = String(id || "").trim();
+  if (!targetId || !modelsDev.value?.available) return;
+  const seq = ++modelIdMatchSeq;
+  const draft = JSON.stringify(modelForm);
+  modelMatchLoading.value = true;
+  try {
+    const data = okOrThrow(await Api.modelsDevMatch({ modelId: targetId }));
+    if (seq !== modelIdMatchSeq || !modelDialog.value || targetId !== String(modelForm.id || "").trim()) return;
+    autoApply &&= draft === JSON.stringify(modelForm);
+    const matched = data.match || (Array.isArray(data.items) ? data.items[0] : null);
+    if (matched?.source && matched?.metadata) {
+      modelMatchSuggestion.value = matched;
+      if (autoApply) {
+        applyCatalogMetadataToModelForm(matched.metadata, matched.source, {
+          matchKind: matched.confidence || "exact",
+          reason: matched.reason || "",
+        });
+      }
+    } else {
+      modelMatchSuggestion.value = null;
+      if (autoApply) modelSelectedSource.value = null;
+    }
+  } catch { /* ignore transient lookup error */ }
+  finally {
+    if (seq === modelIdMatchSeq) modelMatchLoading.value = false;
+  }
+}
+function applyModelMatchSuggestion() {
+  const matched = modelMatchSuggestion.value;
+  if (!matched?.source || !matched?.metadata) return;
+  cancelModelMatch();
+  applyCatalogMetadataToModelForm(matched.metadata, matched.source, {
+    matchKind: matched.confidence || "exact",
+    reason: matched.reason || "",
+    preserveName: modelMode.value === "edit",
+  });
+  ElMessage.success("已填入推荐元数据，点保存即可生效");
+}
+const modelCatalogSelectValue = computed(() => (
+  modelSelectedSource.value?.providerId && modelSelectedSource.value?.modelId
+    ? catalogSourceKey(modelSelectedSource.value.providerId, modelSelectedSource.value.modelId)
+    : ""
+));
+const modelCatalogSelectOptions = computed(() => {
+  const list = [];
+  const seen = new Set();
+  const pushOption = (opt) => {
+    const key = catalogSourceKey(opt?.providerId, opt?.modelId);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    list.push({
+      ...opt,
+      key,
+      label: catalogOptionDisplayLabel(opt),
+    });
+  };
+  if (modelSelectedSource.value?.providerId && modelSelectedSource.value?.modelId) {
+    pushOption(modelSelectedSource.value);
+  }
+  for (const item of modelCatalogResults.value) pushOption(item);
+  return list;
+});
+function onModelCatalogVisibleChange(visible) {
+  if (!visible) return;
+  if (!modelCatalogResults.value.length) void runModelCatalogSearch("");
+}
+function remoteSearchModelCatalog(query = "") {
+  modelCatalogQuery.value = String(query || "");
+  void runModelCatalogSearch(modelCatalogQuery.value);
+}
+async function runModelCatalogSearch(query = "") {
+  if (!modelsDev.value?.available) return;
+  const seq = ++modelCatalogSearchSeq;
+  modelCatalogSearching.value = true;
+  try {
+    const data = okOrThrow(await Api.modelsDevSearch({ q: query, limit: 25 }));
+    if (data.catalog) modelsDev.value = data.catalog;
+    if (seq === modelCatalogSearchSeq) {
+      modelCatalogResults.value = Array.isArray(data.items) ? data.items : [];
+    }
+  } catch { /* ignore */ }
+  finally {
+    if (seq === modelCatalogSearchSeq) modelCatalogSearching.value = false;
+  }
+}
+function onModelCatalogSelectChanged(key) {
+  if (!key) {
+    clearModelSelectedSource();
+    return;
+  }
+  const found = modelCatalogResults.value.find((item) => catalogSourceKey(item.providerId, item.modelId) === key);
+  if (found) pickModelCatalogItem(found);
+}
+function pickModelCatalogItem(item) {
+  cancelModelMatch();
+  if (!item) return;
+  applyCatalogMetadataToModelForm(item.metadata, {
+    providerId: item.providerId,
+    providerName: item.providerName,
+    modelId: item.modelId,
+    modelName: item.name,
+  }, {
+    matchKind: "manual",
+    reason: "全目录搜索选择",
+    preserveName: modelMode.value === "edit",
+  });
+  modelCatalogQuery.value = "";
+}
+function clearModelSelectedSource() {
+  cancelModelMatch();
+  modelSelectedSource.value = null;
+  modelForm.modelsDevProviderId = "";
+  modelForm.modelsDevModelId = "";
+}
 function openCreateModel() {
+  cancelModelMatch();
   modelMode.value = "create";
-  modelsDevSourceMode.value = "same-id";
-  const defaultProviderId = selectedProvider.value?.modelsDevProviderId || "";
-  Object.assign(modelForm, { id: "", oldId: "", name: "", capText: true, capImage: false, reasoning: false, reasoningOptions: [], thinkingLevels: "", defaultThinkingLevel: "", supportsFast: false, fastCost: {}, fastRequest: null, rolloverTriggerTokens: 0, contextWindow: 128000, maxTokens: 8192, modelsDevProviderId: defaultProviderId, modelsDevModelId: "", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tiers: [] } });
-  void loadModelsDevProviders();
-  if (defaultProviderId) void loadModelsDevModels(defaultProviderId);
+  modelSelectedSource.value = null;
+  modelMatchSuggestion.value = null;
+  modelCatalogQuery.value = "";
+  modelCatalogDropdownOpen.value = false;
+  Object.assign(modelForm, { id: "", oldId: "", name: "", capText: true, capImage: false, otherInputs: [], reasoning: false, reasoningOptions: [], thinkingLevels: "", defaultThinkingLevel: "", supportsFast: false, fastCost: {}, fastRequest: null, rolloverTriggerTokens: 0, contextWindow: 128000, maxTokens: 8192, modelsDevProviderId: "", modelsDevModelId: "", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tiers: [] } });
   modelDialog.value = true;
 }
 function openEditModel(row) {
+  cancelModelMatch();
   modelMode.value = "edit";
   const inputs = Array.isArray(row.input) ? row.input.map((x) => String(x).toLowerCase()) : ["text"];
-  const source = row.modelsDev?.bound ? row.modelsDev : {};
-  // A channel default is only a picker hint.  An unbound local model must not
-  // acquire a metadata binding merely by opening and saving this form.
-  const sourceProviderId = source.providerId || "";
-  modelsDevSourceMode.value = source.modelId && source.modelId !== row.id ? "manual" : "same-id";
+  const source = row.modelsDev?.bound ? row.modelsDev : null;
+  modelSelectedSource.value = source
+    ? {
+        providerId: source.providerId,
+        providerName: source.providerId,
+        modelId: source.modelId,
+        modelName: source.name || source.modelId,
+        matchKind: "bound",
+        reason: "",
+      }
+    : null;
+  modelMatchSuggestion.value = null;
+  modelCatalogQuery.value = "";
+  modelCatalogDropdownOpen.value = false;
   Object.assign(modelForm, {
     id: row.id,
     oldId: row.id,
     name: row.name || row.id,
     capText: inputs.includes("text") || inputs.length === 0,
-    capImage: inputs.some((x) => x !== "text"),
+    capImage: inputs.includes("image"),
+    otherInputs: inputs.filter((x) => x !== "text" && x !== "image"),
     reasoning: Boolean(row.reasoning),
     reasoningOptions: Array.isArray(row.reasoningOptions) ? row.reasoningOptions : [],
     thinkingLevels: Array.isArray(row.thinkingLevels) ? row.thinkingLevels.join(",") : "",
@@ -1061,20 +1736,19 @@ function openEditModel(row) {
     rolloverTriggerTokens: Number(row.rolloverTriggerTokens || 0),
     contextWindow: row.contextWindow || 128000,
     maxTokens: row.maxTokens || 8192,
-    modelsDevProviderId: sourceProviderId,
-    modelsDevModelId: source.modelId || "",
+    modelsDevProviderId: source?.providerId || "",
+    modelsDevModelId: source?.modelId || "",
     cost: { input: row.cost?.input || 0, output: row.cost?.output || 0, cacheRead: row.cost?.cacheRead || 0, cacheWrite: row.cost?.cacheWrite || 0, tiers: Array.isArray(row.cost?.tiers) ? row.cost.tiers.map((tier) => ({ ...tier })) : [] },
   });
-  void loadModelsDevProviders();
-  if (sourceProviderId && modelsDevSourceMode.value === "manual") void loadModelsDevModels(sourceProviderId);
   syncThinkingLevelsFromText({ forceLast: false });
   modelDialog.value = true;
-  void loadModelsDevMatches();
+  if (!source && modelsDev.value?.available) void runModelIdMatch(row.id, { autoApply: false });
 }
 function modelPayload(validated = validateModelForm()) {
   const input = [];
   if (modelForm.capText) input.push("text");
   if (modelForm.capImage) input.push("image");
+  input.push(...modelForm.otherInputs);
   const payload = {
     id: modelForm.id,
     name: modelForm.name || modelForm.id,
@@ -1091,9 +1765,16 @@ function modelPayload(validated = validateModelForm()) {
     maxTokens: validated.maxTokens,
     cost: validated.cost,
   };
-  // Source selection is applied together with its catalog metadata through the
-  // dedicated sync action.  An ordinary model save must not create a pending or
-  // guessed binding as a side effect.
+  if (modelSelectedSource.value?.providerId && modelSelectedSource.value?.modelId) {
+    payload.modelsDev = {
+      providerId: modelSelectedSource.value.providerId,
+      modelId: modelSelectedSource.value.modelId,
+    };
+    payload.bindMetadata = true;
+    if (modelSelectedSource.value.matchKind) payload.matchKind = modelSelectedSource.value.matchKind;
+  } else if (modelMode.value === "edit") {
+    payload.modelsDev = null;
+  }
   return payload;
 }
 function modelFormSource() {
@@ -1291,10 +1972,15 @@ onMounted(() => {
   window.visualViewport?.addEventListener('scroll', scheduleModelSearchViewport);
 });
 onBeforeUnmount(() => {
+  invalidateProviderFetch();
   window.removeEventListener('resize', scheduleModelSearchViewport);
   window.visualViewport?.removeEventListener('resize', scheduleModelSearchViewport);
   window.visualViewport?.removeEventListener('scroll', scheduleModelSearchViewport);
   if (searchViewportTimer) window.clearTimeout(searchViewportTimer);
+  if (modelIdMatchTimer) window.clearTimeout(modelIdMatchTimer);
+  if (modelCatalogSearchTimer) window.clearTimeout(modelCatalogSearchTimer);
+  for (const timer of batchRowSearchTimers.values()) window.clearTimeout(timer);
+  batchRowSearchTimers.clear();
   finishModelScroll();
   for (const key of channelTestPollers.keys()) clearChannelTestPoller(key);
 });
@@ -1530,10 +2216,15 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div class="channel-models-actions flex items-center gap-2 flex-wrap">
-                <button class="channel-batch-sync mac-small-button" :disabled="!modelsDev.available || batchModelsDevLoading" title="批量同步元数据" aria-label="批量同步元数据" @click="openModelsDevBatch"><span class="channel-batch-desktop-label">{{ batchModelsDevLoading ? '匹配中…' : '批量同步元数据' }}</span><span class="mobile-channel-only">{{ batchModelsDevLoading ? '匹配中…' : '同步元数据' }}</span></button>
+                <button class="channel-batch-sync mac-small-button" :class="{ 'is-highlight-sync': unboundModels.length }" :disabled="!modelsDev.available || batchModelsDevLoading" title="一键补全或批量同步元数据" aria-label="批量同步元数据" @click="openModelsDevBatch"><span class="channel-batch-desktop-label">{{ batchModelsDevLoading ? '匹配中…' : (unboundModels.length ? `一键补全元数据 (${unboundModels.length})` : '批量同步元数据') }}</span><span class="mobile-channel-only">{{ batchModelsDevLoading ? '匹配中…' : (unboundModels.length ? `补全元数据 (${unboundModels.length})` : '同步元数据') }}</span></button>
 
                 <button class="mac-small-button mac-primary-button" @click="openCreateModel">＋ 添加模型</button>
               </div>
+            </div>
+
+            <div v-if="placeholderDefaultModels.length && modelsDev.available" class="default-spec-banner">
+              <span class="default-spec-banner-text">当前有 <strong>{{ placeholderDefaultModels.length }}</strong> 个模型正在使用默认规格（128K / 8.2K），可能影响长上下文与计费显示。</span>
+              <button type="button" class="default-spec-banner-btn" :disabled="batchModelsDevLoading" @click="openModelsDevBatch">去一键补全 →</button>
             </div>
 
             <div v-if="!(selectedProvider.models || []).length" class="channel-model-empty flex-1 min-h-0 p-8 text-center text-sm text-macsub">该渠道暂无模型，点击右上角「＋ 添加模型」添加。</div>
@@ -1595,6 +2286,12 @@ onBeforeUnmount(() => {
                         <span v-if="row.modelsDev?.bound" class="feature-tag feature-meta" :class="{ 'is-update': row.modelsDev.updateAvailable }" :title="`元数据: ${row.modelsDev.providerId}/${row.modelsDev.modelId}`">
                           <span>{{ row.modelsDev.providerId }}</span>
                         </span>
+                        <button v-else-if="isPlaceholderDefaultModel(row)" type="button" class="feature-tag feature-default-spec" title="当前使用默认规格，点击匹配官方元数据" @click="openEditModel(row)">
+                          <span>默认规格 · 点此匹配</span>
+                        </button>
+                        <button v-else type="button" class="feature-tag feature-unbound-meta" title="已有模型规格，可点击绑定目录补全费率" @click="openEditModel(row)">
+                          <span>未绑目录 · 补费率</span>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1700,25 +2397,100 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </div>
-    <el-dialog append-to-body v-model="providerDialog" class="settings-ui channels-dialog mac-dialog admin-dialog" :title="providerMode === 'create' ? '添加渠道' : '编辑渠道'" width="720px">
+    <el-dialog append-to-body v-model="providerDialog" @close="invalidateProviderFetch" top="6vh" class="settings-ui channels-dialog mac-dialog admin-dialog provider-editor-dialog" :title="providerMode === 'create' ? '添加渠道' : '编辑渠道'" width="760px">
       <div class="dialog-grid">
-        <label class="mac-field"><span>渠道名称</span><input v-model="providerForm.name" class="mac-input" placeholder="openai" /></label>
+        <label class="mac-field"><span>渠道名称</span><input v-model="providerForm.name" class="mac-input" placeholder="openai" @input="ensureProviderNewPrimary" /></label>
         <label class="mac-field"><span>协议</span><select v-model="providerForm.protocol" class="mac-input"><option value="chat">OpenAI Chat</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic</option></select></label>
         <label class="mac-field span-2"><span>Base URL</span><input v-model="providerForm.baseUrl" class="mac-input" placeholder="https://api.example.com/v1" /></label>
         <label class="mac-field span-2"><span>API Key</span><input v-model="providerForm.apiKey" class="mac-input" type="password" :placeholder="providerMode === 'edit' ? '留空表示不修改；获取模型时会复用已保存 Key' : '可留空'" /></label>
-        <label class="mac-field span-2"><span>默认元数据提供者（仅作来源筛选）</span><select v-model="providerForm.modelsDevProviderId" class="mac-input"><option value="">不设置默认来源</option><option v-for="item in modelsDevProviders" :key="item.id" :value="item.id">{{ modelsDevProviderLabel(item) }}（{{ item.modelCount }}）</option></select><p class="field-help">聚合渠道仍需在每个模型上确认准确的提供者/模型来源，不能按名称自动猜测。</p></label>
         <div class="mac-field span-2">
-          <div class="field-row"><span>模型列表</span><button class="mac-inline-button" :disabled="fetchingModels" @click="fetchProviderModels">{{ fetchingModels ? '获取中…' : '获取模型列表' }}</button></div>
-          <textarea v-model="providerForm.modelsText" class="mac-textarea" rows="7" placeholder="gpt:GPT\nclaude:Claude"></textarea>
-          <p class="field-help">每行一个模型，格式：<code>id:显示名</code></p>
+          <div class="field-row">
+            <span>模型列表<template v-if="!providerTextMode && providerModelItems.length">（已选 {{ providerCheckedItems.length }} 个<template v-if="providerAutoMatchCount"> · {{ providerAutoMatchCount }} 个新增将自动写入元数据</template>）</template></span>
+            <div class="provider-model-toolbar">
+              <button type="button" class="mac-inline-button is-accent-inline" :disabled="fetchingModels" @click="fetchProviderModels">{{ fetchingModels ? '获取中…' : '获取模型列表' }}</button>
+              <button type="button" class="mac-inline-button" @click="toggleProviderTextMode">{{ providerTextMode ? '返回勾选列表' : '文本模式' }}</button>
+            </div>
+          </div>
+          <template v-if="providerTextMode">
+            <textarea v-model="providerForm.modelsText" class="mac-textarea" rows="7" placeholder="gpt-5.4:GPT-5.4&#10;claude-sonnet-4-6:Claude Sonnet 4.6" @input="ensureProviderNewPrimary"></textarea>
+            <p class="field-help">每行一个模型，格式：<code>id:显示名</code>，ID 中的冒号写成 <code>\:</code>；保存时会自动为新增模型匹配官方元数据。</p>
+          </template>
+          <template v-else>
+            <div v-if="providerModelItems.length" class="provider-checklist-bar">
+              <input v-model="providerModelSearch" class="mac-input provider-checklist-search" placeholder="筛选模型 ID / 名称…" />
+              <button type="button" class="mac-inline-button" @click="checkAllProviderModels(true)">全选</button>
+              <button type="button" class="mac-inline-button" @click="checkAllProviderModels(false)">清空</button>
+            </div>
+            <p v-if="providerFetchHint" class="provider-fetch-hint">{{ providerFetchHint }}</p>
+            <div v-if="providerVisibleModelItems.length" class="provider-checklist">
+              <label v-for="item in providerVisibleModelItems" :key="item.id" class="provider-check-row" :class="{ 'is-removed': item.status === 'removed' }">
+                <span class="provider-check-left">
+                  <input v-model="item.checked" type="checkbox" @change="onProviderItemChecked" />
+                  <span class="provider-check-info">
+                    <span class="provider-check-title">
+                      <strong>{{ item.name || item.id }}</strong>
+                      <span v-if="item.status === 'new'" class="mini-chip is-info">新增</span>
+                      <span v-else-if="item.status === 'removed'" class="mini-chip is-danger-chip">本次未返回</span>
+                      <span v-if="providerCurrentPrimaryId && item.id === providerCurrentPrimaryId" class="mini-chip is-highlight-primary">当前主力</span>
+                    </span>
+                    <code class="provider-check-id">{{ item.id }}</code>
+                  </span>
+                </span>
+                <span class="provider-check-meta">
+                  <template v-if="item.existing && item.existingBound">
+                    <span class="mini-chip is-enabled" :title="item.existingSource ? `已绑定 ${item.existingSource.providerId}/${item.existingSource.modelId}` : '已绑定元数据'">
+                      已绑定 {{ item.existingSource ? (item.existingSource.modelId === item.id ? item.existingSource.providerId : `${item.existingSource.providerId}/${item.existingSource.modelId}`) : '目录' }}
+                    </span>
+                    <em v-if="item.existingSummary?.contextWindow">{{ fmtCompact(item.existingSummary.contextWindow) }} / {{ fmtCompact(item.existingSummary.maxTokens) }}<template v-if="item.existingSummary.reasoning"> · 推理</template></em>
+                  </template>
+                  <template v-else-if="item.upstreamMetadata && item.match?.source">
+                    <span class="mini-chip is-enabled">上游规格 + {{ item.match.source.providerName || item.match.source.providerId }}</span>
+                    <em v-if="item.upstreamMetadata.contextWindow || item.match.summary?.contextWindow">{{ fmtCompact(item.upstreamMetadata.contextWindow || item.match.summary?.contextWindow) }} / {{ fmtCompact(item.upstreamMetadata.maxTokens || item.match.summary?.maxTokens) }}</em>
+                  </template>
+                  <template v-else-if="item.upstreamMetadata">
+                    <span class="mini-chip is-enabled">上游自带规格</span>
+                    <em v-if="item.upstreamMetadata.contextWindow">{{ fmtCompact(item.upstreamMetadata.contextWindow) }} / {{ fmtCompact(item.upstreamMetadata.maxTokens) }}</em>
+                  </template>
+                  <template v-else-if="item.match?.confidence === 'exact'">
+                    <span class="mini-chip is-enabled">自动匹配 {{ item.match.source?.providerName || item.match.source?.providerId }}</span>
+                    <em v-if="item.match.summary?.contextWindow">{{ fmtCompact(item.match.summary.contextWindow) }} / {{ fmtCompact(item.match.summary.maxTokens) }}</em>
+                  </template>
+                  <template v-else-if="item.match?.confidence === 'suggested'">
+                    <span class="mini-chip is-info">建议 {{ item.match.source?.providerName || item.match.source?.providerId }} · 去后缀</span>
+                    <em v-if="item.match.summary?.contextWindow">{{ fmtCompact(item.match.summary.contextWindow) }} / {{ fmtCompact(item.match.summary.maxTokens) }}</em>
+                  </template>
+                  <template v-else-if="item.existing && !item.existingSummary?.placeholder && item.existingSummary?.contextWindow">
+                    <span class="mini-chip">已有规格 · 未绑目录</span>
+                    <em>{{ fmtCompact(item.existingSummary.contextWindow) }} / {{ fmtCompact(item.existingSummary.maxTokens) }}<template v-if="item.existingSummary.reasoning"> · 推理</template></em>
+                  </template>
+                  <template v-else>
+                    <span class="mini-chip is-warn-chip">未匹配 · 默认规格</span>
+                  </template>
+                </span>
+              </label>
+            </div>
+            <div v-else class="provider-checklist-empty">
+              {{ providerModelItems.length ? '没有符合筛选条件的模型' : '点击右上角「获取模型列表」拉取上游模型，或切换到「文本模式」手动输入。' }}
+            </div>
+          </template>
+        </div>
+      </div>
+      <div v-if="providerPrimaryMissing" class="provider-primary-guard">
+        <div class="provider-primary-guard-title">原主力模型 <code>{{ providerCurrentPrimaryId }}</code> {{ providerForm.enabled ? '不在本次保留的列表中' : '所在渠道将被停用' }}</div>
+        <div class="provider-primary-guard-row">
+          <span>保存时自动切换主力为：</span>
+          <select v-model="providerNewPrimary" class="mac-input">
+            <option value="" disabled>请选择替代主力模型</option>
+            <option v-for="opt in providerPrimaryFallbackOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+          </select>
         </div>
       </div>
       <template #footer>
         <div class="dialog-footer">
-          <label class="mac-checkbox"><input v-model="providerForm.enabled" type="checkbox" /><span>启用渠道</span></label>
+          <label class="mac-checkbox"><input v-model="providerForm.enabled" type="checkbox" @change="ensureProviderNewPrimary" /><span>启用渠道</span></label>
           <div class="dialog-actions">
             <button class="mac-dialog-button" @click="providerDialog = false">取消</button>
-            <button class="mac-dialog-button is-primary" :disabled="providerSaving" @click="saveProvider">{{ providerSaving ? '保存中…' : '保存' }}</button>
+            <button class="mac-dialog-button is-primary" :disabled="providerSaving" @click="saveProvider">{{ providerSaving ? '保存中…' : (providerMode === 'create' ? '创建并应用元数据' : '保存') }}</button>
           </div>
         </div>
       </template>
@@ -1741,38 +2513,70 @@ onBeforeUnmount(() => {
 
     <el-dialog append-to-body v-model="modelDialog" class="settings-ui channels-dialog mac-dialog admin-dialog" :title="modelMode === 'create' ? '添加模型' : '编辑模型'" width="820px">
       <div class="dialog-grid">
-        <label class="mac-field"><span>模型 ID</span><input v-model="modelForm.id" class="mac-input" placeholder="gpt-4.1" /></label>
-        <label class="mac-field"><span>显示名</span><input v-model="modelForm.name" class="mac-input" placeholder="留空则同 ID" /></label>
+        <label class="mac-field"><span>模型 ID</span><input v-model="modelForm.id" class="mac-input" placeholder="gpt-5.4 或 gemini-4-neon-low" @input="scheduleModelIdAutoMatch" /></label>
+        <label class="mac-field"><span>显示名</span><input v-model="modelForm.name" class="mac-input" placeholder="留空则自动填充或同 ID" /></label>
         <div class="mac-field span-2"><span>模型能力</span><div class="capability-row"><label><input v-model="modelForm.capText" type="checkbox" />文本</label><label><input v-model="modelForm.capImage" type="checkbox" />图片</label><label><input v-model="modelForm.reasoning" type="checkbox" @change="onReasoningChanged" />推理</label><label><input v-model="modelForm.supportsFast" type="checkbox" />Fast</label></div></div>
         <div class="mac-field span-2 models-dev-source-field">
           <div class="field-row">
-            <span>元数据来源</span>
+            <span>元数据匹配与全目录搜索</span>
             <div class="source-toolbar">
-              <button class="mac-inline-button" :disabled="modelsDevMatchesLoading" @click="loadModelsDevMatches">{{ modelsDevMatchesLoading ? '匹配中…' : '按同名模型 ID 匹配' }}</button>
-              <button v-if="modelsDevSourceMode === 'same-id'" class="mac-inline-button" @click="useManualSourceMode">手动映射</button>
-              <button v-else class="mac-inline-button" @click="useSameIdSourceMode">使用同名匹配</button>
+              <button v-if="modelSelectedSource" type="button" class="mac-inline-button" @click="clearModelSelectedSource">解除绑定</button>
             </div>
           </div>
-          <template v-if="modelsDevSourceMode === 'same-id'">
-            <div class="source-match-grid">
-              <div class="source-model-lock"><em>同名模型 ID</em><strong>{{ modelForm.id || '请先填写模型 ID' }}</strong></div>
-              <label><em>提供者</em><select v-model="modelForm.modelsDevProviderId" class="mac-input" :disabled="modelsDevMatchesLoading || !modelForm.id" @change="onSameIdSourceProviderChanged"><option value="">{{ modelsDevMatchesLoading ? '正在匹配…' : (modelSourceCandidates.length ? '请选择提供者' : '暂无同名来源') }}</option><option v-for="candidate in modelSourceCandidates" :key="candidate.providerId" :value="candidate.providerId">{{ batchCandidateLabel(candidate) }}</option></select></label>
-            </div>
-            <p class="field-help" v-if="modelSourceCandidates.length === 1">已找到唯一同名来源：{{ batchCandidateLabel(modelSourceCandidates[0]) }}。点击“预览并同步”后会一次完成来源绑定与公共元数据同步。</p>
-            <p class="field-help" v-else-if="modelSourceCandidates.length > 1"><template v-if="modelDefaultSourceCandidate">官方默认提供者 {{ batchCandidateLabel(modelDefaultSourceCandidate) }} 已优先选中；</template>同名模型在多个提供者下存在；只需选择实际提供者，模型 ID 固定为本地 ID，选择后会立即展示变更确认，不会猜测来源。</p>
-            <p class="field-help" v-else>目录中没有同名记录时，再使用“手动映射”选择 provider 与 model ID。</p>
-          </template>
-          <template v-else>
-            <div class="dialog-grid compact-grid source-manual-grid">
-              <label><em>Provider</em><select v-model="modelForm.modelsDevProviderId" class="mac-input" @change="onManualSourceProviderChanged"><option value="">请选择提供者</option><option v-for="item in modelsDevProviders" :key="item.id" :value="item.id">{{ modelsDevProviderLabel(item) }}</option></select></label>
-              <label><em>Model ID</em><select v-model="modelForm.modelsDevModelId" class="mac-input" :disabled="modelsDevLoading || !modelForm.modelsDevProviderId" @change="onManualSourceModelChanged"><option value="">{{ modelsDevLoading ? '加载中…' : '请选择模型 ID' }}</option><option v-for="item in modelsDevModels" :key="item.id" :value="item.id">{{ item.name }} · {{ item.id }}</option></select></label>
-            </div>
-            <p class="field-help">仅在本地模型 ID 与目录不一致时使用手动映射；两个选择框使用相同控件，来源仍不会改变上游模型 ID 或渠道路由。</p>
-          </template>
-          <div class="source-action-row">
-            <span>来源不会随着普通“保存”单独写入；同名提供者选定后会直接进入变更确认。</span>
-            <button v-if="modelMode === 'edit'" class="mac-dialog-button is-primary" :disabled="modelsDevSyncing || !modelFormSource()" @click="syncModelFormModelsDev">{{ modelsDevSyncing ? '同步中…' : '预览并同步' }}</button>
+          <div v-if="modelSelectedSource" class="catalog-match-status" :class="modelSelectedSource.matchKind === 'suggested' ? 'is-suggested' : 'is-matched'">
+            <span>
+              <strong>{{ modelSelectedSource.matchKind === 'suggested' ? '建议匹配' : '已选来源' }}：</strong>
+              {{ modelSelectedSource.providerName || modelSelectedSource.providerId }} · <code>{{ modelSelectedSource.modelId }}</code>
+              <template v-if="modelSelectedSource.reason">（{{ modelSelectedSource.reason }}）</template>
+            </span>
           </div>
+          <div v-else-if="modelMatchSuggestion?.source" class="catalog-match-status is-suggested">
+            <span>
+              <strong>发现推荐来源：</strong>
+              {{ modelMatchSuggestion.source.providerName || modelMatchSuggestion.source.providerId }} · <code>{{ modelMatchSuggestion.source.modelId }}</code>
+              <template v-if="modelMatchSuggestion.reason">（{{ modelMatchSuggestion.reason }}）</template>
+            </span>
+            <button type="button" class="mac-inline-button is-accent-inline" @click="applyModelMatchSuggestion">一键填入</button>
+          </div>
+          <div v-else class="catalog-match-status is-empty">
+            <span>{{ modelMatchLoading ? '正在自动匹配元数据…' : '未匹配到目录来源；可在下方下拉框输入关键词（如 neon、sonnet、glm）选择。' }}</span>
+          </div>
+          <el-select
+            :model-value="modelCatalogSelectValue"
+            class="catalog-el-select"
+            popper-class="catalog-select-popper"
+            :popper-options="mobileSelectOptions()"
+            filterable
+            remote
+            clearable
+            remote-show-suffix
+            :loading="modelCatalogSearching"
+            :disabled="!modelsDev.available"
+            :debounce="120"
+            :remote-method="remoteSearchModelCatalog"
+            :placeholder="modelsDev.available ? '点击选择或输入关键词跨提供者搜索（如 neon / claude / glm）…' : '公共模型目录暂不可用'"
+            @visible-change="onModelCatalogVisibleChange"
+            @update:model-value="onModelCatalogSelectChanged"
+          >
+            <el-option
+              v-for="item in modelCatalogSelectOptions"
+              :key="item.key"
+              :label="item.label"
+              :value="item.key"
+            >
+              <div class="catalog-popper-option">
+                <div class="catalog-popper-main">
+                  <span class="catalog-popper-title">
+                    <strong>{{ item.name || item.modelName || item.modelId }}</strong>
+                    <em v-if="item.isDefault" class="catalog-popper-badge">官方</em>
+                  </span>
+                  <span class="catalog-popper-sub">{{ item.providerName || item.providerId }} · {{ item.modelId }}</span>
+                </div>
+                <span v-if="item.contextWindow" class="catalog-popper-specs">{{ fmtCompact(item.contextWindow) }} / {{ fmtCompact(item.maxTokens) }}</span>
+              </div>
+            </el-option>
+          </el-select>
+          <p class="field-help">选定目录条目会立即把上下文、输出、推理、多模态与费率填入下方表单；点击「保存」将一次完成模型保存与来源绑定，不会改变你的上游模型 ID。</p>
         </div>
         <div v-if="modelForm.reasoning" class="dialog-grid span-2 compact-grid">
           <label class="mac-field"><span>支持思考强度</span><input v-model="modelForm.thinkingLevels" class="mac-input" placeholder="high,xhigh,max" @blur="syncThinkingLevelsFromText({ forceLast: true })" /></label>
@@ -1792,7 +2596,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="dialog-actions">
             <button class="mac-dialog-button" @click="modelDialog = false">取消</button>
-            <button class="mac-dialog-button is-primary" :disabled="modelSaving" @click="saveModel">{{ modelSaving ? '保存中…' : '保存' }}</button>
+            <button class="mac-dialog-button is-primary" :disabled="modelSaving" @click="saveModel">{{ modelSaving ? '保存中…' : (modelSelectedSource && modelMode === 'create' ? '保存并绑定' : '保存') }}</button>
           </div>
         </div>
       </template>
@@ -1806,8 +2610,8 @@ onBeforeUnmount(() => {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6.5 12 3l8 3.5-8 3.5-8-3.5Z"/><path d="M4 12 12 15.5 20 12M4 17.5 12 21l8-3.5"/></svg>
             </span>
             <div>
-              <h2 :id="titleId" :class="titleClass">批量同步元数据</h2>
-              <p>已按本地模型 ID 精确匹配；有歧义时只需改选提供者。</p>
+              <h2 :id="titleId" :class="titleClass">一键补全与批量同步元数据</h2>
+              <p>精确匹配与去后缀建议已自动预选；未匹配项可直接在行内搜索全目录指定来源。</p>
             </div>
           </div>
           <div class="batch-dialog-header-state">
@@ -1832,24 +2636,49 @@ onBeforeUnmount(() => {
               </div>
               <div class="batch-source-panel">
                 <div class="batch-source-panel-head">
-                  <span class="batch-source-label">{{ item.currentSource && item.currentSource.modelId !== item.modelId ? '元数据来源' : '元数据提供者' }}</span>
-                  <span v-if="item.currentSource && item.currentSource.modelId !== item.modelId" class="batch-source-tag is-manual">手动映射</span>
+                  <span class="batch-source-label">元数据来源</span>
+                  <span v-if="item.manualSource" class="batch-source-tag is-unique">已搜索选定</span>
+                  <span v-else-if="item.currentSource && item.currentSource.modelId !== item.modelId" class="batch-source-tag is-manual">手动映射</span>
+                  <span v-else-if="item.matchConfidence === 'suggested' && batchSourceFor(item)" class="batch-source-tag">{{ item.matchReason || '去后缀建议' }}</span>
                   <span v-else-if="item.candidates.length === 1" class="batch-source-tag is-unique">唯一匹配</span>
                   <span v-else-if="item.candidates.length > 1 && batchSourceUsesDefault(item)" class="batch-source-tag">官方默认</span>
+                  <span v-else-if="!batchSourceFor(item)" class="batch-source-tag is-warn">未匹配 · 可搜索</span>
                 </div>
                 <div class="batch-source-control">
-                  <template v-if="item.currentSource && item.currentSource.modelId !== item.modelId">
-                    <span class="batch-source-static is-manual"><i class="batch-source-static-mark">↗</i>{{ item.currentSource.providerId }} · {{ item.currentSource.modelId }}</span>
-                  </template>
-                  <template v-else-if="item.candidates.length === 1">
-                    <span class="batch-source-static"><i class="batch-source-static-mark">✓</i>{{ batchCandidateLabel(item.candidates[0]) }}</span>
-                  </template>
-                  <template v-else-if="item.candidates.length > 1">
-                    <el-select v-model="item.selectedProviderId" class="batch-source-select" :popper-options="mobileSelectOptions()" filterable placeholder="选择提供者" @change="onBatchSourceProviderChanged">
-                      <el-option v-for="candidate in item.candidates" :key="candidate.providerId" :label="batchCandidateLabel(candidate)" :value="candidate.providerId" />
-                    </el-select>
-                  </template>
-                  <span v-else class="batch-source-missing">未找到同名记录；可在单模型中手动映射</span>
+                  <el-select
+                    :model-value="batchRowSelectKey(item)"
+                    class="batch-source-select catalog-el-select"
+                    popper-class="catalog-select-popper"
+                    :popper-options="mobileSelectOptions()"
+                    filterable
+                    remote
+                    clearable
+                    remote-show-suffix
+                    :loading="Boolean(batchRowSearching[item.modelId])"
+                    :debounce="120"
+                    :remote-method="item.remoteSearch"
+                    placeholder="点击选择或输入关键词搜索目录（如 neon / sonnet / glm）…"
+                    @visible-change="(v) => onBatchRowDropdownVisible(item, v)"
+                    @update:model-value="(val) => onBatchRowSelectChanged(item, val)"
+                  >
+                    <el-option
+                      v-for="cand in batchRowSelectOptions(item)"
+                      :key="cand.key"
+                      :label="cand.label"
+                      :value="cand.key"
+                    >
+                      <div class="catalog-popper-option">
+                        <div class="catalog-popper-main">
+                          <span class="catalog-popper-title">
+                            <strong>{{ cand.name }}</strong>
+                            <em v-if="cand.isDefault" class="catalog-popper-badge">官方</em>
+                          </span>
+                          <span class="catalog-popper-sub">{{ cand.providerName }} · {{ cand.modelId }}</span>
+                        </div>
+                        <span v-if="cand.contextWindow" class="catalog-popper-specs">{{ fmtCompact(cand.contextWindow) }} / {{ fmtCompact(cand.maxTokens) }}</span>
+                      </div>
+                    </el-option>
+                  </el-select>
                 </div>
               </div>
             </div>
@@ -2795,7 +3624,214 @@ button:disabled { cursor: not-allowed; opacity: .48; }
      Paste remains conditional on a compatible copied configuration. */
   .model-action-row .is-danger { order: 4; grid-column: -2 / -1; }
   .model-paste-action { order: 5; grid-column: 1 / -1; justify-self: end; }
+  .channels-view.is-model-search .default-spec-banner { display: none; }
 }
+
+/* 新增：默认规格提示条、渠道模型勾选清单、主力切换保护与全目录搜索 */
+.channel-batch-sync.is-highlight-sync {
+  background: var(--ob-blue-soft);
+  color: var(--ob-blue);
+  border-color: rgb(var(--ob-blue-rgb) / .24);
+  font-weight: 560;
+}
+.default-spec-banner {
+  margin: 10px 16px 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--ob-warning-soft);
+  border: 1px solid rgb(var(--ob-warning-rgb) / .24);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.default-spec-banner-text { color: var(--ob-text); font-size: 12px; line-height: 1.45; }
+.default-spec-banner-text strong { color: var(--ob-warning); font-weight: 650; }
+.default-spec-banner-btn {
+  border: 1px solid rgb(var(--ob-blue-rgb) / .24);
+  border-radius: 6px;
+  background: var(--ob-blue-soft);
+  color: var(--ob-blue);
+  font-size: 11.5px;
+  font-weight: 580;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+.default-spec-banner-btn:hover:not(:disabled) { filter: brightness(.95); }
+.feature-default-spec {
+  border: 1px solid rgb(var(--ob-warning-rgb) / .26);
+  background: var(--ob-warning-soft);
+  color: var(--ob-warning);
+  cursor: pointer;
+}
+.feature-default-spec:hover { filter: brightness(.95); }
+.feature-unbound-meta {
+  border: 1px solid var(--ob-border);
+  background: var(--ob-hover);
+  color: var(--ob-text-subtle);
+  cursor: pointer;
+}
+.feature-unbound-meta:hover { color: var(--ob-text); background: var(--ob-chat-hover); }
+
+.provider-model-toolbar { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mac-inline-button.is-accent-inline {
+  background: var(--ob-blue-soft);
+  color: var(--ob-blue);
+  border-color: rgb(var(--ob-blue-rgb) / .22);
+  font-weight: 560;
+}
+.provider-checklist-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.provider-checklist-search { flex: 1; min-width: 140px; height: 30px; font-size: 12px; }
+.provider-fetch-hint {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--ob-blue-soft);
+  color: var(--ob-blue);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.provider-checklist {
+  max-height: min(210px, 30vh);
+  overflow: auto;
+  border: 1px solid var(--ob-border);
+  border-radius: 8px;
+  background: var(--ob-bg);
+}
+.provider-checklist-empty {
+  padding: 18px 12px;
+  border: 1px dashed var(--ob-border);
+  border-radius: 8px;
+  text-align: center;
+  color: var(--ob-text-muted);
+  font-size: 12px;
+}
+.provider-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ob-border);
+  cursor: pointer;
+}
+.provider-check-row:last-child { border-bottom: 0; }
+.provider-check-row:hover { background: var(--ob-chat-hover); }
+.provider-check-row.is-removed { opacity: .66; background: var(--ob-danger-soft); }
+.provider-check-left { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1; }
+.provider-check-left input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; }
+.provider-check-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.provider-check-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--ob-text-strong); }
+.provider-check-id { font-size: 11px; color: var(--ob-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-check-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0; }
+.provider-check-meta em { font-style: normal; font-size: 10.5px; color: var(--ob-text-subtle); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.mini-chip.is-info { background: var(--ob-blue-soft); color: var(--ob-blue); }
+.mini-chip.is-warn-chip { background: var(--ob-warning-soft); color: var(--ob-warning); }
+.mini-chip.is-danger-chip { background: var(--ob-danger-soft); color: var(--ob-danger); }
+
+.provider-primary-guard {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgb(var(--ob-warning-rgb) / .32);
+  background: var(--ob-warning-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.provider-primary-guard-title { color: var(--ob-warning); font-size: 12px; font-weight: 620; }
+.provider-primary-guard-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--ob-text); }
+.provider-primary-guard-row select { flex: 1; min-width: 180px; height: 32px; font-size: 12px; }
+
+.catalog-match-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ob-border);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.catalog-match-status.is-matched { background: var(--ob-success-soft); border-color: rgb(var(--ob-success-rgb) / .24); }
+.catalog-match-status.is-suggested { background: var(--ob-blue-soft); border-color: rgb(var(--ob-blue-rgb) / .24); }
+.catalog-match-status.is-empty { background: var(--ob-warning-soft); border-color: rgb(var(--ob-warning-rgb) / .24); }
+.catalog-el-select { width: 100%; }
+:global(.catalog-select-popper .el-select-dropdown__item) {
+  height: auto;
+  min-height: 44px;
+  padding: 6px 12px;
+  line-height: 1.35;
+}
+:global(.catalog-popper-option) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+:global(.catalog-popper-main) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+:global(.catalog-popper-title) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ob-text-strong);
+}
+:global(.catalog-popper-title strong) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+:global(.catalog-popper-badge) {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ob-blue-soft);
+  color: var(--ob-blue);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+}
+:global(.catalog-popper-sub) {
+  font-size: 11px;
+  color: var(--ob-text-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:global(.catalog-popper-specs) {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--ob-text-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+}
+.batch-source-tag.is-warn { border-color: rgb(var(--ob-warning-rgb) / .24); background: var(--ob-warning-soft); color: var(--ob-warning); }
+
+@media (max-width: 760px) {
+  .default-spec-banner { margin: 8px 0 4px; padding: 9px 11px; flex-direction: column; align-items: stretch; }
+  .default-spec-banner-btn { align-self: flex-start; min-height: 36px; }
+  .provider-check-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .provider-check-meta { align-items: flex-start; padding-left: 22px; }
+  .provider-primary-guard-row { flex-direction: column; align-items: stretch; }
+  .provider-primary-guard-row select { width: 100%; }
+  .batch-source-row-inline { flex-wrap: wrap; }
+}
+
 @media (prefers-reduced-motion: reduce) { .channel-chevron { transition: none; } }
 
 </style>

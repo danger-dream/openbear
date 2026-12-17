@@ -30,6 +30,7 @@ import struct
 import sys
 import termios
 import time
+import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -409,7 +410,7 @@ class FakeNode:
             reporter = None
             try:
                 await self.hello()
-                reporter = asyncio.create_task(self._report(config.get('interval') or 3))
+                reporter = asyncio.create_task(self._report(config.get('interval') or 3, config.get('reportStream') is True))
                 self.connected.set()
                 ending = asyncio.get_running_loop().create_future()
                 async for message in ws:
@@ -456,10 +457,18 @@ class FakeNode:
                 self.channel = None
                 await ws.close()
 
-    async def _report(self, interval):
+    async def _report(self, interval, stream):
+        # The node's reportStream: one raw deflate stream, a sync flush after each report.
+        deflate = zlib.compressobj(6, zlib.DEFLATED, -zlib.MAX_WBITS) if stream else None
         with contextlib.suppress(ConnectionError, RuntimeError):
             while True:
-                await self.send({'t': 'report', 'm': sample_metrics()}, 'msg:report')
+                report = {'t': 'report', 'm': sample_metrics()}
+                if deflate is None:
+                    await self.send(report, 'msg:report')
+                else:
+                    _check(self.problems, 'sent report', report, 'msg:report')
+                    data = json.dumps(report, separators=(',', ':')).encode()
+                    await self.channel.send(hub_module.KIND_REPORT, deflate.compress(data) + deflate.flush(zlib.Z_SYNC_FLUSH))
                 await asyncio.sleep(interval)
 
     async def _call(self, data, ending):
@@ -526,6 +535,11 @@ class FakeNode:
             raise Refused('unsupported_method')
         if not self.caps['exec']:
             raise Refused('capability_disabled' if method in REFUSED_WITHOUT_EXEC else 'unsupported_method')
+        if method in ('desktop.status', 'desktop.guide'):
+            result = {'status': {'state': 'not_installed', 'installed': False, 'running': False}}
+            if method == 'desktop.guide':
+                result['sent'] = False
+            return result
         if method == 'exec':
             return await run_command(p, self.environ)
         if method == 'update':
@@ -737,17 +751,19 @@ def capped(data):
     return f'{head}\n…（省略 {omitted} 字节）…\n{tail}', True
 
 
+
 async def run_command(p, environ):
     """Exec in node/exec.go: bash as a login shell (plain sh when asked), its own process group,
-    killed whole at the timeout; output still collected for a second after the shell ends."""
-    command = p.get('command')
-    if not isinstance(command, str) or not command.strip():
+    killed whole at the timeout; output still collected for a second after the shell ends. env:
+    credentials for its environment, masked in its output."""
+    command, secrets_env = p.get('command'), p.get('env') or {}
+    if not isinstance(command, str) or not command.strip() or not isinstance(secrets_env, dict):
         raise Refused('invalid_params')
     timeout = min(int(p.get('timeout') or 0) or 120, 3600)
     shell = '/bin/sh' if p.get('shell') == 'sh' else login_shell()
     started = time.monotonic()
     try:
-        proc = await asyncio.create_subprocess_exec(*shell_argv(shell, command), cwd=p.get('cwd') or None, env=shell_env(environ, shell),
+        proc = await asyncio.create_subprocess_exec(*shell_argv(shell, command), cwd=p.get('cwd') or None, env={**shell_env(environ, shell), **secrets_env},
                                                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     start_new_session=True)
     except OSError:
@@ -776,8 +792,10 @@ async def run_command(p, environ):
     await asyncio.wait(readers, timeout=1)
     for task in readers:
         task.cancel()
-    stdout, cut_out = capped(bytes(out))
-    stderr, cut_err = capped(bytes(err))
+    from app.tools.secret_refs import OutputMask
+    mask = OutputMask(secrets_env)
+    stdout, cut_out = capped(mask.feed(bytes(out)) + mask.flush())
+    stderr, cut_err = capped(mask.feed(bytes(err)) + mask.flush())
     return {'exitCode': -1 if timed_out or proc.returncode < 0 else proc.returncode, 'stdout': stdout, 'stderr': stderr,
             'truncated': cut_out or cut_err, 'timedOut': timed_out, 'durationMs': int((time.monotonic() - started) * 1000), 'shell': shell}
 

@@ -136,8 +136,12 @@ async def test_kb_notes_markdown_zip_import(db: DB, tmp_path):
     zbuf = io.BytesIO()
     with zipfile.ZipFile(zbuf, "w") as zf:
         zf.writestr("网络笔记.md", "# 网络笔记\n\n总览内容")
-        zf.writestr("网络笔记/Clash规则.md", "---\ntags: [net]\n---\n\n# Clash规则\n\n![pic](assets/clash.png)")
+        zf.writestr(
+            "网络笔记/Clash规则.md",
+            "---\ntags: [net]\n---\n\n# Clash规则\n\n![pic](assets/clash.png)\n\n[服务器证书](assets/server.pem)",
+        )
         zf.writestr("网络笔记/assets/clash.png", PNG_1X1)
+        zf.writestr("网络笔记/assets/server.pem", b"-----BEGIN CERT-----\nTEST\n-----END CERT-----\n")
         zf.writestr("../逃逸.md", "不应导入")
     zip_res = await import_from_markdown_or_zip(
         dao,
@@ -145,7 +149,7 @@ async def test_kb_notes_markdown_zip_import(db: DB, tmp_path):
         files=[("bundle.zip", zbuf.getvalue())],
     )
     assert zip_res["createdCount"] == 2
-    assert zip_res["importedAssets"] == 1
+    assert zip_res["importedAssets"] == 2
 
     items = {i["title"]: i for i in (await dao.list_tree(owner))["items"]}
     assert set(items) == {"网络笔记", "Clash规则"}
@@ -153,8 +157,10 @@ async def test_kb_notes_markdown_zip_import(db: DB, tmp_path):
     child = await dao.get_note(owner, items["Clash规则"]["noteUuid"])
     assert parent["content"] == "总览内容"
     assert child["parentUuid"] == parent["noteUuid"]
-    # Front matter is kept verbatim; only the image path is rewritten.
+    # Front matter is kept verbatim; image and attachment paths are both rewritten.
     assert child["content"].startswith("---\ntags: [net]\n---\n\n![pic](/api/kb-notes/assets/")
+    assert "[服务器证书](/api/kb-notes/assets/" in child["content"]
+    assert "server.pem)" in child["content"]
 
 
 async def test_kb_notes_http_api_capture_upload_and_export(db: DB, tmp_path, monkeypatch):
@@ -214,11 +220,59 @@ async def test_kb_notes_http_api_capture_upload_and_export(db: DB, tmp_path, mon
         up_resp = await client.post("/api/kb-notes/assets", data=form)
         assert up_resp.status == 200
         up_data = await up_resp.json()
+        assert up_data["asset"]["isImage"] is True
         asset_url = up_data["asset"]["url"]
 
         get_asset_resp = await client.get(asset_url)
         assert get_asset_resp.status == 200
+        assert "Content-Disposition" not in get_asset_resp.headers
         assert await get_asset_resp.read() == PNG_1X1
+
+        dl_img_resp = await client.get(f"{asset_url}?download=1")
+        assert dl_img_resp.status == 200
+        assert dl_img_resp.headers.get("Content-Disposition", "").startswith("attachment;")
+
+        # Upload arbitrary attachment (including extensionless Chinese filename and HTML)
+        cert_bytes = b"DEMO-CERT-PAYLOAD-LINE-1\nDEMO-CERT-PAYLOAD-LINE-2\n"
+        att_form = FormData()
+        att_form.add_field("noteUuid", created_uuid)
+        att_form.add_field("file", cert_bytes, filename="公司阿里云登录证书", content_type="application/octet-stream")
+        att_resp = await client.post("/api/kb-notes/assets", data=att_form)
+        assert att_resp.status == 200
+        att_data = await att_resp.json()
+        assert att_data["asset"]["isImage"] is False
+        assert att_data["asset"]["filename"] == "公司阿里云登录证书"
+        get_att_resp = await client.get(att_data["asset"]["url"])
+        assert get_att_resp.status == 200
+        assert get_att_resp.headers.get("Content-Disposition", "").startswith("attachment;")
+        assert "filename*=UTF-8''" in get_att_resp.headers.get("Content-Disposition", "")
+        assert get_att_resp.headers.get("Content-Security-Policy") == "default-src 'none'; sandbox"
+        assert await get_att_resp.read() == cert_bytes
+
+        html_form = FormData()
+        html_form.add_field("file", b"<script>alert(1)</script>", filename="poc.html", content_type="text/html")
+        html_resp = await client.post("/api/kb-notes/assets", data=html_form)
+        assert html_resp.status == 200
+        html_url = (await html_resp.json())["asset"]["url"]
+        get_html_resp = await client.get(html_url)
+        assert get_html_resp.status == 200
+        assert get_html_resp.headers.get("Content-Disposition", "").startswith("attachment;")
+        assert get_html_resp.headers.get("Content-Type", "").startswith("application/octet-stream")
+        assert get_html_resp.headers.get("Content-Security-Policy") == "default-src 'none'; sandbox"
+
+        # Multi-chunk streamed upload leaves no leftover temp files and returns exact bytes
+        big_bin = (b"0123456789abcdef" * 65536) * 2  # 2 MiB across multiple 256 KiB chunks
+        big_form = FormData()
+        big_form.add_field("file", big_bin, filename="firmware.bin", content_type="application/octet-stream")
+        big_up_resp = await client.post("/api/kb-notes/assets", data=big_form)
+        assert big_up_resp.status == 200
+        big_up_data = await big_up_resp.json()
+        assert big_up_data["asset"]["sizeBytes"] == len(big_bin)
+        get_big_resp = await client.get(big_up_data["asset"]["url"])
+        assert get_big_resp.status == 200
+        assert await get_big_resp.read() == big_bin
+        tmp_dir = tmp_path / "http_assets" / "blobs" / ".tmp"
+        assert not list(tmp_dir.glob("*")) if tmp_dir.exists() else True
 
         # Export Markdown
         exp_resp = await client.get(f"/api/kb-notes/items/{created_uuid}/export")
@@ -330,3 +384,14 @@ async def test_kb_notes_reference_resolution_and_catalog(db: DB):
 
     with pytest.raises(ReferenceError):
         await ref_svc.resolve(f"[WWAN模块频段](openbear://ref/note/{nuuid})", owner=9999)
+
+
+async def test_same_blob_keeps_each_uploads_identity(db, tmp_path):
+    dao = KBNotesDAO(db, asset_root=tmp_path / 'assets')
+    paths = []
+    for name, mime in [('one.txt', 'text/plain'), ('two.csv', 'text/csv')]:
+        saved = await dao.store_asset(120, data=b'a,b\n', filename=name, mime_type=mime)
+        item = await dao.get_asset(120, saved['assetUuid'])
+        assert (item['filename'], item['mimeType']) == (name, mime)
+        paths.append(item['path'])
+    assert paths[0] == paths[1]

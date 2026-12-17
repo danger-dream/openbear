@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import time
 
 from app.agent.native_continuation import validate_model_context
 from app.agents import live_state as agent_live_state
 from app.assistant import context as assistant_context
 from app.assistant import conversations as assistant_conversations
 from app.context import image_one_turn, prompt_template
+from app.conversation_files.cleanup import EXPIRED, prepare_cleanup
+from app.conversation_files.cleanup import after_commit as cleanup_after_commit
 from app.context.configuration import CONTEXT_STRATEGIES, normalize_strategy
 from app.interaction_data import canonical_questionnaire_answers as _canonical_questionnaire_answers
 from app.interaction_data import redact_result
@@ -18,6 +22,7 @@ from app.web_console.message_visibility import visibility_snapshot
 from app.web_console.activity import clear_deleted_completion
 from app.web_console.core import *
 from app.web_console.live_stream import *
+from app.web_console.websockets import PeerDisconnected, send_text
 
 
 def _confirmation_answer_audit_result(
@@ -152,24 +157,20 @@ class WebAdminChatHandlersMixin:
             if key in {"mainModel", "agentModel"} and value and not self.config.models.resolve(str(value)):
                 continue
             selected[key] = value
+        # A model chosen without its own thinking level starts at that model's default.
+        if selected.get("mainModel") != defaults.get("mainModel") and "mainThinkingLevel" not in overrides:
+            selected["mainThinkingLevel"] = ""
+        agent_model = str(selected.get("agentModel") or "")
+        if agent_model and agent_model != str(defaults.get("agentModel") or "") and "agentThinkLevel" not in overrides:
+            selected["agentThinkLevel"] = self._model_default_thinking_level(agent_model)
         return self._normalize_web_run_defaults({
             **self._web_defaults_storage(selected),
             "revision": defaults.get("revision", 0), "updated_at": defaults.get("updatedAt", 0),
         })
 
-    async def _web_run_defaults(self, owner_chat_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
-        row = await WebConversationDefaultsDAO(self.db).get_or_seed(
-            owner_chat_id,
-            self._web_builtin_run_defaults(),
-        )
-        return row, self._normalize_web_run_defaults(row)
-
-    async def _web_run_defaults_candidate(self, owner_chat_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
-        row = await WebConversationDefaultsDAO(self.db).candidate(
-            owner_chat_id,
-            self._web_builtin_run_defaults(),
-        )
-        return row, self._normalize_web_run_defaults(row)
+    def _web_system_run_defaults(self) -> dict[str, Any]:
+        """New conversations outside any folder default: the primary model at its default level, Agents following it."""
+        return self._normalize_web_run_defaults(self._web_builtin_run_defaults())
 
     def _validate_web_defaults_patch(
         self,
@@ -306,47 +307,44 @@ class WebAdminChatHandlersMixin:
             "activeConversationUuid": (active or items[0])["conversationUuid"] if items else "",
         })
 
+    def _legacy_draft_key(self, request: web.Request):
+        token = request.cookies.get(_COOKIE, '')
+        return (request[_WEB_SESSION_KEY].chat_id, hashlib.sha256(token.encode()).digest()) if token else None
+
+    async def handle_api_conversation_defaults_patch(self, request: web.Request) -> web.Response:
+        # Previous clients send one field at a time and submit the complete draft on create.
+        body = await self._json_body(request)
+        if self._WEB_LOCAL_ONLY_FIELDS.intersection(body):
+            return web.json_response({"ok": False, "error": "invalid_defaults_field"}, status=400)
+        key = self._legacy_draft_key(request)
+        now = time.monotonic()
+        if not hasattr(self, '_legacy_drafts'):
+            self._legacy_drafts = {}
+        drafts = self._legacy_drafts
+        expires, current = drafts.get(key, (0, None))
+        if expires <= now:
+            current = self._web_system_run_defaults()
+        updates, error = self._validate_web_defaults_patch(body, current)
+        if error:
+            code, status = error
+            return web.json_response({"ok": False, "error": code}, status=status)
+        normalized = self._normalize_web_run_defaults({**self._web_defaults_storage(current), **(updates or {}),
+                                                       'revision': int(current.get('revision') or 0) + 1, 'updated_at': 0})
+        if key:
+            if len(drafts) >= 256:
+                drafts.pop(next(iter(drafts)))
+            drafts[key] = (now + 1800, normalized)
+        return web.json_response({"ok": True, "defaults": normalized})
+
     async def handle_api_conversation_defaults(self, request: web.Request) -> web.Response:
+        getattr(self, "_legacy_drafts", {}).pop(self._legacy_draft_key(request), None)
         session: WebSession = request[_WEB_SESSION_KEY]
         folder_id = str(request.query.get("folderId") or "").strip()
         folder_defaults = await self._tree_folder_run_defaults(session.chat_id, folder_id)
-        _row, defaults = await self._web_run_defaults(session.chat_id)
         return web.json_response({
-            "ok": True, "defaults": self._apply_folder_run_defaults(defaults, folder_defaults),
+            "ok": True, "defaults": self._apply_folder_run_defaults(self._web_system_run_defaults(), folder_defaults),
             "folderId": folder_id, "folderDefaults": folder_defaults,
         })
-
-    async def handle_api_conversation_defaults_patch(self, request: web.Request) -> web.Response:
-        session: WebSession = request[_WEB_SESSION_KEY]
-        body = await self._json_body(request)
-        if "contextStrategy" in body:
-            return web.json_response({"ok": False, "error": "use_system_context_default"}, status=400)
-        if "imageOneTurn" in body:
-            return web.json_response({"ok": False, "error": "image_one_turn_not_global"}, status=400)
-        if "promptTemplate" in body:
-            return web.json_response({"ok": False, "error": "prompt_template_not_global"}, status=400)
-        # Serialize validation + partial write so dependency checks (for example
-        # Fast support after a concurrent model change) observe server commit order.
-        async with self._web_conversation_create_lock:
-            _row, current = await self._web_run_defaults_candidate(session.chat_id)
-            updates, error = self._validate_web_defaults_patch(body, current)
-            if error:
-                code, status = error
-                return web.json_response({"ok": False, "error": code}, status=status)
-            stored = await WebConversationDefaultsDAO(self.db).patch_or_seed(
-                session.chat_id,
-                updates or {},
-                self._web_builtin_run_defaults(),
-            )
-        defaults = self._normalize_web_run_defaults(stored)
-        await self.audit(
-            "web.conversation.defaults",
-            actor="web",
-            chat_id=session.chat_id,
-            ip=request.remote or "",
-            detail={"fields": sorted(body), "revision": defaults["revision"]},
-        )
-        return web.json_response({"ok": True, "defaults": defaults})
 
     async def handle_api_conversation_create(self, request: web.Request) -> web.Response:
         session: WebSession = request[_WEB_SESSION_KEY]
@@ -357,11 +355,9 @@ class WebAdminChatHandlersMixin:
         title = title_raw.strip() or "新对话"
         folder_uuid = str(body.get("folderId") or "").strip()
         folder_defaults = await self._tree_folder_run_defaults(session.chat_id, folder_uuid)
-        _defaults_row, global_defaults = await self._web_run_defaults_candidate(session.chat_id)
-        current = self._apply_folder_run_defaults(global_defaults, folder_defaults)
+        current = self._apply_folder_run_defaults(self._web_system_run_defaults(), folder_defaults)
 
         run_config_raw = body.get("runConfig")
-        persist_defaults = not folder_defaults and (run_config_raw is not None or "model" in body)
         if run_config_raw is not None:
             if not isinstance(run_config_raw, dict):
                 return web.json_response({"ok": False, "error": "invalid_run_config_type"}, status=400)
@@ -390,7 +386,6 @@ class WebAdminChatHandlersMixin:
                 selected["mainModel"] = model
                 selected["mainThinkingLevel"] = self._model_default_thinking_level(model)
                 selected["mainFastMode"] = False
-                persist_defaults = not folder_defaults
             normalized = self._normalize_web_run_defaults({**self._web_defaults_storage(selected), "revision": 0, "updated_at": 0})
 
         storage = self._web_defaults_storage(normalized)
@@ -408,8 +403,6 @@ class WebAdminChatHandlersMixin:
             model=normalized["mainModel"],
             run_config=storage,
             folder_uuid="" if assistant else folder_uuid,
-            persist_defaults=persist_defaults,
-            defaults_seed=self._web_defaults_storage(global_defaults) if folder_defaults else None,
             extensions=extensions,
             assistant=assistant,
             assistant_scope=assistant_conversations.scope_json(body.get("assistantScope")) if assistant else "",
@@ -455,17 +448,25 @@ class WebAdminChatHandlersMixin:
                     before_display_seq=before_display_seq,
                     include_tool_details=False,
                 )
+        chat_id = int(row.get("internal_chat_id") or 0)
         operations = await self._project_context_compaction_operations(
-            int(row.get("internal_chat_id") or 0),
+            chat_id,
             conv_uuid,
             operations,
             include_tool_details=False,
             timeline_page=page if timeline_limit is not None else None,
         )
+        cur = await self.db.conn.execute("SELECT session_uuid FROM sessions WHERE chat_id=?", (chat_id,))
+        session_row = await cur.fetchone()
+        model_calls, tool_calls = await self._turn_fallback_calls(
+            chat_id, str((session_row["session_uuid"] if session_row else "") or ""), operations,
+        )
         return web.json_response({
             "ok": True,
             "conversationUuid": conv_uuid,
             "operations": operations,
+            "modelCalls": model_calls,
+            "toolCalls": tool_calls,
             "hasMoreBefore": bool(page.get("hasMoreBefore")),
             "nextBeforeDisplaySeq": page.get("nextBeforeDisplaySeq"),
             "timelineLimit": page.get("timelineLimit"),
@@ -1433,6 +1434,10 @@ class WebAdminChatHandlersMixin:
                         """,
                         (now, conv_uuid, first_message_id, *root_params),
                     )
+                    await conn.execute(
+                        f'DELETE FROM conversation_files WHERE conversation_uuid=? AND turn_uuid IN ({root_placeholders})',
+                        (conv_uuid, *root_params),
+                    )
                     if deleted_task_uuids:
                         task_placeholders = ",".join("?" for _ in deleted_task_uuids)
                         await conn.execute(
@@ -1590,10 +1595,17 @@ class WebAdminChatHandlersMixin:
         conv_uuid: str,
         internal_chat_id: int,
     ) -> web.Response:
+        approved = {}
+        if 'cleanupToken' in request.query:
+            approved = self._file_cleanup().resolve(
+                int(session.chat_id), [conv_uuid], {conv_uuid: request.query['cleanupToken']}, consume=True)
+            if approved is None:
+                return web.json_response(EXPIRED, status=409)
         result = await self._delete_web_conversation_locked(
             owner_chat_id=int(session.chat_id),
             conv_uuid=conv_uuid,
             internal_chat_id=internal_chat_id,
+            cleanup_files=approved.get(conv_uuid),
         )
         if not result.get("ok"):
             return web.json_response(result, status=409)
@@ -1608,6 +1620,7 @@ class WebAdminChatHandlersMixin:
             "ok": True,
             "conversationUuid": conv_uuid,
             "taskMemoriesDeleted": result["taskMemoriesDeleted"],
+            **({'cleanup': result['cleanup']} if 'cleanup' in result else {}),
         })
 
     async def _delete_web_conversation_locked(
@@ -1616,6 +1629,7 @@ class WebAdminChatHandlersMixin:
         owner_chat_id: int,
         conv_uuid: str,
         internal_chat_id: int,
+        cleanup_files: dict | None = None,
     ) -> dict[str, Any]:
         """Stop what the conversation owns and delete it with every derived record.
 
@@ -1654,7 +1668,11 @@ class WebAdminChatHandlersMixin:
 
         rath_deleted = {"tasks": 0, "events": 0, "artifacts": 0, "controls": 0, "taskMemories": 0}
         task_memory_deleted = 0
+        plan = None
         async with self._web_operation_lock(conv_uuid), self.db.write_transaction(label="web-conversation-delete"):
+            if cleanup_files:
+                plan = await prepare_cleanup(
+                    self.db, owner_chat_id, conv_uuid, cleanup_files, self._files_workspace())
             await self.db.conn.execute("DELETE FROM web_operation_messages WHERE conversation_uuid=?", (conv_uuid,))
             await self.db.conn.execute("DELETE FROM web_event_frames WHERE conversation_uuid=?", (conv_uuid,))
             await self.db.conn.execute("DELETE FROM web_operations WHERE conversation_uuid=?", (conv_uuid,))
@@ -1687,6 +1705,7 @@ class WebAdminChatHandlersMixin:
         self._web_stop_markers.pop(conv_uuid, None)
         self._web_stopped_task_uuids.pop(conv_uuid, None)
         self._web_task_notification_deferred.pop(conv_uuid, None)
+        cleanup = {'cleanup': await cleanup_after_commit(plan)} if plan is not None else {}
         await self.interactions.cancel_conversation(conv_uuid)
         if getattr(self, "collab", None) is not None:
             with contextlib.suppress(Exception):
@@ -1697,7 +1716,9 @@ class WebAdminChatHandlersMixin:
             "ok": True,
             "conversationUuid": conv_uuid,
             "taskMemoriesDeleted": task_memory_deleted,
+            **cleanup,
             "auditDetail": {
+                **cleanup,
                 "conversationUuid": conv_uuid,
                 "internalChatId": internal_chat_id,
                 "stoppedRun": stopped_run,
@@ -1799,15 +1820,15 @@ class WebAdminChatHandlersMixin:
         async with self.operation_locks.chat(internal_chat_id, "web_model"):
             row = await self._conversation_row(session.chat_id, str(row["conversation_uuid"]), require=True)
             current_model = str(row.get("model") or "") or getattr(self.model_selection, "current", "") or self.config.models.primary
-            levels = self._model_thinking_levels(model)
+            # Switching models starts at the new model's default level; Agents that
+            # follow the main model drop their own level along with it.
             stored_thinking = normalize_think_level(await messages.get_thinking_level(internal_chat_id))
-            next_thinking = (
-                stored_thinking
-                if stored_thinking and stored_thinking in levels
-                else (self._model_default_thinking_level(model) if levels else "")
-            )
+            next_thinking = self._model_default_thinking_level(model) if self._model_thinking_levels(model) else ""
+            if model == current_model and stored_thinking:
+                next_thinking = stored_thinking
+            reset_agent_thinking = model != current_model and not str(row.get("agent_model") or "")
             next_fast = bool(await messages.get_fast_mode(internal_chat_id) and self._model_supports_fast(model))
-            async with self.db.conn.transaction(label="web-conversation-model-and-defaults") as conn:
+            async with self.db.conn.transaction(label="web-conversation-model") as conn:
                 # A previous runner may finish while preferences/the writer were
                 # awaited. No new runner can register through the acceptance lock.
                 running = bool(self.runs is not None and self.runs.is_running(internal_chat_id))
@@ -1841,18 +1862,14 @@ class WebAdminChatHandlersMixin:
                     "UPDATE web_conversations SET model=?, updated_at=? WHERE conversation_uuid=? AND owner_chat_id=?",
                     (model, now_ts(), str(row["conversation_uuid"]), session.chat_id),
                 )
+                if reset_agent_thinking:
+                    await conn.execute(
+                        "UPDATE web_conversations SET agent_think_level='' WHERE conversation_uuid=? AND owner_chat_id=?",
+                        (str(row["conversation_uuid"]), session.chat_id),
+                    )
                 await conn.execute(
                     "UPDATE sessions SET thinking_level=?, fast_mode=?, updated_at=? WHERE chat_id=?",
                     (next_thinking, 1 if next_fast else 0, now_ts(), internal_chat_id),
-                )
-                await WebConversationDefaultsDAO(self.db).patch_or_seed(
-                    session.chat_id,
-                    {
-                        "main_model": model,
-                        "main_thinking_level": next_thinking,
-                        "main_fast_mode": 1 if next_fast else 0,
-                    },
-                    self._web_builtin_run_defaults(),
                 )
         row["model"] = model
         run_config = await self._conversation_run_config_public(session.chat_id, str(row["conversation_uuid"]))
@@ -1874,15 +1891,10 @@ class WebAdminChatHandlersMixin:
             return web.json_response({"ok": False, "error": "invalid_thinking_level"}, status=400)
         if not level and levels:
             level = self._model_default_thinking_level(model)
-        async with self.db.conn.transaction(label="web-conversation-thinking-and-defaults") as conn:
+        async with self.db.conn.transaction(label="web-conversation-thinking") as conn:
             await conn.execute(
                 "UPDATE sessions SET thinking_level=?, updated_at=? WHERE chat_id=?",
                 (level, now_ts(), internal_chat_id),
-            )
-            await WebConversationDefaultsDAO(self.db).patch_or_seed(
-                session.chat_id,
-                {"main_thinking_level": level},
-                self._web_builtin_run_defaults(),
             )
         run_config = await self._conversation_run_config_public(session.chat_id, str(row["conversation_uuid"]))
         await self.audit("web.conversation.thinking", actor="web", chat_id=session.chat_id, ip=request.remote or "", detail={"conversationUuid": row.get("conversation_uuid"), "level": level, "nextRun": running})
@@ -1900,15 +1912,10 @@ class WebAdminChatHandlersMixin:
         model = str(row.get("model") or "") or getattr(self.model_selection, "current", "") or self.config.models.primary
         if enabled and not self._model_supports_fast(model):
             return web.json_response({"ok": False, "error": "fast_not_supported"}, status=400)
-        async with self.db.conn.transaction(label="web-conversation-fast-and-defaults") as conn:
+        async with self.db.conn.transaction(label="web-conversation-fast") as conn:
             await conn.execute(
                 "UPDATE sessions SET fast_mode=?, updated_at=? WHERE chat_id=?",
                 (1 if enabled else 0, now_ts(), internal_chat_id),
-            )
-            await WebConversationDefaultsDAO(self.db).patch_or_seed(
-                session.chat_id,
-                {"main_fast_mode": 1 if enabled else 0},
-                self._web_builtin_run_defaults(),
             )
         run_config = await self._conversation_run_config_public(session.chat_id, str(row["conversation_uuid"]))
         await self.audit("web.conversation.fast", actor="web", chat_id=session.chat_id, ip=request.remote or "", detail={"conversationUuid": row.get("conversation_uuid"), "enabled": enabled, "nextRun": running})
@@ -1969,6 +1976,9 @@ class WebAdminChatHandlersMixin:
             next_think = ""
         main_model = str(row.get("model") or "") or getattr(self.model_selection, "current", "") or self.config.models.primary
         effective_agent_model = next_model or main_model
+        if not think_keys and next_model != str(row.get("agent_model") or ""):
+            # A newly chosen Agent model starts at its default level; following the main model follows its level too.
+            next_think = self._model_default_thinking_level(next_model) if next_model and self._model_thinking_levels(next_model) else ""
         if not think_keys and next_think not in self._model_thinking_levels(effective_agent_model):
             next_think = ""
         if not fast_keys and agent_fast_mode == 1 and not self._model_supports_fast(effective_agent_model):
@@ -1989,15 +1999,6 @@ class WebAdminChatHandlersMixin:
                     str(row["conversation_uuid"]),
                     session.chat_id,
                 ),
-            )
-            await WebConversationDefaultsDAO(self.db).patch_or_seed(
-                session.chat_id,
-                {
-                    "agent_model": next_model,
-                    "agent_think_level": next_think,
-                    "agent_fast_mode": int(agent_fast_mode),
-                },
-                self._web_builtin_run_defaults(),
             )
         row["agent_model"] = next_model
         row["agent_think_level"] = next_think
@@ -2425,7 +2426,7 @@ class WebAdminChatHandlersMixin:
         async def _send_json_unlocked(payload: dict[str, Any]) -> None:
             nonlocal send_index
             if ws.closed:
-                return
+                raise PeerDisconnected("socket closed")
             send_index += 1
             frame_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             frame_type = str(payload.get("type") or "")
@@ -2461,7 +2462,7 @@ class WebAdminChatHandlersMixin:
             }
             _log_web_ws_audit({"stage": "ws.send.attempt", **audit_base})
             try:
-                await ws.send_str(frame_text)
+                await send_text(ws, frame_text)
             except Exception as exc:
                 _log_web_ws_audit({"stage": "ws.send.error", **audit_base, "error": repr(exc)})
                 raise
@@ -2503,12 +2504,15 @@ class WebAdminChatHandlersMixin:
 
         async def _writer() -> None:
             try:
-                while True:
+                while not ws.closed:
                     # The handshake only authenticates once. Recheck an idle
                     # subscription as well as every outgoing frame so a revoked
                     # cookie cannot continue reading the live conversation.
                     try:
-                        event = await asyncio.wait_for(sub.get(), timeout=20)
+                        # wait_for can lose a concurrent cancellation when its
+                        # child finishes on Python 3.11. Keep this wait inline.
+                        async with asyncio.timeout(20):
+                            event = await sub.get()
                     except TimeoutError:
                         event = None
                     if await self.session_from_request(request) is None:
@@ -2573,6 +2577,8 @@ class WebAdminChatHandlersMixin:
                         await _send_json({"type": "live", "ops": live_ops})
             except asyncio.CancelledError:
                 raise
+            except PeerDisconnected:
+                await ws.close()
             except Exception:
                 log.exception("WebSocket event writer failed", 会话=row.get("conversation_uuid"))
                 # An open receiver with a dead writer silently loses every later
@@ -2742,6 +2748,10 @@ class WebAdminChatHandlersMixin:
                 elif msg.type == web.WSMsgType.ERROR:
                     log.warning("WebSocket closed with error", 错误=str(ws.exception()))
                     break
+        except PeerDisconnected:
+            # Includes disconnects during the initial state/gap, before there
+            # is a receiver or writer task. Other bootstrap failures propagate.
+            pass
         finally:
             _log_web_ws_audit({
                 "stage": "ws.close",

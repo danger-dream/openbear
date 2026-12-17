@@ -1,6 +1,8 @@
 package node
 
 import (
+	"bytes"
+	"compress/flate"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -24,6 +26,10 @@ import (
 const (
 	kindJSON     = 0x00
 	kindTerminal = 0x01
+	// kindReport is a periodic report as the next part of one deflate stream
+	// (reportStream), sent only to a controller whose session config says it
+	// reads them.
+	kindReport = 0x02
 )
 
 var errBadFrame = errors.New("undecryptable frame")
@@ -145,6 +151,33 @@ func (ch *channel) send(v any) error {
 		return err
 	}
 	return ch.write(kindJSON, data)
+}
+
+// reportStream compresses a session's periodic reports, and nothing else,
+// as one deflate stream: each report repeats most of the one before, so the
+// next costs a few hundred bytes. Command output and terminal data never
+// share it, so how well a report compresses says nothing about them.
+type reportStream struct {
+	buf bytes.Buffer
+	w   *flate.Writer
+}
+
+func (s *reportStream) send(ch *channel, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if s.w == nil {
+		s.w, _ = flate.NewWriter(&s.buf, flate.DefaultCompression)
+	}
+	s.buf.Reset()
+	if _, err = s.w.Write(data); err == nil {
+		err = s.w.Flush()
+	}
+	if err != nil {
+		return err
+	}
+	return ch.write(kindReport, s.buf.Bytes())
 }
 
 // read is only called from the session loop; frames are reliable and ordered,

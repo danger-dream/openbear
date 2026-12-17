@@ -107,8 +107,6 @@ async def test_the_choice_is_made_before_the_first_round_and_then_fixed(web_env)
 
     response = await env.client.post("/api/conversations", json={"runConfig": {**await run_config(env), "promptTemplate": hidden}})
     assert response.status == 400 and (await response.json())["error"] == "prompt_template_not_found"
-    response = await env.client.patch("/api/conversations/defaults", json={"promptTemplate": writer})
-    assert response.status == 400 and (await response.json())["error"] == "prompt_template_not_global"
 
 
 def test_template_ids_reject_unicode_and_out_of_sqlite_range_without_conversion_errors():

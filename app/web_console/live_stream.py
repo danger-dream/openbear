@@ -525,11 +525,12 @@ class _WebStreamRenderer:
         self._last_delta_emit_ms = int(time.monotonic() * 1000)
         self._last_delta_size = self._delta_size(event)
 
-    async def _emit_now(self, event: dict[str, Any], *, persist: bool = True) -> None:
+    async def _emit_now(self, event: dict[str, Any], *, persist: bool = True) -> dict[str, Any] | None:
         if self._closed:
-            return
+            return None
         if self.live is not None:
-            await self.live.publish(event, persist=persist)
+            return await self.live.publish(event, persist=persist)
+        return None
 
     async def _rewrite_artifact_text(self, event: dict[str, Any]) -> dict[str, Any]:
         """Rewrite assistant-local artifact refs before they reach the browser.
@@ -619,9 +620,9 @@ class _WebStreamRenderer:
             self._last_delta_persist_ms = now_ms
         self._mark_delta_emitted(event)
 
-    async def emit(self, event: dict[str, Any]) -> None:
+    async def emit(self, event: dict[str, Any]) -> dict[str, Any] | None:
         if self._closed:
-            return
+            return None
         event = await self._rewrite_artifact_text(event)
         typ = str(event.get("type") or "")
         if typ in {"stopped", "error"}:
@@ -635,7 +636,7 @@ class _WebStreamRenderer:
             # Tool/status boundaries must publish the latest complete stream
             # snapshot even when it falls inside the normal 250 ms cadence.
             await self._flush_delta(force_persist=True)
-        await self._emit_now(event)
+        return await self._emit_now(event)
 
     async def close(self, *, emit_done: bool = True) -> None:
         if self._closed:
@@ -711,9 +712,9 @@ class _WebStreamRenderer:
             self._snapshot_text = self._snapshot_reasoning = ""
             self._text_prefix = self._reasoning_prefix = ""
 
-    async def _finish_output_phase(self) -> None:
+    async def _finish_output_phase(self, *, segment_boundary: bool = True) -> None:
         if self._output_phase in {"reasoning", "content"}:
-            await self.cut()
+            await self.cut(segment_boundary=segment_boundary)
         self._output_phase = ""
 
     @staticmethod
@@ -838,7 +839,16 @@ class _WebStreamRenderer:
         phase = ("content" if full_text != self._snapshot_text else
                  "reasoning" if reasoning != self._snapshot_reasoning else self._output_phase)
         if phase and phase != self._output_phase:
-            await self._finish_output_phase()
+            # Keep an open answer segment alive when trailing reasoning arrives
+            # in the same model call (for example encrypted reasoning emitted
+            # after output text). Completed assistant operations are immutable,
+            # so closing here would prematurely seal the final answer as an
+            # intermediate segmentBoundary before finalize() runs.
+            if not (self._output_phase == "content" and phase == "reasoning"):
+                has_unclosed_text = bool(self._unshown_suffix(self._snapshot_text, self._text_prefix).strip())
+                await self._finish_output_phase(
+                    segment_boundary=not (self._output_phase == "reasoning" and phase == "content" and has_unclosed_text),
+                )
         self._output_phase = phase
         self._snapshot_text, self._snapshot_reasoning = full_text, reasoning
         event = {
@@ -880,11 +890,12 @@ class _WebStreamRenderer:
     def set_footer(self, footer_html: str) -> None:
         self._footer = footer_html or ""
 
-    async def cut(self) -> None:
+    async def cut(self, *, segment_boundary: bool = True) -> None:
         await self.emit({
             "type": "cut",
             "text": self._unshown_suffix(self._snapshot_text, self._text_prefix),
             "reasoning": self._unshown_suffix(self._snapshot_reasoning, self._reasoning_prefix),
+            "segmentBoundary": segment_boundary,
         })
         self._text_prefix, self._reasoning_prefix = self._snapshot_text, self._snapshot_reasoning
         self._output_phase = ""

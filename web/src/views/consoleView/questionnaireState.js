@@ -8,6 +8,7 @@ function optionValue(option) {
 }
 
 export function createQuestionnaireDraft(questions = []) {
+	/** @type {Record<string, {selectedValues: string[], text: string}>} */
 	const answers = {};
 	for (const question of Array.isArray(questions) ? questions : []) {
 		const id = questionId(question);
@@ -47,6 +48,7 @@ export function isQuestionChoiceSelected(draft, question, option) {
 }
 
 export function validateQuestionnaire(questions = [], draft) {
+	/** @type {Record<string, string>} */
 	const errors = {};
 	for (const question of Array.isArray(questions) ? questions : []) {
 		if (!question?.required) continue;

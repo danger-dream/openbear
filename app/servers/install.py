@@ -12,6 +12,45 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / 'node/bin'
+DESKTOP_BIN = ROOT / 'desktop/bin'
+DESKTOP_PACKAGES = {
+    'windows-amd64': 'Windows x64', 'darwin-arm64': 'macOS · Apple 芯片',
+    'linux-amd64': 'Linux x64', 'linux-arm64': 'Linux ARM64',
+}
+
+
+def desktop_package(target):
+    if target not in DESKTOP_PACKAGES:
+        return None
+    file = DESKTOP_BIN / f'openbear-desktop-{target}.zip'
+    return file if file.is_file() and not file.is_symlink() else None
+
+
+def desktop_package_info(target):
+    """Local development packages can be built for different platforms at different times."""
+    path = desktop_package(target)
+    if not path:
+        return None
+    manifest = DESKTOP_BIN / 'manifest.json'
+    if manifest.is_symlink():
+        return None
+    try:
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+        entry = data['targets'][target]
+        if (entry['filename'] != path.name or not re.fullmatch('[a-f0-9]{64}', entry['sha256'])
+                or type(entry['size']) is not int or not 0 < entry['size'] <= 64 << 20
+                or not isinstance(entry['version'], str) or not entry['version']):
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return dict(entry, target=target, path=path, source='local')
+
+
+def desktop_packages():
+    from app.servers.desktop_releases import selected
+    return [{'target': target, 'name': name} for target, name in DESKTOP_PACKAGES.items()
+            if selected(target) or desktop_package(target)]
+
 
 SCRIPT = r'''#!/bin/sh
 # openbear-node installer, for systemd Linux, macOS and OpenWrt (procd; Kwrt, ImmortalWrt...).

@@ -43,6 +43,27 @@ test('desktop doubles opaque playback speed without per-frame native scrolling o
   }
 });
 
+test('laid-out strip widths drive motion without measuring immediately after each append', () => {
+  for (const desktop of [true, false]) {
+    const f=fixture('abc',30,false,desktop);
+    const report=()=>f.observers[0].fn([
+      {target:f.track,contentRect:{width:Array.from(f.track.textContent).length*10}},
+      {target:f.viewport,contentRect:{width:30}},
+    ]);
+    report(); f.settle(); f.counts.widthReads=0;
+    f.update('abcdefghijkl');
+    for(let i=0;i<25;i++) {
+      const old=f.track.textContent;
+      f.step();
+      if(old!==f.track.textContent)report();
+    }
+    f.settle();
+    assert.equal(f.position(),90);
+    assert.equal(f.counts.widthReads,0,'ResizeObserver already supplied the widths');
+    f.player.dispose(); report(); assert.equal(f.frames.size,0);
+  }
+});
+
 test('desktop 120Hz frames move fractionally even between character arrivals', () => {
   const f=fixture(opaque('abcdef'.repeat(1000)),776,false,true);
   const positions=[];

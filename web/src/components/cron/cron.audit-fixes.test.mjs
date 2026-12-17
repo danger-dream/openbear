@@ -9,6 +9,7 @@ import * as config from './cronConfig.js';
 import * as cron from './useCron.js';
 import * as defaults from '../folderRunDefaults.js';
 import * as imageOneTurn from '../../views/consoleView/imageOneTurn.js';
+import {isInstalledMobile} from '../../pwa/install.js';
 
 const read=path=>fs.readFileSync(new URL(path,import.meta.url),'utf8');
 const clone=config.clone;
@@ -39,8 +40,8 @@ function navigation(guard,urls=['/docs','/cron?folderId=F1'],position=urls.lengt
   locate();let ctx;
   const history={get state(){return entries[index].state;},pushState(state,_,url){entries.splice(index+1);entries.push({state,url});index++;locate();},replaceState(state,_,url){entries[index]={state,url};locate();},
     go(delta){moves.push(delta);queueMicrotask(()=>{const next=index+delta;if(next<0||next>=entries.length)return;index=next;locate();void vm.runInContext('handleHistoryNavigation()',ctx);});}};
-  ctx=vm.createContext({...Vue,URL,URLSearchParams,window:{location,history},isLoginPath:false,active:Vue.ref('cron'),sidebarOpen:Vue.ref(true),
-    cronFolderId:Vue.ref('F1'),cronLeaveGuard:Vue.shallowRef(guard),activeConversationUuid:Vue.ref('old-chat'),memoryType:Vue.ref('identity'),settingsSection:Vue.ref('channels'),closeConversationMenu(){},
+  ctx=vm.createContext({...Vue,URL,URLSearchParams,isInstalledMobile,window:{location,history},isLoginPath:false,active:Vue.ref('cron'),sidebarOpen:Vue.ref(true),
+    cronFolderId:Vue.ref('F1'),cronLeaveGuard:Vue.shallowRef(guard),assetLeaveGuard:Vue.shallowRef(null),activeConversationUuid:Vue.ref('old-chat'),memoryType:Vue.ref('identity'),settingsSection:Vue.ref('channels'),closeConversationMenu(){},
     suppressConversationOpenUntil:0,ElMessage:{error:assert.fail},apiError:e=>e});
   vm.runInContext(between(appSource,'const pageToPath =','const desktopNav =')+between(appSource,"const ROUTE_POSITION =",'function fmtTime(')
     +between(appSource,'async function openConversation(row)','async function renameConversation('),ctx);
@@ -97,7 +98,15 @@ test('02 permission is rechecked if saving begins while a leave confirmation is 
   assert.equal(n.ctx.active.value,'cron');assert.equal(g.ed.run('saving.value'),true);
   saveResult.resolve({job:{...clone(io.job),name:'Local draft',revision:2}});await save;g.close();
 });
-test('02 non-Cron routes remain synchronous and history cancellation is not applied to them',async()=>{
+test('an unsaved asset can decline navigation and Back without triggering the cron guard',async()=>{
+  const n=navigation(assert.fail,['/chat?id=A','/docs']);
+  n.ctx.assetLeaveGuard.value=async()=>false;
+  await n.run("selectNav('secrets')");assert.equal(n.ctx.active.value,'docs');
+  n.history.go(-1);await flush();assert.equal(n.index,1);assert.equal(n.location.pathname,'/docs');
+  n.ctx.assetLeaveGuard.value=async()=>true;
+  await n.run("selectNav('memory')");assert.equal(n.ctx.active.value,'memory');
+});
+test('02 non-Cron routes without a draft remain synchronous and history cancellation is not applied to them',async()=>{
   let checks=0;const n=navigation(()=>{checks++;return false;},['/chat?id=A','/docs']);
   n.run("selectNav('settings')");assert.equal(n.ctx.active.value,'settings');assert.equal(n.location.pathname,'/settings');assert.equal(checks,0);
   n.history.go(-1);await flush();assert.equal(n.ctx.active.value,'docs');assert.deepEqual(n.moves,[-1]);assert.equal(checks,0);

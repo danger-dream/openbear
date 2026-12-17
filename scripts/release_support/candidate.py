@@ -16,11 +16,18 @@ from .versions import written
 VERSION_FILES = {"app/__init__.py", "pyproject.toml", "uv.lock", "web/package.json", "web/package-lock.json"}
 PUBLIC_ROOTS = {".githooks", ".gitignore", ".gitattributes", ".dockerignore", "Dockerfile", "README.md", "README", "LICENSE", "app", "docs",
                 "openbear.json.example", "openbear.service", "prompts", "pyproject.toml", "scripts", "tests", "uv.lock", "web", "gateway",
-                "mobile", "node", "benchmark-package"}
+                "mobile", "node", "desktop", "benchmark-package"}
+DESKTOP_FILES = {"desktop/VERSION", "desktop/USAGE.txt", "desktop/go.mod", "desktop/go.sum",
+                 "desktop/mac/README.md", "desktop/mac/build.sh", "desktop/mac/tests/run.sh",
+                 "desktop/mac/native/Info.plist", "desktop/mac/native/OpenBear.icns"}
+DESKTOP_SOURCE = re.compile(r"desktop/(?:(?:linux|windows|mac|transport)/[\w-]+\.go|mac/(?:native|tests)/[\w-]+\.[hm])\Z")
 # The node is Go source plus the resources it embeds (browser bridge, wintun) and
 # the modules it vendors under third_party; binaries and local build output
 # (node/bin, openbear-node-*) are never public source.
-NODE_FILES = {"node/go.mod", "node/go.sum", "node/VERSION", "node/LICENSE",
+NODE_FILES = {"node/desktop/mac/assets/display.zip", "node/desktop/mac/assets/source.sha256",
+              "node/desktop/linux/assets/ffmpeg-amd64.gz", "node/desktop/linux/assets/ffmpeg-arm64.gz",
+              "node/desktop/linux/assets/COPYING.GPLv2", "node/desktop/linux/assets/encoder-source.tar",
+              "node/go.mod", "node/go.sum", "node/VERSION", "node/LICENSE",
               "node/mesh/routing/testdata/sim-links.json", "node/mesh/routing/testdata/replay-real.json.gz",
               "node/mesh/testdata/contract_configs.py", "node/mesh/testdata/hostfw_container.sh",
               "node/third_party/wireguard-go/.gitignore", "node/third_party/wireguard-go/Makefile", "node/third_party/wireguard-go/tests/netns.sh",
@@ -74,6 +81,8 @@ def version(repo: Path) -> str:
 
 def valid_path(name: str) -> bool:
     p = PurePosixPath(name)
+    if p.parts and p.parts[0] == "desktop" and name not in DESKTOP_FILES and not DESKTOP_SOURCE.fullmatch(name):
+        return False
     if name.startswith("benchmark-package/") and not benchmark_path(name):
         return False
     if name.startswith("gateway/") and not (name.endswith((".go", ".md")) or name in {"gateway/go.mod", "gateway/go.sum", "gateway/LICENSE", "gateway/login.html", "gateway/openbear-push-sw.js"}):

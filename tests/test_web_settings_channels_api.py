@@ -1018,3 +1018,89 @@ async def test_web_channel_model_and_channel_probe(admin_env):
     rows = await MessageDAO(admin_env.db).recent_model_calls(123)
     assert len(rows) == 3
     assert sum(row.input_tokens for row in rows) == 30
+
+
+async def test_web_models_dev_search_match_and_channel_primary_switch(admin_env, tmp_path):
+    from app.models_dev import ModelsDevCatalog
+
+    cache_dir = tmp_path / "models-dev"
+    cache_dir.mkdir()
+    (cache_dir / "catalog.json").write_text(json.dumps({
+        "models": {"google/gemini-4-neon": {"id": "google/gemini-4-neon", "name": "Gemini 4 Neon"}},
+        "providers": {
+            "google": {
+                "id": "google",
+                "name": "Google",
+                "models": {
+                    "gemini-4-neon": {
+                        "id": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "reasoning": True,
+                        "modalities": {"input": ["text", "image"]},
+                        "limit": {"context": 1_048_576, "output": 65_536},
+                        "cost": {"input": 2, "output": 12},
+                    }
+                },
+            }
+        },
+    }), encoding="utf-8")
+    admin_env.server.models_dev_catalog = ModelsDevCatalog(cache_dir)
+
+    search = await admin_env.client.get("/api/models-dev/search?q=neon", cookies=admin_env.cookie)
+    assert search.status == 200
+    sdata = await search.json()
+    assert sdata["ok"] is True
+    assert sdata["items"][0]["providerId"] == "google"
+    assert sdata["items"][0]["modelId"] == "gemini-4-neon"
+
+    matched = await admin_env.client.post(
+        "/api/models-dev/match",
+        cookies=admin_env.cookie,
+        json={"modelId": "gemini-4-neon-high"},
+    )
+    assert matched.status == 200
+    mdata = await matched.json()
+    assert mdata["match"]["confidence"] == "suggested"
+    assert mdata["match"]["source"]["modelId"] == "gemini-4-neon"
+
+    # Update openai channel replacing primary openai/gpt with openai/gemini-4-neon in one call
+    updated = await admin_env.client.patch(
+        "/api/channels/openai",
+        cookies=admin_env.cookie,
+        json={
+            "models": [{"id": "gemini-4-neon", "name": "Gemini 4 Neon"}],
+            "newPrimary": "openai/gemini-4-neon",
+        },
+    )
+    assert updated.status == 200
+    detail = await admin_env.client.get("/api/channels/openai", cookies=admin_env.cookie)
+    ddata = await detail.json()
+    assert ddata["primaryModel"] == "openai/gemini-4-neon"
+    assert ddata["provider"]["models"][0]["contextWindow"] == 1_048_576
+    assert ddata["provider"]["models"][0]["modelsDev"]["bound"] is True
+
+
+
+def test_upstream_disabled_reasoning_clears_catalog_efforts():
+    from app.admin.channels import create_provider_mutator
+    from app.config import ModelsConfig
+
+    catalog = SimpleNamespace(status=lambda: {'available': True},
+        match_model_source=lambda mid: dict(confidence='exact', source=dict(providerId='p', modelId=mid)),
+        get_model=lambda *_: dict(reasoning=True, reasoning_options=[dict(type='effort', values=['low', 'high'])]))
+    raw = {}
+    create_provider_mutator(dict(name='demo', baseUrl='https://example.invalid', apiKey='fake',
+        models=[dict(id='demo', upstreamMetadata={'reasoning': False})]), catalog=catalog)(raw)
+    model = ModelsConfig.model_validate(raw['models']).resolve('demo/demo')[1]
+    assert not model.reasoning and not model.thinking_levels and not model.default_thinking_level and not model.reasoning_options
+
+
+async def test_channel_opaque_model_id_round_trip(admin_env):
+    client = admin_env.client
+    mid = 'vendor/model:7b'
+    url = '/api/channels/openai/models'
+    resp = await client.post(url, cookies=admin_env.cookie, json={'id': mid})
+    assert resp.status == 200, await resp.text()
+    resp = await client.patch(url + '/vendor%2Fmodel%3A7b', cookies=admin_env.cookie, json={'name': 'new'})
+    assert resp.status == 200, await resp.text()
+    assert admin_env.server.config.models.resolve('openai/' + mid)[1].name == 'new'

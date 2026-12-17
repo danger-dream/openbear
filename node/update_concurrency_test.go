@@ -7,14 +7,41 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// A staging file still open for writing, as a child forked meanwhile holds
+// it, is run once that writer lets go.
+func TestRunVersionWaitsForTheLastWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "openbear-node.new")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'openbear-node 9.9.9 (protocol v1)'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exec.Command(path, "version").Output(); !errors.Is(err, syscall.ETXTBSY) {
+		w.Close()
+		t.Skipf("running a file open for writing gives %v here", err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { w.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if out, err := runVersion(ctx, path); err != nil || !strings.HasPrefix(string(out), "openbear-node 9.9.9 ") {
+		t.Fatalf("version: %q %v", out, err)
+	}
+}
 
 func TestUpdateIsSingleFlightAndReleasesOnEveryOutcome(t *testing.T) {
 	for _, outcome := range []string{"success", "checksum", "cancel"} {

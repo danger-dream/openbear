@@ -12,13 +12,16 @@ from tests.test_servers import api, env, shipped  # noqa: F401
 from tests.test_webhooks_backend import env as base_env  # noqa: F401
 
 
-def answer(rid, status=200, url=None, size=1000, error='', find=None, has=(), json=None):
+def answer(rid, status=200, url=None, size=1000, error='', find=None, has=(), json=None, headers=None):
     """One net.http result for request rid, by the names the check gives its patterns."""
     finds, texts, paths = unlock._NAMES[rid]
     request = next(r for r in unlock.REQUESTS if r['id'] == rid)
-    return {'id': rid, 'status': status, 'url': url or request['url'], 'size': size, 'error': error,
-            'find': [(find or {}).get(n, '') for n in finds], 'contains': [n in has for n in texts],
-            'json': [(json or {}).get(n, '') for n in paths]}
+    out = {'id': rid, 'status': status, 'url': url or request['url'], 'size': size, 'error': error,
+           'find': [(find or {}).get(n, '') for n in finds], 'contains': [n in has for n in texts],
+           'json': [(json or {}).get(n, '') for n in paths]}
+    if headers:
+        out['headers'] = headers
+    return out
 
 
 def served(country='SG', **changes):
@@ -143,3 +146,30 @@ async def test_checks_run_per_family_on_hello_and_when_asked(env, monkeypatch): 
 @pytest.mark.parametrize('value, code', [('usa', 'US'), ('GBR', 'GB'), ('de', 'DE'), ('XX', ''), ('T1', ''), ('ABCD', ''), (None, '')])
 def test_country_codes(value, code):
     assert unlock.region(value) == code
+
+
+def test_multi_vendor_waf_headers_and_dns_unlock_classification():
+    # Header-based WAF challenges (AWS WAF, DataDome, Cloudflare cf-mitigated) mark waf/challenge, not region block.
+    res = verdicts(served(
+        'SG',
+        netflix={'status': 202, 'headers': {'x-amzn-waf-action': 'challenge'}},
+        reddit={'status': 403, 'headers': {'x-datadome': 'protected'}},
+        tiktok={'status': 200, 'headers': {'cf-mitigated': 'challenge'}},
+    ))
+    assert res['netflix'] == ('error', '', 'waf')
+    assert res['reddit'] == ('error', '', 'waf')
+    assert res['tiktok'] == ('error', '', 'challenge')
+
+    # Four-stage native vs DNS unlock classification (using globally routable public IPs):
+    # 1) /etc/hosts override -> dns
+    assert unlock.classify_dns_host('www.netflix.com', {'answers': ['52.84.10.1'], 'fromHosts': True}, None, {'answers': ['52.84.10.1']}, None) == ('dns', None)
+    # 2) Wildcard non-existent subdomain -> dns
+    assert unlock.classify_dns_host('www.netflix.com', {'answers': ['52.84.10.1']}, {'answers': ['52.84.10.1']}, {'answers': ['54.230.20.5']}, {'answers': []}) == ('dns', None)
+    # 3) Public CNAME stripped locally -> dns; both preserve CNAME (GeoDNS) -> native
+    assert unlock.classify_dns_host('www.netflix.com', {'answers': ['52.84.10.1'], 'hasCname': False}, None, {'answers': ['54.230.20.5'], 'hasCname': True}, None) == ('dns', None)
+    assert unlock.classify_dns_host('www.netflix.com', {'answers': ['52.84.10.1'], 'hasCname': True}, None, {'answers': ['54.230.20.5'], 'hasCname': True}, None) == ('native', None)
+    # 4) Cross-service SNI proxy convergence across different registrable roots -> both upgraded to dns
+    c1 = unlock.classify_dns_host('netflix.com', {'answers': ['45.32.100.99']}, None, {'answers': ['54.230.20.5']}, None)
+    c2 = unlock.classify_dns_host('tiktok.com', {'answers': ['45.32.100.88']}, None, {'answers': ['23.210.10.5']}, None)
+    assert c1[0] == 'divergent' and c2[0] == 'divergent'
+    assert unlock.evaluate_unlock_modes({'netflix': ['netflix.com'], 'tiktok': ['tiktok.com']}, {'netflix.com': c1, 'tiktok.com': c2}) == {'netflix': 'dns', 'tiktok': 'dns'}

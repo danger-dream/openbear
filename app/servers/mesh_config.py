@@ -32,6 +32,10 @@ NO_TRANSIT_FEATURE = 'mesh.routing.noTransit'
 TUNING_FEATURE = 'mesh.routing.tuning'
 # The data plane takes smoothed routing.tuning parameters (Babel-style smoothed cost).
 SMOOTH_FEATURE = 'mesh.routing.smooth'
+# The data plane advertises at the quiet cadence when routing.quiet says so, and holds every relay's
+# advertisements long enough for it. Only once every node in routing has it is routing.quiet set:
+# one without it would let the quiet relays' advertisements expire between their refreshes.
+QUIET_FEATURE = 'mesh.routing.quiet'
 # Pre-smoothing tuning sent to N-1 nodes that lack SMOOTH_FEATURE.
 LEGACY_TUNING = {'switchMs': 5, 'switchPct': 0, 'shorterMs': 3, 'shorterPct': 0,
                  'advertMs': 2, 'advertPct': 0, 'holdS': 5, 'jitterWeight': 2,
@@ -49,7 +53,9 @@ def default_routing():
 TRANSPORTS = ('udp', 'tcp', 'tls')
 HEALTH = {'activeIntervalMs': 1000, 'standbyIntervalMs': 2000, 'coldRetryMs': 30000, 'initialTimeoutMs': 3000, 'minTimeoutMs': 2000,
           'maxTimeoutMs': 10000, 'consecutiveFailures': 3, 'readySuccesses': 3, 'handshakeGraceMs': 6000, 'returnHealthyMs': 60000,
-          'minResidenceMs': 60000, 'leaseMs': 30000, 'leaseRefreshMs': 5000}
+          'minResidenceMs': 60000, 'leaseMs': 60000, 'leaseRefreshMs': 15000}
+# The lease defaults before refreshes went out without answers: a mesh still on them takes HEALTH's.
+OLD_LEASE = {'leaseMs': 30000, 'leaseRefreshMs': 5000}
 
 
 # Reflectors the data plane accepts.
@@ -799,6 +805,7 @@ def _build(doc, facts, network_id, revision):
     from app.servers import mesh_autolinks  # it imports helpers from this module
     # Measuring candidates serves auto links alone: nothing to measure while they are off.
     probes_by_node = mesh_autolinks.probe_targets(doc, facts) if mesh_autolinks.enabled(doc) and any(has_members_routing(sid) for sid in live) else {}
+    quiet = all(has_feature(facts, sid, QUIET_FEATURE) for sid, m in live.items() if m['role'] == 'relay' or sid in routed)
     configs = {}
     for sid, m in live.items():
         relay = m['role'] == 'relay'
@@ -898,7 +905,7 @@ def _build(doc, facts, network_id, revision):
             else:
                 tuning = {**default_routing(), **{k: v for k, v in (s.get('routing') or {}).items() if k in ROUTING_TUNING}}
             configs[sid]['routing'] = {'mode': 'dynamic', 'bias': dict(sorted(bias.items())), **({'noTransit': no_transit} if no_transit else {}),
-                                       'tuning': tuning}
+                                       'tuning': tuning, **({'quiet': True} if quiet else {})}
             configs[sid]['relayLinks'] = [list(p) for p in relay_links]
             if member_links:
                 configs[sid]['memberLinks'] = [list(p) for p in member_links]

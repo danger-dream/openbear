@@ -25,11 +25,13 @@ import uuid
 from pathlib import Path
 
 if __package__:
+    from .release_support import remote as remote_support
     from .release_support import versions
     from .release_support.candidate import version
     from .release_support.common import ReleaseError, atomic_json, load, process_ticks
     from .release_support.runner import DEFAULT_IMAGES, Runner
 else:
+    from release_support import remote as remote_support
     from release_support import versions
     from release_support.candidate import version
     from release_support.common import ReleaseError, atomic_json, load, process_ticks
@@ -38,12 +40,17 @@ else:
 WAIT_SECONDS = 540  # below the 600 s a tool call may block
 WAIT_POLL = 5
 WAIT_CODES = {"completed": 0, "failed": 1, "paused": 2, "running": 3}
+VERIFY_RUN_ID_RE = re.compile(r"verify-[0-9a-f]{12}\Z")
 
 
-def environment(path, repo=None):
-    local = Path(repo) / ".release-environment.json" if repo else None
-    selected = Path(path).resolve() if path else local if local and local.is_file() else None
-    result = load(selected) if selected else DEFAULT_IMAGES
+def environment(path, repo=None, *, remote_cfg=None):
+    if path:
+        result = load(Path(path).resolve())
+    elif remote_cfg and remote_cfg.get("environment"):
+        result = remote_cfg["environment"]
+    else:
+        local = Path(repo) / ".release-environment.json" if repo else None
+        result = load(local) if local and local.is_file() else DEFAULT_IMAGES
     if set(result) != {"pythonImages", "systemdImage"} or set(result["pythonImages"]) != {"311", "312", "313"}:
         raise ReleaseError("Environment requires pythonImages 311/312/313 and systemdImage")
     images = list(result["pythonImages"].values()) + [result["systemdImage"]]
@@ -61,7 +68,9 @@ def parser():
     start.add_argument("--notes", required=True)
     start.add_argument("--files", nargs="*", required=True, help="Explicit reviewed paths; version files are included automatically")
     start.add_argument("--repository", default="danger-dream/openbear")
-    start.add_argument("--environment", help="Image references JSON; defaults to local .release-environment.json or generic baseline names")
+    start.add_argument("--environment", help="Image references JSON; defaults to remote environment, .release-environment.json or generic baseline names")
+    start.add_argument("--remote", help="Remote runner JSON; defaults to local .release-remote.json when present")
+    start.add_argument("--local", action="store_true", help="Force local Docker execution even when .release-remote.json exists")
     start.add_argument("--timeout", type=int, default=1800, help="Per-stage timeout; not a retry permission")
     start.add_argument("--approve-container-cgroup", action="store_true", help="Only after this run's private-container remount authorization")
     start.add_argument("--detach", action="store_true", help="Return once the run has started; follow it with `wait`")
@@ -69,8 +78,18 @@ def parser():
     resume.add_argument("run_id")
     resume.add_argument("--files", nargs="*", help="Explicitly include corrective files; revalidate changed stage inputs and the new package")
     resume.add_argument("--environment", help="Reviewed replacement test environment after diagnosing an environment failure")
+    resume.add_argument("--remote", help="Override remote runner JSON for this resumed run")
+    resume.add_argument("--local", action="store_true", help="Switch this resumed run to local Docker execution")
     resume.add_argument("--approve-container-cgroup", action="store_true")
     resume.add_argument("--detach", action="store_true", help="Return once the run has resumed; follow it with `wait`")
+    verify = commands.add_parser("verify", help="Run full container tests/build/package/smoke without modifying local git or touching GitHub")
+    verify.add_argument("--environment", help="Image references JSON; defaults to remote environment or .release-environment.json")
+    verify.add_argument("--remote", help="Remote runner JSON; defaults to local .release-remote.json when present")
+    verify.add_argument("--local", action="store_true", help="Force local Docker execution even when .release-remote.json exists")
+    verify.add_argument("--timeout", type=int, default=1800, help="Per-stage timeout")
+    verify.add_argument("--acceptance", action="store_true", help="Also run Case-A fresh systemd install acceptance (requires --approve-container-cgroup)")
+    verify.add_argument("--approve-container-cgroup", action="store_true", help="Authorize private-container cgroup remounts for Case-A acceptance")
+    verify.add_argument("--detach", action="store_true", help="Return once verification has started; follow it with `wait`")
     status = commands.add_parser("status", help="Read saved state without executing any stage")
     status.add_argument("run_id")
     status.add_argument("--summary", action="store_true", help="Bounded read-only JSON diagnostics (schema 1)")
@@ -79,27 +98,36 @@ def parser():
     wait.add_argument("--timeout", type=int, default=WAIT_SECONDS, help="Seconds; prints state=running and exits 3 when reached")
     cleanup = commands.add_parser("cleanup", help="Clean only owned interrupted resources, preserving restart evidence and assets")
     cleanup.add_argument("run_id")
-    node = commands.add_parser("node", help="Release openbear-node separately: tag node-v<version>, five assets, never Latest")
+    sub = commands.add_parser("node", help="Release openbear-node separately: tag node-v<version>, never Latest")
+    component_parser(sub, "node")
+    return cli
+
+
+def component_parser(node, kind):
     actions = node.add_subparsers(dest="node_action", required=True)
-    start = actions.add_parser("start", help="Write node/VERSION, commit reviewed files and run the node release once")
+    start = actions.add_parser("start", help=f"Write {kind}/VERSION, commit reviewed files and run the component release once")
     start.add_argument("version")
     start.add_argument("--notes", required=True)
-    start.add_argument("--files", nargs="*", required=True, help="Explicit reviewed paths; node/VERSION is included automatically")
+    start.add_argument("--files", nargs="*", required=True, help=f"Explicit reviewed paths; {kind}/VERSION is included automatically")
     start.add_argument("--repository", default="danger-dream/openbear")
+    start.add_argument("--remote", help="Remote runner JSON; defaults to local .release-remote.json when present")
+    start.add_argument("--local", action="store_true", help="Force local Docker execution even when .release-remote.json exists")
     start.add_argument("--timeout", type=int, default=1800, help="Per-container timeout; not a retry permission")
-    start.add_argument("--detach", action="store_true", help="Return once the run has started; follow it with `node wait`")
-    resume = actions.add_parser("resume", help="Reconcile side effects and continue the same node run")
+    start.add_argument("--detach", action="store_true", help="Return once the run has started; follow it with `wait`")
+    resume = actions.add_parser("resume", help="Reconcile side effects and continue the same component run")
     resume.add_argument("run_id")
     resume.add_argument("--files", nargs="*", help="Explicitly include corrective files")
-    resume.add_argument("--detach", action="store_true", help="Return once the run has resumed; follow it with `node wait`")
-    status = actions.add_parser("status", help="Read saved node run state without executing any stage")
+    resume.add_argument("--remote", help="Override remote runner JSON for this resumed component run")
+    resume.add_argument("--local", action="store_true", help="Switch this resumed component run to local Docker execution")
+    resume.add_argument("--detach", action="store_true", help="Return once the run has resumed; follow it with `wait`")
+    status = actions.add_parser("status", help="Read saved component run state without executing any stage")
     status.add_argument("run_id")
-    wait = actions.add_parser("wait", help="Block until the node run's process exits, then print its outcome (read-only)")
+    wait = actions.add_parser("wait", help="Block until the component run's process exits, then print its outcome (read-only)")
     wait.add_argument("run_id")
     wait.add_argument("--timeout", type=int, default=WAIT_SECONDS, help="Seconds; prints state=running and exits 3 when reached")
-    cleanup = actions.add_parser("cleanup", help="Clean only this node run's interrupted resources")
+    cleanup = actions.add_parser("cleanup", help="Clean only this component run's interrupted resources")
     cleanup.add_argument("run_id")
-    return cli
+
 
 
 def load_node_release():
@@ -111,29 +139,30 @@ def load_node_release():
     return node_release
 
 
-def node_state(root, run_id, repo):
+def node_state(root, run_id, repo, kind="node"):
     node_release = load_node_release()
     if not node_release.RUN_ID_RE.fullmatch(run_id):
-        raise ReleaseError("Invalid node release run ID")
+        raise ReleaseError(f"Invalid {kind} release run ID")
     value = load(root / run_id / "state.json")
-    if value.get("schema") != 1 or value.get("kind") != "node" or value.get("runId") != run_id or value.get("repo") != str(repo):
-        raise ReleaseError("Node release state schema/owner mismatch")
+    if value.get("schema") != 1 or value.get("kind") != kind or value.get("runId") != run_id or value.get("repo") != str(repo):
+        raise ReleaseError(kind.title() + " release state schema/owner mismatch")
     return value
 
 
 def node(args, repo, root, argv):
     """Separate node release; shares the repository lock because it commits and pushes the same main."""
+    kind = args.action
     node_release = load_node_release()
     if args.node_action == "status":
-        print(json.dumps(node_state(root, args.run_id, repo), ensure_ascii=False, indent=2))
+        print(json.dumps(node_state(root, args.run_id, repo, kind), ensure_ascii=False, indent=2))
         return 0
     if args.node_action == "wait":
-        node_state(root, args.run_id, repo)
-        return wait_for(root / args.run_id, lambda: node_state(root, args.run_id, repo), args.timeout)
+        node_state(root, args.run_id, repo, kind)
+        return wait_for(root / args.run_id, lambda: node_state(root, args.run_id, repo, kind), args.timeout)
     root.mkdir(mode=0o700, exist_ok=True)
     if getattr(args, "detach", False):
         if args.node_action == "resume":
-            node_state(root, args.run_id, repo)
+            node_state(root, args.run_id, repo, kind)
         return detach(argv, root, getattr(args, "run_id", None), node=True)
     with (root / "lock").open("a") as lock:
         try:
@@ -141,32 +170,38 @@ def node(args, repo, root, argv):
         except BlockingIOError:
             raise ReleaseError("Another release process owns this repository", code=2) from None
         if args.node_action == "start":
-            # Newer than every published node-v tag is checked against GitHub in preflight;
-            # the local node/VERSION is a development number and no bound.
-            versions.target(args.version, "Node version")
+            # Preflight compares published tags; the local development number is not a bound.
+            versions.target(args.version, kind.title() + " version")
             old = node_release.node_version(repo)
-            for existing in existing_runs(root, "node-" + args.version):
-                raise ReleaseError(f"Node version already has a release run: {existing}; use node status/resume", code=2)
+            for existing in existing_runs(root, kind + "-" + args.version):
+                raise ReleaseError(f"{kind.title()} version already has a release run: {existing}; use {kind} status/resume", code=2)
             if args.timeout < 1:
                 raise ReleaseError("timeout must be positive")
             notes = Path(args.notes).read_text(encoding="utf-8").rstrip("\r\n") + "\n"
             if not notes.strip():
                 raise ReleaseError("Write user-facing release notes before starting")
-            run_id = "node-" + args.version + "-" + uuid.uuid4().hex[:12]
+            remote_cfg = remote_support.load_remote(args.remote, repo, local_only=args.local)
+            run_id = kind + "-" + args.version + "-" + uuid.uuid4().hex[:12]
             directory = root / run_id
             directory.mkdir(mode=0o700)
-            value = {"schema": 1, "kind": "node", "runId": run_id, "repository": args.repository, "repo": str(repo),
+            value = {"schema": 1, "kind": kind, "runId": run_id, "repository": args.repository, "repo": str(repo),
                      "oldVersion": old, "version": args.version, "notes": notes, "files": sorted(set(args.files)),
                      "python": str(Path(sys.executable).absolute()), "timeout": args.timeout, "createdAt": time.time(),
                      "startsDevelopment": True, "stages": {}}
+            if remote_cfg:
+                value["remote"] = remote_cfg
             atomic_json(directory / "state.json", value)
-            print("Node release run:", run_id, flush=True)
+            print(kind.title() + " release run:", run_id, flush=True)
         else:
-            value = node_state(root, args.run_id, repo)
+            value = node_state(root, args.run_id, repo, kind)
             directory = root / args.run_id
             if getattr(args, "files", None):
                 value["files"] = sorted(set(value["files"]) | set(args.files))
-                atomic_json(directory / "state.json", value)
+            if getattr(args, "local", False):
+                value.pop("remote", None)
+            elif getattr(args, "remote", None):
+                value["remote"] = remote_support.load_remote(args.remote, repo)
+            atomic_json(directory / "state.json", value)
         runner = node_release.NodeRunner(repo, directory, value)
         if args.node_action == "cleanup":
             runner.command.recover_children()
@@ -248,7 +283,7 @@ def detach(argv, root, run_id=None, *, node=False) -> int:
     deadline, saved = time.monotonic() + 60, False
     while child.poll() is None and time.monotonic() < deadline:
         if run_id is None:
-            match = re.search(r"^(?:Node release run|Release run): (\S+)$", log.read_text(errors="replace"), re.M)
+            match = re.search(r"^(?:Node release run|Release run|Verify run): (\S+)$", log.read_text(errors="replace"), re.M)
             run_id = match[1] if match else None
         state = root / run_id / "state.json" if run_id else None
         if state and state.is_file():
@@ -263,13 +298,13 @@ def detach(argv, root, run_id=None, *, node=False) -> int:
     if code:
         result["output"] = log.read_text(errors="replace")[-4000:]
     if run_id:
-        result["wait"] = f"{sys.executable} scripts/release.py {'node ' if node else ''}wait {run_id}"
+        result["wait"] = f"{sys.executable} scripts/release.py {argv[0] + ' ' if node else ''}wait {run_id}"
     print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
     return code or 0
 
 
 def run_state(root, run_id, repo):
-    if not versions.RUN_ID_RE.fullmatch(run_id):
+    if not (versions.RUN_ID_RE.fullmatch(run_id) or VERIFY_RUN_ID_RE.fullmatch(run_id)):
         raise ReleaseError("Invalid release run ID")
     value = load(root / run_id / "state.json")
     if value.get("schema") != 1 or value.get("runId") != run_id or value.get("repo") != str(repo):
@@ -309,6 +344,30 @@ def main(argv=None):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ReleaseError("Another release process owns this repository", code=2) from None
+            if args.action == "verify":
+                if args.timeout < 1:
+                    raise ReleaseError("timeout must be positive")
+                remote_cfg = remote_support.load_remote(args.remote, repo, local_only=args.local)
+                current_ver = version(repo)
+                run_id = "verify-" + uuid.uuid4().hex[:12]
+                directory = root / run_id
+                directory.mkdir(mode=0o700)
+                value = {"schema": 1, "kind": "verify", "runId": run_id, "repository": "local/verify", "repo": str(repo),
+                         "oldVersion": current_ver, "version": current_ver, "previousVersion": current_ver,
+                         "notes": "", "files": [], "python": str(Path(sys.executable).absolute()), "timeout": args.timeout,
+                         "environment": environment(args.environment, repo, remote_cfg=remote_cfg),
+                         "createdAt": time.time(), "startsDevelopment": False, "stages": {}}
+                if remote_cfg:
+                    value["remote"] = remote_cfg
+                atomic_json(directory / "state.json", value)
+                print("Verify run:", run_id, flush=True)
+                runner = Runner(repo, directory, value)
+                old_handler = signal.signal(signal.SIGTERM, lambda _sig, _frame: (_ for _ in ()).throw(KeyboardInterrupt()))
+                try:
+                    runner.verify(approved=args.approve_container_cgroup, include_acceptance=args.acceptance)
+                finally:
+                    signal.signal(signal.SIGTERM, old_handler)
+                return 0
             if args.action == "start":
                 # Newer than every published v tag is checked against GitHub in preflight;
                 # the local version is a development number and no bound.
@@ -322,18 +381,21 @@ def main(argv=None):
                 notes = Path(args.notes).read_text(encoding="utf-8").rstrip("\r\n") + "\n"
                 if not notes.strip():
                     raise ReleaseError("Write user-facing release notes before starting")
+                remote_cfg = remote_support.load_remote(args.remote, repo, local_only=args.local)
                 run_id = args.version + "-" + uuid.uuid4().hex[:12]
                 directory = root / run_id
                 directory.mkdir(mode=0o700)
                 value = {"schema": 1, "runId": run_id, "repository": args.repository, "repo": str(repo),
                          "oldVersion": old, "version": args.version, "notes": notes, "files": sorted(set(args.files)),
                          "python": str(Path(sys.executable).absolute()), "timeout": args.timeout,
-                         "environment": environment(args.environment, repo), "createdAt": time.time(),
+                         "environment": environment(args.environment, repo, remote_cfg=remote_cfg), "createdAt": time.time(),
                          "startsDevelopment": True, "stages": {}}
+                if remote_cfg:
+                    value["remote"] = remote_cfg
                 atomic_json(directory / "state.json", value)
                 print("Release run:", run_id, flush=True)
             else:
-                if not versions.RUN_ID_RE.fullmatch(args.run_id):
+                if not (versions.RUN_ID_RE.fullmatch(args.run_id) or VERIFY_RUN_ID_RE.fullmatch(args.run_id)):
                     raise ReleaseError("Invalid release run ID")
                 directory = root / args.run_id
                 value = load(directory / "state.json")
@@ -341,6 +403,15 @@ def main(argv=None):
                     raise ReleaseError("Release state schema/owner mismatch")
                 if getattr(args, "files", None):
                     value["files"] = sorted(set(value["files"]) | set(args.files))
+                if getattr(args, "local", False):
+                    value.pop("remote", None)
+                    if not getattr(args, "environment", None):
+                        value["environment"] = environment(None, repo)
+                elif getattr(args, "remote", None):
+                    remote_cfg = remote_support.load_remote(args.remote, repo)
+                    value["remote"] = remote_cfg
+                    if not getattr(args, "environment", None) and remote_cfg and remote_cfg.get("environment"):
+                        value["environment"] = environment(None, repo, remote_cfg=remote_cfg)
                 if getattr(args, "environment", None):
                     value["environment"] = environment(args.environment)
                 atomic_json(directory / "state.json", value)

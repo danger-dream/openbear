@@ -230,7 +230,7 @@ async function renderTools(runtime){
   const app=createSSRApp({render(){tree=compiled.call(this,bindings,[]);return tree;}});
   app.component('ElPopover',{inheritAttrs:false,props:['visible'],render(){const children=[...(this.$slots.reference?.()||[]),...(this.visible?(this.$slots.default?.()||[]):[])];slots.push(...children);return children;}});
   app.component('ElDrawer',{inheritAttrs:false,props:['modelValue'],emits:['opened'],render(){const children=this.modelValue?(this.$slots.default?.()||[]):[];slots.push(...children);return children;}});
-  for(const name of ['ChatLineRound','CollectionTag','DataAnalysis','EditPen','Lock','Money','MoreFilled','Timer','Unlock','Hide','Search','ListChecks','StickyNote'])app.component(name,{render:()=>h('svg')});
+  for(const name of ['ChatLineRound','CollectionTag','DataAnalysis','EditPen','Lock','Money','MoreFilled','Timer','Unlock','Hide','Search','ListChecks','Files','StickyNote'])app.component(name,{render:()=>h('svg')});
   const html=await renderToString(app);return{html,nodes:walk([tree,...slots])};
 }
 
@@ -271,7 +271,8 @@ test('More shows read-only live totals on demand and retains every action',async
   for(const text of ['会话统计','总 Tokens','总耗时','总花费','1.25M','12m 34s','$3.4567'])assert.ok(view.html.includes(text),text);
   const summary=view.nodes.find(n=>n.type==='section'&&n.props?.class==='mobile-conversation-summary');
   assert.equal(walk([summary]).filter(n=>n.type==='button').length,0);
-  assert.equal(view.nodes.filter(n=>n.type==='button').length,8);
+  assert.equal(view.nodes.filter(n=>n.type==='button').length,9);
+  assert.match(view.html,/会话资源/);
   assert.doesNotMatch(view.html,/工作详情/);
   assert.match(view.html,/隐藏内容/);
   Object.assign(r.props,{tokenParts:{input:2500000,output:16600,cache:2000000},durationText:'25m 8s',costText:'$6.9134'});
@@ -353,15 +354,15 @@ test('More retains memory/follow actions and exposes titled turn navigation only
   let view=await renderTools(r);assert.match(view.html,/更多会话操作/);assert.doesNotMatch(view.html,/first|second/);
   vm.runInContext('menuOpen.value=true',r.context);view=await renderTools(r);
   const buttons=view.nodes.filter(n=>n.type==='button');
-  assert.equal(buttons.length,8);
+  assert.equal(buttons.length,9);
   assert.equal(buttons[0].props['aria-label'],'搜索此会话');
   buttons[0].props.onClick(); assert.deepEqual(r.calls.at(-1),['open-search']);
   r.calls.pop();
-  for(const event of ['open-work-items','open-hidden','open-memory','open-context','toggle-scroll-lock']){
+  for(const event of ['open-work-items','open-resources','open-hidden','open-memory','open-context','toggle-scroll-lock']){
     await vm.runInContext(`chooseAction('${event}')`,r.context);
     assert.equal(vm.runInContext('menuOpen.value',r.context),false);
   }
-  assert.deepEqual(r.calls,[['open-work-items'],['open-hidden'],['open-memory'],['open-context'],['toggle-scroll-lock']]);
+  assert.deepEqual(r.calls,[['open-work-items'],['open-resources'],['open-hidden'],['open-memory'],['open-context'],['toggle-scroll-lock']]);
   vm.runInContext('openNavigation()',r.context);view=await renderTools(r);
   const rows=view.nodes.filter(n=>n.type==='button'&&n.props.class==='mobile-turn-row');
   assert.equal(rows.length,2);assert.equal(rows[1].props['aria-current'],'true');assert.match(view.html,/first/);assert.match(view.html,/second/);
@@ -372,6 +373,7 @@ test('new drafts disable scoped tools and empty navigation, and route/desktop ch
   const r=mobileRuntime();r.props.conversationUuid='local:draft';r.props.turns=[];
   vm.runInContext('menuOpen.value=true',r.context);const view=await renderTools(r);
   const buttons=view.nodes.filter(n=>n.type==='button');
+  assert.doesNotMatch(view.html,/会话资源/);
   assert.equal(buttons[0].props.disabled,true,'local drafts cannot search the server');
   assert.equal(buttons[2].props.disabled,true,'local drafts have no tasks');
   assert.equal(buttons[3].props.disabled,true);assert.equal(buttons[4].props.disabled,true);assert.equal(buttons[5].props.disabled,true);

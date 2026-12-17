@@ -433,6 +433,7 @@ def assistant_event_operation_specs(
     text: str = "",
     reasoning: str = "",
     footer: str = "",
+    segment_boundary: bool = True,
     ts: int = 0,
 ) -> list[dict[str, Any]]:
     """Build native assistant text/reasoning operation specs from stream fields."""
@@ -469,20 +470,24 @@ def assistant_event_operation_specs(
         if text or not reasoning:
             specs.append(_operation_spec(
                 op_id=f"assistant:{turn_uuid}:{segment}", op_type="assistant_message", action="end", turn_uuid=turn_uuid,
-                payload={"text": text, "complete": True, "footer": str(footer or ""), "segmentIndex": segment_index},
+                payload={
+                    "text": text, "complete": True, "footer": str(footer or ""),
+                    "segmentBoundary": False, "segmentIndex": segment_index,
+                },
                 status="completed", source="assistant",
             ))
         return specs
     if typ == "cut":
+        boundary = {"segmentBoundary": True} if segment_boundary else {}
         specs.append(_operation_spec(
             op_id=f"assistant:{turn_uuid}:{segment}", op_type="assistant_message", action="end", turn_uuid=turn_uuid,
-            payload={"complete": True, "segmentBoundary": True, "segmentIndex": segment_index,
+            payload={"complete": True, **boundary, "segmentIndex": segment_index,
                      **({"text": text} if text else {})},
             status="completed", source="assistant", skip_if_missing=True,
         ))
         specs.append(_operation_spec(
             op_id=f"reasoning:{turn_uuid}:{segment}", op_type="reasoning", action="end", turn_uuid=turn_uuid,
-            payload={"complete": True, "segmentBoundary": True, "segmentIndex": segment_index,
+            payload={"complete": True, **boundary, "segmentIndex": segment_index,
                      **({"text": reasoning} if reasoning else {})},
             status="completed", source="assistant", skip_if_missing=True,
         ))
@@ -1019,6 +1024,7 @@ def web_event_operation_specs(event: dict[str, Any]) -> list[dict[str, Any]]:
             text=str(event.get("text") or ""),
             reasoning=str(event.get("reasoning") or ""),
             footer=str(event.get("footer") or ""),
+            segment_boundary=bool(event.get("segmentBoundary", True)),
             ts=ts,
         )
         for spec in specs:

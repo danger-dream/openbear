@@ -1,12 +1,12 @@
 import "./browserCompatibility.js"; // API fallbacks must run before application/vendor evaluation.
 import "./monaco-worker.js"; // 配置 Monaco worker，仍早于 monaco-editor 求值。
 import "./pwa/bootstrap.js"; // Capture install events before the app (including lazy Settings) starts.
+import { isInstalledMobile } from './pwa/install.js';
 import "./theme.js";
 import { createApp } from "vue";
-import ElementPlus from "element-plus";
+import { installGlobalComponents } from "virtual:openbear-global-components";
 import "element-plus/dist/index.css";
 import "element-plus/theme-chalk/dark/css-vars.css";
-import * as Icons from "@element-plus/icons-vue";
 import { initializePageSession, pageSession } from './sessionBoundary.js';
 import "./style.css";
 import "./dark-theme.css";
@@ -34,11 +34,12 @@ async function start() {
     await initializePageSession();
     if (!pageSession.initialized) return;
     if (pageSession.blocked) { showBoundary('此页面或通知不属于当前登录，请从登录页重新进入。'); return; }
-    const {default: App} = await import('./App.vue');
+    const desktop = window.location.pathname === '/servers' && new URLSearchParams(window.location.search).has('desktop');
+    const {default: App} = desktop && !isInstalledMobile(window) ? await import('./servers/DesktopPage.vue') : await import('./App.vue');
     if (pageSession.blocked) return;
     app = createApp(App);
-    for (const [name, comp] of Object.entries(Icons)) app.component(name, comp);
-    app.use(ElementPlus); app.mount('#app');
+    installGlobalComponents(app);
+    app.mount('#app');
   } catch { showBoundary('无法连接服务，请检查网络后重试。', true); }
 }
 void start();

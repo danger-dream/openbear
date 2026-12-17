@@ -76,6 +76,7 @@ func startRunner(cmd *exec.Cmd) error {
 		return nil
 	}
 	retry := exec.Command(cmd.Path, cmd.Args[1:]...)
+	retry.Env = cmd.Env
 	retry.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags}
 	if err := retry.Start(); err != nil {
 		return err

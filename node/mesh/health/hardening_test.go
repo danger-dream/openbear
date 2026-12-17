@@ -1,7 +1,6 @@
 package health
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -15,9 +14,7 @@ import (
 func sentOf(t *testing.T, b *offerBackend, typ string) message {
 	t.Helper()
 	for i := len(b.sent) - 1; i >= 0; i-- {
-		var v message
-		json.Unmarshal(b.sent[i].raw, &v)
-		if v.Type == typ {
+		if v := b.sent[i].read(); v.Type == typ {
 			return v
 		}
 	}

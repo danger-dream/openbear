@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {manualChunk, renderBuiltUrl, splitResourceKeys} from '../vite.config.js';
+import {appPreloadTags, manualChunk, renderBuiltUrl, splitResourceKeys} from '../vite.config.js';
 
 test('shared preload runtime cannot be absorbed into lazy Monaco', () => {
   assert.equal(manualChunk('\0vite/preload-helper.js'), 'vendor');
@@ -39,4 +39,20 @@ test('compiled JS and CSS resolve assets relative to themselves; index.html keep
     assert.deepEqual(renderBuiltUrl('assets/brand/openbear-2eaaca574a27.png', {hostType, type: 'public'}), {relative: true});
   }
   assert.equal(renderBuiltUrl('assets/index-yI1fbXhm.js', {hostType: 'html', type: 'asset'}), undefined);
+});
+
+test('the page preloads App and its static imports and styles, skipping what it already loads', () => {
+  const chunk = (fileName, extra) => ({type: 'chunk', fileName, imports: [], isDynamicEntry: false, moduleIds: [], ...extra});
+  const bundle = {
+    'assets/index-a.js': chunk('assets/index-a.js', {imports: ['assets/vendor-b.js'], dynamicImports: ['assets/App-c.js']}),
+    'assets/vendor-b.js': chunk('assets/vendor-b.js'),
+    'assets/App-c.js': chunk('assets/App-c.js', {isDynamicEntry: true, moduleIds: ['/w/src/App.vue'], imports: ['assets/vendor-b.js', 'assets/shared-d.js'], viteMetadata: {importedCss: new Set(['assets/App-c.css'])}}),
+    'assets/shared-d.js': chunk('assets/shared-d.js', {viteMetadata: {importedCss: new Set(['assets/shared-d.css'])}}),
+    'assets/Lazy-e.js': chunk('assets/Lazy-e.js', {isDynamicEntry: true, moduleIds: ['/w/src/views/Lazy.vue']}),
+  };
+  const html = '<link rel="modulepreload" crossorigin href="/assets/vendor-b.js">';
+  assert.deepEqual(appPreloadTags(bundle, html).map((tag) => `${tag.attrs.rel} ${tag.attrs.href}`), [
+    'modulepreload /assets/App-c.js', 'modulepreload /assets/shared-d.js', 'preload /assets/App-c.css', 'preload /assets/shared-d.css',
+  ]);
+  assert.throws(() => appPreloadTags({'assets/Lazy-e.js': bundle['assets/Lazy-e.js']}, html), /App.vue chunk not found/);
 });

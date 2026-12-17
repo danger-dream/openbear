@@ -116,6 +116,10 @@ type Routing struct {
 	// Tuning: the parameters of link costs and of moving routes
 	// (meshrouting.Tuning); absent, its defaults. Older nodes ignore it.
 	Tuning *RoutingTuning `json:"tuning,omitempty"`
+	// Quiet: advertise at the quiet cadence (meshrouting.Config.Quiet),
+	// which the controller sets once every node in routing holds
+	// advertisements for it. Older nodes ignore it.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // RoutingTuning is meshrouting.Tuning in ms, percent and seconds.

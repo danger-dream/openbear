@@ -4,7 +4,11 @@ import { ElMessage } from 'element-plus';
 import { Api } from '../api.js';
 import { ok } from '../instances/instanceHelpers.js';
 import { desktopReason, noAutofill, safeError } from './serverHelpers.js';
-import { pointerButtonMask, charToKeyCode, formatIronError, RDP_COMBOS, RDP_SCANCODES, VNC_COMBOS, vncCharKey } from './desktopInput.js';
+import {
+  pointerButtonMask, charToKeyCode, clipboardSignature, formatIronError,
+  isPasteShortcut, LOCK_KEY_CODES, lockKeysEqual, RDP_COMBOS, RDP_SCANCODES,
+  readLockKeyState, VNC_COMBOS, vncCharKey,
+} from './desktopInput.js';
 
 // Lazy module loaders: neither @novnc/novnc nor ironrdp-wasm is fetched until
 // the user actually opens a macOS or Windows desktop session. A load that
@@ -72,10 +76,19 @@ const form = reactive({
 
 const protocolLabel = computed(() => isMac.value ? 'VNC 屏幕共享' : 'RDP 远程桌面');
 
+const MAX_CLIPBOARD_IMAGE_BYTES = 20 * 1024 * 1024;
+const PASTE_SYNC_TIMEOUT_MS = 3000;
+const CLIPBOARD_SETTLE_MS = 40;
+const isMacClient = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+
 let rfb = null, rfbClass = null, rdpMod = null, rdpSession = null, pendingVncCreds = false;
 let observer = null, disposed = false, connectGen = 0, inputRaf = 0, pendingMove = null, pendingWheelV = 0, pendingWheelH = 0;
 let isComposing = false, lastTapTime = 0, tapDragActive = false;
+let lastLockKeys = null, lastSyncedClipSig = '', pendingLocalClipboard = null;
+let pasteGeneration = 0, clipboardReadBlocked = false, clipSyncInFlight = null, pendingNativePaste = null;
 const pressedButtons = new Set();
+const heldCtrlKeys = new Set();
+const suppressedKeyUps = new Set();
 let capturedPointer = null;
 const inputAllowed = () => props.active && state.value === 'open' && !authVisible.value && !settingsVisible.value && !clipboardVisible.value;
 
@@ -240,6 +253,11 @@ async function fetchConfig() {
 
 function cleanupSession() {
   releaseInputs();
+  lastLockKeys = null;
+  lastSyncedClipSig = '';
+  pendingLocalClipboard = null;
+  clipSyncInFlight = null;
+  clipboardText.value = remoteClipboard.value = '';
   pendingVncCreds = false;
   if (inputRaf) {
     cancelAnimationFrame(inputRaf);
@@ -369,8 +387,7 @@ function startVncSession(RFB, gen) {
   });
   instance.addEventListener('clipboard', e => {
     if (e.detail?.text) {
-      remoteClipboard.value = e.detail.text;
-      clipboardText.value = e.detail.text;
+      handleRemoteClipboard({text: String(e.detail.text)});
     }
   });
   instance.addEventListener('disconnect', e => {
@@ -428,33 +445,36 @@ async function startRdpSession(mod, gen) {
 
   builder.remoteClipboardChangedCallback(clipData => {
     try {
-      if (!clipData || clipData.isEmpty()) return;
+      if (disposed || gen !== connectGen || !clipData || clipData.isEmpty()) return;
       const items = clipData.items() || [];
+      let text = '';
+      let pngBytes = null;
       for (const item of items) {
-        if (item.mimeType() === 'text/plain') {
-          const val = String(item.value() || '');
-          if (val) {
-            remoteClipboard.value = val;
-            clipboardText.value = val;
-            navigator.clipboard?.writeText?.(val).catch(() => {});
+        try {
+          const mime = item.mimeType();
+          if (!text && mime === 'text/plain') {
+            text = String(item.value() || '');
+          } else if (!pngBytes && mime === 'image/png') {
+            const raw = item.value();
+            if (raw instanceof Uint8Array && raw.length > 0 && raw.length <= MAX_CLIPBOARD_IMAGE_BYTES) {
+              pngBytes = new Uint8Array(raw);
+            } else if (Array.isArray(raw) && raw.length > 0 && raw.length <= MAX_CLIPBOARD_IMAGE_BYTES) {
+              pngBytes = new Uint8Array(raw);
+            }
           }
+        } finally {
+          item.free?.();
         }
-        item.free?.();
       }
+      if (text || pngBytes) handleRemoteClipboard({text, pngBytes});
     } catch { /* ignore */ } finally {
       try { clipData?.free?.(); } catch { /* ignore */ }
     }
   });
 
   builder.forceClipboardUpdateCallback(async () => {
-    let data = null;
-    try {
-      data = new mod.ClipboardData();
-      if (clipboardText.value) data.addText('text/plain', clipboardText.value);
-      await rdpSession?.onClipboardPaste(data);
-    } catch { /* ignore */ } finally {
-      try { data?.free?.(); } catch { /* ignore */ }
-    }
+    if (disposed || gen !== connectGen) return;
+    await syncLocalClipboardToRemote({background: true, force: true});
   });
 
   try {
@@ -659,14 +679,258 @@ function dispatchWheel(vertical, step) {
   }
 }
 
+// ----- Lock Keys & Seamless Clipboard Sync (RDP & VNC) -----
+function syncRdpLockKeys(event, force = false) {
+  if (!rdpSession || typeof rdpSession.synchronizeLockKeys !== 'function') return;
+  const next = readLockKeyState(event);
+  if (!next) return;
+  if (!force && lockKeysEqual(lastLockKeys, next)) return;
+  try {
+    rdpSession.synchronizeLockKeys(next.scrollLock, next.numLock, next.capsLock, next.kanaLock);
+    lastLockKeys = next;
+  } catch { /* ignore */ }
+}
+
+function canAsyncClipboardRead() {
+  return typeof navigator !== 'undefined' && Boolean(navigator.clipboard)
+    && (typeof navigator.clipboard.read === 'function' || typeof navigator.clipboard.readText === 'function');
+}
+
+async function queryClipboardReadPermission() {
+  if (!canAsyncClipboardRead()) return 'unsupported';
+  try {
+    if (typeof navigator.permissions?.query === 'function') {
+      const status = await navigator.permissions.query({name: 'clipboard-read'});
+      if (status?.state === 'granted' || status?.state === 'denied' || status?.state === 'prompt') {
+        return status.state;
+      }
+    }
+  } catch { /* Firefox / Safari do not expose clipboard-read in Permissions API */ }
+  return 'unknown';
+}
+
+async function readLocalClipboard({allowImages = true, background = false} = {}) {
+  if (!canAsyncClipboardRead()) return {status: 'unsupported'};
+  if (background) {
+    const perm = await queryClipboardReadPermission();
+    if (perm !== 'granted') return {status: perm === 'denied' ? 'denied' : 'skipped'};
+  }
+  if (allowImages && typeof navigator.clipboard.read === 'function') {
+    try {
+      const items = await navigator.clipboard.read();
+      let text = '';
+      let pngBytes = null;
+      for (const item of items || []) {
+        if (!text && item.types?.includes('text/plain')) {
+          const blob = await item.getType('text/plain');
+          text = await blob.text();
+        }
+        if (!pngBytes && item.types?.includes('image/png')) {
+          const blob = await item.getType('image/png');
+          if (blob.size > 0 && blob.size <= MAX_CLIPBOARD_IMAGE_BYTES) {
+            pngBytes = new Uint8Array(await blob.arrayBuffer());
+          }
+        }
+      }
+      clipboardReadBlocked = false;
+      return {status: 'ok', text, pngBytes};
+    } catch (err) {
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        clipboardReadBlocked = true;
+        return {status: 'denied'};
+      }
+    }
+  }
+  if (typeof navigator.clipboard.readText === 'function') {
+    try {
+      const text = await navigator.clipboard.readText();
+      clipboardReadBlocked = false;
+      return {status: 'ok', text: String(text || ''), pngBytes: null};
+    } catch (err) {
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        clipboardReadBlocked = true;
+        return {status: 'denied'};
+      }
+      return {status: 'error'};
+    }
+  }
+  return {status: 'unsupported'};
+}
+
+async function writeLocalClipboard(payload) {
+  if (typeof navigator === 'undefined' || !navigator.clipboard) return false;
+  const {text = '', pngBytes = null} = payload || {};
+  if (!text && !(pngBytes && pngBytes.length)) return false;
+  if (pngBytes && pngBytes.length && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+    try {
+      const itemMap = {'image/png': new Blob([pngBytes], {type: 'image/png'})};
+      if (text) itemMap['text/plain'] = new Blob([text], {type: 'text/plain'});
+      await navigator.clipboard.write([new ClipboardItem(itemMap)]);
+      return true;
+    } catch {
+      if (!text) return false;
+    }
+  }
+  if (text && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function handleRemoteClipboard({text = '', pngBytes = null}) {
+  const sig = clipboardSignature({text, pngBytes});
+  if (!sig) return;
+  if (text) {
+    remoteClipboard.value = text;
+    clipboardText.value = text;
+  }
+  lastSyncedClipSig = sig;
+  const payload = {text, pngBytes, signature: sig};
+  pendingLocalClipboard = payload;
+  void writeLocalClipboard(payload).then(written => {
+    if (written && pendingLocalClipboard?.signature === sig) {
+      pendingLocalClipboard = null;
+    }
+  });
+}
+
+function flushPendingLocalClipboard() {
+  const pending = pendingLocalClipboard;
+  if (!pending) return;
+  const sig = pending.signature;
+  void writeLocalClipboard(pending).then(written => {
+    if (written && pendingLocalClipboard?.signature === sig) {
+      pendingLocalClipboard = null;
+    }
+  });
+}
+
+async function pushPayloadToRemote({text = '', pngBytes = null}, {force = false} = {}) {
+  const hasPng = Boolean(!isMac.value && pngBytes && pngBytes.length);
+  const sig = clipboardSignature({text, pngBytes: hasPng ? pngBytes : null});
+  if (!sig) return false;
+  if (!force && sig === lastSyncedClipSig) return true;
+  if (isMac.value) {
+    if (!rfb || !text) return false;
+    rfb.clipboardPasteFrom(text);
+    clipboardText.value = text;
+    lastSyncedClipSig = clipboardSignature({text});
+    return true;
+  }
+  if (!rdpSession || !rdpMod) return false;
+  const session = rdpSession;
+  let data = null;
+  try {
+    data = new rdpMod.ClipboardData();
+    if (text) data.addText('text/plain', text);
+    if (hasPng) data.addBinary('image/png', pngBytes);
+    await session.onClipboardPaste(data);
+    if (session !== rdpSession || disposed) return false;
+    if (text) clipboardText.value = text;
+    lastSyncedClipSig = sig;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try { data?.free?.(); } catch { /* ignore */ }
+  }
+}
+
+async function syncLocalClipboardToRemote({background = false, force = false} = {}) {
+  if (state.value !== 'open') return 'skipped';
+  if (clipboardReadBlocked && background && !force) return 'denied';
+  const gen = connectGen;
+  if (clipSyncInFlight) {
+    if (background) return clipSyncInFlight;
+    await clipSyncInFlight;
+    if (gen !== connectGen || disposed) return 'skipped';
+  }
+  const run = (async () => {
+    const res = await readLocalClipboard({allowImages: !isMac.value, background});
+    if (gen !== connectGen || disposed || state.value !== 'open') return 'skipped';
+    if (res.status !== 'ok' || !(res.text || res.pngBytes)) return res.status;
+    if (!force && clipboardSignature(res) === lastSyncedClipSig) return 'unchanged';
+    return await pushPayloadToRemote(res, {force}) ? 'pushed' : 'failed';
+  })().finally(() => {
+    if (clipSyncInFlight === run) clipSyncInFlight = null;
+  });
+  clipSyncInFlight = run;
+  return run;
+}
+
+function clearPendingNativePaste() {
+  if (pendingNativePaste?.timer) clearTimeout(pendingNativePaste.timer);
+  pendingNativePaste = null;
+}
+
+function sendRdpPasteKeys({wasCmd = false} = {}) {
+  if (!rdpSession || !rdpMod || state.value !== 'open') return;
+  const events = [];
+  const ctrlHeld = heldCtrlKeys.size > 0;
+  if (wasCmd) events.push(rdpMod.DeviceEvent.keyReleased(RDP_SCANCODES.MetaLeft));
+  if (!ctrlHeld) events.push(rdpMod.DeviceEvent.keyPressed(RDP_SCANCODES.ControlLeft));
+  events.push(rdpMod.DeviceEvent.keyPressed(RDP_SCANCODES.KeyV));
+  events.push(rdpMod.DeviceEvent.keyReleased(RDP_SCANCODES.KeyV));
+  if (!ctrlHeld) events.push(rdpMod.DeviceEvent.keyReleased(RDP_SCANCODES.ControlLeft));
+  applyRdpEvents(events);
+}
+
+async function finishPasteAfterSync(syncPromise, wasCmd) {
+  const session = rdpSession, generation = ++pasteGeneration;
+  let timer, result;
+  try {
+    result = await Promise.race([
+      syncPromise,
+      new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), PASTE_SYNC_TIMEOUT_MS); }),
+    ]);
+  } catch { return; }
+  finally { clearTimeout(timer); }
+  if (result !== 'pushed' && result !== 'unchanged') return;
+  if (result === 'pushed') await new Promise(resolve => setTimeout(resolve, CLIPBOARD_SETTLE_MS));
+  if (!disposed && generation === pasteGeneration && session === rdpSession && inputAllowed()) sendRdpPasteKeys({wasCmd});
+}
+
 // ----- Desktop Mouse & Keyboard Input (RDP) -----
 function onRdpKeyDown(e) {
   if (state.value !== 'open' || !rdpSession || !rdpMod) return;
   if (!inputAllowed()) return;
+  flushPendingLocalClipboard();
+  if (e.code === 'ControlLeft' || e.code === 'ControlRight') heldCtrlKeys.add(e.code);
+
+  if (isPasteShortcut(e, isMacClient)) {
+    if (e.repeat) { e.preventDefault(); return; }
+    syncRdpLockKeys(e);
+    const wasCmd = Boolean(e.metaKey && !e.ctrlKey);
+    if ((clipboardReadBlocked || !canAsyncClipboardRead()) && !e.shiftKey) {
+      // Allow browser native paste event so pasting works even without clipboard-read permission.
+      suppressedKeyUps.add(e.code);
+      clearPendingNativePaste();
+      pendingNativePaste = {
+        wasCmd,
+        timer: setTimeout(clearPendingNativePaste, PASTE_SYNC_TIMEOUT_MS),
+      };
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    suppressedKeyUps.add(e.code);
+    void finishPasteAfterSync(syncLocalClipboardToRemote({background: false}), wasCmd);
+    return;
+  }
+
   const sc = RDP_SCANCODES[e.code];
   if (sc != null) {
     e.preventDefault();
     e.stopPropagation();
+    if (LOCK_KEY_CODES.has(e.code)) lastLockKeys = null;
+    else syncRdpLockKeys(e);
     applyRdpEvents([rdpMod.DeviceEvent.keyPressed(sc)]);
   }
 }
@@ -674,11 +938,20 @@ function onRdpKeyDown(e) {
 function onRdpKeyUp(e) {
   if (state.value !== 'open' || !rdpSession || !rdpMod) return;
   if (!inputAllowed()) return;
+  flushPendingLocalClipboard();
+  if (e.code === 'ControlLeft' || e.code === 'ControlRight') heldCtrlKeys.delete(e.code);
+  if (suppressedKeyUps.has(e.code)) {
+    suppressedKeyUps.delete(e.code);
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   const sc = RDP_SCANCODES[e.code];
   if (sc != null) {
     e.preventDefault();
     e.stopPropagation();
     applyRdpEvents([rdpMod.DeviceEvent.keyReleased(sc)]);
+    if (LOCK_KEY_CODES.has(e.code)) syncRdpLockKeys(e, true);
   }
 }
 
@@ -711,6 +984,7 @@ function syncRdpButtons(e) {
 
 function onRdpMouseMove(e) {
   if (e.pointerType === 'touch' || !inputAllowed() || !rdpSession || !rdpMod) return;
+  if (!lastLockKeys) syncRdpLockKeys(e);
   const {x, y} = surfaceCoords(e.clientX, e.clientY);
   syncRdpButtons(e);
   queueRdpMove(x, y);
@@ -720,10 +994,69 @@ function onRdpMouseDown(e) {
   if (e.pointerType === 'touch' || !inputAllowed() || !rdpSession || !rdpMod) return;
   e.preventDefault();
   rdpCanvas.value?.focus();
+  syncRdpLockKeys(e);
+  flushPendingLocalClipboard();
+  void syncLocalClipboardToRemote({background: e.button !== 2});
   surfaceCoords(e.clientX, e.clientY);
   capturedPointer = e.pointerId;
   try { rdpCanvas.value?.setPointerCapture(e.pointerId); } catch { /* global pointerup is a fallback */ }
   syncRdpButtons(e);
+}
+
+function onStagePointerDownCapture(e) {
+  if (!isMac.value || e.pointerType === 'touch' || !inputAllowed()) return;
+  flushPendingLocalClipboard();
+  void syncLocalClipboardToRemote({background: e.button !== 2});
+}
+
+function onStageKeyDownCapture(e) {
+  if (!isMac.value || !inputAllowed()) return;
+  flushPendingLocalClipboard();
+  if (!e.repeat && isPasteShortcut(e, true)) {
+    void syncLocalClipboardToRemote({background: false});
+  }
+}
+
+function onWindowFocus() {
+  if (!inputAllowed()) return;
+  flushPendingLocalClipboard();
+  void syncLocalClipboardToRemote({background: true});
+}
+
+function onWindowCopy() {
+  if (inputAllowed()) flushPendingLocalClipboard();
+}
+
+async function onWindowPaste(e) {
+  if (!inputAllowed()) return;
+  const target = e.target;
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+  const pending = pendingNativePaste;
+  clearPendingNativePaste();
+  const data = e.clipboardData;
+  if (!data) return;
+  const gen = connectGen;
+  e.preventDefault();
+  const text = String(data.getData('text/plain') || '');
+  let pngBytes = null;
+  if (!isMac.value && data.items) {
+    for (const item of data.items) {
+      if (item.type === 'image/png') {
+        const file = item.getAsFile?.();
+        if (file && file.size > 0 && file.size <= MAX_CLIPBOARD_IMAGE_BYTES) {
+          try { pngBytes = new Uint8Array(await file.arrayBuffer()); } catch { /* ignore */ }
+        }
+        break;
+      }
+    }
+  }
+  if (disposed || gen !== connectGen || !inputAllowed()) return;
+  if (isMac.value) {
+    if (text) await pushPayloadToRemote({text});
+    return;
+  }
+  if (!text && !pngBytes) return;
+  await finishPasteAfterSync(pushPayloadToRemote({text, pngBytes}).then(ok => ok ? 'pushed' : 'failed'), Boolean(pending?.wasCmd));
 }
 
 function onRdpMouseUp(e) {
@@ -1177,22 +1510,18 @@ async function syncClipboardToRemote() {
   if (!text) return;
   if (isMac.value && rfb) {
     rfb.clipboardPasteFrom(text);
+    lastSyncedClipSig = clipboardSignature({text});
     ElMessage.success('已同步到远程剪贴板');
     clipboardVisible.value = false;
   } else if (rdpSession && rdpMod) {
-    let data = null;
-    try {
-      data = new rdpMod.ClipboardData();
-      data.addText('text/plain', text);
-      await rdpSession.onClipboardPaste(data);
+    const pushed = await pushPayloadToRemote({text}, {force: true});
+    if (pushed) {
       ElMessage.success('已同步到远程剪贴板');
       clipboardVisible.value = false;
-    } catch {
+    } else {
       sendTextToDesktop(text);
       ElMessage.success('已直接输入到远程桌面');
       clipboardVisible.value = false;
-    } finally {
-      try { data?.free?.(); } catch { /* ignore */ }
     }
   }
 }
@@ -1212,6 +1541,11 @@ function toggleFullscreen() {
 
 function openClipboard() {
   clipboardVisible.value = true;
+  void readLocalClipboard({allowImages: false, background: true}).then(res => {
+    if (res.status === 'ok' && res.text && clipboardVisible.value) {
+      clipboardText.value = res.text;
+    }
+  });
 }
 
 function openSettings() {
@@ -1236,6 +1570,7 @@ function releasePointerCapture() {
 }
 
 function releaseInputs() {
+  pasteGeneration++;
   // Drop queued movement/wheel *before* releasing: old input must not replay afterward.
   if (inputRaf) cancelAnimationFrame(inputRaf);
   inputRaf = 0;
@@ -1247,6 +1582,10 @@ function releaseInputs() {
   lastTapTime = 0;
   if (isMac.value && pressedButtons.size) sendVncPointer(pointer.x, pointer.y, 0);
   pressedButtons.clear();
+  heldCtrlKeys.clear();
+  suppressedKeyUps.clear();
+  clearPendingNativePaste();
+  lastLockKeys = null;
   if (rdpSession) {
     try { rdpSession.releaseAllInputs(); } catch { /* ignore */ }
   }
@@ -1289,6 +1628,9 @@ onMounted(() => {
   observer = new ResizeObserver(() => updateCanvasScale());
   if (stage.value) observer.observe(stage.value);
   window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('focus', onWindowFocus);
+  window.addEventListener('paste', onWindowPaste);
+  window.addEventListener('copy', onWindowCopy);
   window.addEventListener('pointerup', onRdpMouseUp);
   document.addEventListener('fullscreenchange', onFullscreenChange);
   void connect(true);
@@ -1298,6 +1640,9 @@ onBeforeUnmount(() => {
   disposed = true;
   observer?.disconnect();
   window.removeEventListener('blur', onWindowBlur);
+  window.removeEventListener('focus', onWindowFocus);
+  window.removeEventListener('paste', onWindowPaste);
+  window.removeEventListener('copy', onWindowCopy);
   window.removeEventListener('pointerup', onRdpMouseUp);
   document.removeEventListener('fullscreenchange', onFullscreenChange);
   cleanupSession();
@@ -1331,6 +1676,8 @@ defineExpose({
     @touchmove="onStageTouchMove"
     @touchend="onStageTouchEnd"
     @touchcancel="releaseInputs"
+    @pointerdown.capture="onStagePointerDownCapture"
+    @keydown.capture="onStageKeyDownCapture"
     @mousemove="onStageMouseMove"
     @wheel.capture="onStageWheelCapture"
     @scroll="updateVirtualCursorPosition"
@@ -1482,7 +1829,7 @@ defineExpose({
         <header class="dp-card-head">
           <div>
             <h3>剪贴板与文本输入</h3>
-            <small class="instance-muted">在这里粘贴或查看远程桌面的文本，也可直接作为按键输入到当前焦点窗口</small>
+            <small class="instance-muted">桌面端支持直接 Ctrl+C / Ctrl+V 自动双向同步；这里用于手动中转、手机端输入，或直接作为按键输入到禁止粘贴的输入框</small>
           </div>
           <button type="button" class="ix-text-button" @click="clipboardVisible = false">关闭</button>
         </header>

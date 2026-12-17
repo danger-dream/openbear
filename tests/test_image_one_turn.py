@@ -107,9 +107,6 @@ async def test_new_conversation_run_config_merges_a_partial_setting(web_env):
     run_config = {key: defaults[key] for key in ("mainModel", "mainThinkingLevel", "mainFastMode", "agentModel", "agentThinkLevel", "agentFastMode")}
     created = await (await env.client.post("/api/conversations", json={"runConfig": {**run_config, "imageOneTurn": {"enabled": True}}})).json()
     assert created["conversation"]["imageOneTurn"] == {**OFF, "enabled": True}
-    # The remembered global defaults never carry it.
-    response = await env.client.patch("/api/conversations/defaults", json={"imageOneTurn": {"enabled": True}})
-    assert response.status == 400 and (await response.json())["error"] == "image_one_turn_not_global"
     assert (await (await env.client.get("/api/conversations/defaults")).json())["defaults"]["imageOneTurn"] == OFF
 
 

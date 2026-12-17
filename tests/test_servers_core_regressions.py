@@ -302,7 +302,7 @@ async def test_c3_every_post_registration_failure_cleans_only_its_session(monkey
                 await fail()
         service.node_seen = AsyncMock(side_effect=seen)
     monkeypatch.setattr(hub_module.web, 'WebSocketResponse', lambda **_: socket)
-    monkeypatch.setattr(hub_module, 'one', AsyncMock(return_value={'server_id': 's', 'public_key': 'key', 'info_json': '{}'}))
+    monkeypatch.setattr(hub_module, 'one', AsyncMock(return_value={'server_id': 's', 'public_key': 'key', 'info_json': '{}', 'enrolled_ms': 1}))
     monkeypatch.setattr(hub, '_handshake', AsyncMock(return_value=(channel, {})))
     monkeypatch.setattr(hub, '_full_messages', lambda *_: None)
     request = SimpleNamespace(headers={'X-OpenBear-Node': 's'}, remote='127.0.0.1')

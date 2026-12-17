@@ -389,6 +389,19 @@ function countMonitorEvents(events) {
 	return (Array.isArray(events) ? events : []).filter((item) => isAgentMonitorEventKind(item?.kind)).length;
 }
 
+// Counts and the Plan feed open together. Share only identical in-flight pages;
+// a later reopen must still fetch any events missed while the panel was closed.
+const eventPages = new Map();
+function requestEventPage(task, {beforeSeq = 0, afterSeq = 0, limit = 20}) {
+	const conversation = props.conversationUuid;
+	const key = JSON.stringify([conversation, task, beforeSeq, afterSeq, limit]);
+	if (eventPages.has(key)) return eventPages.get(key);
+	const request = Api.rathTaskEvents(conversation, task, {beforeSeq, afterSeq, limit})
+		.finally(() => eventPages.delete(key));
+	eventPages.set(key, request);
+	return request;
+}
+
 async function loadEventCounts(force = false) {
 	const requestedTaskUuid = taskUuid.value;
 	if (!canLoadPlan.value || !requestedTaskUuid) return;
@@ -401,7 +414,7 @@ async function loadEventCounts(force = false) {
 		return;
 	}
 	eventCountsPromise = (async () => {
-		let data = await Api.rathTaskEvents(props.conversationUuid, requestedTaskUuid, {limit: 100});
+		let data = await requestEventPage(requestedTaskUuid, {limit: 100});
 		if (data?.ok === false) throw new Error(data.error || "事件数量读取失败");
 		let total = Math.max(0, Number(data?.total || 0));
 		const authoritativeMonitorTotal = responseMonitorTotal(data);
@@ -413,7 +426,7 @@ async function loadEventCounts(force = false) {
 		while (legacyApi && hasMore && beforeSeq && beforeSeq !== previousBeforeSeq) {
 			if (taskUuid.value !== requestedTaskUuid) return;
 			previousBeforeSeq = beforeSeq;
-			data = await Api.rathTaskEvents(props.conversationUuid, requestedTaskUuid, {beforeSeq, limit: 100});
+			data = await requestEventPage(requestedTaskUuid, {beforeSeq, limit: 100});
 			if (data?.ok === false) throw new Error(data.error || "事件数量读取失败");
 			total = Math.max(total, Number(data?.total || 0));
 			nextMonitorTotal += countMonitorEvents(data?.events);
@@ -477,7 +490,7 @@ async function loadActivity({older = false, newer = false, force = false, limit 
 	activityLoading.value = true;
 	activityError.value = "";
 	try {
-		const data = await Api.rathTaskEvents(props.conversationUuid, requestedTaskUuid, {
+		const data = await requestEventPage(requestedTaskUuid, {
 			beforeSeq: older ? activityBeforeSeq.value : 0,
 			afterSeq: newer ? activityLatestSeq.value : 0,
 			limit: newer ? 100 : limit,

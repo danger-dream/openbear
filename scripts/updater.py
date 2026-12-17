@@ -744,6 +744,8 @@ class Updater:
         )
         self.write_state("applying", requiresRestart=requires_restart, effect=self.classification.get("effect"))
         self._claim_request()
+        if requires_restart:
+            self._prepare_media(staging)
         self.backup_path = self._backup()
         if requires_restart:
             self._stop_service()
@@ -890,6 +892,15 @@ class Updater:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dest)
 
+    def _prepare_media(self, staging: Path) -> None:
+        # Package downloads should not extend the service outage.
+        installer = staging / "scripts/install_ffmpeg.py"
+        if installer.is_file():
+            try:
+                subprocess.run([sys.executable, str(installer)], cwd=staging, env=with_tool_path(), check=True)
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.log(f"FFmpeg 安装失败，继续更新：{exc}")
+
     def _sync_deps(self) -> None:
         # app/ is replaced during update; verify bundled browser resources without npm.
         browser_installer = self.install_root / "scripts/install_browser_worker.py"
@@ -897,7 +908,8 @@ class Updater:
             python = self.install_root / ".venv/bin/python"
             subprocess.run([str(python) if python.is_file() else sys.executable,
                             str(browser_installer), "--if-enabled", "--root", str(self.install_root)],
-                           cwd=self.install_root, env=with_tool_path(), check=True, timeout=330)
+                           cwd=self.install_root, env={**with_tool_path(), "OPENBEAR_BROWSER_CHECK_ONLY": "1"},
+                           check=True, timeout=330)
         if not self._needs_dep_sync():
             return
         self.log("同步 Python 依赖")

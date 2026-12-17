@@ -82,4 +82,5 @@ test('picking a sub-object task keeps its conversation across the intermediate p
   detailMounted.value = true;
   await nextTick();
   assert.equal(await page.locator('.assistant-title span').textContent(), '排查服务器');
+  assert.equal(await page.locator('.context-editor-entry').count(), 0, 'page assistant must not render the floating context editor button');
 });

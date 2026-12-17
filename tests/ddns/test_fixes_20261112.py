@@ -23,11 +23,12 @@ from tests.ddns.test_provider_route53 import CHANGE, NS, XMLNS, rrset
 
 NAME, ZONE = 'home.example.com', 'example.com'
 OLD, NEW, OTHER = '198.51.100.1', '198.51.100.7', '198.51.100.99'
-RRSET_KINDS = ('huawei', 'route53', 'rfc2136')
+RRSET_KINDS = ('huawei', 'route53', 'rfc2136', 'sinan')
 CREDS = {
     'huawei': {'access_key_id': 'fixture-ak', 'secret_access_key': 'fixture-sk'},
     'route53': {'access_key_id': 'fixture-ak', 'secret_access_key': 'fixture-sk'},
     'rfc2136': {'server': '192.0.2.53', 'key_name': 'fixture.', 'secret': 'dGVzdA=='},
+    'sinan': {'endpoint': 'http://192.0.2.10:19531/api/v1', 'token': 'sn_fixture'},
 }
 
 
@@ -117,7 +118,16 @@ class RrsetWire:
                     self.ttl = item.ttl
             return dns.message.make_response(msg)
 
-        p.call, p.query, p.send = call, query, send
+        async def sinan_api(method, path, params=None, json=None):
+            if method == 'GET':
+                return {'records': [{'name': NAME, 'type': 'A', 'ttl': self.ttl, 'values': list(self.values), 'editable': True}] if self.values else []}
+            self.race()
+            self.writes.append((method, json or params))
+            # 司南的 PUT 整组替换这个名字和类型的值，DELETE 删掉整组
+            self.values, self.ttl = (list(json['values']), json['ttl']) if method == 'PUT' else ([], self.ttl)
+            return {'changed': True}
+
+        p.call, p.query, p.send, p._api = call, query, send, sinan_api
         return p
 
 

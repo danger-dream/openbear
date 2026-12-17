@@ -33,6 +33,20 @@ def source_tree(tmp_path):
     return tmp_path
 
 
+def test_instance_archive_skips_live_frontend_retention(tmp_path, monkeypatch):
+    root = source_tree(tmp_path)
+    monkeypatch.setattr(remote, 'ROOT', root)
+    dist = root / 'web/dist'
+    (dist / 'assets').mkdir()
+    for name in ('current.js', 'previous.js', 'previous.js.br'):
+        (dist / 'assets' / name).write_text('content')
+    (dist / '.openbear-assets.json').write_text(
+        '{"schema":1,"active":["current.js"],"retained":["previous.js","previous.js.br"]}')
+    with tarfile.open(fileobj=io.BytesIO(remote._source_context())) as archive:
+        assert {n for n in archive.getnames() if n.startswith('web/') and archive.getmember(n).isfile()} == {
+            'web/dist/index.html', 'web/dist/assets/current.js'}
+
+
 def test_instance_source_archive_includes_verified_packages_not_caches(tmp_path, monkeypatch):
     root = source_tree(tmp_path)
     extras = ['benchmark-package/private.json', 'benchmark-package/geekbench5/v0.1.0/bin/geekbench',

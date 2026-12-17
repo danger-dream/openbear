@@ -388,6 +388,11 @@ type replayMetrics struct {
 	// and those over a line that lost probes in at least a fifth of its minutes.
 	LossHitRate   float64 `json:"lossHitRate"`
 	LossyLineRate float64 `json:"lossyLineRate"`
+	// Advertisements sent over relay links after the warm-up, every copy a
+	// relay forwards counted as the real ones are (their receivers drop
+	// the ones they hold), and those a second on each line.
+	LinkMessages   int     `json:"linkMessages"`
+	MsgsPerLineSec float64 `json:"msgsPerLineSec"`
 	// Forwarding loops as the routers' next hops formed them, whatever their
 	// length: how many, their mean and longest life, and how many formed
 	// within two seconds of a member's move off no-transit relays with none
@@ -485,6 +490,8 @@ type replayRunOpts struct {
 	label     string
 	useLegacy bool
 	tune      Tuning
+	// cad, when set, is the routers' cadence instead of legacyCadence.
+	cad *cadence
 }
 
 func runRealReplayOpts(sr *synthReplay, opts replayRunOpts) replayMetrics {
@@ -730,6 +737,9 @@ func runRealReplayOpts(sr *synthReplay, opts replayRunOpts) replayMetrics {
 			nodes[i] = lr
 		} else {
 			r := New(cfg, func() time.Time { return now }, onEvent)
+			if opts.cad != nil {
+				r.cad = *opts.cad
+			}
 			h := fnv.New64a()
 			h.Write([]byte(id))
 			r.setRandSeed(h.Sum64(), uint64(i+1)*0x9e3779b97f4a7c15)
@@ -751,6 +761,7 @@ func runRealReplayOpts(sr *synthReplay, opts replayRunOpts) replayMetrics {
 	// heap pushes/pops while keeping identical earliest arrival).
 	recvSeq := make([]uint64, nRelays*nRelays)
 	anyRouteChanged := true
+	linkMessages, counting := 0, false
 
 	sendSnap := func(fromIdx int, toID string, adv *advert) {
 		toIdx := nodeByID[toID]
@@ -759,6 +770,9 @@ func runRealReplayOpts(sr *synthReplay, opts replayRunOpts) replayMetrics {
 			return
 		}
 		oi := nodeByID[adv.origin]
+		if oi != toIdx && counting {
+			linkMessages++
+		}
 		if oi == toIdx || recvSeq[toIdx*nRelays+oi] >= adv.seq {
 			return
 		}
@@ -894,6 +908,7 @@ func runRealReplayOpts(sr *synthReplay, opts replayRunOpts) replayMetrics {
 	baseTime := time.Unix(1_800_000_000, 0)
 	for sec := 0; sec < sr.seconds; sec++ {
 		secTime := baseTime.Add(time.Duration(sec) * time.Second)
+		counting = sec >= warmSec
 		deliverUntil(secTime)
 
 		// Feed per-second probes for all lines.
@@ -1179,6 +1194,10 @@ func runRealReplayOpts(sr *synthReplay, opts replayRunOpts) replayMetrics {
 		RealLoops:      realLoops,
 		TransitLoops:   transitLoops,
 		PerRelay:       make([]nodeSummary, nRelays),
+		LinkMessages:   linkMessages,
+	}
+	if measured := sr.seconds - warmSec; measured > 0 && len(sr.lines) > 0 {
+		res.MsgsPerLineSec = float64(linkMessages) / float64(measured*len(sr.lines))
 	}
 	for _, ls := range openLoops {
 		for _, l := range ls {

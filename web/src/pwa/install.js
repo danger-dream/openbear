@@ -1,4 +1,5 @@
 import { activeManifestPath, MANIFEST_PATH } from "./manifest.js";
+import { MOBILE_VIEWPORT_QUERY } from "../mobileViewport.js";
 
 // Installation capability only: no service worker, storage, API or offline cache.
 export { MANIFEST_PATH };
@@ -33,6 +34,11 @@ export function installationEnvironment(win) {
     ios: /iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && nav.maxTouchPoints > 1),
     embedded: /MicroMessenger|\bQQ\/|FBAN|FBAV|Instagram|Line\/|; wv\)/i.test(ua),
   };
+}
+
+export function isInstalledMobile(win) {
+  const env = installationEnvironment(win);
+  return env.standalone && (env.ios || win.navigator?.standalone === true || win.matchMedia?.(MOBILE_VIEWPORT_QUERY)?.matches === true);
 }
 
 function rootRelative(value, origin, base = `${origin}${MANIFEST_PATH}`) {

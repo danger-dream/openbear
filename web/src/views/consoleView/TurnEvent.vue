@@ -745,7 +745,8 @@ details[open] > summary > .disclosure-icon {
 	height: .34rem;
 	border-radius: 999px;
 	background: var(--ob-text-muted);
-	box-shadow: 0 0 0 0 rgb(var(--ob-shadow-rgb) / 0.14), 0 0 10px rgb(var(--ob-shadow-rgb) / 0.14);
+	/* Keep the glow static so the pulse can run without repainting every frame. */
+	box-shadow: 0 0 10px rgb(var(--ob-shadow-rgb) / 0.14);
 	animation: thinkingDotBreathe 1.18s ease-in-out infinite;
 }
 
@@ -850,12 +851,10 @@ details[open] > summary > .disclosure-icon {
 	0%, 100% {
 		opacity: .38;
 		transform: translateY(.02rem) scale(.72);
-		box-shadow: 0 0 0 0 rgb(var(--ob-shadow-rgb) / 0.1), 0 0 6px rgb(var(--ob-shadow-rgb) / 0.12);
 	}
 	42% {
 		opacity: .96;
 		transform: translateY(-.02rem) scale(1.04);
-		box-shadow: 0 0 0 4px rgb(var(--ob-shadow-rgb) / 0.1), 0 0 14px rgb(var(--ob-shadow-rgb) / 0.14);
 	}
 }
 

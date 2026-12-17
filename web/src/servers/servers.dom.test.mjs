@@ -113,10 +113,20 @@ test('desktop detail: summary cards, live charts, renew, logs and removing with 
   await detail.locator('.ix-more').click();
   await h.page.getByRole('menuitem', {name: '移除节点…'}).click();
   const dialog = h.page.getByRole('dialog', {name: '移除节点'});
-  assert.equal(await dialog.getByRole('checkbox').isChecked(), true);
-  await dialog.getByRole('button', {name: '移除'}).click();
+  assert.equal(await dialog.getByRole('checkbox').count(), 0);
+  await dialog.getByRole('button', {name: '确认移除'}).click();
   await dialog.waitFor({state: 'hidden'});
   assert.equal(h.calls.find(c => c.path === '/api/servers/local/node' && c.method === 'DELETE').query.uninstall, '1');
+  await h.close();
+});
+
+test('a new page cannot send a destructive offline uninstall to an older controller', async t => {
+  const h = await setup(t, {tweak(items) { delete items.find(i => i.id === 'srv-golf').node.uninstallPending; }});
+  await h.page.locator('.pb-card').filter({hasText: 'GoldenCloud-1212'}).click();
+  await h.page.locator('.sv-detail:visible .ix-more').click();
+  await h.page.getByRole('menuitem', {name: '移除节点…'}).click();
+  assert.equal(await h.page.getByRole('dialog', {name: '移除节点'}).count(), 0);
+  assert.equal(h.calls.filter(c => c.method === 'DELETE').length, 0);
   await h.close();
 });
 

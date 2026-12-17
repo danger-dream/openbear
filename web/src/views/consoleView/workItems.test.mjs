@@ -113,6 +113,32 @@ test("the entry counts open tasks only, and the attention badge counts what wait
 	assert.deepEqual(store.summary(), {open: 1, done: 3, total: 7, attention: 1}, "the dropped item and the finished task are left out; the badge counts only 等你定, not 受阻");
 });
 
+test("restoring a running conversation reuses its first task read without swallowing changes", async t => {
+	t.mock.timers.enable({apis: ['setTimeout']});
+	const original = Api.workItems;
+	t.after(() => { Api.workItems = original; });
+	const store = createWorkItemsStore();
+	let calls = 0, release;
+	const response = {running: true, focus: {rootTurnUuid: 'active', numbers: ['4']}, tasks: tree()};
+	Api.workItems = async () => ++calls === 1 ? new Promise(resolve => { release = resolve; }) : response;
+	store.setConversation('chat');
+	t.mock.timers.tick(1);
+	store.schedule(300, 'active');
+	t.mock.timers.tick(350);
+	assert.equal(calls, 1, 'initial read is still in flight');
+	release(response);
+	await new Promise(resolve => setImmediate(resolve));
+	store.schedule(300, 'active'); t.mock.timers.tick(350);
+	assert.equal(calls, 1, 'same restored run');
+	store.changed({conversationUuid:'chat'}); store.schedule(300, 'active'); t.mock.timers.tick(150);
+	assert.equal(calls, 2, 'a change notification must win');
+	await new Promise(resolve => setImmediate(resolve));
+	store.schedule(300, 'new-run'); t.mock.timers.tick(350);
+	assert.equal(calls, 3, 'different turn must be checked');
+	store.schedule(300); t.mock.timers.tick(350);
+	assert.equal(calls, 4, 'actual run transition');
+});
+
 test("switching conversations drops the previous conversation's tasks and ignores its late answer", async () => {
 	const original = Api.workItems;
 	let release;

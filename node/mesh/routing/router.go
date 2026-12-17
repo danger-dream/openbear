@@ -118,6 +118,9 @@ type Config struct {
 	// members for this node), each pair once; an advertised member link not
 	// among them is ignored when set.
 	MemberLinks [][2]string
+	// Quiet: advertise at quietCadence, which the controller turns on once
+	// every relay holds advertisements for advertHold; legacyCadence until.
+	Quiet bool
 }
 
 type LinkStatus struct {
@@ -218,8 +221,10 @@ type Router struct {
 	leaves map[string]bool // every member in routing, this one included if a leaf
 	// noTransit is cfg.NoTransit of the relays known.
 	noTransit map[string]bool
-	// tuning is cfg.Tuning, or DefaultTuning; every metric points to it.
+	// tuning is cfg.Tuning, or DefaultTuning; every metric points to it,
+	// and to cad, the cadence cfg.Quiet picks.
 	tuning    Tuning
+	cad       cadence
 	order     []string // the other nodes (relays and leaves), sorted; the order of an advertisement's routes
 	links     map[string]*metric
 	linkNames []string       // sorted keys of links, matching route.smooth indices
@@ -237,7 +242,14 @@ type Router struct {
 	seq       uint64
 	sent      time.Time // this relay's last advertisement
 	dueUrgent bool      // a state/route/config change waits to be advertised (advertGap)
-	dueCost   bool      // a pure cost change waits to be advertised (costAdvertGap)
+	dueCost   bool      // a pure cost change waits to be advertised (cad.costGap)
+	dueBig    bool      // a large cost change waits to be advertised (cad.bigGap)
+	// dueState: the urgent change is a link's state, which goes out again
+	// repeats more times, the next at repeatAt, repeatGap after the last.
+	dueState  bool
+	repeats   int
+	repeatAt  time.Time
+	repeatGap time.Duration
 	tooLarge  bool
 	sync      map[string]bool // neighbors that get the whole database next
 	origins   map[string]*bucket
@@ -310,6 +322,10 @@ func (r *Router) configure(c Config) bool {
 	now := r.now()
 	retune := r.tuning != tuning
 	r.cfg, r.tuning = c, tuning
+	r.cad = legacyCadence
+	if c.Quiet {
+		r.cad = quietCadence
+	}
 	r.known = map[string]bool{}
 	r.leaves = map[string]bool{}
 	if c.Leaf {
@@ -375,7 +391,7 @@ func (r *Router) configure(c Config) bool {
 		linked[p] = true
 		m := r.links[p]
 		if m == nil {
-			m = newMetric(c.Bias[p], &r.tuning)
+			m = newMetric(c.Bias[p], &r.tuning, &r.cad)
 			r.links[p] = m
 		}
 		if b := c.Bias[p]; b != m.bias || retune {
@@ -615,10 +631,10 @@ func (r *Router) measure(peer string, f func(*metric, time.Time)) bool {
 	f(m, now)
 	for _, p := range r.keep() {
 		if p != peer {
-			r.settle(p, r.links[p])
+			r.settle(p, r.links[p], false)
 		}
 	}
-	r.settle(peer, m)
+	r.settle(peer, m, false)
 	return r.recompute(now)
 }
 
@@ -690,16 +706,19 @@ func (r *Router) lastToLeaf(leaf string) bool {
 	return true
 }
 
-func (r *Router) settle(peer string, m *metric) {
+func (r *Router) settle(peer string, m *metric, refresh bool) {
 	before := m.advState
-	changed, stateChanged := m.settle()
-	if !changed {
+	kind := m.settle(refresh)
+	if kind == settleNone {
 		return
 	}
 	r.stale = true
-	if stateChanged {
-		r.dueUrgent = true
-	} else {
+	switch kind {
+	case settleState:
+		r.dueUrgent, r.dueState = true, true
+	case settleBigCost:
+		r.dueBig = true
+	default:
 		r.dueCost = true
 	}
 	switch {
@@ -726,11 +745,14 @@ func (r *Router) Tick() bool {
 		m.decay(now)
 	}
 	r.keep()
+	// A refresh due carries the costs as measured, settled here so that this
+	// relay's routes go by what it is about to advertise.
+	refresh := r.cad.fresh && !r.sent.IsZero() && now.Sub(r.sent) >= r.cad.every
 	for p, m := range r.links {
-		r.settle(p, m)
+		r.settle(p, m, refresh)
 	}
 	for o, a := range r.lsdb {
-		if now.Sub(a.at) > advertExpiry {
+		if now.Sub(a.at) > advertHold {
 			delete(r.lsdb, o)
 			r.stale = true
 			if r.graph != nil {
@@ -753,10 +775,7 @@ func (r *Router) Advert(b Budget, peers []string) []Message {
 		return nil
 	}
 	now := r.now()
-	since := now.Sub(r.sent)
-	urgentReady := r.dueUrgent && since >= advertGap
-	costReady := r.dueCost && since >= costAdvertGap
-	if !r.sent.IsZero() && !urgentReady && !costReady && since < advertEvery {
+	if !r.due(now) {
 		return nil
 	}
 	a := &advert{origin: r.cfg.Self, seq: max(r.seq+1, uint64(now.UnixMicro())), links: map[string]advLink{}, members: map[string]advLink{}, routes: map[string]string{}}
@@ -788,7 +807,7 @@ func (r *Router) Advert(b Budget, peers []string) []Message {
 	} else {
 		r.tooLarge = false
 	}
-	r.sent, r.dueUrgent, r.dueCost = now, false, false
+	r.advertised(now)
 	var destPeers []string
 	for _, p := range peers {
 		if r.known[p] || r.leaves[p] {
@@ -800,6 +819,30 @@ func (r *Router) Advert(b Budget, peers []string) []Message {
 	}
 	r.seq = a.seq
 	return a.messages(destPeers)
+}
+
+// due says whether this relay's advertisement is due at now.
+func (r *Router) due(now time.Time) bool {
+	since := now.Sub(r.sent)
+	return r.sent.IsZero() || since >= r.cad.every ||
+		r.dueUrgent && since >= advertGap ||
+		r.dueBig && since >= r.cad.bigGap ||
+		r.dueCost && since >= r.cad.costGap ||
+		r.repeats > 0 && !now.Before(r.repeatAt)
+}
+
+// advertised notes that this relay's advertisement went out at now.
+func (r *Router) advertised(now time.Time) {
+	switch {
+	case r.dueState && r.cad.repeats > 0:
+		r.repeats, r.repeatGap = r.cad.repeats, time.Second
+		r.repeatAt = now.Add(r.repeatGap)
+	case r.repeats > 0 && !now.Before(r.repeatAt):
+		r.repeats--
+		r.repeatGap *= 2
+		r.repeatAt = now.Add(r.repeatGap)
+	}
+	r.sent, r.dueUrgent, r.dueCost, r.dueBig, r.dueState = now, false, false, false, false
 }
 
 // encode writes this relay's a in its format within b and signs it; false

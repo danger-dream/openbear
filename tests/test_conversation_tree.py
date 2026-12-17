@@ -630,9 +630,7 @@ async def test_hidden_recent_inheritance_limit_status_and_moves(tree_harness):
         await h.db.conn.execute('UPDATE web_conversations SET last_interaction_at_ms=?, activity_version=?, activity_read_version=0 WHERE conversation_uuid=?',
                                 (1000-i, 1 if i == 2 else 0, f'conversation-{i}'))
     await h.db.conn.commit()
-    async def defaults(_owner):
-        return {}, {}
-    h._web_run_defaults_candidate = defaults
+    h._web_system_run_defaults = lambda: {}
     h._apply_folder_run_defaults = lambda fallback, effective: {**fallback, **effective}
     # Prevent legacy backfill from replacing the controlled projection.
     h._tree_projection_ready = {7}

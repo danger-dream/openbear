@@ -34,7 +34,8 @@ from app.llm.client import HTTPClient
 from app.llm.error_payloads import error_event, read_error
 from app.llm.events import StreamEvent, ToolCall, Usage
 from app.llm.image_limits import prepare_image_payload
-from app.llm.multimodal import to_openai_responses_content
+from app.llm.multimodal import for_model_media, to_openai_responses_content
+from app.llm.tool_arguments import is_valid_tool_arguments_json, safe_tool_arguments_json
 from app.llm.tool_input import ToolInputTracker
 from app.logging import get_logger
 from app.models.thinking import api_effort, normalize_think_level
@@ -65,7 +66,14 @@ def _to_responses_input(messages: list[Message]) -> list[dict[str, Any]]:
                 # them verbatim preserves encrypted reasoning and the provider's
                 # exact output order; serializing text/tool_calls again would create
                 # duplicate assistant turns and break the continuation prefix.
-                out.extend(dict(item) for item in native_items if isinstance(item, dict))
+                # Only sanitize corrupted function_call arguments that would be rejected upstream.
+                for item in native_items:
+                    if not isinstance(item, dict):
+                        continue
+                    copy_item = dict(item)
+                    if copy_item.get("type") == "function_call" and not is_valid_tool_arguments_json(copy_item.get("arguments")):
+                        copy_item["arguments"] = safe_tool_arguments_json(copy_item.get("arguments"))
+                    out.append(copy_item)
                 continue
             # Responses accepts adjacent user items; the strict-alternation
             # bridge only invites the model to imitate it.
@@ -81,7 +89,7 @@ def _to_responses_input(messages: list[Message]) -> list[dict[str, Any]]:
                     "type": "function_call",
                     "call_id": tc.id or f"call_{i}",
                     "name": tc.name,
-                    "arguments": tc.arguments or "{}",
+                    "arguments": safe_tool_arguments_json(tc.arguments),
                 })
         elif role == "tool":
             out.append({
@@ -237,6 +245,7 @@ class OpenAIResponsesBackend(LLMBackend):
         think_level = opts.get("think_level")
         session_id = opts.get("session_id")
         service_tier = opts.get("service_tier")
+        messages = for_model_media(messages, self, model)
         payload: dict[str, Any] = {
             "model": model,
             "input": _to_responses_input(messages),

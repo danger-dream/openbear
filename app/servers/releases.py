@@ -151,6 +151,10 @@ def cache_dir(version):
     return _cache / version
 
 
+def desktop_cache():
+    return _cache / 'desktop' if _cache else None
+
+
 def state():
     return _read(_cache / 'state.json') if _cache else {}
 
@@ -186,12 +190,11 @@ def _api():
     return GITHUB_API
 
 
-async def _tags(http, base):
-    """Every node-v<version> tag in the repository, paged through: a busy controller
-    release history never pushes node releases out of view."""
+async def _tags(http, base, prefix=TAG_PREFIX):
+    """Page by component prefix so unrelated releases never push a component out of view."""
     versions, seen = set(), set()
     for page in range(1, MAX_TAG_PAGES + 1):
-        response = await http.get(f'{base}/git/matching-refs/tags/{TAG_PREFIX}', params={'per_page': 100, 'page': page})
+        response = await http.get(f'{base}/git/matching-refs/tags/{prefix}', params={'per_page': 100, 'page': page})
         if response.status_code != 200:
             raise RuntimeError(f'github_http_{response.status_code}')
         rows = response.json()
@@ -203,8 +206,8 @@ async def _tags(http, base):
         seen |= refs
         for ref in refs:
             name = ref.removeprefix('refs/tags/')
-            if name.startswith(TAG_PREFIX) and versioning.publishable(name[len(TAG_PREFIX):]):
-                versions.add(name[len(TAG_PREFIX):])
+            if name.startswith(prefix) and versioning.publishable(name[len(prefix):]):
+                versions.add(name[len(prefix):])
         if len(rows) < 100:
             break
     return versions

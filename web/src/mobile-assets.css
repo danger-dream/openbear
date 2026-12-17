@@ -1,30 +1,50 @@
-/* Only the three asset lists opt in. Desktop cards and all editors stay intact. */
 @media (max-width: 760px) {
-  .mobile-assets-page { background: var(--ob-chat-bg); color: var(--ob-chat-text); }
-  .mobile-assets-page .admin-list { padding: 0 12px 24px; }
-  .mobile-assets-page .mobile-asset-overview { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px; height: 35px; padding: 0 17px; color: var(--ob-chat-subtle); font-size: 10px; font-variant-numeric: tabular-nums; }
-  .mobile-asset-overview > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .mobile-asset-overview > button { flex: none; min-width: 36px; height: 35px; padding: 0; border: 0; background: transparent; color: var(--ob-chat-subtle); font-size: 11px; }
-  .mobile-assets-page .mobile-asset-overview .admin-summary { flex: 1; min-width: 0; padding: 0; background: transparent; color: inherit; font-size: 10px; }
-  .mobile-asset-overview .admin-summary > summary { min-height: 35px; gap: 6px; }
-  .mobile-asset-overview .admin-summary-details { left: 0; right: 0; }
-  .mobile-assets-page .asset-group-section { margin: 0 0 16px; padding: 0; border: 0; border-radius: 0; background: transparent; }
-  .mobile-assets-page .asset-group-heading { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-height: 31px; margin: 0; padding: 0 7px; color: var(--ob-chat-subtle); font-size: 11px; font-weight: 500; }
-  .mobile-assets-page .asset-group-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mobile-assets-page .asset-group-heading > .opacity-50 { flex: none; margin-left: auto; color: var(--ob-chat-muted); opacity: 1; font-size: 9.5px; font-weight: 400; }
-  .mobile-assets-page .asset-group-heading > .w-1,
-  .mobile-assets-page .asset-group-pin,
-  .mobile-assets-page .asset-group-hint,
-  .mobile-assets-page:not(.is-sorting-assets) .group-handle { display: none; }
-  .mobile-assets-page.is-sorting-assets .group-handle { width: 24px; height: 31px; color: var(--ob-chat-muted); }
-  .mobile-assets-page .mobile-asset-group { display: block; overflow: hidden; gap: 0; min-height: 32px; border-radius: 12px; background: var(--ob-chat-panel); }
-  .mobile-assets-page .mobile-asset-group > .mobile-asset-row { margin-top: 0; margin-bottom: 0; }
-  .mobile-assets-page .memory-categories { gap: 4px; padding: 2px 12px 8px; border: 0; }
-  .mobile-assets-page .memory-categories button { min-height: 28px; padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--ob-chat-subtle); font-size: 11px; }
-  .mobile-assets-page .memory-categories button[aria-pressed='true'] { background: var(--ob-chat-selected); color: var(--ob-chat-text); }
-  .mobile-assets-page .memory-category-icon { display: none; }
-  .mobile-assets-page .admin-batch { order: 2; gap: 8px; margin: 0; padding: 8px 12px; border: 0; border-top: 1px solid var(--ob-chat-line); border-radius: 0; background: var(--ob-chat-panel); color: var(--ob-chat-subtle); }
-  .mobile-assets-page .admin-batch .el-button { height: 32px; border: 0; border-radius: 6px; background: var(--ob-chat-hover); color: var(--ob-chat-subtle); font-size: 11px; }
-  .mobile-assets-page .admin-batch .el-button--danger { color: var(--ob-danger); }
-  .mobile-assets-page .admin-batch .el-checkbox__label { font-size: 11px; color: var(--ob-chat-subtle); }
+  .al-library { width: 100%; border: none; }
+  .al-library .admin-page-header { padding-inline: 7px 13px; }
+  .al-library .admin-header-title { font-size: 15px; font-weight: 500; }
+  .al-controls { padding: 0 15px 6px; }
+  .al-search { height: 42px; gap: 5px; }
+  .al-btn.al-icon { width: 40px; min-height: 40px; }
+  .al-btn.al-solid, .al-btn.al-outline { min-height: 35px; }
+  .al-search .al-icon { width: 34px; min-height: 36px; }
+  .al-tabs { margin-top: 6px; }
+  .al-tabs button { min-height: 35px; font-size: 13px; }
+  .al-list { padding: 0 12px max(18px, env(safe-area-inset-bottom)); scrollbar-width: none; }
+  .al-group-heading { padding: 8px 6px 7px; font-size: 12px; }
+  .al-rows { border-radius: 12px; overflow: hidden; background: var(--ob-chat-panel); }
+  .al-row { margin: 0; border-radius: 0; }
+  .al-row-main { padding: 13px 12px; min-height: 72px; }
+  .al-row-title { font-size: 14px; }
+  .al-summary { font-size: 12.5px; }
+  .al-usage { padding: 12px 17px calc(12px + env(safe-area-inset-bottom)); }
+  .al-batch { padding: 6px 7px calc(6px + env(safe-area-inset-bottom)); }
+  .al-batch button { font-size: 14px; min-height: 40px; }
+  .al-toolbar, .al-menu-head { position: relative; padding: 13px 12px 4px; gap: 4px; min-height: 61px; touch-action: none; }
+  .al-toolbar:not(:has(.al-solid))::before, .al-menu-head::before { position: absolute; top: 7px; left: calc(50% - 17px); width: 34px; height: 4px; border-radius: 3px; content: ''; background: var(--ob-chat-border); }
+  .al-toolbar strong { padding-left: 5px; }
+  .al-paper { padding: 21px max(18px, env(safe-area-inset-right)) max(45px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
+  .al-title { font-size: 20px; }
+  .al-info { margin: 10px 0 17px; font-size: 12px; gap: 4px 8px; }
+  .al-status, .al-info .al-tag { min-height: 33px; }
+  .al-markdown .bear-md { line-height: 1.87; font-size: 15px; }
+  .al-markdown .bear-md :is(th,td) { font-size: 13px; padding: 7px 9px; }
+  .al-field-row { padding: 10px 0; min-height: 72px; gap: 4px; }
+  .al-meta { margin-top: 22px; }
+  .al-attrs { grid-template-columns: minmax(0, 1fr); }
+  .al-name-input { font-size: 19px; }
+  .al-editor-area { height: auto; }
+  .al-field-edit .al-field-row { display: grid; grid-template-columns: minmax(0,1fr) 40px 40px; gap: 5px; padding-bottom: 12px; }
+  .al-field-edit .al-field-name { width: 100%; }
+  .al-field-edit .al-field-row > .al-grow { grid-area: 2 / 1 / 3 / -1; }
+  .al-menu-head { display: flex; align-items: center; justify-content: space-between; padding-inline: 14px 4px; color: var(--ob-chat-subtle); }
+  .al-menu .al-choice { font-size: 14px; min-height: 46px; }
+  .al-filter-form .al-btn { min-height: 40px; }
+  html .al-menu-drawer.el-drawer > .el-drawer__body { padding: 0 10px max(16px, env(safe-area-inset-bottom)); }
+  .al-menu { max-height: calc(var(--mobile-viewport-height, 100dvh) * .8); }
+  .al-menu-drawer.el-drawer.btt { border-radius: 18px 18px 0 0; background: var(--ob-chat-panel); transition: transform 280ms cubic-bezier(.22,.68,0,1); }
+  .al-menu-drawer.is-dragging.el-drawer { transition: none; }
+  .al-sheet-overlay.el-drawer-fade-leave-from .al-menu-drawer { transform: translateY(var(--sheet-drag-y, 0px)); }
+}
+@media (max-width: 360px) {
+  .al-tabs button { font-size: 12px; padding-inline: 7px; }
 }

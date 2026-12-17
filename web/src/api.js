@@ -76,6 +76,10 @@ export const Api = {
   updateServerBrowser: (id, data) => api.post(`/servers/${encodeURIComponent(id)}/browser/update`, data, {timeout: 120000}).then(unwrap),
   serverDesktopConfig: (id) => api.get(`/servers/${encodeURIComponent(id)}/desktop/config`, {timeout: 15000}).then(unwrap),
   saveServerDesktopConfig: (id, data) => api.put(`/servers/${encodeURIComponent(id)}/desktop/config`, data, {timeout: 15000}).then(unwrap),
+  serverDesktopStatus: (id) => api.get(`/servers/${encodeURIComponent(id)}/desktop/status`, {timeout: 30000}).then(unwrap),
+  showDesktopGuide: (id) => api.post(`/servers/${encodeURIComponent(id)}/desktop/guide`, {}).then(unwrap),
+  installServerDesktop: (id, enable = false) => api.post(`/servers/${encodeURIComponent(id)}/desktop/install`, {enable}, {timeout: 300000}).then(unwrap),
+  uninstallServerDesktop: (id) => api.post(`/servers/${encodeURIComponent(id)}/desktop/uninstall`, {}, {timeout: 75000}).then(unwrap),
   serverJobs: (id) => api.get(`/servers/${encodeURIComponent(id)}/jobs`, {timeout: 30000}).then(unwrap),
   serverProcesses: (id, sort) => api.get(`/servers/${encodeURIComponent(id)}/processes`, {params: {sort}, timeout: 30000}).then(unwrap),
   killServerProcess: (id, data) => api.post(`/servers/${encodeURIComponent(id)}/processes/kill`, data, {timeout: 45000}).then(unwrap),
@@ -91,12 +95,13 @@ export const Api = {
   startBench: (data) => api.post('/servers/bench/runs', data, {timeout: 60000}).then(unwrap),
   stopBench: (id) => api.post(`/servers/bench/runs/${encodeURIComponent(id)}/stop`, {}, {timeout: 60000}).then(unwrap),
   deleteBench: (id) => api.delete(`/servers/bench/runs/${encodeURIComponent(id)}`).then(unwrap),
-  revokeServerNode: (id, uninstall = false) => api.delete(`/servers/${encodeURIComponent(id)}/node`, {params: uninstall ? {uninstall: 1} : {}, timeout: 60000}).then(unwrap),
+  revokeServerNode: (id, uninstall = false, enrolledAtMs) => api.delete(`/servers/${encodeURIComponent(id)}/node`, {params: {uninstall: uninstall ? 1 : undefined, enrolledAtMs}, timeout: 180000}).then(unwrap),
+  cancelServerUninstall: (id) => api.post(`/servers/${encodeURIComponent(id)}/node/cancel-uninstall`, {}).then(unwrap),
   // A server that joined looking like another one: action is takeover, keep or reject.
   settleServerJoin: (id, action) => api.post(`/servers/${encodeURIComponent(id)}/join`, {action}, {timeout: 60000}).then(unwrap),
   // Outlasts the controller: a first GitHub download (up to 600 s), the node's own update
   // (330 s) and waiting for it to come back on the new build (120 s), with room to spare.
-  updateServerNode: (id, {downgrade = false} = {}) => api.post(`/servers/${encodeURIComponent(id)}/node/update`, downgrade ? {downgrade: true} : {}, {timeout: 1200000}).then(unwrap),
+  updateServerNode: (id, {downgrade = false, desktop = false} = {}) => api.post(`/servers/${encodeURIComponent(id)}/node/update`, downgrade ? {downgrade: true} : desktop ? {desktop: true} : {}, {timeout: 1200000}).then(unwrap),
   // 全部更新 runs in the background: this starts it (or joins the one running) and returns
   // at once; serverNodeUpdateRun follows it, relays one at a time after the rest.
   updateServerNodes: () => api.post('/servers/node-update', {}, {timeout: 120000}).then(unwrap),
@@ -110,9 +115,10 @@ export const Api = {
   serverTrafficStats: (id, unit) => api.get(`/servers/${encodeURIComponent(id)}/traffic`, {params: {unit}}).then(unwrap),
   serverDisks: (id, range) => api.get(`/servers/${encodeURIComponent(id)}/disks`, {params: {range}, timeout: 60000}).then(unwrap),
   serverLatency: (id, range) => api.get(`/servers/${encodeURIComponent(id)}/latency`, {params: {range}}).then(unwrap),
-  serverIpQuality: (id) => api.get(`/servers/${encodeURIComponent(id)}/ip-quality`).then(unwrap),
-  serverIpIntel: (id) => api.get(`/servers/${encodeURIComponent(id)}/ip-intel`, {timeout: 60000}).then(unwrap),
-  scanServerPorts: (id) => api.post(`/servers/${encodeURIComponent(id)}/ip-intel/ports`, {}, {timeout: 60000}).then(unwrap),
+  serverIpQuality: (id, family) => api.get(`/servers/${encodeURIComponent(id)}/ip-quality`, {params: family ? {family} : {}}).then(unwrap),
+  runServerIpQuality: (id, family) => api.post(`/servers/${encodeURIComponent(id)}/ip-quality`, family ? {family} : {}, {timeout: 90000}).then(unwrap),
+  serverIpIntel: (id, family) => api.get(`/servers/${encodeURIComponent(id)}/ip-intel`, {params: family ? {family} : {}, timeout: 60000}).then(unwrap),
+  scanServerPorts: (id, family) => api.post(`/servers/${encodeURIComponent(id)}/ip-intel/ports`, family ? {family} : {}, {timeout: 60000}).then(unwrap),
   serverBgp: (id, family) => api.get(`/servers/${encodeURIComponent(id)}/bgp`, {params: {family}, timeout: 90000}).then(unwrap),
   refreshServerBgp: (id, family) => api.post(`/servers/${encodeURIComponent(id)}/bgp/refresh`, {family}, {timeout: 90000}).then(unwrap),
   serversLatency: () => api.get('/servers/latency').then(unwrap),
@@ -165,7 +171,6 @@ export const Api = {
 
   conversations: (params = {}) => api.get("/conversations", { params }).then(unwrap),
   conversationDefaults: (params = {}) => api.get("/conversations/defaults", { params }).then(unwrap),
-  updateConversationDefaults: (data = {}) => api.patch("/conversations/defaults", data).then(unwrap),
   createConversation: (data = {}) => api.post("/conversations", data).then(unwrap),
   updateConversation: (uuid, data = {}) => api.patch(`/conversations/${encodeURIComponent(uuid)}`, data).then(unwrap),
   generateConversationTitle: (uuid) => api.post(`/conversations/${encodeURIComponent(uuid)}/title/generate`, {}, { timeout: 0 }).then(unwrap),
@@ -174,7 +179,12 @@ export const Api = {
   duplicateConversation: (uuid, data = {}) => api.post(`/conversations/${encodeURIComponent(uuid)}/duplicate`, data, { timeout: 120000 }).then(unwrap),
   pinConversation: (uuid) => api.post(`/conversations/${encodeURIComponent(uuid)}/pin`).then(unwrap),
   unpinConversation: (uuid) => api.post(`/conversations/${encodeURIComponent(uuid)}/unpin`).then(unwrap),
-  deleteConversation: (uuid) => api.delete(`/conversations/${encodeURIComponent(uuid)}`).then(unwrap),
+  conversationResources: (uuid, params = {}, signal) => api.get(`/conversations/${encodeURIComponent(uuid)}/resources`, {params: {limit: 80, ...params}, signal}).then(unwrap),
+  conversationResource: (uuid, id) => api.get(`/conversations/${encodeURIComponent(uuid)}/resources/${encodeURIComponent(id)}`).then(unwrap),
+  conversationResourceDiff: (uuid, id) => api.get(`/conversations/${encodeURIComponent(uuid)}/resources/${encodeURIComponent(id)}/diff`).then(unwrap),
+  previewConversationCleanup: (conversationIds, {tokens, offset, signal} = {}) => api.post('/conversations/resources/cleanup-preview',
+    {conversationIds, ...(tokens ? {tokens, offset} : {})}, {timeout: 10000, signal}).then(unwrap),
+  deleteConversation: (uuid, cleanupToken = '') => api.delete(`/conversations/${encodeURIComponent(uuid)}`, cleanupToken ? {params: {cleanupToken}} : undefined).then(unwrap),
   referencePreview: (text, conversationUuid = "", existingKeys = []) => api.post("/references/preview", { text, conversationUuid, existingKeys }).then(unwrap),
   referenceInspect: (text, conversationUuid = "", bundleId = "") => api.post("/references/inspect", { text, conversationUuid, bundleId }).then(unwrap),
   referenceServers: () => api.get("/references/servers").then(unwrap),
@@ -271,7 +281,7 @@ export const Api = {
     const form = new FormData();
     if (noteUuid) form.append("noteUuid", noteUuid);
     form.append("file", file);
-    return api.post("/kb-notes/assets", form, { timeout: 60000 }).then(unwrap);
+    return api.post("/kb-notes/assets", form, { timeout: 0 }).then(unwrap);
   },
   importKbNoteFiles: (files = [], targetParentUuid = "") => {
     const form = new FormData();
@@ -408,6 +418,8 @@ export const Api = {
   refreshModelsDev: () => api.post("/models-dev/refresh", {}, { timeout: 45000 }).then(unwrap),
   modelsDevProviders: (params = {}) => api.get("/models-dev/providers", { params }).then(unwrap),
   modelsDevProviderModels: (providerId, params = {}) => api.get("/models-dev/provider-models", { params: { providerId, ...params } }).then(unwrap),
+  modelsDevSearch: (params = {}) => api.get("/models-dev/search", { params }).then(unwrap),
+  modelsDevMatch: (data = {}) => api.post("/models-dev/match", data).then(unwrap),
   previewChannelModelModelsDev: (provider, modelId, data = {}) => api.post(`/channels/${encodeURIComponent(provider)}/models/${encodeURIComponent(modelId)}/models-dev/preview`, data).then(unwrap),
   syncChannelModelModelsDev: (provider, modelId, data = {}) => api.post(`/channels/${encodeURIComponent(provider)}/models/${encodeURIComponent(modelId)}/models-dev/sync`, data).then(unwrap),
   channelModelsDevMatches: (provider) => api.get(`/channels/${encodeURIComponent(provider)}/models-dev/matches`).then(unwrap),

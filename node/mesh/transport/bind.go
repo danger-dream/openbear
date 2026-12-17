@@ -92,8 +92,13 @@ var (
 	ErrBackpressure = errors.New("transport buffer limit reached")
 	ErrSecurity     = errors.New("TLS peer verification failed")
 	// ErrNoPath: a peer's own endpoint with no path behind it, as a
-	// WireGuard peer with no endpoint; a closed path is net.ErrClosed alone.
+	// WireGuard peer with no endpoint; a path closed under it is
+	// net.ErrClosed alone.
 	ErrNoPath = fmt.Errorf("no path to peer: %w", net.ErrClosed)
+	// ErrPathReleased: a path the bind let go of itself (released, its peer
+	// removed, evicted), as a cold candidate's after its check with a
+	// packet for it still queued.
+	ErrPathReleased = fmt.Errorf("path released: %w", net.ErrClosed)
 )
 
 type Bind struct {

@@ -14,6 +14,7 @@ from aiohttp import web
 
 from app.bot import admin, interactions, task_replies
 from app.bot.menu import setup_menu
+from app.bot.polling import PollingRecovery
 from app.bot.whitelist import WhitelistMiddleware
 from app.config import get_config
 from app.logging import get_logger, setup_logging
@@ -151,6 +152,7 @@ async def run() -> None:
         else:
             await bot.delete_webhook(drop_pending_updates=False)
             await _drain_startup_backlog(bot, svc)
+            bot.session.middleware.register(PollingRecovery())
             log.info("Polling 模式启动")
             dp.startup.register(notifier.ready)
             dp.shutdown.register(notifier.stopping)

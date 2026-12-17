@@ -9,8 +9,9 @@ import {renderToString} from 'vue/server-renderer';
 import {ElEmpty} from 'element-plus';
 import {observeAdminPhone, ADMIN_PHONE_QUERY} from '../adminViewport.js';
 
-const names = ['Memory', 'Secrets', 'Docs', 'Template', 'RathAgents', 'Settings', 'Logs', 'Skills', 'Mcp'];
+const names = ['Template', 'RathAgents', 'Settings', 'Logs', 'Skills', 'Mcp'];
 const sfcs = Object.fromEntries(names.map(name => [name, parse(fs.readFileSync(new URL(`${name}View.vue`, import.meta.url), 'utf8')).descriptor]));
+for(const name of ['AssetLibrary','AssetEditor']) sfcs[name] = parse(fs.readFileSync(new URL(`../components/${name}.vue`,import.meta.url),'utf8')).descriptor;
 const shared = postcss.parse(fs.readFileSync(new URL('../admin-mobile.css', import.meta.url), 'utf8'));
 const walk = nodes => (nodes || []).flatMap(n => [n, ...walk(Array.isArray(n.children) ? n.children : [])]);
 const nodes = name => walk(baseParse(sfcs[name].template.content).children);
@@ -106,8 +107,8 @@ test('every management dialog/drawer is explicitly bounded, including teleported
 });
 
 test('asset drag always scrolls the actual list, never the now-fixed outer page', () => {
-  for (const name of ['Memory', 'Secrets', 'Docs']) {
-    assert.equal(attr(findClass(name, 'admin-list'), 'ref'), 'scrollContainer');
+  for (const name of ['AssetLibrary']) {
+    assert.equal(attr(findClass(name, 'al-list'), 'ref'), 'scrollContainer');
     for (const node of nodes(name).filter(n => n.tag === 'draggable')) {
       const expression = node.props.find(p => p.name === 'bind' && p.arg?.content === 'scroll').exp.content;
       assert.equal(expression, 'scrollContainer');
@@ -199,7 +200,7 @@ test('compact search rows, template identity and editor occupy bounded tracks ra
   assert.equal(css('.settings-layout', 390, settingsCss).overflow, 'hidden');
   assert.equal(css('.settings-content', 390, settingsCss)['overflow-y'], 'auto');
   assert.equal(css('.settings-content', 390, settingsCss).flex, '1 1 0%');
-  for (const name of ['Memory', 'Docs', 'Settings']) {
+  for (const name of ['AssetEditor', 'Settings']) {
     const editor = nodes(name).find(n => n.tag === 'MdEditor');
     assert.ok(editor.props.some(p => p.name === 'mobile-flow'), name);
     assert.match(sfcs[name].scriptSetup.content, /AdaptiveMdEditor/);

@@ -172,6 +172,48 @@ onMounted(() => {
   });
   term.loadAddon(new WebLinksAddon());
   term.open(host.value);
+  // Work around @xterm/xterm 5.5 CompositionHelper ignoring CompositionEvent.data and leaving
+  // committed text in the hidden textarea while Chromium resets its caret to 0 (causing later
+  // IME commits to prepend and re-send the first character, or drop/scramble rapid commits).
+  const ta = term.textarea;
+  const imeHelper = term._core?._compositionHelper;
+  if (ta) {
+    let imeComposing = false;
+    ta.addEventListener('compositionstart', () => {
+      imeComposing = true;
+      if (ta.value) ta.value = '';
+    }, true);
+    ta.addEventListener('compositionend', event => {
+      imeComposing = false;
+      if (imeHelper && typeof event.data === 'string') {
+        event.stopImmediatePropagation();
+        const committed = event.data;
+        ta.value = '';
+        imeHelper._compositionView?.classList?.remove('active');
+        imeHelper._isComposing = false;
+        imeHelper._isSendingComposition = false;
+        imeHelper._dataAlreadySent = '';
+        if (imeHelper._compositionPosition) {
+          imeHelper._compositionPosition.start = 0;
+          imeHelper._compositionPosition.end = 0;
+        }
+        if (committed) {
+          if (typeof imeHelper._coreService?.triggerDataEvent === 'function') {
+            imeHelper._coreService.triggerDataEvent(committed, true);
+          } else {
+            input(committed);
+          }
+        }
+        return;
+      }
+      setTimeout(() => { if (!disposed && !imeComposing && ta.value) ta.value = ''; }, 0);
+    }, true);
+    ta.addEventListener('input', event => {
+      if (!event.isComposing && !imeComposing && ta.value) {
+        setTimeout(() => { if (!disposed && !imeComposing && ta.value) ta.value = ''; }, 0);
+      }
+    });
+  }
   term.onData(input);
   term.onScroll(hideTip);
   // Like the old panel: selecting copies, right click pastes.

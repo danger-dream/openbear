@@ -1,0 +1,381 @@
+import '../../domTestEnv.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { h, nextTick } from 'vue';
+import 'element-plus';
+import { registerVueLoader } from '../../testing/vueLoader.mjs';
+
+registerVueLoader({
+  stubs: {
+    '../views/consoleView/contextEditor/CodeEditor.vue': new URL('../testing/fileEditorFake.mjs', import.meta.url).href,
+  },
+});
+
+const { mountApp } = await import('../../testing/mountApp.mjs');
+const { waitUntil } = await import('../../testing/domPage.mjs');
+const { Api } = await import('../../api.js');
+const { pageSession, endPageSession } = await import('../../sessionBoundary.js');
+const BearDesk = (await import('./BearDesk.vue')).default;
+const DeskFiles = (await import('./DeskFiles.vue')).default;
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+async function makePeerCrypto(ticket, nonce, direction) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(ticket), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const bits = await crypto.subtle.sign('HMAC', key, enc.encode(`BearDesk/1/${direction}/${nonce}`));
+  const encrypt = direction === 'out';
+  const aes = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, [encrypt ? 'encrypt' : 'decrypt']);
+  let seq = 0n;
+  return async data => {
+    const iv = new Uint8Array(12);
+    new DataView(iv.buffer).setBigUint64(4, ++seq);
+    if (!encrypt) return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aes, data.subarray(12)));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, data);
+    const out = new Uint8Array(12 + ct.byteLength);
+    out.set(iv);
+    out.set(new Uint8Array(ct), 12);
+    return out;
+  };
+}
+
+function installWebCodecsMock(t) {
+  const decoders = [];
+  class FakeEncodedVideoChunk {
+    constructor(init) { Object.assign(this, init); }
+  }
+  class FakeVideoDecoder {
+    constructor({ output, error }) {
+      this._output = output;
+      this._error = error;
+      this.state = 'unconfigured';
+      this.decodeQueueSize = 0;
+      decoders.push(this);
+    }
+    configure() { this.state = 'configured'; }
+    decode(chunk) {
+      queueMicrotask(() => {
+        if (this.state === 'closed') return;
+        this._output({
+          displayWidth: 1280,
+          displayHeight: 720,
+          timestamp: chunk.timestamp,
+          close() {},
+        });
+      });
+    }
+    close() { this.state = 'closed'; }
+  }
+  const prevSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+  Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+  const prevDec = window.VideoDecoder;
+  const prevChunk = window.EncodedVideoChunk;
+  window.VideoDecoder = globalThis.VideoDecoder = FakeVideoDecoder;
+  window.EncodedVideoChunk = globalThis.EncodedVideoChunk = FakeEncodedVideoChunk;
+  t.after(() => {
+    if (prevSecure) Object.defineProperty(window, 'isSecureContext', prevSecure);
+    window.VideoDecoder = globalThis.VideoDecoder = prevDec;
+    window.EncodedVideoChunk = globalThis.EncodedVideoChunk = prevChunk;
+  });
+  return decoders;
+}
+
+function installFakeNativeWS(t) {
+  const sockets = [];
+  const OrigWS = window.WebSocket;
+  class FakeWS {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.binaryType = '';
+      this.sent = [];
+      this.closed = false;
+      this._listeners = new Map();
+      sockets.push(this);
+      queueMicrotask(() => this.onopen?.());
+    }
+    addEventListener(type, fn) {
+      const list = this._listeners.get(type) || [];
+      list.push(fn);
+      this._listeners.set(type, list);
+    }
+    send(data) { this.sent.push(data); }
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      this.readyState = 3;
+      for (const fn of this._listeners.get('close') || []) fn();
+    }
+    deliver(data) { this.onmessage?.({ data }); }
+  }
+  window.WebSocket = globalThis.WebSocket = FakeWS;
+  t.after(() => { window.WebSocket = globalThis.WebSocket = OrigWS; });
+  return sockets;
+}
+
+async function completeHandshake(sock, { control = true, platform = 'windows', name = '测试主机' } = {}) {
+  const ticket = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
+  const nonce = 'n1';
+  const seal = await makePeerCrypto(ticket, nonce, 'out');
+  const open = await makePeerCrypto(ticket, nonce, 'in');
+  const received = [];
+
+  await waitUntil(() => sock.sent.length >= 1);
+  const openMsg = JSON.parse(sock.sent[0]);
+  sock.deliver(JSON.stringify({ t: 'hello', ticket, nonce, rtc: false }));
+  await waitUntil(() => sock.sent.length >= 2);
+  await open(sock.sent[1]); // consume 'start'
+
+  const sendHostJson = async obj => {
+    const raw = enc.encode(JSON.stringify(obj));
+    const pkt = new Uint8Array(1 + raw.length);
+    pkt[0] = 3;
+    pkt.set(raw, 1);
+    sock.deliver((await seal(pkt)).buffer);
+  };
+  const sendKeyFrame = async () => {
+    const idr = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0x38, 0x80, 0, 0, 0, 1, 0x65, 0x88]);
+    const pkt = new Uint8Array(1 + idr.length);
+    pkt[0] = 1;
+    pkt.set(idr, 1);
+    sock.deliver((await seal(pkt)).buffer);
+  };
+  const drainClient = async () => {
+    while (sock.sent.length > 2 + received.length) {
+      const idx = 2 + received.length;
+      const plain = dec.decode(await open(sock.sent[idx]));
+      received.push(JSON.parse(plain));
+    }
+    return received;
+  };
+
+  await sendHostJson({ t: 'policy', name, platform, control });
+  await sendHostJson({ t: 'display', monitors: [{ name: 'Main', width: 1280, height: 720 }], monitor: 0, width: 1280, height: 720, encoder: 'H264', audio: true, control });
+  await sendKeyFrame();
+  return { openMsg, sendHostJson, sendKeyFrame, drainClient, ticket };
+}
+
+test('BearDesk defaults to control when authorized, preserves explicit view-only across reconnect, and opens DeskFiles', async t => {
+  installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+  t.mock.method(Api, 'serverFiles', async () => ({
+    ok: true,
+    path: '/',
+    entries: [{ name: 'notes.txt', type: 'file', size: 128, mtime: 1700000000, mode: '0644' }],
+    truncated: false,
+  }));
+
+  const { page, unmount } = mountApp(t, {
+    render: () => h(BearDesk, { serverId: 'srv-win', name: '公司工作机', platform: 'windows', files: true }),
+  }, { width: 1440, height: 900 });
+
+  await waitUntil(() => sockets.length === 1);
+  const hs = await completeHandshake(sockets[0], { control: true, platform: 'windows', name: '公司工作机' });
+  assert.deepEqual(hs.openMsg, { t: 'open', control: true });
+
+  // Wait for first frame and verify default control active
+  await waitUntil(() => document.querySelector('.bd-control-btn')?.getAttribute('aria-pressed') === 'true');
+  // Never store ticket in localStorage/sessionStorage
+  assert.equal(JSON.stringify(window.localStorage).includes(hs.ticket), false);
+  assert.equal(JSON.stringify(window.sessionStorage).includes(hs.ticket), false);
+
+  // Open DeskFiles via top toolbar button
+  await page.locator('button[aria-label="文件"]').click();
+  await waitUntil(() => document.querySelector('.bdf-drawer') !== null);
+  await waitUntil(() => document.querySelector('.fb-name')?.textContent === 'notes.txt');
+  await page.locator('.bdf-close').click();
+  await waitUntil(() => document.querySelector('.bdf-drawer') === null);
+
+  // Explicitly switch to view-only -> reconnect must NOT silently re-enable control
+  await page.locator('.bd-segment button').first().click();
+  await waitUntil(() => document.querySelector('.bd-control-btn')?.getAttribute('aria-pressed') === 'false');
+  assert.equal(document.querySelector('button[aria-label="文件"]')?.disabled, true);
+
+  // Disconnect & manually reconnect
+  await page.locator('button[aria-label="断开连接"]').click();
+  await waitUntil(() => document.querySelector('.bd-actions .bd-primary') !== null);
+  await page.locator('.bd-actions .bd-primary').click();
+  await waitUntil(() => sockets.length === 2);
+  const hs2 = await completeHandshake(sockets[1], { control: true, platform: 'windows', name: '公司工作机' });
+  assert.deepEqual(hs2.openMsg, { t: 'open', control: false });
+  await waitUntil(() => document.querySelector('.bd-control-btn')?.getAttribute('aria-pressed') === 'false');
+
+  await unmount();
+  assert.equal(sockets[1].closed, true);
+});
+
+test('policy.control=false forces view-only and disables control, keyboard, clipboard, and files', async t => {
+  installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+
+  const { unmount } = mountApp(t, {
+    render: () => h(BearDesk, { serverId: 'srv-ro', name: '只读桌面', platform: 'linux', files: true }),
+  }, { width: 1440, height: 900 });
+
+  await waitUntil(() => sockets.length === 1);
+  await completeHandshake(sockets[0], { control: false, platform: 'linux', name: '只读桌面' });
+  await waitUntil(() => !document.querySelector('.bd-surface')?.hidden);
+
+  assert.equal(document.querySelector('.bd-control-btn')?.disabled, true);
+  assert.equal(document.querySelector('.bd-control-btn')?.getAttribute('aria-pressed'), 'false');
+  assert.equal(document.querySelector('button[aria-label="快捷键"]')?.disabled, true);
+  assert.equal(document.querySelector('button[aria-label="剪贴板"]')?.disabled, true);
+  assert.equal(document.querySelector('button[aria-label="文件"]')?.disabled, true);
+  await unmount();
+});
+
+test('server {t:error, code:not_ready} stops immediately, offers explicit legacy switch on Win/Mac, emits back/legacy', async t => {
+  installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+  const events = [];
+
+  const { page, unmount } = mountApp(t, {
+    render: () => h(BearDesk, {
+      serverId: 'srv-mac',
+      name: 'Mac mini',
+      platform: 'darwin',
+      files: false,
+      onLegacy: () => events.push('legacy'),
+      onBack: () => events.push('back'),
+    }),
+  });
+
+  await waitUntil(() => sockets.length === 1);
+  await waitUntil(() => sockets[0].sent.length >= 1);
+  sockets[0].deliver(JSON.stringify({ t: 'error', message: '目标机器尚未开启桌面共享', code: 'not_ready' }));
+
+  await waitUntil(() => document.querySelector('.bd-caption')?.textContent?.includes('目标机器尚未开启桌面共享'));
+  assert.equal(events.length, 0, 'must never silently emit legacy');
+
+  await page.locator('.bd-secondary').click();
+  await page.locator('.bd-ghost').click();
+  assert.deepEqual(events, ['legacy', 'back']);
+  await unmount();
+});
+
+test('session boundary end immediately tears down active native desktop socket', async t => {
+  installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+  const prevMode = pageSession.mode;
+  const prevBlocked = pageSession.blocked;
+  const prevToken = pageSession.contextToken;
+  pageSession.mode = 'gateway';
+  pageSession.blocked = false;
+  pageSession.contextToken = 'ctx-1';
+  t.after(() => {
+    pageSession.mode = prevMode;
+    pageSession.blocked = prevBlocked;
+    pageSession.contextToken = prevToken;
+  });
+
+  const { unmount } = mountApp(t, {
+    render: () => h(BearDesk, { serverId: 'srv-gw', name: '网关桌面', platform: 'linux', files: false }),
+  });
+
+  await waitUntil(() => sockets.length === 1);
+  endPageSession({ reason: 'changed' });
+  await nextTick();
+  assert.equal(sockets[0].closed, true);
+  await unmount();
+});
+
+test('DeskFiles standalone v-model contract works independently for legacy pages', async t => {
+  t.mock.method(Api, 'serverFiles', async () => ({
+    ok: true,
+    path: '/home',
+    entries: [{ name: 'demo.pdf', type: 'file', size: 2048, mtime: 1700000000, mode: '0644' }],
+    truncated: false,
+  }));
+  let open = true;
+  const { page, unmount } = mountApp(t, {
+    render: () => h(DeskFiles, {
+      modelValue: open,
+      serverId: 'srv-legacy',
+      platform: 'windows',
+      'onUpdate:modelValue': v => { open = v; },
+    }),
+  });
+  await waitUntil(() => document.querySelector('.fb-name')?.textContent === 'demo.pdf');
+  await page.locator('.bdf-close').click();
+  assert.equal(open, false);
+  await unmount();
+});
+
+test('Windows SAS button and multi-session banner (attach without disconnecting RDP, console with confirm)', async t => {
+  installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+
+  const { page, unmount } = mountApp(t, {
+    render: () => h(BearDesk, { serverId: 'srv-dev-win', name: '公司-开发Windows', platform: 'windows', files: false }),
+  }, { width: 1440, height: 900 });
+
+  await waitUntil(() => sockets.length === 1);
+  const hs = await completeHandshake(sockets[0], { control: true, platform: 'windows', name: '公司-开发Windows' });
+  await waitUntil(() => document.querySelector('.bd-control-btn')?.getAttribute('aria-pressed') === 'true');
+
+  // Deliver Windows sessions state with an active RDP session 'zy' on Session 1
+  await hs.sendHostJson({
+    t: 'sessions',
+    consoleId: 3,
+    currentId: 3,
+    desktop: 'Winlogon',
+    items: [
+      { id: 1, user: 'zy', station: 'RDP-Tcp#12', state: 'active', console: false, locked: false, active: true, detached: false },
+      { id: 3, user: '', station: 'Console', state: 'connected', console: true, locked: false, active: false, detached: false },
+    ],
+  });
+
+  await waitUntil(() => document.querySelector('.bd-session-bar') !== null);
+  assert.ok(document.querySelector('.bd-session-info')?.textContent?.includes('zy'));
+
+  // Clicking Ctrl + Alt + Del sends { t: 'sas' }
+  const barButtons = [...document.querySelectorAll('.bd-session-btn')];
+  const sasBtn = barButtons.find(b => b.textContent?.includes('Ctrl + Alt + Del'));
+  assert.ok(sasBtn, 'Winlogon banner should expose Ctrl + Alt + Del button');
+  sasBtn.click();
+  await waitUntil(async () => (await hs.drainClient()).some(m => m.t === 'sas'));
+
+  // Clicking "同屏查看 zy（不断开 RDP）" sends sessionAction attach without modal
+  const attachBtn = barButtons.find(b => b.textContent?.includes('同屏查看 zy'));
+  assert.ok(attachBtn, 'banner should offer shadow attach');
+  attachBtn.click();
+  await waitUntil(async () => (await hs.drainClient()).some(m => m.t === 'sessionAction' && m.action === 'attach' && m.sessionId === 1));
+
+  // Clicking "接回本机屏幕（会断开 RDP）" opens confirmation modal and does NOT send console until confirmed
+  const consoleBtn = barButtons.find(b => b.textContent?.includes('接回本机屏幕'));
+  assert.ok(consoleBtn, 'banner should offer console takeover with confirmation');
+  consoleBtn.click();
+  await waitUntil(() => document.querySelector('.bd-confirm-backdrop') !== null);
+  let sent = await hs.drainClient();
+  assert.equal(sent.some(m => m.t === 'sessionAction' && m.action === 'console'), false, 'must not send console before confirmation');
+
+  // Cancel closes modal without sending console
+  document.querySelector('.bd-confirm-actions button:first-child').click();
+  await waitUntil(() => document.querySelector('.bd-confirm-backdrop') === null);
+  sent = await hs.drainClient();
+  assert.equal(sent.some(m => m.t === 'sessionAction' && m.action === 'console'), false);
+
+  // Confirming sends console takeover
+  consoleBtn.click();
+  await waitUntil(() => document.querySelector('.bd-confirm-ok') !== null);
+  document.querySelector('.bd-confirm-ok').click();
+  await waitUntil(async () => (await hs.drainClient()).some(m => m.t === 'sessionAction' && m.action === 'console' && m.sessionId === 1));
+
+  // When shadowing RDP session (currentId !== consoleId), banner shows "切回本机屏幕"
+  await hs.sendHostJson({
+    t: 'sessions',
+    consoleId: 3,
+    currentId: 1,
+    desktop: 'Default',
+    items: [
+      { id: 1, user: 'zy', station: 'RDP-Tcp#12', state: 'active', console: false, locked: false, active: true, detached: false },
+    ],
+  });
+  await waitUntil(() => document.querySelector('.bd-session-info')?.textContent?.includes('正在同屏查看 RDP 会话 zy'));
+  const backBtn = [...document.querySelectorAll('.bd-session-btn')].find(b => b.textContent?.includes('切回本机屏幕'));
+  assert.ok(backBtn);
+  backBtn.click();
+  await waitUntil(async () => (await hs.drainClient()).some(m => m.t === 'sessionAction' && m.action === 'default' && m.sessionId === 0));
+
+  await unmount();
+});

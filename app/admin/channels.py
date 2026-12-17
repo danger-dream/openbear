@@ -55,8 +55,8 @@ def validate_model_id(model_id: str) -> str:
     value = (model_id or "").strip()
     if not value:
         raise ValueError("模型 ID 不能为空")
-    if "/" in value or any(ch.isspace() for ch in value):
-        raise ValueError("模型 ID 不能包含空格或 /")
+    if any(ch.isspace() for ch in value) or any(part in {"", ".", ".."} for part in value.split("/")):
+        raise ValueError("模型 ID 不能包含空格或无效路径段")
     return value
 
 
@@ -340,17 +340,309 @@ def _normalized_model_thinking(data: dict[str, Any]) -> tuple[list[str], str]:
     return levels, default_level
 
 
-def create_provider_mutator(data: dict[str, Any]):
+def _first_positive_int(*values: Any) -> int:
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        try:
+            n = int(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if n > 0:
+            return n
+    return 0
+
+
+def _nonneg_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if n < 0 or n != n or n in (float("inf"), float("-inf")):
+        return None
+    return n
+
+
+def extract_upstream_model_metadata(raw_item: Any) -> dict[str, Any]:
+    """Extract normalized OpenBear metadata from an upstream /models entry.
+
+    Supports Parrot, OpenRouter, Anthropic and OpenAI-compatible gateways that
+    expose context/output limits, input modalities, reasoning efforts or pricing.
+    """
+    if not isinstance(raw_item, dict):
+        return {}
+    out: dict[str, Any] = {}
+    top_provider = raw_item.get("top_provider") if isinstance(raw_item.get("top_provider"), dict) else {}
+    limit = raw_item.get("limit") if isinstance(raw_item.get("limit"), dict) else {}
+    arch = raw_item.get("architecture") if isinstance(raw_item.get("architecture"), dict) else {}
+    modalities = raw_item.get("modalities") if isinstance(raw_item.get("modalities"), dict) else {}
+    caps = raw_item.get("capabilities") if isinstance(raw_item.get("capabilities"), dict) else {}
+
+    ctx = _first_positive_int(
+        raw_item.get("context_window"),
+        raw_item.get("contextWindow"),
+        raw_item.get("context_length"),
+        raw_item.get("contextLength"),
+        top_provider.get("context_length"),
+        limit.get("context"),
+        raw_item.get("max_input_tokens"),
+        raw_item.get("maxInputTokens"),
+    )
+    if ctx:
+        out["contextWindow"] = ctx
+
+    max_out = _first_positive_int(
+        raw_item.get("max_output_tokens"),
+        raw_item.get("maxOutputTokens"),
+        raw_item.get("max_completion_tokens"),
+        raw_item.get("maxCompletionTokens"),
+        top_provider.get("max_completion_tokens"),
+        limit.get("output"),
+        raw_item.get("max_tokens"),
+        raw_item.get("maxTokens"),
+    )
+    if max_out:
+        out["maxTokens"] = max_out
+
+    raw_inputs = (
+        arch.get("input_modalities")
+        if isinstance(arch.get("input_modalities"), list)
+        else modalities.get("input")
+        if isinstance(modalities.get("input"), list)
+        else raw_item.get("input_modalities")
+        if isinstance(raw_item.get("input_modalities"), list)
+        else raw_item.get("input")
+        if isinstance(raw_item.get("input"), list)
+        else None
+    )
+    if raw_inputs:
+        cleaned = [str(v).strip().lower() for v in raw_inputs if str(v or "").strip()]
+        if cleaned:
+            out["input"] = list(dict.fromkeys(cleaned))
+    elif caps.get("vision") is True:
+        out["input"] = ["text", "image"]
+
+    raw_efforts = (
+        caps.get("reasoning_efforts")
+        if isinstance(caps.get("reasoning_efforts"), list)
+        else raw_item.get("reasoning_efforts")
+        if isinstance(raw_item.get("reasoning_efforts"), list)
+        else raw_item.get("thinkingLevels")
+        if isinstance(raw_item.get("thinkingLevels"), list)
+        else None
+    )
+    if caps.get("reasoning", raw_item.get("reasoning")) is False:
+        out["reasoning"] = False
+    elif raw_efforts:
+        levels = list(normalize_think_levels(raw_efforts))
+        if levels:
+            out["reasoning"] = True
+            out["thinkingLevels"] = levels
+            out["defaultThinkingLevel"] = levels[-1]
+    elif isinstance(caps.get("reasoning"), bool):
+        out["reasoning"] = bool(caps["reasoning"])
+    elif isinstance(raw_item.get("reasoning"), bool):
+        out["reasoning"] = bool(raw_item["reasoning"])
+
+    if isinstance(raw_item.get("pricing"), dict):
+        pricing = raw_item["pricing"]
+        p_in = _nonneg_float(pricing.get("prompt"))
+        p_out = _nonneg_float(pricing.get("completion"))
+        if p_in is not None and p_out is not None:
+            # OpenRouter pricing is USD per single token; convert to USD per 1M tokens.
+            cost_row: dict[str, float] = {
+                "input": round(p_in * 1_000_000, 6),
+                "output": round(p_out * 1_000_000, 6),
+            }
+            p_cr = _nonneg_float(pricing.get("input_cache_read"))
+            p_cw = _nonneg_float(pricing.get("input_cache_write"))
+            if p_cr is not None:
+                cost_row["cacheRead"] = round(p_cr * 1_000_000, 6)
+            if p_cw is not None:
+                cost_row["cacheWrite"] = round(p_cw * 1_000_000, 6)
+            out["cost"] = cost_row
+    elif isinstance(raw_item.get("cost"), dict) and raw_item["cost"]:
+        try:
+            parsed_cost = parse_cost_input(raw_item["cost"])
+            if parsed_cost:
+                out["cost"] = parsed_cost
+        except ValueError:
+            pass
+    return out
+
+
+def _apply_upstream_metadata_to_row(target: dict[str, Any], upstream: Any) -> bool:
+    """Overlay verified metadata returned by upstream /models onto one model row."""
+    if not isinstance(upstream, dict) or not upstream:
+        return False
+    normalized = extract_upstream_model_metadata(upstream)
+    if not normalized:
+        return False
+    applied = False
+    if "contextWindow" in normalized:
+        target["contextWindow"] = int(normalized["contextWindow"])
+        applied = True
+    if "maxTokens" in normalized:
+        target["maxTokens"] = int(normalized["maxTokens"])
+        applied = True
+    if "input" in normalized:
+        target["input"] = list(normalized["input"])
+        applied = True
+    if "reasoning" in normalized:
+        target["reasoning"] = bool(normalized["reasoning"])
+        applied = True
+    if normalized.get("reasoning") is False:
+        target.update(reasoningOptions=[], thinkingLevels=[], defaultThinkingLevel="")
+    elif "thinkingLevels" in normalized:
+        levels = list(normalize_think_levels(normalized["thinkingLevels"]))
+        target["thinkingLevels"] = levels
+        prior_default = str(target.get("defaultThinkingLevel") or "")
+        target["defaultThinkingLevel"] = configured_default_think_level(levels, prior_default) if levels else ""
+        applied = True
+    if "cost" in normalized and not target.get("cost"):
+        target["cost"] = parse_cost_input(normalized["cost"])
+        applied = True
+    return applied
+
+
+def _apply_catalog_metadata_to_row(
+    target: dict[str, Any],
+    catalog: Any,
+    *,
+    source: dict[str, str] | None = None,
+    match_kind: str = "",
+    synced_at: int | None = None,
+    overwrite_name: bool = False,
+) -> bool:
+    """Apply catalog metadata and binding to one new model row; returns True if applied."""
+    if catalog is None or not catalog.status().get("available"):
+        return False
+    resolved_source = source
+    resolved_kind = str(match_kind or "").strip()
+    if resolved_source is None:
+        matcher = getattr(catalog, "match_model_source", None)
+        if not callable(matcher):
+            return False
+        matched = matcher(str(target.get("id") or ""))
+        if not isinstance(matched, dict) or not isinstance(matched.get("source"), dict):
+            return False
+        resolved_kind = str(matched.get("confidence") or "")
+        resolved_source = {
+            "providerId": str(matched["source"]["providerId"]),
+            "modelId": str(matched["source"]["modelId"]),
+        }
+    record = catalog.get_model(resolved_source["providerId"], resolved_source["modelId"])
+    if not isinstance(record, dict):
+        return False
+    include_thinking = resolved_kind != "suggested"
+    metadata = models_dev_metadata_to_openbear(record, include_thinking=include_thinking)
+    if not metadata:
+        return False
+    existing_id = str(target.get("id") or "")
+    existing_name = str(target.get("name") or "").strip()
+    if "name" in metadata and (overwrite_name or not existing_name or existing_name == existing_id):
+        target["name"] = str(metadata["name"])
+    for key in ("reasoning", "input", "contextWindow", "maxTokens", "rolloverTriggerTokens", "reasoningOptions", "supportsFast"):
+        if key in metadata:
+            target[key] = copy.deepcopy(metadata[key])
+    if "fastRequest" in metadata:
+        fast_request = parse_fast_request_input(metadata["fastRequest"])
+        if fast_request is None:
+            target.pop("fastRequest", None)
+        else:
+            target["fastRequest"] = fast_request
+    if "cost" in metadata:
+        target["cost"] = parse_cost_input(metadata["cost"])
+    if "fastCost" in metadata:
+        target["fastCost"] = parse_cost_input(metadata["fastCost"], field="fastCost")
+    if metadata.get("reasoning") is False:
+        target["reasoningOptions"] = []
+        target["thinkingLevels"] = []
+        target["defaultThinkingLevel"] = ""
+    elif "thinkingLevels" in metadata:
+        levels = list(normalize_think_levels(metadata["thinkingLevels"]))
+        target["thinkingLevels"] = levels
+        prior_default = str(target.get("defaultThinkingLevel") or "")
+        target["defaultThinkingLevel"] = configured_default_think_level(levels, prior_default) if levels else ""
+    elif not include_thinking:
+        target.setdefault("reasoningOptions", [])
+        target.setdefault("thinkingLevels", [])
+        target.setdefault("defaultThinkingLevel", "")
+
+    now = max(0, int(synced_at if synced_at is not None else time.time()))
+    catalog_status = catalog.status()
+    target["modelsDev"] = {
+        "providerId": resolved_source["providerId"],
+        "modelId": resolved_source["modelId"],
+        "syncedAt": now,
+        "catalogSha256": str(catalog_status.get("sha256") or ""),
+        "metadataSha256": models_dev_metadata_fingerprint(metadata),
+    }
+    return True
+
+
+def _stamp_models_dev_binding(
+    source: dict[str, str],
+    catalog: Any,
+    *,
+    match_kind: str = "",
+    synced_at: int | None = None,
+) -> dict[str, Any]:
+    """Attach syncedAt/sha256 fingerprints when saving an explicit catalog binding."""
+    stamped: dict[str, Any] = {
+        "providerId": source["providerId"],
+        "modelId": source["modelId"],
+    }
+    if catalog is None or not catalog.status().get("available"):
+        return stamped
+    record = catalog.get_model(source["providerId"], source["modelId"])
+    if not isinstance(record, dict):
+        return stamped
+    metadata = models_dev_metadata_to_openbear(record, include_thinking=(match_kind != "suggested"))
+    stamped["syncedAt"] = max(0, int(synced_at if synced_at is not None else time.time()))
+    stamped["catalogSha256"] = str(catalog.status().get("sha256") or "")
+    stamped["metadataSha256"] = models_dev_metadata_fingerprint(metadata) if metadata else ""
+    return stamped
+
+
+def create_provider_mutator(data: dict[str, Any], *, catalog: Any = None):
     name = validate_provider_name(str(data.get("name") or ""))
     base_url = validate_base_url(str(data.get("baseUrl") or data.get("base_url") or ""))
     api_key = str(data.get("apiKey") if data.get("apiKey") is not None else data.get("api_key") or "")
     protocol = validate_protocol(str(data.get("protocol") or "chat"))
     models_dev_provider_id = str(data.get("modelsDevProviderId") or data.get("models_dev_provider_id") or "").strip()
+    auto_bind = bool(data.get("autoBindMetadata", data.get("auto_bind_metadata", True)))
     models_data = data.get("models")
     if isinstance(models_data, str):
-        models = parse_models_input(models_data)
+        raw_models = parse_models_input(models_data)
+        models = []
+        for item in raw_models:
+            row = normalize_model_payload(item)
+            if auto_bind and catalog is not None:
+                _apply_catalog_metadata_to_row(row, catalog)
+            models.append(row)
     elif isinstance(models_data, list):
-        models = [normalize_model_payload(item) for item in models_data]
+        models = []
+        for raw_item in models_data:
+            row = normalize_model_payload(raw_item)
+            explicit_source = _models_dev_source_from_payload(raw_item.get("modelsDev")) if isinstance(raw_item, dict) else None
+            match_kind = str(raw_item.get("matchKind") or raw_item.get("match_kind") or "") if isinstance(raw_item, dict) else ""
+            upstream_meta = raw_item.get("upstreamMetadata") if isinstance(raw_item, dict) else None
+            has_custom_specs = isinstance(raw_item, dict) and any(
+                k in raw_item for k in ("contextWindow", "maxTokens", "cost", "reasoning", "input")
+            )
+            if explicit_source is not None and catalog is not None:
+                if has_custom_specs:
+                    row["modelsDev"] = _stamp_models_dev_binding(explicit_source, catalog, match_kind=match_kind)
+                else:
+                    _apply_catalog_metadata_to_row(row, catalog, source=explicit_source, match_kind=match_kind)
+            elif auto_bind and catalog is not None and not has_custom_specs:
+                _apply_catalog_metadata_to_row(row, catalog)
+            if isinstance(upstream_meta, dict) and not has_custom_specs:
+                _apply_upstream_metadata_to_row(row, upstream_meta)
+            models.append(row)
     else:
         raise ValueError("至少需要一个模型")
     if not models:
@@ -374,8 +666,10 @@ def create_provider_mutator(data: dict[str, Any]):
     return mut
 
 
-def update_provider_mutator(name: str, patch: dict[str, Any]):
+def update_provider_mutator(name: str, patch: dict[str, Any], *, catalog: Any = None):
     old_name = validate_provider_name(name)
+    auto_bind = bool(patch.get("autoBindMetadata", patch.get("auto_bind_metadata", True)))
+    requested_new_primary = str(patch.get("newPrimary") or patch.get("new_primary") or "").strip()
 
     def mut(raw: dict[str, Any]) -> None:
         providers = _providers(raw)
@@ -402,21 +696,63 @@ def update_provider_mutator(name: str, patch: dict[str, Any]):
         if "models" in patch:
             models_value = patch.get("models")
             existing = _model_rows(provider)
-            if isinstance(models_value, str):
-                parsed = parse_models_input(models_value)
-            elif isinstance(models_value, list):
-                parsed = [normalize_model_payload(item) for item in models_value]
-            else:
-                raise ValueError("models 必须是数组或文本")
             by_id = {str(item.get("id") or ""): dict(item) for item in existing if isinstance(item, dict)}
             merged = []
-            for item in parsed:
-                mid = item["id"]
-                kept = dict(by_id.get(mid, {}))
-                kept.update({k: v for k, v in item.items() if v is not None})
-                kept.setdefault("id", mid)
-                kept.setdefault("name", mid)
-                merged.append(kept)
+            if isinstance(models_value, str):
+                parsed = parse_models_input(models_value)
+                for item in parsed:
+                    mid = item["id"]
+                    if mid in by_id:
+                        kept = dict(by_id[mid])
+                        if item.get("name") and item["name"] != mid:
+                            kept["name"] = item["name"]
+                        kept.setdefault("id", mid)
+                        kept.setdefault("name", mid)
+                        merged.append(kept)
+                    else:
+                        row = normalize_model_payload(item)
+                        if auto_bind and catalog is not None:
+                            _apply_catalog_metadata_to_row(row, catalog)
+                        merged.append(row)
+            elif isinstance(models_value, list):
+                if not models_value:
+                    raise ValueError("至少需要一个模型")
+                seen_ids: set[str] = set()
+                for raw_item in models_value:
+                    if not isinstance(raw_item, dict):
+                        raise ValueError("模型必须是对象")
+                    mid = validate_model_id(str(raw_item.get("id") or ""))
+                    if mid in seen_ids:
+                        raise ValueError(f"模型 ID 重复：{mid}")
+                    seen_ids.add(mid)
+                    if mid in by_id:
+                        # A channel save is not a metadata sync, even for models with default limits.
+                        kept = dict(by_id[mid])
+                        if "name" in raw_item and str(raw_item.get("name") or "").strip():
+                            kept["name"] = str(raw_item["name"]).strip()
+                        kept.setdefault("id", mid)
+                        kept.setdefault("name", mid)
+                        merged.append(kept)
+                    else:
+                        row = normalize_model_payload(raw_item)
+                        explicit_source = _models_dev_source_from_payload(raw_item.get("modelsDev"))
+                        match_kind = str(raw_item.get("matchKind") or raw_item.get("match_kind") or "")
+                        upstream_meta = raw_item.get("upstreamMetadata")
+                        has_custom_specs = any(
+                            k in raw_item for k in ("contextWindow", "maxTokens", "cost", "reasoning", "input")
+                        )
+                        if explicit_source is not None and catalog is not None:
+                            if has_custom_specs:
+                                row["modelsDev"] = _stamp_models_dev_binding(explicit_source, catalog, match_kind=match_kind)
+                            else:
+                                _apply_catalog_metadata_to_row(row, catalog, source=explicit_source, match_kind=match_kind)
+                        elif auto_bind and catalog is not None and not has_custom_specs:
+                            _apply_catalog_metadata_to_row(row, catalog)
+                        if isinstance(upstream_meta, dict) and not has_custom_specs:
+                            _apply_upstream_metadata_to_row(row, upstream_meta)
+                        merged.append(row)
+            else:
+                raise ValueError("models 必须是数组或文本")
             provider["models"] = merged
         if new_name != old_name:
             providers.pop(old_name)
@@ -428,6 +764,16 @@ def update_provider_mutator(name: str, patch: dict[str, Any]):
             _rewrite_compression_references(models_root, old_name + "/", new_name + "/", prefix=True)
         else:
             providers[old_name] = provider
+
+        if requested_new_primary:
+            models_root = raw.setdefault("models", {})
+            candidate_primary = requested_new_primary
+            if new_name != old_name and candidate_primary.startswith(old_name + "/"):
+                candidate_primary = new_name + candidate_primary[len(old_name):]
+            validated_models = ModelsConfig.model_validate(models_root)
+            if validated_models.resolve(candidate_primary) is None:
+                raise ValueError(f"新主力模型不存在或所属渠道已停用：{candidate_primary}")
+            models_root["primary"] = candidate_primary
     return mut
 
 
@@ -505,9 +851,15 @@ def normalize_model_payload(data: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-def create_model_mutator(provider_name: str, data: dict[str, Any]):
+def create_model_mutator(provider_name: str, data: dict[str, Any], *, catalog: Any = None):
     provider_name = validate_provider_name(provider_name)
     model = normalize_model_payload(data)
+    if isinstance(model.get("modelsDev"), dict) and catalog is not None:
+        match_kind = str(data.get("matchKind") or data.get("match_kind") or "")
+        if data.get("syncFromCatalog"):
+            _apply_catalog_metadata_to_row(model, catalog, source=model["modelsDev"], match_kind=match_kind)
+        elif data.get("bindMetadata", True):
+            model["modelsDev"] = _stamp_models_dev_binding(model["modelsDev"], catalog, match_kind=match_kind)
 
     def mut(raw: dict[str, Any]) -> None:
         providers = _providers(raw)
@@ -520,7 +872,7 @@ def create_model_mutator(provider_name: str, data: dict[str, Any]):
     return mut
 
 
-def update_model_mutator(provider_name: str, model_id: str, patch: dict[str, Any]):
+def update_model_mutator(provider_name: str, model_id: str, patch: dict[str, Any], *, catalog: Any = None):
     provider_name = validate_provider_name(provider_name)
     old_model_id = validate_model_id(model_id)
 
@@ -558,14 +910,18 @@ def update_model_mutator(provider_name: str, model_id: str, patch: dict[str, Any
             if source is None:
                 target.pop("modelsDev", None)
             else:
-                old_source = target.get("modelsDev") if isinstance(target.get("modelsDev"), dict) else {}
-                if (
-                    old_source.get("providerId") == source["providerId"]
-                    and old_source.get("modelId") == source["modelId"]
-                ):
-                    for key in ("syncedAt", "catalogSha256", "metadataSha256"):
-                        if key in old_source:
-                            source[key] = old_source[key]
+                match_kind = str(patch.get("matchKind") or patch.get("match_kind") or "")
+                if patch.get("bindMetadata") and catalog is not None:
+                    source = _stamp_models_dev_binding(source, catalog, match_kind=match_kind)
+                else:
+                    old_source = target.get("modelsDev") if isinstance(target.get("modelsDev"), dict) else {}
+                    if (
+                        old_source.get("providerId") == source["providerId"]
+                        and old_source.get("modelId") == source["modelId"]
+                    ):
+                        for key in ("syncedAt", "catalogSha256", "metadataSha256"):
+                            if key in old_source:
+                                source[key] = old_source[key]
                 target["modelsDev"] = source
         if "input" in patch:
             target["input"] = list(patch.get("input") or ["text"])
@@ -823,6 +1179,7 @@ def models_dev_source_matches(
     if not callable(source_lookup):
         raise ValueError("元数据目录不支持同名来源匹配")
 
+    matcher = getattr(catalog, "match_model_source", None)
     items: list[dict[str, Any]] = []
     for model in provider.models:
         existing = model.models_dev
@@ -836,12 +1193,38 @@ def models_dev_source_matches(
             model.id,
             source_lookup(model.id),
         )
+        match_confidence = "exact" if candidates else "none"
+        match_reason = "精确同名匹配" if candidates else ""
+        matched_model_id = model.id if candidates else ""
+        suggested_source = None
+        if callable(matcher) and (not candidates or not default_provider_id):
+            smart = matcher(model.id)
+            if isinstance(smart, dict) and smart.get("source"):
+                if not candidates:
+                    match_confidence = str(smart.get("confidence") or "none")
+                    match_reason = str(smart.get("reason") or "")
+                    matched_model_id = str(smart.get("matchedModelId") or "")
+                    suggested_source = dict(smart["source"])
+                    if isinstance(smart.get("candidates"), list):
+                        candidates = list(smart["candidates"])
+                        default_provider_id = str(smart.get("defaultProviderId") or "")
+                elif not default_provider_id and smart.get("confidence") == "exact":
+                    # Merge case-variant canonical sources when exact case only hit third-party relays.
+                    smart_cands = list(smart.get("candidates") or [])
+                    if smart_cands:
+                        candidates = smart_cands
+                        default_provider_id = str(smart.get("defaultProviderId") or "")
+                        matched_model_id = str(smart.get("matchedModelId") or model.id)
         items.append({
             "modelId": model.id,
             "name": model.name,
             "currentSource": current_source,
             "defaultProviderId": default_provider_id,
             "candidates": candidates,
+            "matchConfidence": match_confidence,
+            "matchReason": match_reason,
+            "matchedModelId": matched_model_id,
+            "suggestedSource": suggested_source,
         })
     return {
         "provider": provider_key,
@@ -868,6 +1251,7 @@ def _batch_source_entries(source_items: Any) -> list[dict[str, Any]]:
         entries.append({
             "localModelId": local_model_id,
             "source": source,
+            "matchKind": str(raw.get("matchKind") or raw.get("match_kind") or "").strip(),
             "metadataSha256": str(raw.get("metadataSha256") or raw.get("metadata_sha256") or "").strip(),
         })
     return entries
@@ -890,13 +1274,17 @@ def models_dev_batch_sync_preview(
         record = catalog.get_model(source["providerId"], source["modelId"])
         if record is None:
             raise ValueError(f"未找到 {entry['localModelId']} 指定的元数据来源")
-        metadata = models_dev_metadata_to_openbear(record)
+        metadata = models_dev_metadata_to_openbear(
+            record,
+            include_thinking=(entry.get("matchKind") != "suggested"),
+        )
         if not metadata:
             raise ValueError(f"{entry['localModelId']} 的元数据记录没有可同步字段")
         current_metadata = _current_public_metadata(model)
         previews.append({
             "localModelId": entry["localModelId"],
             "localName": model.name,
+            "matchKind": entry.get("matchKind", ""),
             "source": {
                 **source,
                 "name": str(record.get("name") or source["modelId"]),

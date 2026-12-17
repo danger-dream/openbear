@@ -1,19 +1,21 @@
 """文件工具 —— Read / Write / Edit。
 
 文件工具参考 Claude Code 的成熟语义做了安全化：
-- Read 支持文本和本地图片；拒绝设备/FIFO/socket 等特殊文件及其他二进制文件。
-- Read 记录当前会话/Agent scope 下的文本读取状态，重复读取同一范围会去重；图片每次返回。
+- Read 支持文本、本地图片和音频；拒绝设备/FIFO/socket 等特殊文件及其他二进制文件。
+- Read 记录当前会话/Agent scope 下的文本读取状态，重复读取同一范围会去重；图片和音频每次返回。
 - Write/Edit 覆盖或修改既有文件前不再要求事先 Read，由工具内部读取校验。
 - Write/Edit 写前强制备份、尽量保留原编码/换行风格，并返回 diff 摘要和文件摘要。
 """
 from __future__ import annotations
 
-import asyncio
+import json
 from typing import Any
 
+from app.conversation_files import capture
 from app.runtime.tool_result import ToolOutcome
 from app.tools.base import ToolRegistry
-from app.tools.file_images import image_tool_outcome, load_image_for_tool, write_image_snapshot
+from app.tools.file_audio import MAX_AUDIO_SECONDS
+from app.tools.file_media import MediaBudget, read_media
 from app.tools.file_state import (
     DEFAULT_DIFF_MAX_CHARS,
     DEFAULT_FILE_STATE,
@@ -24,7 +26,6 @@ from app.tools.file_state import (
     FileStateStore,
     FileToolError,
     ReadLimits,
-    _artifact_base,
     edit_file_batch_for_tool,
     edit_file_for_tool,
     read_file_for_tool,
@@ -90,7 +91,7 @@ def make_read_tool(
 ):
     budget = max(1024, int(output_limit_bytes))
 
-    async def _read_one(args: dict[str, Any], output_bytes: int, *, allow_image: bool) -> str | ToolOutcome:
+    async def _read_one(args: dict[str, Any], output_bytes: int, media: MediaBudget) -> str | ToolOutcome:
         path = str(args.get("path") or "")
         if not path:
             return "error: missing path"
@@ -110,13 +111,12 @@ def make_read_tool(
             max_line_bytes=max(1024, int(max_line_bytes)),
         )
         try:
-            image = await asyncio.to_thread(load_image_for_tool, path)
-            if image is not None:
-                if not allow_image:
-                    return f"error: {path} is an image; read images one per call with path"
-                directory = _artifact_base("images")
-                snapshot = await asyncio.to_thread(write_image_snapshot, directory, image)
-                return image_tool_outcome(image, snapshot)
+            capture.before_read(path)
+            outcome = await read_media(path, media)
+            if outcome is not None:
+                return outcome
+            if output_bytes < 1024:
+                return 'skipped: shared output budget used up; read it in another call'
             result = read_file_for_tool(
                 path,
                 offset=offset,
@@ -129,33 +129,40 @@ def make_read_tool(
             return f"error: {e}"
         except Exception as e:
             return f"error: read failed: {type(e).__name__}: {e}"
+        capture.record(result.fingerprint.resolved_path, 'reference')
         return result.text
 
     async def _read(args: dict[str, Any]) -> str | ToolOutcome:
         reads = args.get("reads")
+        media = MediaBudget()
         if reads is None:
-            return await _read_one(args, budget, allow_image=True)
+            return await _read_one(args, budget, media)
         if args.get("path"):
             return "error: give either path or reads, not both"
         if not isinstance(reads, list) or not reads or not all(isinstance(entry, dict) for entry in reads):
             return "error: reads must be a non-empty list of {path, offset, limit}"
         if len(reads) > _MAX_READS:
             return f"error: at most {_MAX_READS} reads per call"
-        # One output budget shared by all entries, in order; later entries get what is left.
         remaining = budget
+        blocks = []
         parts = [f"<reads count=\"{len(reads)}\" budget_bytes=\"{budget}\">"]
         for index, entry in enumerate(reads, 1):
-            if remaining < 1024:
-                parts.append(f"[reads[{index}] {entry.get('path') or ''}] skipped: shared output budget used up; "
-                             f"read it in another call")
+            item = await _read_one({"force": args.get("force", False), **entry}, remaining, media)
+            path = entry.get('path') or ''
+            if isinstance(item, ToolOutcome):
+                parts.append(f"[reads[{index}]] {item.content}")
+                blocks.append({'type': 'text', 'text': f'Read reads[{index}]: {json.dumps(path, ensure_ascii=False)}'})
+                blocks.extend(item.images)
                 continue
-            text = await _read_one({"force": args.get("force", False), **entry}, remaining, allow_image=False)
-            if text.startswith("error: "):
-                text = f"[reads[{index}] {entry.get('path') or ''}] {text}"
-            parts.append(text)
-            remaining -= len(text.encode("utf-8"))
+            if item.startswith(('error: ', 'skipped: ')):
+                item = f"[reads[{index}] {path}] {item}"
+            parts.append(item)
+            remaining = max(0, remaining - len(item.encode('utf-8')))
         parts.append("</reads>")
-        return "\n\n".join(parts)
+        content = "\n\n".join(parts)
+        if blocks:
+            return ToolOutcome(content, status='completed', effect_state='not_started', images=blocks)
+        return content
 
     return _read
 
@@ -379,8 +386,11 @@ def register_file_tools(
     reg.file_state = store
     reg.add(
         "Read",
-        "Read local text files or images. JPEG, PNG, GIF and WebP images (up to 20 MiB) are sent to your vision input, with resizing or compression when required by supported model limits; source files remain unchanged. Images are returned on every call without text deduplication. Other binary/special files are rejected. Text supports offset/limit and force. "
-        f"reads[] reads up to {_MAX_READS} text files or ranges in one call, in order, sharing one output budget (the single-read size); an entry that does not fit is skipped and named.",
+        "Read local text, images (JPEG, PNG, GIF, WebP) and audio (WAV, MP3, AAC, M4A, FLAC, OGG/Opus). "
+        "Images go to vision input, audio to audio input when supported. Media are returned on every read, not deduplicated; originals stay unchanged. "
+        f"Use path or reads[] for up to {_MAX_READS} mixed files/ranges in order. Text shares one output budget; only text uses offset/limit/force. "
+        f"Media share 20 MiB per call after conversion, 20 MiB per source, {MAX_AUDIO_SECONDS}s total audio. Oversized entries are skipped, not clipped. "
+        "For video or longer audio, extract selected frames/clips locally with FFmpeg first, then read them together.",
         {
             "type": "object",
             "properties": {
@@ -388,10 +398,10 @@ def register_file_tools(
                 "reads": {"type": "array", "maxItems": _MAX_READS, "items": {"type": "object", "properties": {
                     "path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"},
                     "force": {"type": "boolean"},
-                }, "required": ["path"]}, "description": "代替 path：一次读多个文本文件或片段，各项参数同单文件；图片仍需单独读取"},
-                "offset": {"type": "integer", "description": "文本起始行（0 基）；图片不适用"},
-                "limit": {"type": "integer", "description": "文本最多读取行数；图片不适用"},
-                "force": {"type": "boolean", "description": "文本即使未变化也强制重新返回，默认 false；图片每次均返回"},
+                }, "required": ["path"]}, "description": "代替 path：按顺序混合读取文本片段、图片和音频，每项参数同单文件"},
+                "offset": {"type": "integer", "description": "文本起始行（0 基）；图片不适用，音频也不适用"},
+                "limit": {"type": "integer", "description": "文本最多读取行数；图片不适用，音频也不适用"},
+                "force": {"type": "boolean", "description": "文本即使未变化也强制重新返回，默认 false；图片和音频每次均返回"},
                 "description": {"type": "string", "description": "一句话说明这次读取做什么，便于进度展示"},
             },
         },

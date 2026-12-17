@@ -140,8 +140,14 @@ test("ConsoleView snapshot rejects stale global status until matching rendered o
     turns: ref([{stats: {live: false}}]), running: ref(false), sendPending: ref(false), operationsById: ref(new Map()),
   });
   vm.runInContext(code, ctx);
+  let measures = 0;
+  ctx.scrollerDistanceFromBottom = () => {measures++; return 0;};
   assert.equal(eligibleActivityRead(vm.runInContext("activityReadSnapshot()", ctx)), null);
   ctx.operationsById.value.set("run:a", {opId: "run:a", revision: 2});
+  ctx.running.value = true;
+  assert.equal(eligibleActivityRead(vm.runInContext("activityReadSnapshot()", ctx)), null);
+  ctx.running.value = false;
+  assert.equal(measures, 0, 'neither a stale result nor a running turn needs layout');
   assert.deepEqual(eligibleActivityRead(vm.runInContext("activityReadSnapshot()", ctx)), {conversationUuid: "a", version: 1});
   ctx.streamFlushPending = true; assert.equal(eligibleActivityRead(vm.runInContext("activityReadSnapshot()", ctx)), null);
   ctx.streamFlushPending = false;

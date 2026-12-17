@@ -43,7 +43,7 @@ from app.control_actions import (
     schedule_openbear_restart,
     schedule_openbear_restart_with_completion_notice,
 )
-from app.db.dao import MessageDAO, SummaryDAO, WebConversationDefaultsDAO
+from app.db.dao import MessageDAO, SummaryDAO
 from app.db.engine import DB, now_ts
 from app.interaction_data import redact_interaction_log
 from app.llm.base import Message
@@ -251,7 +251,16 @@ def _origin_key(value: str) -> str:
 
 
 def _safe_upload_name(name: str, *, fallback: str = "upload.bin") -> str:
-    return _safe_filename(name, fallback=fallback)
+    if not name or name.isascii():
+        return _safe_filename(name, fallback=fallback)
+    # Web attachments are deduplicated by name and digest. Keep Unicode letters
+    # distinct without accepting path separators or exceeding the byte limit.
+    safe = re.sub(r'[^\w.-]+', '_', name).strip('._') or fallback
+    suffix = Path(safe).suffix
+    if len(suffix.encode()) > 32:
+        suffix = ''
+    stem = safe.removesuffix(suffix)[:160-len(suffix)].encode()[:240-len(suffix.encode())]
+    return stem.decode('utf-8', 'ignore') + suffix
 
 
 def _human_bytes(n: int) -> str:

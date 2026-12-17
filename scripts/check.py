@@ -46,8 +46,8 @@ CPUS = os.cpu_count() or 4
 # A test phase running this long is stuck (the slowest test takes about 20 s): its process is
 # ended and xdist carries on with a new one, instead of the run waiting for the deadline.
 STALL_S = 150
-SCOPES = ("app", "prompts", "tests", "scripts", "web", "node", "gateway", "pyproject.toml", "uv.lock", "benchmark-package", ".githooks", ".gitattributes")
-GO_MODULES = ("node", "gateway")
+SCOPES = ("app", "prompts", "tests", "scripts", "web", "node", "gateway", "desktop", "pyproject.toml", "uv.lock", "benchmark-package", ".githooks", ".gitattributes")
+GO_MODULES = ("node", "gateway", "desktop")
 VERSION_FILES = {"node/VERSION", "gateway/VERSION"}  # raised by every build, never a reason to test
 PY_DEPENDENCIES = {"pyproject.toml", "uv.lock"}
 VERSIONED = ("web/package.json", "web/package-lock.json", *sorted(PY_DEPENDENCIES))
@@ -821,6 +821,21 @@ def rerun_alone(lanes: list[Lane], logs: Path, deadline: float) -> str:
     return ""
 
 
+def _missing_tests(log: Path, offset: int, tree: Path) -> set[str]:
+    # pytest reports absolute paths; only the file part of a node ID is a path.
+    missing = set()
+    with log.open('rb') as stream:
+        stream.seek(offset)
+        for line in stream:
+            text = line.decode(errors='replace').rstrip('\r\n')
+            if text.startswith('ERROR: not found: '):
+                file, sep, test = text.removeprefix('ERROR: not found: ').partition('::')
+                path = tree / file
+                if path.is_relative_to(tree):
+                    missing.add(path.relative_to(tree).as_posix() + sep + test)
+    return missing
+
+
 def compare_with_head(lanes: list[Lane], ref: str, logs: Path, deadline: float) -> str:
     failures = [f for lane in lanes for f in lane.failures if not f.verdict]
     if not failures:
@@ -844,15 +859,27 @@ def compare_with_head(lanes: list[Lane], ref: str, logs: Path, deadline: float) 
 
         ids = sorted({f.key for f in failures if f.lane == "py" and (tree / f.unit).is_file()})
         lane = Lane("head-python")
+        note = ""
+        log = out / "python.log"
         while ids:
-            log = out / "python.log"
+            if time.monotonic() >= deadline:
+                note = f"和 {ref} 对比超时，剩余 Python 测试未判定"
+                break
+            offset = log.stat().st_size if log.exists() else 0
             cmd = [str(PYTHON), "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={out / 'python.xml'}", *ids]
             code = run(cmd, tree, base_env(), log, deadline)
-            missing = set(re.findall(r"ERROR: not found: (\S+)", _tail(log, 200)))
-            if code == 4 and missing:
+            if code == 4:
+                missing = _missing_tests(log, offset, tree).intersection(ids)
+                if not missing:
+                    note = f"和 {ref} 对比时 pytest 报错，未匹配到待测用例，已停止重试（见 baseline/python.log）"
+                    break
                 ids = [i for i in ids if i not in missing]
                 continue
-            if read_junit(out / "python.xml", lane, tree):
+            if code is None:
+                note = f"和 {ref} 对比超时，剩余 Python 测试未判定"
+            elif code not in (0, 1) or not read_junit(out / "python.xml", lane, tree):
+                note = f"和 {ref} 对比时 pytest 未正常返回结果（退出码 {code}，见 baseline/python.log）"
+            else:
                 present |= set(ids)
                 failing_there |= {f.key for f in lane.failures}
             break
@@ -871,8 +898,10 @@ def compare_with_head(lanes: list[Lane], ref: str, logs: Path, deadline: float) 
                 failing_there |= {f.key for f in lane.failures}
 
         for f in failures:
+            if note and f.lane == "py" and f.key in ids:
+                continue
             f.verdict = "old" if f.key in failing_there else "new" if f.key in present else "absent"
-        return ""
+        return note
     except (subprocess.CalledProcessError, OSError) as exc:
         return f"没能和 {ref} 对比：{exc}"
     finally:

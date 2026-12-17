@@ -8,8 +8,7 @@ from app.assistant import context as assistant_context
 from app.assistant.page import PageToolRegistry
 from app.agents.supervision import (
     POLL_SECONDS, RUNNING_STATUSES, OversightSettings, digest_has_progress, digest_highlights,
-    in_long_single_step, progress_digest, requires_assessment, restore_review_state, review_due_at_ms,
-    review_observation, scan_alerts, task_brief,
+    progress_digest, requires_assessment, restore_review_state, review_observation, scan_alerts, task_brief,
 )
 from app.context.configuration import conversation_strategy
 from app.context.image_one_turn import conversation_image_one_turn
@@ -51,6 +50,11 @@ from app.web_console.notification_delivery import (
     notification_ids,
     notification_items,
 )
+
+# The controller's requests ask for a 1-hour prompt cache (prompt_cache_ttl below).
+# Past it, a context larger than this is compacted before it is written again.
+CONTROLLER_PROMPT_CACHE_TTL_S = 3600
+CACHE_EXPIRED_COMPACT_MIN_TOKENS = 200_000
 
 
 class WebAdminChatRunMixin:
@@ -367,8 +371,13 @@ class WebAdminChatRunMixin:
                 from app.cron.executor import PROVENANCE as CRON_PROVENANCE
                 llm_text = CRON_PROVENANCE + "\nTrusted Cron run: " + cron_run_id + "\n\n" + llm_text
             if collab_request_id:
-                from app.collab.prompts import REQUEST_PROVENANCE
-                llm_text = REQUEST_PROVENANCE + "\nTrusted requestId: " + collab_request_id + "\n\n" + llm_text
+                from app.collab.prompts import loads_authorization, request_provenance
+                collab = getattr(self, "collab", None)
+                request_row = await collab.request(collab_request_id) if collab else None
+                authorization = loads_authorization(request_row or {})
+                sender_row = await collab.conversation(request_row["from_conversation_uuid"]) if authorization else None
+                llm_text = (request_provenance(authorization, sender_title=str((sender_row or {}).get("title") or ""))
+                            + "\nTrusted requestId: " + collab_request_id + "\n\n" + llm_text)
             if background_control_payload:
                 llm_text += (
                     "\n\n<background-agent-control-context>\n"
@@ -484,9 +493,10 @@ class WebAdminChatRunMixin:
                 )
                 await self._clear_prompt_suggestions(conversation_uuid)
 
+            max_run_seconds = self.config.agent.max_run_wall_seconds
             agent = Agent(
                 backend, run_tools,
-                max_run_wall_seconds=self.config.agent.max_run_wall_seconds,
+                max_run_wall_seconds=max_run_seconds,
                 no_progress_rounds=self.config.agent.no_progress_rounds,
                 tool_result_max_chars=max_tool_result_chars(
                     ctx_window, self.config.tools.tool_result_max_chars,
@@ -637,6 +647,8 @@ class WebAdminChatRunMixin:
                 strategy_resolver=lambda: conversation_strategy(self.db, conversation_uuid, self.config.context_management.default_strategy),
                 image_one_turn_resolver=lambda: conversation_image_one_turn(self.db, conversation_uuid=conversation_uuid),
                 strategies={"model_summary": ModelSummaryStrategy(self.config, self.llm_factory, model_label, on_model_call=_summary_model_call)},
+                cache_ttl_s=CONTROLLER_PROMPT_CACHE_TTL_S,
+                cache_expired_min_tokens=CACHE_EXPIRED_COMPACT_MIN_TOKENS,
             )
             persister.window_runtime = window_runtime
 
@@ -898,18 +910,21 @@ class WebAdminChatRunMixin:
                         if key in previous:
                             next_state[key] = previous[key]
                     oversight: dict[str, Any] = {}
+                    task_alerts: list[dict[str, Any]] = []
+                    progressed = False
                     if status in RUNNING_STATUSES:
                         through = int(review_events["highWater"] or 0)
                         digest = await progress_digest(
                             self.db, task, after_seq=int(previous.get("digestSeq") or 0), through_seq=through,
                         )
-                        digest["brief"] = await task_brief(self.db, task)
+                        if not previous.get("digestSeq"):
+                            # The brief does not change; it goes with the first report only.
+                            digest["brief"] = await task_brief(self.db, task)
                         task_alerts = await scan_alerts(
                             self.db, task, previous, oversight_settings, workspace=oversight_workspace,
                         )
-                        due = review_due_at_ms(task, previous, oversight_settings, in_long_step=False)
                         progressed = digest_has_progress(digest)
-                        if progressed or (due is not None and now_ms >= due):
+                        if progressed:
                             next_state["reviewedAtMs"] = now_ms
                         next_state["digestSeq"] = through
                         next_state["alertSeq"] = through
@@ -934,14 +949,33 @@ class WebAdminChatRunMixin:
                                 "note": str(digest.get("agentNote") or "")[:160],
                                 "alerts": [item["message"] for item in task_alerts],
                             })
+                    elif status in terminal_statuses and status != previous.get("status"):
+                        # Alerts held for a wake come with the Agent's last report, not end with it.
+                        task_alerts = await scan_alerts(
+                            self.db, task, previous, oversight_settings, workspace=oversight_workspace,
+                        )
+                        if task_alerts:
+                            next_state["raisedAlerts"] = [
+                                *list(previous.get("raisedAlerts") or [])[-200:], *(item["key"] for item in task_alerts),
+                            ]
+                            oversight["alerts"] = [
+                                {key: value for key, value in item.items() if key not in {"key", "taskUuid", "title"}}
+                                for item in task_alerts
+                            ]
+                            alerts.extend({key: value for key, value in item.items() if key != "key"}
+                                          for item in task_alerts)
+                            card_agents.append({
+                                "taskUuid": task_uuid, "title": str(getattr(task, "title", "") or ""),
+                                "highlights": [], "note": "", "alerts": [item["message"] for item in task_alerts],
+                            })
                     if (
-                        status in terminal_statuses
-                        and status == previous.get("status")
+                        (status in terminal_statuses and status == previous.get("status")
+                         or status in RUNNING_STATUSES and previous and not progressed and not task_alerts)
                         and not observation["hasActivity"]
                         and not observation["eventPage"]["hasMore"]
                         and not events
                     ):
-                        # Unchanged terminal Agents are only counted; the
+                        # Agents with nothing new are only counted; the
                         # cursor keeps a later wait from treating them as new.
                         unchanged_cursors[task_uuid] = [
                             int(next_state["lastEventSeq"] or 0), int(next_state["observedEventSeq"] or 0), status,
@@ -1004,7 +1038,7 @@ class WebAdminChatRunMixin:
                     "agents": snapshots,
                     **({"unchangedAgents": {
                         "count": len(unchanged_cursors),
-                        "note": "Terminal Agents with no change since the last Agent(action=wait) are omitted; use Agent(action=info, op=get) for their snapshot.",
+                        "note": "Agents with no change since the last Agent(action=wait) are omitted; use Agent(action=info, op=get) for their snapshot.",
                         "cursors": unchanged_cursors,
                     }} if unchanged_cursors else {}),
                     "notifications": controller_notifications,
@@ -1012,40 +1046,40 @@ class WebAdminChatRunMixin:
                     "resultCount": sum(count for _tokens, count in result_budgets),
                 }
 
-            async def _review_cap_at() -> float | None:
-                """Earliest review deadline of the running Agents (epoch seconds)."""
-                dues = []
-                for task in await _scoped_agent_tasks(include_terminal=False):
-                    state = last_agent_review.get(task.task_uuid, {})
-                    long_step = await in_long_single_step(self.db, task.task_uuid, state)
-                    due = review_due_at_ms(task, state, oversight_settings, in_long_step=long_step)
-                    if due is not None:
-                        dues.append(due)
-                return min(dues) / 1000 if dues else None
-
             async def _has_new_alerts() -> bool:
                 # Detection only; the snapshot that reports an alert marks it raised.
+                # Alerts that are not urgent wait there for the next wake.
                 for task in await _scoped_agent_tasks(include_terminal=False):
-                    if task.status in RUNNING_STATUSES and await scan_alerts(
+                    if task.status in RUNNING_STATUSES and any(item["urgent"] for item in await scan_alerts(
                         self.db, task, last_agent_review.get(task.task_uuid, {}), oversight_settings,
                         workspace=oversight_workspace,
-                    ):
+                    )):
                         return True
                 return False
 
+            async def _wait_for_input(seconds: int) -> str:
+                # Leave the message in the queue for the normal steering boundary.
+                controller_wake.clear()
+                if steering.has_pending(chat_id):
+                    return "user_input"
+                delay = seconds
+                if max_run_seconds > 0:
+                    remaining = max_run_seconds - (time.monotonic() - result.start_monotonic)
+                    delay = min(seconds, remaining)
+                try:
+                    async with asyncio.timeout(delay):
+                        await controller_wake.wait()
+                except TimeoutError:
+                    return "run_limit" if delay < seconds else "elapsed"
+                return "user_input" if steering.has_pending(chat_id) else "notification"
+
             async def _sleep_until_wake(requested_at: float | None) -> str:
-                """Sleep until an event, the requested review, a review deadline or an alert."""
+                """Sleep until an event, the requested review or an urgent alert."""
                 while True:
-                    cap_at = await _review_cap_at()
                     now = time.time()
                     if requested_at is not None and now >= requested_at:
                         return "review_due"
-                    if cap_at is not None and now >= cap_at:
-                        return "review_cap"
-                    timeout = POLL_SECONDS
-                    for deadline in (requested_at, cap_at):
-                        if deadline is not None:
-                            timeout = min(timeout, max(0.01, deadline - now))
+                    timeout = POLL_SECONDS if requested_at is None else min(POLL_SECONDS, max(0.01, requested_at - now))
                     try:
                         await asyncio.wait_for(controller_wake.wait(), timeout=timeout)
                         return "task_notification"
@@ -1098,7 +1132,7 @@ class WebAdminChatRunMixin:
                 queued_requires_wake = (not active and bool(queued_notifications)) or any(
                     bool(item.get("requiresDecision")) or str(item.get("kind") or "") == "task-notification-collab"
                     or str(item.get("status") or "")
-                    in {"needs_openbear_control", "failed", "cancelled", "interrupted"}
+                    in {"needs_openbear_control", "completed", "failed", "cancelled", "interrupted"}
                     for item in queued_notifications
                     if isinstance(item, dict)
                 )
@@ -1136,25 +1170,7 @@ class WebAdminChatRunMixin:
                 wait_cycle_uuid = str(uuid.uuid4())
                 started_at = time.time()
                 requested_at = started_at + review_after_s if mode == "review_after" and review_after_s > 0 else None
-                cap_at = await _review_cap_at()
-                review_schedule: dict[str, Any] = {}
-                if cap_at is not None and (requested_at is None or cap_at < requested_at):
-                    review_schedule = {
-                        "requestedSeconds": int(review_after_s) if requested_at else None,
-                        "appliedSeconds": max(0, int(cap_at - started_at)),
-                        "capped": True,
-                        "reason": (
-                            f"An Agent must be reviewed within {int(oversight_settings.first_review_s)} s of its start "
-                            f"and then at most every {int(oversight_settings.max_review_interval_s)} s."
-                        ),
-                    }
-                    review_after_s = float(review_schedule["appliedSeconds"])
-                elif requested_at is not None and review_after_s > oversight_settings.max_review_interval_s:
-                    review_schedule = {
-                        "requestedSeconds": int(review_after_s), "appliedSeconds": int(review_after_s), "capped": False,
-                        "reason": "Every running Agent is inside one tool call that began before its last review; the cap returns as soon as that call ends.",
-                    }
-                planned_review_at_ms = int((time.time() + review_after_s) * 1000) if review_after_s > 0 and (mode == "review_after" or review_schedule) else 0
+                planned_review_at_ms = int(requested_at * 1000) if requested_at is not None else 0
                 status_text = "等待 Agent 事件" if mode == "event_only" else f"计划 {int(review_after_s)} 秒后统一复查 Agent"
                 agents_waiting = len(active) - len(collab_waiting)
                 if collab_waiting:
@@ -1242,10 +1258,6 @@ class WebAdminChatRunMixin:
                     status_text = "统一复查时间已到" if collab_waiting else "Agent 统一复查时间已到"
                     status_value = "completed"
                     active_value = False
-                elif wake_reason == "review_cap":
-                    status_text = "已到复查时限，主控复查 Agent 进展"
-                    status_value = "completed"
-                    active_value = False
                 elif wake_reason == "supervision_alert":
                     status_text = "Agent 出现需要关注的情况，已唤醒主控"
                     status_value = "completed"
@@ -1276,8 +1288,6 @@ class WebAdminChatRunMixin:
                     "taskCounts": summary,
                     "agents": list(supervision_card.get("agents") or []),
                 })
-                if review_schedule:
-                    snapshot["reviewSchedule"] = review_schedule
                 if assessments:
                     snapshot["assessmentsRecorded"] = len(assessments)
                 if wake_reason == "user_interruption":
@@ -1345,6 +1355,7 @@ class WebAdminChatRunMixin:
                 soft_stop_check=(lambda: self.control_actions.consume_soft_stop(chat_id)) if self.control_actions is not None else None,
                 task_notification=_task_notification_cb, conversation_event=_conversation_event_cb,
                 web_confirm=lambda payload: self._web_confirm(conversation_uuid, payload), agent_wait=_agent_wait,
+                wait_for_input=_wait_for_input,
                 webhook_assignment_id=webhook_assignment_id,
                 webhook_owner_id=int((conversation or {}).get("owner_chat_id") or 0),
                 webhook_automatic=bool(webhook_assignment_id),

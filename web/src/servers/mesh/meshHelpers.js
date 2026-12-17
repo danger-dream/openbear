@@ -587,7 +587,7 @@ export const HEALTH = [
   ['initialTimeoutMs', '起始探测超时', '毫秒', 3000], ['minTimeoutMs', '最短探测超时', '毫秒', 2000], ['maxTimeoutMs', '最长探测超时', '毫秒', 10000],
   ['consecutiveFailures', '连续超时几次算故障', '次', 3], ['readySuccesses', '连续成功几次算可用', '次', 3], ['handshakeGraceMs', '握手宽限', '毫秒', 6000],
   ['returnHealthyMs', '优先入口健康多久后切回', '毫秒', 60000], ['minResidenceMs', '两次切换的最短间隔', '毫秒', 60000],
-  ['leaseMs', '归属租约', '毫秒', 30000], ['leaseRefreshMs', '租约刷新间隔', '毫秒', 5000]];
+  ['leaseMs', '归属租约', '毫秒', 60000], ['leaseRefreshMs', '租约刷新间隔', '毫秒', 15000]];
 
 // ---- events: what the data plane (node/mesh) and the controller record, read in Chinese ----
 // Names are servers' names; ids, keys and sequence numbers stay out of the text. A detail that

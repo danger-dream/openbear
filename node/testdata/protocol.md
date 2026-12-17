@@ -62,14 +62,18 @@ The JSON text in auth.params. `probe` marks a connection that only proves an add
 {"t": "welcome", "sig": "<base64>", "paramsSig": "<base64>"}
 ```
 
-## Session (AES-GCM sealed binary frames: kind 0 JSON, kind 1 terminal bytes)
+## Session (AES-GCM sealed binary frames: kind 0 JSON, kind 1 terminal bytes, kind 2 report stream)
 
 A terminal frame is kind 1, then the session id as 4 bytes big-endian, then the bytes.
+
+A report frame is kind 2, then the next part of one raw deflate stream that only the session's
+reports go into, each part ending in a sync flush: the part inflates to one msg:report. A node sends
+reports so once the session config says `reportStream`, as JSON otherwise.
 
 ### msg:config
 The controller's first sealed message.
 ```json
-{"t": "config", "interval": "<number>", "protocol": "<int>", "protocolMin": "<int>", "signedParams": true, "probe?": true}
+{"t": "config", "interval": "<number>", "protocol": "<int>", "protocolMin": "<int>", "signedParams": true, "probe?": true, "reportStream?": true}
 ```
 
 ### info
@@ -84,7 +88,7 @@ The node's first sealed message, and again when its addresses or browser change.
 ```json
 {"t": "hello", "info": "<ref:info>", "caps": {"exec": "<bool>", "terminal": "<bool>", "browser": "<bool>"},
  "version": "<string>", "build": "<hex64>", "endpoint": "<string>", "backup": "<bool>",
- "features": ["fs.edit", "jobs", "exec.shell", "mesh", "net", "access.mesh", "net.ports", "ddns", "http.local", "mesh.confirmed", "fs.transfer", "fs.write.noReplace", "host", "host.processIdentity", "net.http", "front", "latency", "latency.http", "mesh.standby", "browser.update", "mesh.proxy.entries", "mesh.routing.members", "mesh.routing.paths", "mesh.routing.paths.backup", "mesh.routing.paths.probe", "mesh.routing.noTransit", "mesh.routing.tuning", "mesh.routing.smooth", "mesh.fastPorts", "mesh.forwards"],
+ "features": ["fs.edit", "jobs", "exec.shell", "mesh", "net", "access.mesh", "net.ports", "ddns", "http.local", "mesh.confirmed", "fs.transfer", "fs.write.noReplace", "host", "host.processIdentity", "net.http", "net.http.v2", "net.dns", "net.smtp_banner", "front", "latency", "latency.http", "mesh.standby", "browser.update", "mesh.proxy.entries", "mesh.routing.members", "mesh.routing.paths", "mesh.routing.paths.backup", "mesh.routing.paths.probe", "mesh.routing.noTransit", "mesh.routing.tuning", "mesh.routing.smooth", "mesh.routing.quiet", "mesh.fastPorts", "mesh.forwards", "exec.env", "desktop.builtin", "desktop.guide"],
  "protocol": 1, "protocolMin": 1, "front?": "<bool>", "frontAccess?": "<ref:frontAccess>"}
 ```
 
@@ -103,6 +107,7 @@ system tells them cheaply (Linux both, Windows established only).
   "load": ["<number>", "<number>", "<number>"], "disk": {"total": "<int>", "used": "<int>"},
   "io": {"readRate": "<int>", "writeRate": "<int>"}, "net": {"rx": "<int>", "tx": "<int>", "rxRate": "<int>", "txRate": "<int>"},
   "tcp": "<int>", "udp": "<int>", "tcpEstab?": "<int>", "tcpListen?": "<int>", "processes": "<int>", "uptime": "<int>", "boot": "<int>", "nodeRss": "<int>"},
+ "desktopCapable?": "<bool>", "desktopReady?": "<bool>", "desktopStatus?": "<any>",
  "mesh?": "<any>"}
 ```
 
@@ -192,9 +197,17 @@ its queued input exceeds 1 MiB or its 1024-frame input queue is full; these are 
 ```
 
 ### call:exec
+`env` ({NAME: value}, feature `exec.env`) gives the command credentials as environment variables; see call:exec/env.
 ```json
-{"params": {"command": "pwd; cat; printf '%s' \"$((6*7))\" >&2; exit 2", "timeout": 30, "cwd": "<dir>", "stdin": "hi", "shell?": "sh"},
+{"params": {"command": "pwd; cat; printf '%s' \"$((6*7))\" >&2; exit 2", "timeout": 30, "cwd": "<dir>", "stdin": "hi", "shell?": "sh", "env?": "<any>"},
  "result": {"exitCode": 2, "stdout": "<dir>\nhi", "stderr": "42", "truncated": false, "timedOut": false, "durationMs": "<int>", "shell": "/bin/sh"}}
+```
+
+### call:exec/env
+Their values come back masked as [凭据:NAME], in stdout and stderr alike.
+```json
+{"params": {"command": "printf '%s|' \"$OB_SECRET\"; printf '%s' \"$OB_SECRET\" >&2", "timeout": 30, "cwd": "", "stdin": "", "env": {"OB_SECRET": "s3cr3t-value"}},
+ "result": {"exitCode": 0, "stdout": "[凭据:OB_SECRET]|", "stderr": "[凭据:OB_SECRET]", "truncated": false, "timedOut": false, "durationMs": "<int>", "shell": "<string>"}}
 ```
 
 ### call:exec/timeout
@@ -311,8 +324,9 @@ Text with \n matches a file written with \r\n, and the new text gets \r\n too.
 ```
 
 ### call:job.start
+`env` as in call:exec: in the runner's environment only, never in the job's files, and masked in its log.
 ```json
-{"params": {"command": "echo begin; sleep 1; echo end; exit 3", "cwd": "", "stdin": ""}, "result": "<ref:job>"}
+{"params": {"command": "echo begin; sleep 1; echo end; exit 3", "cwd": "", "stdin": "", "env?": "<any>"}, "result": "<ref:job>"}
 ```
 
 ### call:job.list
@@ -356,6 +370,21 @@ The node proves the new address with a probe handshake before saving it, then re
 The node serves its fronts' access on port (0: stops), keeps it across restarts and says hello again.
 ```json
 {"params": {"port": 0}, "result": {"port": 0}}
+```
+
+### call:desktop.guide
+Only on a viewer's explicit desktop open. On an unlocked Mac with missing permissions,
+notify the local GUI agent. `sent` does not imply any grant. This never starts a stream.
+```json
+{"params": {}, "result": {"status": "<any>", "sent": "<bool>"}}
+```
+
+### call:desktop.status
+Nodes with `desktop.builtin` serve the native desktop through the existing authorized tunnel;
+they do not accept independent install or removal calls. A status check does not use a session. In addition to
+state the node may report installed, running, version, busy, permissions, reason, detail and progress.
+```json
+{"params": {}, "result": {"status": "<any>"}}
 ```
 
 ### call:uninstall
@@ -473,5 +502,5 @@ The list below is the shared executable fixture, not an exhaustive list of metho
 requires command execution for http.local, browser.config and the implemented mesh methods
 (status, install, apply, tls, upgrade, uninstall, prepare, activate, confirm, abort).
 ```json
-["exec", "update", "fs.list", "fs.stat", "fs.read", "fs.write", "fs.writeSafe", "fs.edit", "job.start", "job.list", "job.status", "job.stop"]
+["exec", "update", "fs.list", "fs.stat", "fs.read", "fs.write", "fs.writeSafe", "fs.edit", "job.start", "job.list", "job.status", "job.stop", "desktop.status", "desktop.guide"]
 ```

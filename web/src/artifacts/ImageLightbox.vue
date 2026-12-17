@@ -7,6 +7,7 @@ const props = defineProps({
 	urlList: {type: Array, default: () => []},
 	initialIndex: {type: Number, default: 0},
 	infinite: {type: Boolean, default: true},
+	paused: Boolean,
 	closeOnPressEscape: {type: Boolean, default: true},
 	hideOnClickModal: {type: Boolean, default: true},
 	teleported: {type: Boolean, default: true},
@@ -490,6 +491,7 @@ function onTouchEnd(event) {
 }
 
 function onKeydown(event) {
+	if (props.paused) return;
 	switch (event.key) {
 		case "Escape":
 			if (props.closeOnPressEscape) {
@@ -585,15 +587,17 @@ defineExpose({setActiveItem, prev, next, reset: () => resetTransform(true), togg
 			     @click.self="hideOnClickModal && hide()"></div>
 
 			<header class="image-lightbox-topbar">
-				<div class="image-lightbox-status">
-					<span v-if="!isSingle" class="el-image-viewer__progress image-lightbox-pill" aria-label="图片序号">{{ activeIndex + 1 }} / {{ urlList.length }}</span>
-					<button v-if="Math.round(scale * 100) !== 100 || mode === 'original'"
-					        type="button"
-					        class="image-lightbox-pill is-interactive"
-					        title="点击还原到适应屏幕"
-					        aria-label="还原缩放比例"
-					        @click.stop="handleActions('reset')">{{ zoomPercent }}</button>
-				</div>
+				<slot name="status" :index="activeIndex" :zoom="zoomPercent">
+					<div class="image-lightbox-status">
+						<span v-if="!isSingle" class="el-image-viewer__progress image-lightbox-pill" aria-label="图片序号">{{ activeIndex + 1 }} / {{ urlList.length }}</span>
+						<button v-if="Math.round(scale * 100) !== 100 || mode === 'original'"
+						        type="button"
+						        class="image-lightbox-pill is-interactive"
+						        title="点击还原到适应屏幕"
+						        aria-label="还原缩放比例"
+						        @click.stop="handleActions('reset')">{{ zoomPercent }}</button>
+					</div>
+				</slot>
 				<div class="image-lightbox-top-actions">
 					<a v-if="currentImg"
 					   class="image-lightbox-icon-btn image-lightbox-download"
@@ -606,6 +610,7 @@ defineExpose({setActiveItem, prev, next, reset: () => resetTransform(true), togg
 					   @click.stop="onDownloadClick">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 17v3h14v-3"/></svg>
 					</a>
+					<slot name="actions" :index="activeIndex"/>
 					<button type="button"
 					        class="el-image-viewer__btn el-image-viewer__close image-lightbox-icon-btn"
 					        aria-label="关闭图片预览"

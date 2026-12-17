@@ -342,7 +342,8 @@ async def test_switch_is_scoped_to_one_conversation(web_env, monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("levels,fast,expected", [
-    (["low", "high"], True, "high"),
+    # The previous high level is available too, but a switch starts at the new model's default.
+    (["low", "high"], True, "low"),
     (["low"], False, "low"),
     ([], False, "off"),
 ])

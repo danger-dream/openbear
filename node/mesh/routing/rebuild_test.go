@@ -60,7 +60,7 @@ func TestGraphBuiltOnlyOnChange(t *testing.T) {
 	fresh(t, "A", s.r)
 
 	g = s.r.graph
-	s.now = s.now.Add(advertExpiry + time.Second)
+	s.now = s.now.Add(advertHold + time.Second)
 	s.r.Tick()
 	if s.r.graph == g {
 		t.Fatal("kept after the advertisements expired")

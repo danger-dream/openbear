@@ -15,7 +15,7 @@ type Parameters struct {
 }
 
 func Defaults() Parameters {
-	return Parameters{time.Second, 2 * time.Second, 30 * time.Second, 3 * time.Second, 2 * time.Second, 10 * time.Second, 3, 3, 6 * time.Second, 60 * time.Second, 60 * time.Second, 30 * time.Second, 5 * time.Second}
+	return Parameters{time.Second, 2 * time.Second, 30 * time.Second, 3 * time.Second, 2 * time.Second, 10 * time.Second, 3, 3, 6 * time.Second, 60 * time.Second, 60 * time.Second, 60 * time.Second, 15 * time.Second}
 }
 
 func (p Parameters) Validate() error {

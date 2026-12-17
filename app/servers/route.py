@@ -130,6 +130,14 @@ def retier(route):
                                  for k, r in route['results'].items()}}
 
 
+def without_hops(route):
+    """A result as the listing shows it: each line without its hop-by-hop trace (most of its size)."""
+    if not route or not isinstance(route.get('results'), dict):
+        return route
+    return {**route, 'results': {k: {f: v for f, v in r.items() if f != 'hops'} if isinstance(r, dict) else r
+                                 for k, r in route['results'].items()}}
+
+
 class RouteChecks(ServerChecks):
     """Keeps each server's newest result in its node record, under route:
     {v, at, ip, results: {bj-ct: {line, tier, rttMs, reached, error, hops}, ...}}."""

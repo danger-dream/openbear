@@ -175,6 +175,9 @@ type Agent struct {
 	browserOnce sync.Once
 	browser     *browserHost
 
+	desktopOnce sync.Once
+	desktop     *desktopManager
+
 	jobsOnce sync.Once
 	jobStore *jobStore
 	jobDir   string // tests point it elsewhere
@@ -220,6 +223,9 @@ type envelope struct {
 	// whether it went by them. A controller from before them sends neither.
 	ParamsSig    string `json:"paramsSig,omitempty"`
 	SignedParams *bool  `json:"signedParams,omitempty"`
+	// ReportStream, in the session config, says the controller reads reports
+	// sent as kindReport; one from before it gets them as plain JSON.
+	ReportStream bool `json:"reportStream,omitempty"`
 }
 
 func NewAgent(c Config, logger *log.Logger) *Agent {
@@ -552,7 +558,7 @@ func (a *Agent) session(parent context.Context) error {
 	// The next session, which may follow at once when the address changes,
 	// samples the same Collector: this one's reports end first.
 	reported := make(chan struct{})
-	go func() { a.report(ctx, ch, interval); close(reported) }()
+	go func() { a.report(ctx, ch, interval, first.ReportStream); close(reported) }()
 	defer func() { cancel(); <-reported }()
 	ts := newTerminals()
 	defer ts.closeAll()
@@ -629,7 +635,12 @@ func (a *Agent) refreshIPs(ctx context.Context, ch *channel, force bool) {
 	}
 }
 
-func (a *Agent) report(ctx context.Context, ch *channel, interval time.Duration) {
+func (a *Agent) report(ctx context.Context, ch *channel, interval time.Duration, compressed bool) {
+	send := ch.send
+	if compressed {
+		stream := &reportStream{}
+		send = func(v any) error { return stream.send(ch, v) }
+	}
 	a.Collector.Sample() // prime the CPU and network deltas
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -643,11 +654,17 @@ func (a *Agent) report(ctx context.Context, ch *channel, interval time.Duration)
 			go a.refreshIPs(ctx, ch, true)
 		case <-ticker.C:
 			report := map[string]any{"t": "report", "m": a.Collector.Sample()}
+			if a.config().Capabilities.Exec {
+				desktopStatus := a.desktopMgr().reportStatus(false)
+				report["desktopStatus"] = desktopStatus
+				report["desktopCapable"] = desktopStatus["state"] != "no_display"
+				report["desktopReady"] = desktopStatus["state"] == "ready"
+			}
 			sent := a.addMeshReport(report)
 			if a.meshPublicIPChanged(report) {
 				go a.refreshIPs(ctx, ch, true)
 			}
-			if ch.send(report) != nil {
+			if send(report) != nil {
 				ch.conn.Close()
 				return
 			}
@@ -723,6 +740,9 @@ func (a *Agent) dispatch(ctx context.Context, m envelope) (result any, next erro
 	case "ping":
 		return map[string]any{"version": Version}, nil, nil
 	case "uninstall":
+		if err := a.desktopMgr().cleanupForNode(ctx, a.ConfigPath); err != nil {
+			return nil, nil, err
+		}
 		return map[string]any{"version": Version}, ErrUninstalled, nil
 	case "config.url":
 		result, err = a.changeURL(ctx, m.Params)
@@ -763,6 +783,7 @@ func (a *Agent) dispatch(ctx context.Context, m envelope) (result any, next erro
 		switch m.Method {
 		case "exec", "update", "fs.list", "fs.stat", "fs.read", "fs.write", "fs.writeSafe", "fs.edit", "fs.transfer", "fs.hash", "fs.cancel",
 			"job.start", "job.list", "job.status", "job.stop", "front.serve",
+			"desktop.status", "desktop.guide",
 			"mesh.status", "mesh.install", "mesh.apply", "mesh.tls", "mesh.upgrade", "mesh.uninstall",
 			"mesh.prepare", "mesh.activate", "mesh.confirm", "mesh.abort":
 			return nil, nil, errors.New("capability_disabled")
@@ -791,6 +812,8 @@ func (a *Agent) dispatch(ctx context.Context, m envelope) (result any, next erro
 		result, err = a.jobs().handle(m.Method, m.Params)
 	case "front.serve":
 		result, err = a.frontServe(m.Params)
+	case "desktop.status", "desktop.guide":
+		result, err = a.desktopCall(ctx, m.Method, m.Params)
 	case "mesh.status", "mesh.install", "mesh.apply", "mesh.tls", "mesh.upgrade", "mesh.uninstall",
 		"mesh.prepare", "mesh.activate", "mesh.confirm", "mesh.abort", "mesh.probe":
 		result, err = a.meshCall(ctx, m.Method, m.Params)

@@ -20,6 +20,7 @@ import DdnsSheet from '../ddns/DdnsSheet.vue';
 import BgpSection from '../servers/detail/BgpSection.vue';
 import { loadRates, storedRates } from '../servers/fxRates.js';
 import { ensureFlagFont, flag, platformOf, safeError, setServerZone } from '../servers/serverHelpers.js';
+import { openDesktop } from '../servers/desktopPage.js';
 import { ddnsRequest } from '../ddns/ddnsLink.js';
 import { openRequest, takeOpenRequest } from '../assistant/openScope.js';
 import '../instances/instances.css';
@@ -138,7 +139,6 @@ function closeTab(id) {
 }
 function showTerminal() { terminalMounted.value = true; active.value = 'terminal'; }
 function openTerminal(item) { showTerminal(); terminalRequest.value = {serverId: item.id, kind: 'terminal', nonce: Date.now()}; }
-function openDesktop(item) { showTerminal(); terminalRequest.value = {serverId: item.id, kind: 'desktop', nonce: Date.now()}; }
 function showMesh(serverId = '') {
   meshMounted.value = true; active.value = 'mesh';
   if (serverId) meshFocus.value = {serverId, nonce: Date.now()};
@@ -270,9 +270,9 @@ watch(bgpFor, open => {
 
     <div class="sv-body">
       <div v-show="active === 'probe'" class="sv-scroll">
-        <ProbeBoard :items="items" :now="now" :loading="loading" :spark="spark" :pings="pings" :build="build" :fx="fx" @open="openServer" @terminal="openTerminal" @desktop="openDesktop" @bgp="openBgp" @add="open('add')" @changed="load(true)" @reordered="reordered" />
+        <ProbeBoard :items="items" :now="now" :loading="loading" :spark="spark" :pings="pings" :build="build" :fx="fx" @open="openServer" @terminal="openTerminal" @bgp="openBgp" @add="open('add')" @changed="load(true)" @reordered="reordered" />
       </div>
-      <TerminalWorkbench v-if="terminalMounted" v-show="active === 'terminal'" :items="items" :request="terminalRequest" @count="terminalCount = $event" @files="openFiles" @batch="openBatch" />
+      <TerminalWorkbench v-if="terminalMounted" v-show="active === 'terminal'" :items="items" :request="terminalRequest" @count="terminalCount = $event" @desktop="openDesktop" @files="openFiles" @batch="openBatch" />
       <div v-if="meshMounted" v-show="active === 'mesh'" class="sv-scroll">
         <MeshView :active="active === 'mesh'" :items="items" :focus="meshFocus" @open-server="id => itemOf(id) && openServer(itemOf(id))" />
       </div>

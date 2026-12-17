@@ -18,7 +18,7 @@ export function server(id, name, {group = '', region = 'SG', cpu = 10, mem = 30,
   const live = node && online ? {online: true, connectedAtMs: Date.now() - 3600000, version, caps: {exec, terminal}, at: Date.now(), m: sample(cpu, mem, disk, steal)} : null;
   return {id, name, local, ssh, usedBy: [], region, install: null, live,
     profile: {group, region, sort: 0, billing: {price, currency, cycle, startedAt: '', expiresAt: day(expires), autoRenew: false}, traffic: {limit: limit * GB, type: 'max', resetDay: 0}},
-    node: node ? {enrolledAtMs: Date.now() - 86400000, lastSeenAtMs: Date.now() - (online ? 0 : 7200000), online, version, latest: '0.13.1', updateAvailable: outdated && online,
+    node: node ? {uninstallPending: false, enrolledAtMs: Date.now() - 86400000, lastSeenAtMs: Date.now() - (online ? 0 : 7200000), online, version, latest: '0.13.1', updateAvailable: outdated && online,
       caps: {exec, terminal}, features: ['host', 'host.processIdentity', 'fs.write.noReplace'], info, geo: null} : null,
     traffic: node ? {periodStart: day(-10), resetDay: 1, rx: used * GB, tx: used * GB / 3, type: 'max', used: used * GB, limit: limit * GB} : null};
 }
@@ -125,6 +125,11 @@ export const CLASHES = {
 // The check stage stops on a clash: that step fails with the message, the rest stay pending.
 export const clashed = (install, clash) => ({...install, state: 'failed', error: clash.error, message: clash.message, existing: clash.existing,
   steps: install.steps.map(x => x.key === 'check' ? {...x, state: 'failed', detail: clash.message} : {...x, state: 'pending'})});
+function listedRoute(route) {
+  if (!route?.results) return {};
+  return {route: {...route, results: Object.fromEntries(Object.entries(route.results).map(([key, {hops, ...rest}]) => [key, rest]))}};
+}
+
 // Each poll of a server being installed advances one step.
 export function advance(install) {
   const steps = install.steps, i = steps.findIndex(x => x.state !== 'done');
@@ -233,9 +238,10 @@ export function createServersBackend({tweak = null, fx = FX, release = null, rec
       let data = {ok: true};
       // A detail page follows its install through the list: a clash shows there at the check.
       if (path === '/api/servers' && method === 'GET') for (const i of items) if (i.clash && i.install?.state === 'running') i.install = clashed(i.install, i.clash);
-      // As the controller: a check switched off, or a server in mainland China, has its results kept, not listed.
+      // As the controller: a check switched off, or a server in mainland China, has its results kept, not listed;
+      // a listed route leaves out its hops, which the server's own record carries.
       if (path === '/api/servers' && method === 'GET') data = {ok: true, settings, node: release || {available: true, version: '0.13.1', source: 'local', latest: '', checkedAtMs: 0, error: ''},
-        items: items.map(i => i.node ? {...i, node: {...i.node, ...Object.fromEntries(['unlock', 'route'].filter(k => settings.checks?.[k] === false || i.region === 'CN').map(k => [k, null]))}} : i)};
+        items: items.map(i => i.node ? {...i, node: {...i.node, ...listedRoute(i.node.route), ...Object.fromEntries(['unlock', 'route'].filter(k => settings.checks?.[k] === false || i.region === 'CN').map(k => [k, null]))}} : i)};
       else if (path.startsWith('/api/servers/mesh')) return {status: 404, json: {ok: false, error: 'not_found'}};
       else if (path === '/api/servers/node-release/check') data = {ok: true, release: recheck || {available: true, version: '1.0.2', source: 'github', latest: '1.0.2', incompatible: '', checkedAtMs: Date.now(), error: ''}};
       else if (path === '/api/servers/live') data = {ok: true, at: Date.now(), items: Object.fromEntries(items.filter(i => i.live).map(i => [i.id, {...i.live, at: Date.now(), m: {...i.live.m, net: {...i.live.m.net, rxRate: 1e6 + Math.random() * 6e5}}}]))};
@@ -347,6 +353,9 @@ export function createServersBackend({tweak = null, fx = FX, release = null, rec
         item.browserState = body.enabled ? {enabled: true, online: true, state: 'stopped', source: '', product: '', headless: false, endpoint: body.endpoint, download: body.download, epoch: ''} : {enabled: false, online: true};
         data = {ok: true, browser: item.browserState};
       } else if (path.endsWith('/browser/restart')) { item.browserState = {...item.browserState, state: 'ready', epoch: 'e2'}; data = {ok: true, browser: item.browserState}; }
+      else if (path.endsWith('/desktop/status') && method === 'GET') {
+        data = {ok: true, desktopStatus: item.live?.desktopStatus, desktopReady: item.live?.desktopReady};
+      }
       else if (path.endsWith('/desktop/config') && method === 'GET') {
         const plat = item.node?.info?.platform || item.ssh?.platform || 'linux';
         const defaultPort = plat === 'darwin' ? 5900 : 3389;
@@ -459,7 +468,13 @@ export function createServersBackend({tweak = null, fx = FX, release = null, rec
         data = {ok: true, item};
       }
       else if (path.endsWith('/node/update')) { Object.assign(item.node, {version: '0.13.1', updateAvailable: false}); data = item.updateResult || {ok: true, changed: true, from: '0.13.0', to: '0.13.1'}; }
-      else if (path.endsWith('/node') && method === 'DELETE') { const uninstalled = url.searchParams.get('uninstall') === '1'; item.node = null; item.live = null; item.traffic = null; data = {ok: true, uninstalled, item}; }
+      else if (path.endsWith('/node') && method === 'DELETE') {
+        const uninstall = url.searchParams.get('uninstall') === '1';
+        if (uninstall && !item.live) { item.node.uninstallPending = true; data = {ok: true, uninstallPending: true, item}; }
+        else { item.node = null; item.live = null; item.traffic = null; data = {ok: true, uninstalled: uninstall, item}; }
+      } else if (path.endsWith('/node/cancel-uninstall') && method === 'POST') {
+        item.node.uninstallPending = false; data = {ok: true, item};
+      }
       else if (path.endsWith('/join') && method === 'POST') {
         const target = item.node.joinPending.serverId;
         if (body.action === 'keep') { item.node.joinPending = null; data = {ok: true, item}; }

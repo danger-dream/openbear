@@ -466,3 +466,68 @@ async def test_an_older_target_goes_on_a_node_only_when_asked_and_is_named_a_dow
     assert (await call('update_node', serverIds=[again]))['items'] == [] and again not in sent
     items = (await call('update_node', serverIds=[again], downgrade=True))['items']
     assert [(i['serverId'], i['downgrade'], i['from'], i['to']) for i in items] == [(again, True, '1.2.0', '1.0.0')]
+
+
+async def test_auto_update_defers_during_desktop_use_and_rechecks_after_download(env, node_file, monkeypatch):
+    from app.servers.desktop import _StreamSink
+    from app.servers.hub import Terminal
+    e = env
+    sid = await add_node(e, 'desktop')
+    settings(e, auto=True)
+    service = e.servers
+    session = service.hub.sessions[sid]
+    sent = []
+
+    async def node_call(owner, target, method, params, timeout):
+        sent.append(method)
+        return {'changed': False}
+
+    monkeypatch.setattr(service, '_node_call', node_call)
+    session.desktop_users = 1
+    assert await service.auto_update() == []
+    session.desktop_users = 0
+    session.desktop_changing = True
+    assert await service.auto_update() == []
+    session.desktop_changing = False
+    session.desktop_status = {'state': 'updating'}
+    assert await service.auto_update() == []
+    session.desktop_status = {}
+    session.terminals[1] = Terminal(session, 1, _StreamSink())
+    assert await service.auto_update() == []
+    session.terminals.clear()
+
+    async def begin_using(name):
+        session.desktop_status = {'busy': True}
+        return True
+    with monkeypatch.context() as patch:
+        patch.setattr(service_module.install, 'fetch_binary', begin_using)
+        assert (await service.auto_update())[0]['state'] == 'busy'
+    assert not sent and not service.auto_failed
+    session.desktop_status = {}
+    assert (await service.auto_update())[0]['ok'] and sent == ['update']
+
+
+async def test_auto_loop_leaves_busy_node_online_then_confirms_update(env, monkeypatch):
+    from tests.test_servers import newer_build, start_fake, wait_for
+    e = env
+    monkeypatch.setattr(service_module.install, 'BIN', newer_build.__wrapped__(e.tmp))
+    sid = (await api(e, 'POST', '/api/servers', {'name': 'auto-desktop'}))['item']['id']
+    node, _, _ = await start_fake(e, sid, copy=True, caps={'exec': True})
+    settings(e, auto=True)
+    first = e.servers.hub.sessions[sid]
+    first.desktop_users = 1
+    monkeypatch.setattr(service_module, 'AUTO_UPDATE_DELAY', .01)
+    monkeypatch.setattr(service_module, 'AUTO_UPDATE_EVERY', .1)
+    loop = asyncio.create_task(e.servers._auto_update_loop())
+    try:
+        await asyncio.sleep(.35)
+        assert node.version == 'dev' and e.servers.hub.sessions[sid] is first
+        first.desktop_users = 0
+
+        async def updated():
+            live = e.servers.hub.sessions.get(sid)
+            return live is not None and live is not first and live.version == '9.9.9' and live.build == node.build and sid not in e.servers.node_updates
+        await wait_for(updated, timeout=10)
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)

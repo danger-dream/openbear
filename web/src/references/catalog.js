@@ -1,12 +1,11 @@
 import { shallowReactive } from 'vue';
 import { contextWebSocket, pageSession, onSessionEnd } from '../sessionBoundary.js';
 import Fuse from 'fuse.js';
-import { pinyin } from 'pinyin-pro';
 import { catalogKey, referenceKey } from './codec.js';
 import { applyActivityReadVersions } from '../conversationActivity.js';
 import { serverDirectory, serverItem, serverReferencesOffered } from './servers.js';
 
-export const referenceCatalog = shallowReactive({items:[],ready:false,connected:false,stale:false,includeArchived:false,epoch:'',seq:0,version:null,treeStatus:null,activityReadVersions:new Map(),conversationContentLimit:0,referenceSizes:new Map()});
+export const referenceCatalog = shallowReactive({items:[],ready:false,connected:false,stale:false,includeArchived:false,epoch:'',seq:0,version:null,treeStatus:null,activityReadVersions:new Map(),conversationContentLimit:0,referenceSizes:new Map(),pinyinReady:false});
 const records = new Map();
 let searchIndex = new Fuse([], {includeScore:true,threshold:0.32,ignoreLocation:true,keys:[{name:'normalized',weight:0.6},{name:'pinyin',weight:0.2},{name:'initials',weight:0.12},{name:'pathText',weight:0.08}]});
 let socket = null, timer = null, heartbeat = null, stopped = true, retry = 0, lastMessageAt = 0;
@@ -39,10 +38,23 @@ export function applyConversationOverviewPacket(packet) {
   return true;
 }
 export function normalizeQuery(value) { return String(value || '').normalize('NFKC').toLowerCase().trim(); }
+// The pinyin dictionary is large; it loads with the first search, and until
+// then items carry no pinyin forms. Loading fills them in for every record.
+let pinyin = null, pinyinLoading = null;
+export function loadReferencePinyin() {
+  pinyinLoading ||= import('pinyin-pro').then(module => {
+    pinyin = module.pinyin;
+    for (const [key, item] of records) records.set(key, searchableItem(item));
+    serverSource = null;
+    rebuild();
+    referenceCatalog.pinyinReady = true;
+  }, () => { pinyinLoading = null; });
+  return pinyinLoading;
+}
 export function searchableItem(item) {
   const label = String(item.label || item.name || '');
-  const syllables = pinyin(label,{toneType:'none',type:'array',nonZh:'consecutive'});
-  const initials = (label.match(/[\p{Script=Han}]+|[^\p{Script=Han}]+/gu)||[]).map(part=>/\p{Script=Han}/u.test(part)?pinyin(part,{toneType:'none',type:'array'}).map(word=>word[0]).join(''):part).join('');
+  const syllables = pinyin ? pinyin(label,{toneType:'none',type:'array',nonZh:'consecutive'}) : [];
+  const initials = pinyin ? (label.match(/[\p{Script=Han}]+|[^\p{Script=Han}]+/gu)||[]).map(part=>/\p{Script=Han}/u.test(part)?pinyin(part,{toneType:'none',type:'array'}).map(word=>word[0]).join(''):part).join('') : '';
   return {...item,normalized:normalizeQuery(label+' '+(item.name || '')+(item.searchText ? ' '+item.searchText : '')),pinyin:normalizeQuery(syllables.join('')).replace(/\s/g,''),initials:normalizeQuery(initials).replace(/\s/g,''),pathText:normalizeQuery(item.group)};
 }
 function rebuild() {
@@ -122,8 +134,10 @@ function wildcardMatch(value, pattern) {
 }
 export function searchReferences(query='', {kind='',currentConversation='',limit=30,items=null}={}) {
   const q = normalizeQuery(query), compact = q.replace(/[\s._-]/g,'');
+  if (q && !referenceCatalog.pinyinReady) void loadReferencePinyin();
   const wildcard = q.includes('*');
-  const queryForms = /\p{Script=Han}/u.test(q) ? searchableItem({label:q}) : null;
+  // Without the dictionary a Chinese query has empty pinyin forms, which every item would contain.
+  const queryForms = pinyin && /\p{Script=Han}/u.test(q) ? searchableItem({label:q}) : null;
   const servers = items || (kind && kind !== 'server') ? [] : serverCandidates();
   const candidates = items ? items.map(searchableItem) : servers.length ? [...referenceCatalog.items, ...servers] : referenceCatalog.items;
   const matches = new Map();

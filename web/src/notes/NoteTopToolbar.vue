@@ -13,6 +13,7 @@ import {
   Link as LinkIcon,
   Maximize,
   Minimize,
+  Paperclip,
   Plus,
   Redo2,
   RemoveFormatting,
@@ -73,6 +74,7 @@ const emit = defineEmits([
   'open-link',
   'trigger-memo',
   'upload-image',
+  'upload-file',
   'insert-reference',
   'toggle-fullscreen',
 ]);
@@ -349,6 +351,16 @@ function applyBgColor(bg) {
         @click="emit('upload-image')"
       >
         <ImageIcon :size="14.5" />
+      </button>
+      <button
+        type="button"
+        class="sy-fmt-btn"
+        title="上传附件"
+        aria-label="上传附件"
+        @mousedown.prevent
+        @click="emit('upload-file')"
+      >
+        <Paperclip :size="14.5" />
       </button>
       <button
         type="button"

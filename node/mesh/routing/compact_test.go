@@ -2,6 +2,7 @@ package routing
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"slices"
@@ -113,27 +114,34 @@ func TestCompactDecodeChecks(t *testing.T) {
 	}
 	bin, _ := base64.RawStdEncoding.DecodeString(string(raw))
 	enc := func(b []byte) []byte { return []byte(base64.RawStdEncoding.EncodeToString(b)) }
+	tooMany := []byte{2, 1, 1}
+	tooMany = binary.AppendUvarint(tooMany, uint64(len(known)+maxUnknownEntries+1))
 	bad := map[string][]byte{
-		"not base64":        []byte("!!"),
-		"another version":   enc(append([]byte{3}, bin[1:]...)),
-		"truncated":         enc(bin[:len(bin)-1]),
-		"trailing bytes":    enc(append(slices.Clone(bin), 0)),
-		"unknown origin":    enc([]byte{2, 9, 1, 0, 0}),
-		"no seq":            enc([]byte{2, 1, 0, 0, 0}),
-		"link to itself":    enc([]byte{2, 1, 1, 1, 1, 1, 5, 0}),
-		"unknown link peer": enc([]byte{2, 1, 1, 1, 9, 1, 5, 0}),
-		"unknown state":     enc([]byte{2, 1, 1, 1, 2, 7, 0}),
-		"repeated link":     enc([]byte{2, 1, 1, 2, 2, 0, 2, 0, 0}),
-		"too many links":    enc([]byte{2, 1, 1, 4, 2, 0, 2, 0, 2, 0, 2, 0, 0}),
-		"cost too large":    enc(append([]byte{2, 1, 1, 1, 2, 1}, 0xff, 0xff, 0xff, 0xff, 0x0f, 0)),
-		"route via origin":  enc([]byte{2, 1, 1, 0, 1, 1, 2, 1}),
-		"route unknown hop": enc([]byte{2, 1, 1, 0, 1, 1, 2, 9}),
-		"bad route flag":    enc([]byte{2, 1, 1, 0, 2}),
+		"not base64":       []byte("!!"),
+		"another version":  enc(append([]byte{3}, bin[1:]...)),
+		"truncated":        enc(bin[:len(bin)-1]),
+		"trailing bytes":   enc(append(slices.Clone(bin), 0)),
+		"unknown origin":   enc([]byte{2, 9, 1, 0, 0}),
+		"no seq":           enc([]byte{2, 1, 0, 0, 0}),
+		"link to itself":   enc([]byte{2, 1, 1, 1, 1, 1, 5, 0}),
+		"unknown state":    enc([]byte{2, 1, 1, 1, 2, 7, 0}),
+		"repeated link":    enc([]byte{2, 1, 1, 2, 2, 0, 2, 0, 0}),
+		"too many links":   enc(tooMany),
+		"cost too large":   enc(append([]byte{2, 1, 1, 1, 2, 1}, 0xff, 0xff, 0xff, 0xff, 0x0f, 0)),
+		"route via origin": enc([]byte{2, 1, 1, 0, 1, 1, 2, 1}),
+		"bad route flag":   enc([]byte{2, 1, 1, 0, 2}),
 	}
 	for name, raw := range bad {
 		if _, err := decodeCompact(raw, ids, known, nil); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	// Unknown link peers and route destinations/hops (e.g. from another rollout wave)
+	// are ignored rather than rejecting the whole advertisement as malformed.
+	if a, err := decodeCompact(enc([]byte{2, 1, 1, 2, 2, 1, 5, 9, 1, 5, 1, 2, 2, 0, 3, 9}), ids, known, nil); err != nil {
+		t.Fatalf("unknown relay in wave skew rejected: %v", err)
+	} else if len(a.links) != 1 || a.links["B"].state != StateUp || len(a.routes) != 1 || a.routes["B"] != "B" {
+		t.Fatalf("expected known entries kept and unknown skipped, got links=%+v routes=%+v", a.links, a.routes)
 	}
 	// A router without every relay's number neither sends nor takes them.
 	r := New(signed(Config{Self: "A", Relays: []string{"B"}, Links: []string{"B"}, Numbers: map[string]uint32{"A": 1}}), nil, nil)

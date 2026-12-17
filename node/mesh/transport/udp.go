@@ -430,9 +430,13 @@ func (b *Bind) sendDatagram(data []byte, target conn.Endpoint, plane uint8, expl
 		b.mu.Unlock()
 		return resolveErr
 	}
-	if r == nil || ep.retired {
+	if r == nil {
 		b.mu.Unlock()
 		return net.ErrClosed
+	}
+	if ep.retired {
+		b.mu.Unlock()
+		return ErrPathReleased
 	}
 	ss := ep.current
 	limit := b.sendLimit(ep, ss)

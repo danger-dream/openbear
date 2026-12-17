@@ -1,6 +1,8 @@
 <script setup>
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch} from "vue";
 import {ElDialog} from "element-plus";
+import {ArrowLeft, Ellipsis} from '@lucide/vue';
+import {Api} from '../api.js';
 import ConsoleMarkdown from "../views/consoleView/ConsoleMarkdown.vue";
 import ArtifactDownload from "./ArtifactDownload.vue";
 import AudioPlayer from "./AudioPlayer.vue";
@@ -9,6 +11,7 @@ import {onArtifactDownload} from "./artifactDownload.js";
 import {copyTextToClipboard} from "../utils/clipboard.js";
 import {htmlPreviewDocument} from "./htmlPreview.js";
 import {highlightCodeHtml} from "../views/consoleView/markdown.js";
+import "../views/consoleView/markdownLibsVue.js";
 import {artifactFromUrl, artifactRecord, artifactFormat, artifactErrorMessage, formatFileSize, loadArtifactMetadata, loadArtifactText, loadWorkItemDiff, readingState, clearArtifactCache} from "./artifactFiles.js";
 
 const props = defineProps({navigationKey: {type: String, default: ""}});
@@ -23,13 +26,22 @@ const mediaElement = ref(null), mediaError = ref("");
 const format = computed(() => artifactFormat(record.value?.metadata));
 const isMedia = computed(() => ["audio", "video"].includes(format.value.kind));
 const toolFile = computed(() => Boolean(selected.value?.identity?.toolFile));
+const resourceFile = computed(() => Boolean(selected.value?.identity?.resource));
+const resourceCopy = computed(() => resourceFile.value && (record.value?.metadata?.snapshot ?? selected.value?.snapshot));
+const resourceVersion = computed(() => record.value?.metadata?.missing ? '会话资源' : resourceCopy.value ? '会话副本' : '磁盘当前版');
+const downloadLabel = computed(() => resourceCopy.value ? '下载会话副本' : '下载原文件');
 const title = computed(() => toolFile.value
 	? record.value?.metadata?.fileName || selected.value?.label || "文件预览"
 	: record.value?.summary?.title || selected.value?.label || record.value?.metadata?.fileName || "附件预览");
 const subtitle = computed(() => {
 	const meta = record.value?.metadata;
 	if (!toolFile.value) return meta ? `${meta.fileName || "附件"} · ${formatFileSize(meta.sizeBytes)}` : "附件";
-	if (!meta) return "本机文件";
+	if (!meta) return resourceFile.value ? '会话资源' : '本机文件';
+	if (resourceFile.value && meta.missing) return meta.fileState === 'changed' ? '原文件已被替换' : '文件已不存在';
+	if (resourceFile.value) {
+		const stamp = meta.createdAt > 0 ? new Date(meta.createdAt * 1000).toLocaleString('zh-CN', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}) : '';
+		return [selected.value.resource?.hint, stamp, formatFileSize(meta.sizeBytes)].filter(Boolean).join(' · ');
+	}
 	const modified = Number(meta.modifiedAt) > 0
 		? ` · 修改于 ${new Date(meta.modifiedAt).toLocaleString("zh-CN", {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false})}`
 		: "";
@@ -38,18 +50,25 @@ const subtitle = computed(() => {
 const fileState = computed(() => toolFile.value ? String(record.value?.metadata?.fileState || "") : "");
 // A work item's file can also show what that item changed, even after the file itself is gone.
 const workItemFile = computed(() => Boolean(selected.value?.identity?.workItem));
-const diffAvailable = computed(() => workItemFile.value && Boolean(record.value?.metadata?.hasDiff));
-const fileMissing = computed(() => workItemFile.value && Boolean(record.value?.metadata?.missing));
+const diffAvailable = computed(() => (workItemFile.value || resourceFile.value) && Boolean(record.value?.metadata?.hasDiff));
+const fileMissing = computed(() => (workItemFile.value || resourceFile.value) && Boolean(record.value?.metadata?.missing));
 const diff = shallowRef(null), diffBusy = ref(false), diffError = ref("");
 const diffHtml = computed(() => diff.value ? highlightCodeHtml(diff.value.diff || "", "diff", {maxChars: PREVIEW_HIGHLIGHT_CHARS}) : "");
 const sourceHtml = computed(() => highlightCodeHtml(text.value, format.value.kind === "markdown" ? "markdown" : format.value.language, {maxChars: PREVIEW_HIGHLIGHT_CHARS}));
 const fullscreen = computed(() => mobile.value || maximized.value);
 const hasPreview = computed(() => ["markdown", "html"].includes(format.value.kind));
+const resourceDocument = computed(() => resourceFile.value && hasPreview.value && !fileMissing.value && !error.value);
 const htmlDocument = computed(() => format.value.kind === "html" && mode.value === "preview" ? htmlPreviewDocument(text.value) : "");
 const footerNote = computed(() => {
 	const ready = !error.value && !busy.value;
+	if (ready && resourceFile.value && mode.value === 'diff') return {text: '最近一次记录的改动'};
 	if (ready && mode.value === "diff") return {text: diff.value?.source === "commit" ? `提交 ${String(diff.value.commit || "").slice(0, 10)} 中的改动` : "这一项完成时记录的改动"};
 	if (ready && workItemFile.value) return {text: "显示的是文件现在的内容；要看这一项当时改了什么，切到“这一项的改动”"};
+	if (resourceFile.value) {
+		if (!ready) return {text: ''};
+		if (fileState.value === 'changed') return {text: resourceCopy.value ? '原文件已更改或不存在，仍显示会话副本' : '文件在记录后已更改，显示磁盘当前版', changed: true};
+		if (format.value.kind !== 'html' || mode.value !== 'preview') return {text: resourceCopy.value ? '预览与下载均使用会话副本' : '预览与下载均使用磁盘当前版'};
+	}
 	if (ready && format.value.kind === "html" && mode.value === "preview") return {text: "隔离预览 · 外部资源与接口访问受限"};
 	if (ready && fileState.value === "changed") return {text: "这次调用之后，文件又被改过", changed: true};
 	if (ready && fileState.value === "same") return {text: "和这次调用完成时一致"};
@@ -78,7 +97,8 @@ async function loadSelected(force = false) {
 		const meta = await loadArtifactMetadata(active, {force: force || Boolean(active.identity.toolFile)});
 		if (current !== generation || !opened.value) return;
 		diff.value = null; diffError.value = "";
-		if (active.identity.workItem && meta.missing) {
+		if (active.identity.resource && meta.missing && !meta.hasDiff) throw new Error(meta.fileState === 'changed' ? '原文件已被替换，无法打开或下载。' : '文件已经不存在，可能被移动、改名或删除。');
+		if (fileMissing.value) {
 			mode.value = "diff";
 			await loadDiff();
 			return;
@@ -104,14 +124,15 @@ function show(event) {
 	if (!identity) return;
 	savePosition();
 	if (!opened.value) { opener = event.detail?.opener instanceof HTMLElement ? event.detail.opener : document.activeElement; maximized.value = false; }
-	selected.value = {identity, label: String(event.detail?.label || "")};
+	selected.value = {identity, label: String(event.detail?.label || ""), snapshot: event.detail?.snapshot,
+		resource: identity.resource ? event.detail?.resource : null};
 	record.value = artifactRecord(identity);
 	opened.value = true;
 	void loadSelected();
 }
 function close() { mediaElement.value?.pause(); savePosition(); generation++; opened.value = false; }
 // A browser reports an undecodable codec and an unreadable response the same way.
-function mediaFailed() { mediaError.value = "可能是当前浏览器不支持这个文件的编码，也可能是文件暂时读取失败。可以重新读取，或下载原文件用本地播放器打开。"; }
+function mediaFailed() { mediaError.value = `可能是当前浏览器不支持这个文件的编码，也可能是文件暂时读取失败。可以重新读取，或${downloadLabel.value}用本地播放器打开。`; }
 function pauseOtherMedia(event) {
 	if (!(event.target instanceof HTMLMediaElement)) return;
 	for (const element of document.querySelectorAll("audio, video")) if (element !== event.target && !element.paused) element.pause();
@@ -119,7 +140,12 @@ function pauseOtherMedia(event) {
 function restoreFocus() {
 	// ElDialog emits this notification without a DOM event. Restore after its
 	// own focus-trap cleanup, and never steal focus after navigation/reopening.
-	queueMicrotask(() => { if (!opened.value && opener?.isConnected) opener.focus({preventScroll: true}); });
+	queueMicrotask(() => {
+		if (opened.value) return;
+		if (opener?.isConnected) opener.focus({preventScroll: true});
+		opener = null;
+		if (resourceFile.value) selected.value = null;
+	});
 }
 function switchMode(next) {
 	if (mode.value === next) return;
@@ -133,7 +159,7 @@ async function loadDiff() {
 	const current = generation;
 	diffBusy.value = true; diffError.value = "";
 	try {
-		const result = await loadWorkItemDiff(active.identity);
+		const result = active.identity.resource ? await Api.conversationResourceDiff(active.identity.conversationUuid, active.identity.artifactUuid) : await loadWorkItemDiff(active.identity);
 		if (current === generation && opened.value) diff.value = result;
 	} catch (failure) {
 		if (current === generation && opened.value) diffError.value = artifactErrorMessage(failure);
@@ -242,21 +268,27 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 </script>
 
 <template>
-	<ElDialog :model-value="opened" class="artifact-preview-dialog" width="min(1120px, calc(100vw - 48px))" top="5vh" :fullscreen="fullscreen" append-to-body destroy-on-close :show-close="false" :close-on-click-modal="true" @update:model-value="value => { if (!value) close(); }" @close-auto-focus="restoreFocus">
+	<ElDialog :model-value="opened" class="artifact-preview-dialog" :class="{'resource-reader': resourceFile}" width="min(1120px, calc(100vw - 48px))" top="5vh" :fullscreen="fullscreen" append-to-body destroy-on-close :show-close="false" :close-on-click-modal="true" @update:model-value="value => { if (!value) close(); }" @close-auto-focus="restoreFocus">
 		<template #header="{titleId}">
 			<div class="artifact-preview-header">
+				<button v-if="resourceFile && mobile" type="button" class="artifact-preview-action" aria-label="关闭附件预览" @click="close"><ArrowLeft/></button>
 				<span class="artifact-preview-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 14h8M8 17h5"/></svg></span>
 				<div class="artifact-preview-heading"><h2 :id="titleId">{{ title }}</h2><p :title="toolFile ? record?.metadata?.path : undefined">{{ subtitle }}</p></div>
 				<div class="artifact-preview-actions">
-					<a v-if="selected" class="artifact-preview-action" :href="selected.identity.downloadUrl" download aria-label="下载原文件" title="下载原文件" @click="onArtifactDownload($event, selected.identity)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg></a>
+					<a v-if="selected && (!resourceFile || record?.metadata && !record.metadata.missing)" class="artifact-preview-action" :href="selected.identity.downloadUrl" download :aria-label="downloadLabel" :title="downloadLabel" @click="onArtifactDownload($event, selected.identity)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg></a>
+					<button v-if="selected?.resource?.info" type="button" class="artifact-preview-action" aria-label="文件信息和操作" title="文件信息和操作" @click="selected.resource.info($event.currentTarget, close)"><Ellipsis/></button>
 					<button v-if="!mobile" type="button" class="artifact-preview-action" :aria-label="maximized ? '还原窗口' : '最大化预览'" :title="maximized ? '还原窗口' : '最大化预览'" @click="maximized = !maximized"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path v-if="maximized" d="M8 8V4h12v12h-4M4 8h12v12H4z"/><path v-else d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></svg></button>
-					<button type="button" class="artifact-preview-action" aria-label="关闭附件预览" title="关闭预览（Esc）" @click="close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+					<button v-if="!resourceFile || !mobile" type="button" class="artifact-preview-action" aria-label="关闭附件预览" title="关闭预览（Esc）" @click="close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
 				</div>
 			</div>
 		</template>
 		<div v-if="!(mobile && format.kind === 'video' && !diffAvailable && !busy)" class="artifact-preview-toolbar">
-			<div v-if="diffAvailable && !busy" class="artifact-preview-tabs" role="group" aria-label="查看内容或改动"><button v-if="!fileMissing" type="button" :class="{active: mode !== 'diff'}" :aria-pressed="mode !== 'diff'" @click="switchMode(contentMode())">当前内容</button><button type="button" :class="{active: mode === 'diff'}" :aria-pressed="mode === 'diff'" @click="switchMode('diff')">这一项的改动</button></div>
-			<div v-if="hasPreview && !busy && !error && mode !== 'diff'" class="artifact-preview-tabs" role="group" aria-label="文档查看方式"><button type="button" :class="{active: mode === 'preview'}" :aria-pressed="mode === 'preview'" @click="switchMode('preview')">{{ format.kind === 'html' ? '页面预览' : '文档预览' }}</button><button type="button" :class="{active: mode === 'source'}" :aria-pressed="mode === 'source'" @click="switchMode('source')">源码</button></div>
+			<div v-if="diffAvailable && !busy && !resourceDocument" class="artifact-preview-tabs" role="group" aria-label="查看内容或改动"><button v-if="!fileMissing" type="button" :class="{active: mode !== 'diff'}" :aria-pressed="mode !== 'diff'" @click="switchMode(contentMode())">当前内容</button><button type="button" :class="{active: mode === 'diff'}" :aria-pressed="mode === 'diff'" @click="switchMode('diff')">{{ resourceFile ? '最近改动' : '这一项的改动' }}</button></div>
+			<div v-if="hasPreview && !busy && !error && (mode !== 'diff' || resourceDocument)" class="artifact-preview-tabs" role="group" aria-label="文档查看方式">
+				<button type="button" :class="{active: mode === 'preview'}" :aria-pressed="mode === 'preview'" @click="switchMode('preview')">{{ format.kind === 'html' ? '页面预览' : '文档预览' }}</button>
+				<button type="button" :class="{active: mode === 'source'}" :aria-pressed="mode === 'source'" @click="switchMode('source')">源码</button>
+				<button v-if="resourceDocument && diffAvailable" type="button" :class="{active: mode === 'diff'}" :aria-pressed="mode === 'diff'" @click="switchMode('diff')">最近改动</button>
+			</div>
 			<span v-else-if="!diffAvailable || busy" class="artifact-preview-type">{{ busy ? '正在读取附件' : format.label }}</span>
 			<span v-if="format.sourceOnly" class="artifact-preview-source-note">仅显示源码，不执行内容</span>
 			<label v-if="['text', 'code'].includes(format.kind) || hasPreview && mode === 'source'" class="artifact-preview-wrap"><input v-model="wrap" type="checkbox" @change="savePosition">自动换行</label>
@@ -264,7 +296,7 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 		</div>
 		<div ref="body" class="artifact-preview-body" :class="{'is-image': format.kind === 'image', 'is-media': isMedia, 'is-html': format.kind === 'html' && mode === 'preview' && !busy && !error}" :aria-busy="busy" @scroll="savePosition" @click="onContentClick">
 			<div v-if="busy" class="artifact-preview-empty" role="status"><span class="artifact-preview-spinner" aria-hidden="true"></span><strong>正在打开附件</strong><p>内容将在这里呈现，不会离开当前对话。</p></div>
-			<div v-else-if="error" class="artifact-preview-empty" role="alert"><strong>暂时无法预览</strong><p>{{ error }}</p><button type="button" @click="loadSelected(true)">重新读取</button></div>
+			<div v-else-if="error && !(resourceFile && mode === 'diff' && diffAvailable)" class="artifact-preview-empty" role="alert"><strong>暂时无法预览</strong><p>{{ error }}</p><button type="button" @click="loadSelected(true)">重新读取</button></div>
 			<template v-else-if="mode === 'diff'">
 				<div v-if="diffBusy" class="artifact-preview-empty" role="status"><span class="artifact-preview-spinner" aria-hidden="true"></span><strong>正在读取改动</strong></div>
 				<div v-else-if="diffError" class="artifact-preview-empty" role="alert"><strong>改动暂时无法读取</strong><p>{{ diffError }}</p><button type="button" @click="diff = null; loadDiff()">重新读取</button></div>
@@ -272,11 +304,11 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 				<div v-else class="artifact-preview-source"><p v-if="fileMissing" class="artifact-preview-large-note">文件已经不在原来的位置，这里显示的是记录下来的改动。</p><pre :class="{'is-wrapped': wrap}"><code class="hljs" v-html="diffHtml"></code></pre></div>
 			</template>
 			<template v-else-if="format.kind === 'image'">
-				<div v-if="imageFailed" class="artifact-preview-empty" role="alert"><strong>图片未能加载</strong><p>可以重新读取，或下载原文件查看。</p><button type="button" @click="loadSelected(true)">重新读取</button></div>
+				<div v-if="imageFailed" class="artifact-preview-empty" role="alert"><strong>图片未能加载</strong><p>可以重新读取，或{{ downloadLabel }}查看。</p><button type="button" @click="loadSelected(true)">重新读取</button></div>
 				<div v-else class="artifact-preview-image-stage" :class="{'is-fit': imageZoom == null}" @touchstart="onImageStageTouchStart" @touchmove="onImageStageTouchMove" @touchend="onImageStageTouchEnd" @touchcancel="onImageStageTouchEnd" @dblclick="onImageStageDblClick" @wheel="onImageStageWheel"><span v-if="imageLoading" class="artifact-preview-image-status" role="status">正在加载图片…</span><img :key="imageVersion" :src="selected.identity.contentUrl" :alt="record?.metadata?.fileName || title" :style="imageZoom == null ? {} : {width: `${Math.round(imageWidth * imageZoom)}px`}" @load="imageLoaded" @error="imageFailed = true; imageLoading = false"></div>
 			</template>
 			<template v-else-if="isMedia">
-				<div v-if="mediaError" class="artifact-preview-empty" role="alert"><strong>{{ format.kind === 'video' ? '视频' : '音频' }}无法播放</strong><p>{{ mediaError }}</p><button type="button" @click="loadSelected(true)">重新读取</button><a :href="selected.identity.downloadUrl" download @click="onArtifactDownload($event, selected.identity)">下载原文件</a></div>
+				<div v-if="mediaError" class="artifact-preview-empty" role="alert"><strong>{{ format.kind === 'video' ? '视频' : '音频' }}无法播放</strong><p>{{ mediaError }}</p><button type="button" @click="loadSelected(true)">重新读取</button><a :href="selected.identity.downloadUrl" download @click="onArtifactDownload($event, selected.identity)">{{ downloadLabel }}</a></div>
 				<div v-else-if="format.kind === 'video'" class="artifact-preview-video-stage"><video :key="imageVersion" ref="mediaElement" :src="selected.identity.contentUrl" controls playsinline autoplay preload="metadata" @error="mediaFailed"></video></div>
 				<div v-else class="artifact-preview-audio-stage">
 					<span class="artifact-preview-audio-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
@@ -284,15 +316,15 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 					<AudioPlayer :key="imageVersion" ref="mediaElement" :src="selected.identity.contentUrl" :label="title" autoplay @error="mediaFailed"/>
 				</div>
 			</template>
-			<div v-else-if="format.kind === 'unsupported'" class="artifact-preview-empty"><span class="artifact-preview-file-type">{{ format.label }}</span><strong>这个文件暂不支持站内预览</strong><p>原文件已保留，可以直接下载查看。</p><a :href="selected.identity.downloadUrl" download @click="onArtifactDownload($event, selected.identity)">下载原文件</a></div>
-			<div v-else-if="text.length === 0" class="artifact-preview-empty"><strong>这是一个空文件</strong><p>仍可通过右上角下载原文件。</p></div>
+			<div v-else-if="format.kind === 'unsupported'" class="artifact-preview-empty"><span class="artifact-preview-file-type">{{ format.label }}</span><strong>这个文件暂不支持站内预览</strong><p>{{ resourceCopy ? '可以下载会话副本查看。' : '原文件已保留，可以直接下载查看。' }}</p><a :href="selected.identity.downloadUrl" download @click="onArtifactDownload($event, selected.identity)">{{ downloadLabel }}</a></div>
+			<div v-else-if="text.length === 0" class="artifact-preview-empty"><strong>这是一个空文件</strong><p>仍可通过右上角{{ downloadLabel }}。</p></div>
 			<template v-else-if="format.kind === 'html' && mode === 'preview'">
 				<iframe v-if="opened" class="artifact-preview-html" :title="`HTML 页面预览：${title}`" :srcdoc="htmlDocument" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"></iframe>
 			</template>
 			<article v-else-if="format.kind === 'markdown' && mode === 'preview'" class="artifact-preview-document"><ConsoleMarkdown :text="text" :artifact-cards="false"/></article>
 			<div v-else class="artifact-preview-source"><p v-if="text.length > PREVIEW_HIGHLIGHT_CHARS" class="artifact-preview-large-note">较大文本以纯文本显示，原始内容保持完整。</p><pre :class="{'is-wrapped': wrap}"><code class="hljs" v-html="sourceHtml"></code></pre></div>
 		</div>
-		<div class="artifact-preview-footer"><span>{{ toolFile ? '本机文件' : '对话附件' }}<span v-if="!mobile"> · 只读预览</span></span><span :class="{'artifact-preview-file-changed': footerNote.changed}">{{ footerNote.text }}</span></div>
+		<div v-if="!resourceFile || footerNote.changed || format.kind === 'html' && mode === 'preview'" class="artifact-preview-footer"><span>{{ resourceFile ? resourceVersion : toolFile ? '本机文件' : '对话附件' }}<span v-if="!mobile"> · 只读预览</span></span><span :class="{'artifact-preview-file-changed': footerNote.changed}">{{ footerNote.text }}</span></div>
 	</ElDialog>
 	<ArtifactDownload :navigation-key="navigationKey"/>
 	<ImageLightbox v-if="lightboxOpen" :url-list="lightboxUrls" :initial-index="lightboxIndex" hide-on-click-modal @close="lightboxOpen = false"/>
@@ -357,6 +389,10 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 .artifact-preview-footer { display: flex; flex: none; justify-content: space-between; gap: 12px; padding: 10px 24px; border-top: 1px solid var(--ob-border-soft); color: var(--ob-text-muted); font-size: 10px; line-height: 1.4; }
 .artifact-preview-footer .artifact-preview-file-changed { color: var(--ob-warning); }
 .artifact-preview-dialog button:focus-visible, .artifact-preview-dialog a:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: 2px; }
+.resource-reader .artifact-preview-header { min-height: 70px; padding-block: 12px; }
+.resource-reader .artifact-preview-document { font-size: 15px; }
+.resource-reader .artifact-preview-toolbar { flex-wrap: wrap; }
+.resource-reader .artifact-preview-tabs button { font-size: 12px; padding: 6px 10px; }
 @keyframes artifact-spin { to { transform: rotate(360deg); } }
 @media (max-width: 760px) {
 	.artifact-preview-dialog.el-dialog.is-fullscreen {
@@ -367,6 +403,10 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 	.artifact-preview-header { min-height: 76px; padding: 14px max(14px, env(safe-area-inset-right, 0px)) 14px max(14px, env(safe-area-inset-left, 0px)); gap: 9px; }
 	.artifact-preview-mark { display: none; }
 	.artifact-preview-heading h2 { font-size: 14px; }
+	.resource-reader .artifact-preview-header { min-height: 62px; padding: 7px max(6px, env(safe-area-inset-right)) 7px max(6px, env(safe-area-inset-left)); gap: 4px; }
+	.resource-reader .artifact-preview-action { width: 42px; height: 42px; }
+	.resource-reader .artifact-preview-heading h2 { font-size: 15px; }
+	.resource-reader .artifact-preview-body { padding-bottom: env(safe-area-inset-bottom, 0px); }
 	.artifact-preview-actions { gap: 0; }
 	.artifact-preview-toolbar { padding: 8px max(15px, env(safe-area-inset-right, 0px)) 8px max(15px, env(safe-area-inset-left, 0px)); gap: 8px; }
 	.artifact-preview-body { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }

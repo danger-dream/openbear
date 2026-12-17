@@ -27,6 +27,7 @@ from app.servers.hub import (
     clean_info,
     protocol_range,
 )
+from app.servers.node_removal import forget_removal
 from app.servers.reminders import quoted
 from app.webhooks.repository import many, one
 
@@ -271,6 +272,7 @@ class Onboarding:
         stored = json.loads(prior['info_json']) if prior else {}
         # The new node connects under this server's own id.
         stored.pop('nodeId', None)
+        forget_removal(stored)
         stored.update(info={**info, 'machineId': machine}, version=version, **(extra or {}))
         await conn.execute('INSERT OR REPLACE INTO server_nodes VALUES(?,?,?,?,?,?)',
                            (server_id, owner, public, dumps(stored), now_ms(), 0))
@@ -355,6 +357,7 @@ class Onboarding:
             prior = await (await conn.execute('SELECT info_json FROM server_nodes WHERE server_id=?', (target,))).fetchone()
             value = json.loads(prior['info_json']) if prior else {}
             value.update({k: v for k, v in joined.items() if k not in ('joinPending', 'geo', 'accessPending')}, nodeId=server_id)
+            forget_removal(value)
             await conn.execute('DELETE FROM server_nodes WHERE server_id=?', (server_id,))
             await conn.execute('INSERT OR REPLACE INTO server_nodes VALUES(?,?,?,?,?,?)', (target, owner, node['public_key'], dumps(value), now_ms(), 0))
         # The node now there was another machine's, or that machine before it was reinstalled. The

@@ -40,6 +40,13 @@ test('the full list with the cards\' verdicts in their place', () => {
   const by = Object.fromEntries(items.map(i => [i.id, i]));
   assert.deepEqual([by.netflix.state, by.netflix.text, by.netflix.notes], ['limited', '受限', ['仅自制剧']]);
   assert.match(by.netflix.label, /^Netflix\nIPv4：部分可用（仅自制剧）/);
+  // DNS unlock mode from the node's differential DNS check surfaces as a note and in tooltip text.
+  const dnsCard = nine({netflix: {state: 'ok', region: 'JP', mode: 'dns'}, youtube: {state: 'ok', region: 'JP', mode: 'native'}});
+  const dnsBy = Object.fromEntries(unlockList(FULL, dnsCard).items.map(i => [i.id, i]));
+  assert.ok(dnsBy.netflix.notes.includes('DNS 解锁'));
+  assert.match(dnsBy.netflix.label, /DNS 解锁/);
+  assert.ok(!dnsBy.youtube.notes.includes('DNS 解锁'));
+  assert.match(dnsBy.youtube.label, /原生直连/);
   assert.deepEqual([by.reddit.state, by.reddit.text], ['blocked', '不可用']);
   // The cards could not tell for Anthropic: the full check's verdict stands.
   assert.deepEqual([by.anthropic.state, by.anthropic.region, by.anthropic.text], ['ok', 'ES', 'ES']);

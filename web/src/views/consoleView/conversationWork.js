@@ -4,16 +4,61 @@ import {eventStartedAtMs, eventUpdatedAtMs} from '../../timelineProjection.js';
 
 export const WORK_MOTION = Symbol('conversation-work-motion');
 
+function isTextAnswer(event) {
+	return event?.kind === 'answer' && Boolean(String(event.message?.content || '').trim());
+}
+
+function isReasoningOnlyEvent(event) {
+	return event?.kind === 'answer' && !String(event.message?.content || '').trim();
+}
+
+function isTrailingReasoningOnly(events, index) {
+	if (index < 0 || index >= events.length - 1) return false;
+	for (let i = index + 1; i < events.length; i++) {
+		if (!isReasoningOnlyEvent(events[i])) return false;
+	}
+	return true;
+}
+
+function isWorkActionEvent(event) {
+	if (!event) return false;
+	if (event.failure || event.message?.failure || event.interruption || event.runtimeNotice) return true;
+	if (isUserInteractionEvent(event)) return true;
+	if (event.operation?.opType === 'agent') return true;
+	return ['tool', 'live_tool', 'tool_group', 'live_agent', 'model_retry'].includes(event.kind);
+}
+
 export function lastAnswerIndex(events = []) {
 	for (let index = events.length - 1; index >= 0; index--) {
 		const event = events[index];
-		if (event?.kind !== 'answer' || !String(event.message?.content || '').trim()) continue;
+		if (!isTextAnswer(event)) continue;
 		// A cut marks a progress segment, not a final answer. Do not hide an
 		// interrupted run's only explanation behind a completed-work label.
-		if (event.operation?.payload?.segmentBoundary) return -1;
+		// Historical turns where upstream emitted trailing encrypted reasoning
+		// after the final answer left segmentBoundary=true with only reasoning
+		// behind it; rescue those without weakening interruption protection.
+		if (event.operation?.payload?.segmentBoundary && !isTrailingReasoningOnly(events, index)) return -1;
 		return requestReplyIndex(events, index);
 	}
 	return -1;
+}
+
+// Keep every unsegmented formal reply produced after the last tool/action
+// boundary visible outside the fold (for example a formal reply followed by a
+// background-task wake-up addendum, or interleaved final text parts).
+export function finalAnswerIndices(events = []) {
+	const last = lastAnswerIndex(events);
+	if (last < 0) return new Set();
+	const indices = new Set([last]);
+	for (let index = last - 1; index >= 0; index--) {
+		const event = events[index];
+		if (isWorkActionEvent(event)) break;
+		if (isTextAnswer(event)) {
+			if (event.operation?.payload?.segmentBoundary) break;
+			indices.add(index);
+		}
+	}
+	return indices;
 }
 
 // A request handler may write its reply, declare the outcome, then close with
@@ -47,10 +92,11 @@ export function isInlineProcess(entry) {
 }
 
 export function conversationWorkChunks(entries = [], resultIndex = -1) {
+	const isResultIndex = index => (resultIndex instanceof Set ? resultIndex.has(index) : index === resultIndex);
 	const chunks = [];
 	for (const entry of entries) {
 		const event = entry.event;
-		const isResult = entry.index === resultIndex && entry.part !== 'reasoning' && event.kind === 'answer';
+		const isResult = isResultIndex(entry.index) && entry.part !== 'reasoning' && event.kind === 'answer';
 		const agent = event.operation?.opType === 'agent' || ['Agent', 'AgentContinue', 'AgentMessage', 'AgentStop'].includes(event.calls?.[0]?.name || event.toolName);
 		const agentStatus = event.operation?.payload?.task?.status || event.operation?.status || '';
 		const activeAgent = agent && !['completed', 'partial', 'cancelled', 'interrupted', 'failed'].includes(agentStatus);

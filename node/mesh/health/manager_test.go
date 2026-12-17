@@ -13,7 +13,7 @@ import (
 )
 
 type policyBackend struct {
-	commits, releases, deactivates, warms int
+	commits, releases, deactivates, warms, handshakes int
 	active                                map[string]Path // what Commit chose, by peer
 }
 
@@ -42,7 +42,7 @@ func (b *policyBackend) Committed(peer string, path Path) bool {
 }
 func (b *policyBackend) Release(Path) error                              { b.releases++; return nil }
 func (b *policyBackend) Remove(string) error                             { return nil }
-func (b *policyBackend) Handshake(string, Path) error                    { return nil }
+func (b *policyBackend) Handshake(string, Path) error                    { b.handshakes++; return nil }
 func (b *policyBackend) Warm(string, Path)                               { b.warms++ }
 func (b *policyBackend) DataReady(string, Path) bool                     { return true }
 func (b *policyBackend) Punch(string, []netip.AddrPort, time.Time) error { return nil }
@@ -454,5 +454,76 @@ func TestAnswerWithinAClockStep(t *testing.T) {
 	}
 	if r := m.Snapshot().Peers["B"].RTT; r <= 0 {
 		t.Fatalf("peer B's round trip %v", r)
+	}
+}
+
+// TestColdCheckSkipsDataWarmAndReleasesOnceReady: an extra failover candidate
+// behind a working active entry and a preferred standby is probed on control
+// only and released once control is ready, without starting a data WireGuard
+// handshake every ColdRetry.
+func TestColdCheckSkipsDataWarmAndReleasesOnceReady(t *testing.T) {
+	p := Defaults()
+	cfg := Config{
+		Network: "n", Self: "m", Role: "member", Mode: "failover", AutoReturn: true, Revision: 1, Parameters: p,
+		Nodes: []Node{{ID: "m", Role: "member"}, {ID: "A", Role: "relay"}, {ID: "B", Role: "relay"}, {ID: "C", Role: "relay"}},
+		Candidates: []Candidate{
+			{ID: "c1", Peer: "A", Endpoint: "udp://a"},
+			{ID: "c2", Peer: "B", Endpoint: "udp://b"},
+			{ID: "c3", Peer: "C", Endpoint: "udp://c"},
+		},
+	}
+	b := &policyBackend{}
+	var events []string
+	m, err := New(t.TempDir(), withKeys(cfg), b, Hooks{Event: func(k, d string) { events = append(events, k+" "+d) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+
+	now := time.Now()
+	c1, c2, c3 := m.candidates["c1"], m.candidates["c2"], m.candidates["c3"]
+	c1.path, c1.ready, c1.routeReady, c1.since = Path{"c1", 1}, true, true, now.Add(-time.Minute)
+	c2.path, c2.ready, c2.routeReady, c2.since = Path{"c2", 1}, true, true, now.Add(-time.Minute)
+	m.active = "c1"
+	m.since = now.Add(-time.Minute)
+
+	c3.lastErr = candTimeout
+	c3.preparing = true
+	m.prepared(prepared{candidate: "c3", path: Path{"c3", 1}, revision: 1})
+	if b.handshakes != 1 || b.warms != 0 {
+		t.Fatalf("cold check prepared() called Handshake=%d Warm=%d, want 1/0", b.handshakes, b.warms)
+	}
+	c3.since = now
+	c3.track = newTracker(p, now)
+	for i := 0; i < p.ReadySuccesses; i++ {
+		at := now.Add(time.Duration(i) * time.Second)
+		m.probe(c3, at)
+		id := m.nextID
+		m.written(WriteResult{ID: id, Started: at, Completed: at})
+		m.success(c3, id, at.Add(20*time.Millisecond))
+	}
+	if !c3.ready {
+		t.Fatal("c3 did not become control-ready after ReadySuccesses probes")
+	}
+	m.tick(now.Add(3 * time.Second))
+	if b.warms != 0 {
+		t.Fatalf("cold check called Warm=%d, want 0", b.warms)
+	}
+	if b.releases != 1 || c3.path.ID != "" {
+		t.Fatalf("cold check not released once control-ready: releases=%d path=%+v", b.releases, c3.path)
+	}
+	if c3.lastErr != "" || c3.state == "failing" {
+		t.Fatalf("cold check kept failing state after recovery: state=%q lastErr=%q", c3.state, c3.lastErr)
+	}
+	if !slices.Contains(events, "path.ready c3") {
+		t.Fatalf("expected initial path.ready c3 event, got %v", events)
+	}
+	// If active enters rescuing mode, c3 is no longer a cold-only check and warms normally.
+	m.rescuing = true
+	c1.lastKick, c2.lastKick = now.Add(6*time.Second), now.Add(6*time.Second)
+	c3.path, c3.token, c3.ready, c3.routeReady, c3.since = Path{"c3", 2}, nonce(), true, false, now.Add(5*time.Second)
+	m.tick(now.Add(6 * time.Second))
+	if b.warms != 1 {
+		t.Fatalf("rescuing candidate warm count = %d, want 1", b.warms)
 	}
 }

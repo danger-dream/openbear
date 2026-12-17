@@ -3,6 +3,7 @@ import {computed, onBeforeUnmount, ref} from "vue";
 import { contextResourceUrl } from '../../sessionBoundary.js';
 import {copyTextToClipboard} from "../../utils/clipboard.js";
 import {highlightCodeHtml} from "./markdown.js";
+import "./markdownLibsVue.js";
 import {buildToolArgumentsView} from "./toolArgumentsPresentation.js";
 
 const props = defineProps({

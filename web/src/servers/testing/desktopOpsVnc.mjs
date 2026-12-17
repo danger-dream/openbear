@@ -9,10 +9,12 @@ export default class RFB extends window.EventTarget {
     this._sock = {events: []};
     this._fbWidth = 1280;
     this._fbHeight = 720;
+    this.clipPasted = [];
     mount.append(this._canvas);
     sessions.push(this);
     queueMicrotask(() => this.dispatchEvent(new window.CustomEvent('connect')));
   }
+  clipboardPasteFrom(text) { this.clipPasted.push(text); }
   disconnect() {}
   sendKey() {}
 }

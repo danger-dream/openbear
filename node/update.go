@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -133,7 +134,7 @@ func (a *Agent) update(ctx context.Context, raw json.RawMessage) (map[string]any
 	}
 	check, cancelCheck := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelCheck()
-	out, err := exec.CommandContext(check, next, "version").Output()
+	out, err := runVersion(check, next)
 	if err != nil || !strings.HasPrefix(string(out), "openbear-node "+p.Version+" ") {
 		os.Remove(next)
 		return nil, errors.New("new_binary_does_not_run")
@@ -143,4 +144,21 @@ func (a *Agent) update(ctx context.Context, raw json.RawMessage) (map[string]any
 		return nil, fileError(err)
 	}
 	return map[string]any{"from": Version, "to": p.Version, "changed": true}, nil
+}
+
+// runVersion asks the new binary for its version. A child another goroutine
+// forked while the staging file was open for writing holds it until that
+// child execs, and running the file fails with ETXTBSY in the meantime.
+func runVersion(ctx context.Context, path string) ([]byte, error) {
+	for wait := 10 * time.Millisecond; ; wait *= 2 {
+		out, err := exec.CommandContext(ctx, path, "version").Output()
+		if !errors.Is(err, syscall.ETXTBSY) || wait > time.Second {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return out, err
+		case <-time.After(wait):
+		}
+	}
 }

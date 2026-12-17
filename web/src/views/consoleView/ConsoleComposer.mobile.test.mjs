@@ -146,7 +146,7 @@ test('touch keyboard Enter inserts a hard break before ReferenceEditor sends; de
   nodes[0].props.onSend(); assert.deepEqual(calls, [['send'], ['send'], ['send'], ['send']], 'explicit send is still available on phones');
 });
 
-test('open run-config popover follows the composer through keyboard blur and visual viewport changes, then detaches', async () => {
+test('open desktop run-config popover follows composer focusout and visual viewport changes, then detaches', async () => {
   const popover = ast.find(node => node.type === 1 && node.tag === 'el-popover');
   assert.ok(popover.props.some(prop => prop.name === 'ref' && prop.value?.content === 'runConfigPopover'));
   assert.ok(popover.props.some(prop => prop.name === 'bind' && prop.arg?.content === 'popper-options' && prop.exp?.content === 'runConfigPopperOptions'));
@@ -163,100 +163,36 @@ test('open run-config popover follows the composer through keyboard blur and vis
   win.cancelAnimationFrame = id => pending.delete(id);
   const flushFrame = () => { const frames = [...pending.values()]; pending.clear(); frames.forEach(callback => callback()); };
   const positions = [], props = reactive({modelMenuOpen: false});
+  const runConfigDesktopVisible = ref(false);
   const runConfigPopover = ref({ popperRef: { popperInstanceRef: { update: () => positions.push(anchorY) } } });
   let stopWatch;
   const runConfigPopperOptions = ref({});
-  let mobile = true;
-  win.matchMedia = () => ({matches: mobile});
-  const c = vm.createContext({ props, runConfigPopover, runConfigPopperOptions, runConfigContent: ref(null), runConfigCompact: ref(false), runConfigSettingsOpen: ref(false), window: win, nextTick, watch: (...args) => { stopWatch = watch(...args); } });
-  vm.runInContext('let runConfigPositionFrame = 0; let runConfigFullChromeHeight = 0;\n' + between(source, 'function syncRunConfigLayout(', 'onMounted(() => {'), c);
-  props.modelMenuOpen = true; await nextTick(); await nextTick(); flushFrame(); await nextTick();
+  const c = vm.createContext({ props, runConfigDesktopVisible, runConfigPopover, runConfigPopperOptions, runConfigContent: ref(null), window: win, nextTick, watch: (...args) => { stopWatch = watch(...args); } });
+  vm.runInContext('let runConfigPositionFrame = 0;\n' + between(source, 'function scheduleRunConfigPosition(', 'onMounted(() => {'), c);
+  props.modelMenuOpen = true; runConfigDesktopVisible.value = true; await nextTick(); await nextTick(); flushFrame(); await nextTick();
   assert.deepEqual(positions, [80]);
-  assert.equal(runConfigPopperOptions.value.strategy, 'fixed');
+  assert.equal(runConfigPopperOptions.value.strategy, 'absolute');
   const overflow = runConfigPopperOptions.value.modifiers.find(item => item.name === 'preventOverflow');
   assert.equal(overflow.options.altAxis, true, 'vertical escape must be clamped as well as horizontal overflow');
-  assert.equal(overflow.options.tether, false, 'an offscreen anchor must not drag the search out of view');
+  assert.equal(overflow.options.tether, false);
   anchorY = 320; c.scheduleRunConfigPosition(); viewport.fire('resize'); flushFrame(); await nextTick();
   assert.deepEqual(positions, [80, 320], 'blur and viewport resize coalesce into one reposition at the new anchor');
   anchorY = 360; viewport.fire('scroll'); flushFrame(); await nextTick(); assert.deepEqual(positions, [80, 320, 360]);
-  mobile = false;
-  anchorY = 400; win.fire('resize'); flushFrame(); await nextTick(); assert.deepEqual(positions, [80, 320, 360, 400]);
-  assert.equal(runConfigPopperOptions.value.strategy, 'absolute');
-  assert.equal(runConfigPopperOptions.value.modifiers, undefined, 'desktop returns to default Popper behavior');
-  viewport.fire('resize'); props.modelMenuOpen = false; await nextTick(); flushFrame();
-  assert.deepEqual(positions, [80, 320, 360, 400], 'closed popup does not update');
+  viewport.fire('resize'); props.modelMenuOpen = false; runConfigDesktopVisible.value = false; await nextTick(); flushFrame();
+  assert.deepEqual(positions, [80, 320, 360], 'closed popup does not update');
   assert.equal(viewport.listeners.size, 0); assert.equal(win.listeners.size, 0);
   stopWatch();
 });
 
-test('main and Agent Fast controls occupy equal rows without enlarging the compression row', () => {
-  const rules = {};
-  const styles = postcss.parse(parse(source).descriptor.styles.map(style => style.content).join('\n'));
-  styles.walkRules(rule => {
-    if (rule.parent.type !== 'root') return;
-    for (const selector of rule.selectors) {
-      const declarations = rules[selector] ||= {};
-      rule.walkDecls(decl => { declarations[decl.prop] = decl.value; });
-    }
-  });
-  const px = (selector, property) => parseFloat(rules[selector][property]);
-  const rowChrome = 2 * px('.fast-control', 'padding') + px('.fast-control', 'border-top');
-  const switchHeight = px('.fast-switch', 'height');
-  const agentHeight = px('.thinking-segments button', 'line-height')
-    + 2 * px('.agent-fast-segments button', 'padding') + 2 * px('.thinking-segments', 'padding');
-  const minHeight = px('.fast-control:not(.context-strategy-control)', 'min-height');
-  assert.equal(Math.max(minHeight, switchHeight + rowChrome), 44);
-  assert.equal(Math.max(minHeight, agentHeight + rowChrome), 44, 'the Agent selector must not stretch the Fast row when switching tabs');
-  assert.equal(Math.max(px('.fast-control', 'min-height'), switchHeight + rowChrome), 38, 'the shared compression row keeps its existing size');
-});
-
-test('mobile model picker fixes its search and footer, with only the active middle pane scrolling', () => {
-  const styles = postcss.parse(parse(source).descriptor.styles.map(style => style.content).join('\n'));
-  const mobileRules = {};
-  styles.walkAtRules('media', media => {
-    if (media.params !== '(max-width: 760px), (hover: none) and (pointer: coarse)') return;
-    media.walkRules(rule => {
-      const declarations = mobileRules[rule.selector] ||= {};
-      rule.walkDecls(decl => { declarations[decl.prop] = decl.value; });
-    });
-  });
-  assert.match(mobileRules['.run-config-popover']['max-height'], /var\(--mobile-viewport-height, 100dvh\)/);
-  assert.match(mobileRules['.run-config-popover']['max-height'], /safe-area-inset-top.*safe-area-inset-bottom/);
-  assert.equal(mobileRules['.run-config-popover']['overflow-y'], 'hidden');
-  assert.equal(mobileRules['.run-config-model-section'].flex, '1 1 auto');
-  assert.equal(mobileRules['.run-config-model-section']['min-height'], '0');
-  assert.equal(mobileRules['.run-config-model-section'].overflow, 'hidden');
-  assert.equal(mobileRules['.run-config-model-list'].flex, '1 1 auto');
-  assert.equal(mobileRules['.run-config-model-list']['max-height'], '320px');
-  assert.equal(mobileRules['.run-config-search'].position, 'static');
-  assert.equal(mobileRules['.run-config-search input']['font-size'], '16px');
-  assert.equal(mobileRules['.run-config-compact-footer'].flex, '0 0 auto');
-  assert.equal(mobileRules['.run-config-popover.is-compact .run-config-controls']['overflow-y'], 'auto');
-});
-
-test('measured fixed chrome selects compact layout without resize oscillation and restores after keyboard dismissal', () => {
-  let capacity = 600;
-  const child = (height, model = false) => ({height, display: 'block', classList: {contains: name => model && name === 'run-config-model-section'}, getBoundingClientRect() {return {height: this.height};}});
-  const children = [child(36), child(48), child(38), child(320, true), child(180)];
-  const content = {clientHeight: 600, children};
-  const runConfigCompact = ref(false), runConfigSettingsOpen = ref(false);
-  const c = vm.createContext({runConfigContent: ref(content), runConfigCompact, runConfigSettingsOpen,
-    window: {getComputedStyle: node => node.children ? {maxHeight: `${capacity}px`, rowGap: '10px'} : {display: node.display}, visualViewport: {height: 800}, innerHeight: 800}});
-  vm.runInContext('let runConfigFullChromeHeight = 0;\n' + between(source, 'function syncRunConfigLayout(', 'function scheduleRunConfigPosition('), c);
-  c.syncRunConfigLayout(true); assert.equal(runConfigCompact.value, false);
-  assert.equal(vm.runInContext('runConfigFullChromeHeight', c), 342);
-  capacity = 320; c.syncRunConfigLayout(true); assert.equal(runConfigCompact.value, true);
-  children[1].display = children[4].display = 'none';
-  c.syncRunConfigLayout(true); assert.equal(runConfigCompact.value, true, 'collapsed chrome cannot make the next resize reopen the full controls');
-  assert.equal(vm.runInContext('runConfigFullChromeHeight', c), 342);
-  runConfigSettingsOpen.value = true;
-  capacity = 600; c.syncRunConfigLayout(true);
-  assert.equal(runConfigCompact.value, false); assert.equal(runConfigSettingsOpen.value, false);
-  children[1].display = children[4].display = 'block'; children[3].height = 24;
-  c.syncRunConfigLayout(true); assert.equal(runConfigCompact.value, false, 'few search results do not trigger compact mode');
-  capacity = 320; c.syncRunConfigLayout(true); runConfigSettingsOpen.value = true;
-  c.syncRunConfigLayout(false);
-  assert.equal(runConfigCompact.value, false); assert.equal(runConfigSettingsOpen.value, false, 'desktop retains its existing presentation');
+test('mobile run-config opens as a bottom sheet with safe viewport height, grip drag and 16px search input', () => {
+  const drawer = ast.find(node => node.type === 1 && node.tag === 'el-drawer' && node.props.some(p => p.name === 'aria-label' && p.value?.content === '模型与运行配置'));
+  assert.ok(drawer, 'phone renders a dedicated bottom drawer for model selection');
+  assert.ok(drawer.props.some(p => p.name === 'direction' && p.value?.content === 'btt'));
+  const composerCss = parse(source).descriptor.styles.map(style => style.content).join('\n');
+  assert.match(composerCss, /\.run-config-sheet-panel\s*\{[^}]*var\(--mobile-viewport-height, 100dvh\)[^}]*safe-area-inset-top/);
+  const menuSource = fs.readFileSync(new URL('./RunConfigMenu.vue', import.meta.url), 'utf8');
+  assert.match(menuSource, /\.rcm-stacked-search input\s*\{[^}]*font-size:\s*16px;/, 'mobile search input keeps 16px to prevent iOS zoom');
+  assert.match(menuSource, /\.rcm-root\.is-stacked \.rcm-slider-dock\s*\{[^}]*safe-area-inset-bottom/, 'mobile slider dock respects bottom safe area');
 });
 
 test('actual ReferenceEditor IME flags, candidate selection, Enter and Shift+Enter behavior remain unchanged', () => {

@@ -15,7 +15,7 @@ let Component;
 try { const compiled=compileScript(descriptor,{id:'ce-test'}).content.replace("import './contextEditor/style.css';",'').replace("onBeforeUnmount(() => { disposed = true; generation++; emit('open-change', false); });",'void 0;');
   await writeFile(generated,compiled); ({default:Component}=await import(generated.href));
 } finally { await unlink(generated).catch(()=>{}); }
-const original={};for(const k of ['contextEditor','previewContextEditor','saveContextEditorDraft','createContextEditorBranch','saveContextEditor']) original[k]=Api[k];
+const original={};for(const k of ['contextEditor','previewContextEditor','saveContextEditorDraft','saveContextEditor']) original[k]=Api[k];
 after(()=>{for(const [k,v] of Object.entries(original)) Api[k]=v;});
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
 function sample(id='u'){return {format:'openbear-context-edit/1',revision:1,origin:{protocol:'responses'},runtime:{frozen:true},system:`system-${id}`,tools:[],entries:[{entryId:id,message:{role:'user',content:'hello'}}]};}
@@ -86,24 +86,27 @@ test('switching reads nothing until opened; drafts are isolated and late respons
  props.conversationUuid='one';await settle();exposed.open();await settle();assert.equal(vm.doc.value.system,'system-one');
  props.conversationUuid='two';await settle();assert.equal(vm.doc.value.system,'draft-two');scope.stop();
 });
-test('server preview is prerequisite; mutations/target changes invalidate it; creation only emits actual server conversation',async()=>{
+test('saving automatically validates via server preview without requiring manual preview or draft first',async()=>{
  Api.contextEditor=key=>Promise.resolve(reply(key));const previews=[];Api.previewContextEditor=async(key,data)=>{previews.push({key,data});return {ok:true,issues:[],payload:{model:data.targetModel,input:[]},document:data.working};};
- const created=[];Api.createContextEditorBranch=async(key,data)=>{created.push({key,data});return {ok:true,conversation:{uuid:'new-branch'}};};
+ const saved=[];Api.saveContextEditor=async(key,data)=>{saved.push({key,data});return {...reply(key),baseline:structuredClone(data.working),snapshotToken:'saved-auto',draft:{revision:1},conversation:{conversationUuid:key}};};
  const {scope,vm,exposed,events}=setup();exposed.open();await settle();
- vm.branchTitle.value='branch';await vm.createBranch();assert.equal(created.length,0);assert.match(vm.error.value,/预览/);
- await vm.preview();assert.equal(vm.previewReady.value,true);assert.deepEqual(previews[0].data.working.entries[0].message.content,'hello');
- vm.setField('system','modified');assert.equal(vm.previewReady.value,false);
- await vm.createBranch();assert.equal(created.length,0);
- await vm.preview();vm.setting('targetModel','other');assert.equal(vm.previewReady.value,false);
- await vm.preview();await vm.createBranch();assert.equal(created.length,1);assert.equal(created[0].data.working.system,'modified');assert.deepEqual(events.filter(e=>e[0]==='created'),[['created',{uuid:'new-branch'}]]);assert.equal(vm.opened.value,false);scope.stop();
+ assert.equal(vm.saveReady.value,false);
+ vm.setField('system','modified');assert.equal(vm.saveReady.value,true);assert.equal(vm.previewReady.value,false);
+ await vm.saveOriginal();
+ assert.equal(previews.length,1);assert.equal(saved.length,1);assert.equal(saved[0].data.working.system,'modified');
+ assert.equal(events.filter(e=>e[0]==='saved').length,1);assert.deepEqual(events.filter(e=>e[0]==='saved')[0][1],{conversationUuid:'one'});assert.equal(vm.changes.value.length,0);
+ assert.equal(vm.saveReady.value,false);
+ vm.setting('targetModel','other');assert.equal(vm.saveReady.value,true);
+ scope.stop();
 });
-test('late preview invalidated by edit; server errors/raw/busy block creation; 409 preserves working',async()=>{
+test('late preview invalidated by edit; server errors/raw/busy block save; 409 preserves working',async()=>{
  Api.contextEditor=key=>Promise.resolve(reply(key));const late=deferred();Api.previewContextEditor=()=>late.promise;
  const {scope,vm,props,exposed}=setup();exposed.open();await settle();
  const preview=vm.preview();vm.setField('system','keep');late.resolve({ok:true,issues:[],payload:{input:['stale']}});await preview;assert.equal(vm.previewReady.value,false);assert.equal(vm.doc.value.system,'keep');
- Api.previewContextEditor=async()=>({ok:true,issues:[{severity:'error',text:'blocked'}],payload:null,document:null});await vm.preview();assert.equal(vm.serverErrors.value.length,1);
- vm.branchTitle.value='branch';Api.createContextEditorBranch=()=>{throw Error('must not call');};await vm.createBranch();assert.match(vm.error.value,/载荷|错误/);
- vm.setting('mode','raw');await vm.createBranch();assert.match(vm.error.value,/原始实验稿/);
+ Api.previewContextEditor=async()=>({ok:true,issues:[{severity:'error',text:'blocked'}],payload:null,document:null});
+ Api.saveContextEditor=()=>{throw Error('must not call');};
+ await vm.saveOriginal();assert.equal(vm.serverErrors.value.length,1);assert.equal(vm.tab.value,'preview');assert.match(vm.error.value,/blocked/);
+ vm.setting('mode','raw');assert.equal(vm.saveReady.value,false);await vm.saveOriginal();assert.match(vm.error.value,/原始实验稿/);
  Api.saveContextEditorDraft=async()=>{throw {response:{status:409,data:{message:'revision conflict'}}};};await vm.saveDraft();assert.match(vm.error.value,/409/);assert.equal(vm.doc.value.system,'keep');
  props.busy=true;exposed.close();exposed.open();assert.equal(vm.opened.value,false);scope.stop();
 });
@@ -142,27 +145,26 @@ test('preview retains actionable validation without a permanent inspector, inclu
  assert.match(styles,/\.ce-preview-validation \{/);
  scope.stop();
 });
-test('save original requires fresh preview and confirmation, keeps identity and updates the clean baseline',async()=>{
+test('save original runs directly after edits, keeps identity, updates the clean baseline and removes copy controls',async()=>{
  Api.contextEditor=async key=>reply(key);Api.previewContextEditor=async(key,data)=>({ok:true,payload:{input:[]},issues:[],document:data.working});
  const requests=[],wait=deferred();Api.saveContextEditor=(key,data)=>{requests.push({key,data});return wait.promise;};
  const {scope,vm,exposed,events}=setup();exposed.open();await settle();
- vm.setField('system','edited');vm.askSaveOriginal();assert.equal(vm.dialog.value,null);assert.match(vm.error.value,/预览/);
- await vm.preview();assert.equal(vm.saveReady.value,true);vm.askSaveOriginal();assert.equal(vm.dialog.value.kind,'apply');assert.equal(requests.length,0);
- const saving=vm.confirmDelete();assert.equal(requests.length,1);assert.equal(requests[0].key,'one');assert.equal(requests[0].data.revision,0);assert.equal(requests[0].data.snapshotToken,'token-one');
+ assert.equal(vm.saveReady.value,false);
+ vm.setField('system','edited');assert.equal(vm.saveReady.value,true);
+ const saving=vm.saveOriginal();await settle();assert.equal(requests.length,1);assert.equal(requests[0].key,'one');assert.equal(requests[0].data.revision,0);assert.equal(requests[0].data.snapshotToken,'token-one');
  vm.setField('system','must not race');assert.equal(vm.doc.value.system,'edited');assert.equal(vm.saveReady.value,false);
  const result={...reply('one'),baseline:structuredClone(requests[0].data.working),snapshotToken:'saved-token',draft:{revision:1},conversation:{conversationUuid:'one'}};wait.resolve(result);await saving;
- assert.equal(vm.doc.value.system,'edited');assert.equal(vm.state.value.snapshotToken,'saved-token');assert.equal(vm.state.value.revision,1);assert.equal(vm.changes.value.length,0);assert.equal(vm.opened.value,true);assert.equal(vm.branchTitle.value,'');
- assert.deepEqual(events.filter(e=>e[0]==='saved'),[['saved',{conversationUuid:'one'}]]);assert.equal(events.filter(e=>e[0]==='created').length,0);assert.match(vm.notice.value,/原始聊天/);
- assert.match(text,/保存副本/);assert.match(text,/保存到原会话/);scope.stop();
+ assert.equal(vm.doc.value.system,'edited');assert.equal(vm.state.value.snapshotToken,'saved-token');assert.equal(vm.state.value.revision,1);assert.equal(vm.changes.value.length,0);assert.equal(vm.opened.value,true);
+ assert.equal(events.filter(e=>e[0]==='saved').length,1);assert.deepEqual(events.filter(e=>e[0]==='saved')[0][1],{conversationUuid:'one'});assert.match(vm.notice.value,/原始聊天/);
+ assert.ok(!text.includes('保存副本'));assert.ok(!text.includes('副本标题'));scope.stop();
 });
 test('original save rejects busy, raw, stale and invalid contexts; conflicts preserve the working copy',async()=>{
  Api.contextEditor=async key=>reply(key);Api.previewContextEditor=async()=>({ok:true,payload:{input:[]},issues:[]});let calls=0;
  Api.saveContextEditor=async()=>{calls++;throw {response:{status:409,data:{error:'context_source_changed'}}};};
- const {scope,vm,props,exposed}=setup();exposed.open();await settle();vm.setField('system','keep');await vm.preview();
+ const {scope,vm,props,exposed}=setup();exposed.open();await settle();vm.setField('system','keep');
  props.busy=true;await vm.saveOriginal();assert.equal(calls,0);props.busy=false;
- vm.setting('mode','raw');await vm.saveOriginal();assert.equal(calls,0);vm.setting('mode','compatible');await vm.preview();
- vm.askSaveOriginal();vm.setField('system','new edit');await vm.confirmDelete();assert.equal(calls,0);assert.match(vm.error.value,/预览/);
- await vm.preview();await vm.saveOriginal();assert.equal(calls,1);assert.match(vm.error.value,/409/);assert.equal(vm.doc.value.system,'new edit');
+ vm.setting('mode','raw');await vm.saveOriginal();assert.equal(calls,0);vm.setting('mode','compatible');
+ await vm.saveOriginal();assert.equal(calls,1);assert.match(vm.error.value,/409/);assert.equal(vm.doc.value.system,'keep');
  vm.state.value={...vm.state.value,latestSource:reply('one')};await vm.saveOriginal();assert.equal(calls,1);assert.match(vm.error.value,/新内容/);scope.stop();
 });
 test('late original-save completion updates only its own unchanged cached editor',async()=>{
@@ -179,7 +181,7 @@ test('automatic reasoning repair is informational, leaves the editor lossless an
  const {scope,vm,exposed}=setup();exposed.open();await settle();vm.setField('system','edited prefix');await vm.preview();
  assert.equal(vm.automaticRepair.value.text,repairText);assert.equal(vm.serverIssues.value.length,1);assert.equal(vm.serverErrors.value.length,0);assert.equal(vm.saveReady.value,true);
  assert.equal(vm.doc.value.entries[1].message.signature,'historic signature');assert.equal(vm.doc.value.entries[1].message.reasoning,'historic thinking');
- assert.equal(vm.issueTarget(vm.automaticRepair.value),'');vm.askSaveOriginal();assert.equal(vm.dialog.value.kind,'apply');
+ assert.equal(vm.issueTarget(vm.automaticRepair.value),'');assert.equal(vm.saveReady.value,true);
  assert.match(text,/v-if="automaticRepair" class="ce-help" role="status"/);scope.stop();
 });
 
@@ -303,4 +305,92 @@ test('refresh failures retain the cached draft and edits completed during a read
  Api.contextEditor=async()=>reply('one');const {scope,vm,exposed}=setup();exposed.open();await settle();exposed.close();
  const next=deferred();Api.contextEditor=()=>next.promise;exposed.open();vm.setField('system','edit while loading');const result=reply('one');result.snapshotToken='new';next.resolve(result);await settle();assert.equal(vm.doc.value.system,'edit while loading');assert.ok(vm.state.value.latestSource);
  exposed.close();Api.contextEditor=async()=>{throw Error('network unavailable');};exposed.open();await settle();assert.equal(vm.doc.value.system,'edit while loading');assert.match(vm.error.value,/未能核对最新上下文/);scope.stop();
+});
+
+test('quick range deletion, shift range check, select-all match, error-only filter, and collapsed long impact list',async()=>{
+ const calls=Array.from({length:12},(_,i)=>({id:`c${i}`,name:i===0?'Servers':'Bash',arguments:i===0?'{broken':'{"command":"echo done"}'}));
+ const tools=calls.map((c,i)=>({entryId:`t${i}`,message:{role:'tool',name:c.name,tool_call_id:c.id,content:`out-${i}`}}));
+ const rich=reply('rich');
+ rich.baseline.entries=[
+  {entryId:'u1',message:{role:'user',content:'first'}},
+  {entryId:'a1',message:{role:'assistant',content:'ok'}},
+  {entryId:'u2',message:{role:'user',content:'second'}},
+  {entryId:'bad',message:{role:'assistant',content:'bedrock-proxy',tool_calls:calls}},
+  ...tools,
+  {entryId:'u3',message:{role:'user',content:'bug?'}},
+ ];
+ Api.contextEditor=async()=>structuredClone(rich);
+ const {scope,vm,exposed}=setup('rich');
+ try{
+  exposed.open();await settle();
+  // Error detection highlights #4 (bad) and filters to it cleanly.
+  assert.equal(vm.errorEntryCount.value,1);
+  assert.equal(vm.errorReasonsByEntry.value.has('bad'),true);
+  vm.onlyErrors.value=true;
+  assert.deepEqual(vm.filtered.value.map(e=>e.entryId),['bad']);
+  vm.onlyErrors.value=false;
+
+  // Search + select-all match + shift range check.
+  vm.search.value='out-';
+  assert.equal(vm.filtered.value.length,12);
+  vm.toggleSelectFiltered();
+  assert.equal(vm.checked.value.length,12);
+  assert.equal(vm.allFilteredChecked.value,true);
+  vm.toggleSelectFiltered();
+  assert.equal(vm.checked.value.length,0);
+  vm.search.value='';
+
+  vm.toggleCheck('u1',{target:{checked:true},shiftKey:false});
+  vm.toggleCheck('u2',{target:{checked:true},shiftKey:true});
+  assert.deepEqual(vm.checked.value,['u1','a1','u2']);
+  vm.clearChecked();
+
+  // Linked count and collapsed impact list (>10 items) when deleting bad assistant + 12 tool results + trailing user.
+  vm.choose('bad');
+  assert.equal(vm.currentLinkedCount.value,12);
+  vm.askRangeDelete('from');
+  assert.equal(vm.dialog.value.kind,'entries');
+  assert.equal(vm.dialogImpactItems.value.length,14);
+  assert.equal(vm.visibleImpactItems.value.length,10);
+  assert.equal(vm.hiddenImpactCount.value,4);
+  vm.impactExpanded.value=true;
+  assert.equal(vm.visibleImpactItems.value.length,14);
+  vm.confirmDelete();
+  assert.deepEqual(vm.doc.value.entries.map(e=>e.entryId),['u1','a1','u2']);
+  assert.equal(vm.errorEntryCount.value,0);
+  assert.equal(vm.onlyErrors.value,false);
+
+  // Undo restores all deleted entries cleanly.
+  vm.history('undo');
+  assert.equal(vm.doc.value.entries.length,17);
+
+  // Delete entire turn (u2 + bad + 12 tools), keeping u1, a1, u3.
+  vm.choose('bad');
+  vm.askRangeDelete('turn');
+  vm.confirmDelete();
+  assert.deepEqual(vm.doc.value.entries.map(e=>e.entryId),['u1','a1','u3']);
+
+  // Delete before u3 removes u1 and a1.
+  vm.choose('u3');
+  vm.askRangeDelete('before');
+  vm.confirmDelete();
+  assert.deepEqual(vm.doc.value.entries.map(e=>e.entryId),['u3']);
+ }finally{scope.stop();}
+});
+
+test('save reports synced hidden count and emits visibility snapshot for immediate UI update',async()=>{
+ Api.contextEditor=async key=>reply(key);
+ Api.previewContextEditor=async(key,data)=>({ok:true,payload:{input:[]},issues:[],document:data.working});
+ const visibility={conversationUuid:'one',revision:3,hiddenIds:['op-1','op-2'],items:[{opId:'op-1',type:'assistant_message'},{opId:'op-2',type:'tool'}]};
+ Api.saveContextEditor=async(key,data)=>({...reply(key),baseline:structuredClone(data.working),snapshotToken:'saved-hidden',draft:{revision:1},conversation:{conversationUuid:key,status:'idle'},visibility,hiddenCount:2});
+ const {scope,vm,exposed,events}=setup();
+ try{
+  exposed.open();await settle();
+  vm.setField('system','trimmed');
+  await vm.saveOriginal();
+  assert.match(vm.notice.value,/已同步隐藏 2 条已删界面记录/);
+  const savedEvent=events.find(e=>e[0]==='saved');
+  assert.deepEqual(savedEvent[1],{conversationUuid:'one',status:'idle'});
+  assert.deepEqual(savedEvent[2],{visibility,hiddenCount:2});
+ }finally{scope.stop();}
 });

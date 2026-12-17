@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   applyLedgerUsageSnapshot,
   ledgerTokenParts,
+  mergeLedgerRows,
   normalizeLedgerUsageBaseline,
   totalSessionDurationMs,
 } from "./ledgerUsage.js";
@@ -138,4 +139,18 @@ test("missing or zero timeline fields retain old-backend and legacy fallbacks", 
     timelineTotalDurationMs: 0,
     ledgerUsage: {stat_total_time_ms_sum: 5000},
   }), 5000);
+});
+
+test("the server's ledger sum stands in for the rows it no longer sends", () => {
+  const fallbackRows = [{id: 9, total_time_ms: 1_000}];
+  assert.equal(totalSessionDurationMs({modelCalls: fallbackRows, modelCallsMs: 90_000}), 90_000);
+  assert.equal(totalSessionDurationMs({modelCalls: fallbackRows, modelCallsMs: 0}), 0);
+  assert.equal(totalSessionDurationMs({modelCalls: fallbackRows}), 1_000, "an older backend still sends every row");
+});
+
+test("ledger rows from an earlier page merge once each in time order", () => {
+  const held = [{id: 5, created_at: 50}, {id: 7, created_at: 70}];
+  assert.equal(mergeLedgerRows(held, undefined), held);
+  assert.deepEqual(mergeLedgerRows(held, [{id: 2, created_at: 20}, {id: 5, created_at: 50}]).map((row) => row.id), [2, 5, 7]);
+  assert.deepEqual(mergeLedgerRows(undefined, [{id: 1, created_at: 10}]).map((row) => row.id), [1]);
 });

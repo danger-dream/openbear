@@ -247,8 +247,6 @@ class WebAdminConversationsMixin:
         conversation_uuid: str = "",
         run_config: dict[str, Any] | None = None,
         folder_uuid: str = "",
-        persist_defaults: bool = False,
-        defaults_seed: dict[str, Any] | None = None,
         create_lock_held: bool = False,
         origin_kind: str = "user",
         origin_ref: str = "",
@@ -322,42 +320,6 @@ class WebAdminConversationsMixin:
                             """,
                             (conv_uuid, main_thinking, main_fast, ts, internal),
                         )
-                        if persist_defaults:
-                            await conn.execute(
-                                """
-                                INSERT INTO web_conversation_defaults (
-                                  owner_chat_id, main_model, main_thinking_level, main_fast_mode,
-                                  agent_model, agent_think_level, agent_fast_mode, revision, updated_at
-                                ) VALUES (?,?,?,?,?,?,?,?,?)
-                                ON CONFLICT(owner_chat_id) DO UPDATE SET
-                                  main_model=excluded.main_model,
-                                  main_thinking_level=excluded.main_thinking_level,
-                                  main_fast_mode=excluded.main_fast_mode,
-                                  agent_model=excluded.agent_model,
-                                  agent_think_level=excluded.agent_think_level,
-                                  agent_fast_mode=excluded.agent_fast_mode,
-                                  revision=web_conversation_defaults.revision+1,
-                                  updated_at=excluded.updated_at
-                                """,
-                                (
-                                    owner_chat_id, model_label, main_thinking, main_fast,
-                                    agent_model, agent_thinking, agent_fast, 1, ts,
-                                ),
-                            )
-                        elif defaults_seed is not None:
-                            # Folder defaults are a creation snapshot, not a new
-                            # global last-used preference. Seed the previous
-                            # fallback atomically before this project conversation
-                            # could otherwise become the first preference source.
-                            await conn.execute(
-                                """INSERT OR IGNORE INTO web_conversation_defaults
-                                   (owner_chat_id,main_model,main_thinking_level,main_fast_mode,
-                                    agent_model,agent_think_level,agent_fast_mode,revision,updated_at)
-                                   VALUES (?,?,?,?,?,?,?,?,?)""",
-                                (owner_chat_id, defaults_seed["main_model"], defaults_seed["main_thinking_level"],
-                                 defaults_seed["main_fast_mode"], defaults_seed["agent_model"], defaults_seed["agent_think_level"],
-                                 defaults_seed["agent_fast_mode"], 1, ts),
-                            )
                         # Read back on the writer: after commit the shared reader may
                         # still hold an older snapshot and miss the row just created.
                         cur = await conn.execute(
@@ -815,6 +777,16 @@ class WebAdminConversationsMixin:
                     "owner_chat_id": owner_chat_id,
                     "internal_chat_id": new_internal,
                     "message_id": message_id_map.get(int(row.get("message_id") or 0), int(row.get("message_id") or 0)),
+                },
+            )
+            # The duplicate can view the originals, but never acquires cleanup ownership.
+            await self._copy_table_rows_for_duplicate(
+                'conversation_files', 'conversation_uuid=?', (old_uuid,),
+                lambda row: {
+                    'conversation_uuid': new_uuid,
+                    'turn_uuid': self._rewrite_duplicate_text_refs(row['turn_uuid'], pairs),
+                    'task_uuid': task_map.get(row['task_uuid'], row['task_uuid']),
+                    'call_id': self._rewrite_duplicate_text_refs(row['call_id'], pairs),
                 },
             )
             await self._copy_table_rows_for_duplicate(
@@ -1955,8 +1927,11 @@ class WebAdminConversationsMixin:
             return True
 
         status = str(payload.get("status") or "")
+        # An Agent that ended wakes its controller even while others still run:
+        # nothing else would bring its result before they all end.
         urgent = bool(payload.get("requiresDecision")) or str(payload.get("kind") or "") == "task-notification-collab" or status in {
             "needs_openbear_control",
+            "completed",
             "failed",
             "cancelled",
             "interrupted",
@@ -2668,11 +2643,9 @@ class WebAdminConversationsMixin:
                 item["content"] = content
         task = payload.get("task") if isinstance(payload.get("task"), dict) else {}
         if task:
-            item["task"] = {
-                key: task[key]
-                for key in ("taskUuid", "title", "status", "currentStatus", "output")
-                if key in task
-            }
+            # A task's output is the result itself; it goes only where no result did.
+            fields = ("taskUuid", "title", "status", "currentStatus") + (() if "result" in item or "content" in item else ("output",))
+            item["task"] = {key: task[key] for key in fields if key in task}
         for key in ("reason", "continuable", "next", "controlUuid"):
             if key in payload:
                 item[key] = payload[key]

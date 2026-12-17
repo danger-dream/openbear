@@ -1,5 +1,5 @@
 <script setup>
-import {computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, toRaw, watch} from "vue";
+import {computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, toRaw, triggerRef, watch} from "vue";
 import {ElMessage, ElMessageBox} from "element-plus";
 import {
 	ChatLineRound,
@@ -30,6 +30,7 @@ import {createMessageVisibility, MESSAGE_VISIBILITY} from "./messageVisibility.j
 import TurnMinimap from "./TurnMinimap.vue";
 import TaskMemoryDrawer from "./TaskMemoryDrawer.vue";
 import WorkItemsDrawer from "./WorkItemsDrawer.vue";
+import ConversationResources from './ConversationResources.vue';
 import {WORK_ITEMS_KEY, createWorkItemsStore} from "./workItems.js";
 import ConversationNotes from "./ConversationNotes.vue";
 import ConversationNotesSelection from "./ConversationNotesSelection.vue";
@@ -82,6 +83,7 @@ import {createOperationFrameBuffer} from "./operationFrameBuffer.js";
 import {
 	applyLedgerUsageSnapshot,
 	ledgerTokenParts,
+	mergeLedgerRows,
 	normalizeLedgerUsageBaseline,
 	totalSessionDurationMs,
 } from "./ledgerUsage.js";
@@ -96,6 +98,7 @@ import {
 	applyOperationFrame,
 	convergeStoppedAcknowledgement,
 	deriveOperationRunState,
+	extendReasoningTail,
 	isContextCompactionOperation,
 	isRootRunTerminalFrame,
 	isTerminalOperationFrame,
@@ -236,6 +239,7 @@ watch(timelineContent, (el, _, onCleanup) => {
 }, {flush: 'post'});
 const activeTurnIndex = ref(0);
 const taskMemoryDrawer = ref(null);
+const resources = ref(null);
 const contextEditor = ref(null);
 const contextEditorOpen = ref(false);
 const composer = ref(null);
@@ -343,11 +347,9 @@ let readingAnchor = null;
 let explicitUnlockAt = 0;
 let visibleOutputSignature = "";
 let lastVisibleOutputAt = 0;
-const stateStatsByOpId = new Map();
 const sentAttachmentPreviewUrls = new Set();
 const localToServerTransitionUuid = ref("");
 let defaultsRequestSeq = 0;
-let appliedDefaultsRevision = 0;
 let localDefaultsFolderId = null;
 let localFolderDefaults = {};
 let localDefaultsOverrides = {};
@@ -409,11 +411,16 @@ function shouldPreserveOptimisticMessages(state) {
 	return hasOptimisticLocalTurn() && !serverMessages.length;
 }
 
-const operationStatsPayloads = computed(() => orderedOpIds.value
-.map((id) => operationsById.value.get(id))
-.filter((op) => op?.opType === "stats" && op.payload)
-.map((op) => op.payload));
-const latestStatsPayload = computed(() => operationStatsPayloads.value.at(-1) || null);
+const latestStatsOperation = computed(() => {
+	const ids = orderedOpIds.value;
+	const operations = operationsById.value;
+	for (let i = ids.length - 1; i >= 0; i--) {
+		const op = operations.get(ids[i]);
+		if (op?.opType === "stats" && op.payload) return op;
+	}
+	return null;
+});
+const latestStatsPayload = computed(() => latestStatsOperation.value?.payload || null);
 // Only a live report describes the run in progress; a finished turn's stats must not stand in for it.
 const liveRunStats = computed(() => (latestStatsPayload.value?.live ? latestStatsPayload.value : null));
 // The run timer in this browser's own time. The server reports how long the run
@@ -488,6 +495,17 @@ const modelCallRows = computed(() => Array.isArray(chatState.value?.modelCalls) 
 const toolCallRows = computed(() => Array.isArray(chatState.value?.toolCalls) ? chatState.value.toolCalls : []);
 const reuseTurns = createTimelineReuse();
 const turns = computed(() => reuseTurns(withTransientIdleThinking(attachTurnStats(buildTurns(displayMessages.value), modelCallRows.value, toolCallRows.value))));
+// Live counters belong to the run line and header. The transcript displays its
+// footer only after the final (fully projected) stats have arrived.
+const durationTurns = computed(() => {
+	const list = turns.value;
+	const last = list.at(-1);
+	const stats = liveRunStats.value;
+	if (!stats?.runId || last?.localStats?.runId !== stats.runId || !last.localStats.live
+		|| last.localStats === stats || last.stats?.combinedControllerStats) return list;
+	const updated = {...last, localStats: stats, stats: reconcileStatsWithAgentCards(last, stats)};
+	return [...list.slice(0, -1), updated];
+});
 const activeRunTurnIndex = computed(() => findActiveTurnIndex(turns.value, {activeRootTurnId: activeRunTurnUuid.value, activeRunId: activeRunId.value}));
 const activeTurn = computed(() => turns.value[Math.min(Math.max(0, activeTurnIndex.value), Math.max(0, turns.value.length - 1))] || null);
 const activeConversationUuid = computed(() => props.conversationUuid || chatState.value?.conversationUuid || "");
@@ -632,8 +650,9 @@ const totalTokensDetail = computed(() => `${totalTokens.value.toLocaleString("en
 const totalDurationMs = computed(() => {
 	const liveMs = latestStatsPayload.value?.durationMs || lastStats.value?.durationMs || 0;
 	return totalSessionDurationMs({
-		turns: turns.value,
+		turns: durationTurns.value,
 		modelCalls: modelCallRows.value,
+		modelCallsMs: chatState.value?.modelCallsMs ?? null,
 		liveMs,
 		timelineTotalDurationMs: chatState.value?.timelineTotalDurationMs,
 		ledgerUsage: sessionLedgerUsage.value,
@@ -799,7 +818,7 @@ async function persistForProperties() {
 	})().finally(() => { propertyPersistence = null; propertyPersisting.value = false; finishMutation(); });
 	return propertyPersistence;
 }
-defineExpose({discardConversationDraft, focusPendingInteraction, captureMobileViewportAnchor, restoreMobileViewportAnchor, savePropertyRunConfig, persistForProperties, applyQuickPrompt, focusComposer: () => focusComposer()});
+defineExpose({discardConversationDraft, focusPendingInteraction, captureMobileViewportAnchor, restoreMobileViewportAnchor, savePropertyRunConfig, persistForProperties, applyQuickPrompt, openResources: () => resources.value?.open(), focusComposer: () => focusComposer()});
 
 function primaryModelInfo() {
 	const preferred = currentPrimaryModelKey.value || primaryModelKey.value;
@@ -966,7 +985,6 @@ async function loadLocalRunDefaults(uuid = props.conversationUuid) {
 			const data = await Api.conversationDefaults(folderId ? {folderId} : {});
 			if (requestSeq !== defaultsRequestSeq || props.conversationUuid !== expectedUuid || String(props.folderId || "") !== folderId || !isLocalConversation.value) return false;
 			const defaults = data?.defaults || {};
-			appliedDefaultsRevision = Number(defaults.revision || 0);
 			localFolderDefaults = data?.folderDefaults || {};
 			localDefaultsFolderId = folderId;
 			applyLocalRunDefaults({...defaults, ...localDefaultsOverrides});
@@ -1008,27 +1026,29 @@ function patchLocalRunDefaults(patch) {
 async function saveLocalRunDefaults(patch, expectedUuid, folderId) {
 	await ensureLocalRunDefaults();
 	if (props.conversationUuid !== expectedUuid || String(props.folderId || "") !== folderId || !isLocalConversation.value) return null;
-	const requestSeq = ++defaultsRequestSeq;
-	if (Object.keys(localFolderDefaults).length || Object.hasOwn(patch, "contextStrategy") || Object.hasOwn(patch, "imageOneTurn") || Object.hasOwn(patch, "promptTemplate")) {
-		rememberLocalDraftChoices(patch, folderId);
-		// A one-off choice in a project draft is not a global preference update
-		// and must not reset the other fields inherited from that project.
-		applyLocalRunDefaults({...completeLocalRunConfig(), ...patch});
-		resetLocalConversationState(expectedUuid || "local:new");
-		return completeLocalRunConfig();
-	}
-	const data = await Api.updateConversationDefaults(patch);
-	const defaults = data?.defaults || {};
-	const revision = Number(defaults.revision || 0);
-	if (requestSeq !== defaultsRequestSeq || props.conversationUuid !== expectedUuid || String(props.folderId || "") !== folderId || !isLocalConversation.value || revision < appliedDefaultsRevision) {
-		return defaults || null;
-	}
-	appliedDefaultsRevision = revision;
-	rememberLocalDraftChoices(patch, folderId);
-	const localOnly = Object.fromEntries(["contextStrategy", "imageOneTurn", "promptTemplate"].filter(key => Object.hasOwn(localDefaultsOverrides, key)).map(key => [key, localDefaultsOverrides[key]]));
-	applyLocalRunDefaults({...defaults, ...localOnly});
+	defaultsRequestSeq += 1;
+	// A draft choice belongs to this draft only: it must not reset the other
+	// fields inherited from the folder or change later conversations' defaults.
+	const choice = withModelSwitchDefaults(patch);
+	applyLocalRunDefaults({...completeLocalRunConfig(), ...choice});
+	const applied = completeLocalRunConfig();
+	rememberLocalDraftChoices(Object.fromEntries(Object.keys(choice).map((key) => [key, applied[key]])), folderId);
 	resetLocalConversationState(expectedUuid || "local:new");
-	return defaults || null;
+	return applied;
+}
+
+// A newly picked model starts at its own default thinking level, and an Agent
+// that follows the main model follows the main level again.
+function withModelSwitchDefaults(patch) {
+	const next = {...patch};
+	if (Object.hasOwn(patch, "mainModel") && patch.mainModel !== localModel.value && !Object.hasOwn(patch, "mainThinkingLevel")) {
+		next.mainThinkingLevel = "";
+		if (!localAgentModel.value && !Object.hasOwn(patch, "agentThinkLevel")) next.agentThinkLevel = "";
+	}
+	if (Object.hasOwn(patch, "agentModel") && (patch.agentModel || "") !== localAgentModel.value && !Object.hasOwn(patch, "agentThinkLevel")) {
+		next.agentThinkLevel = modelDefaultThinking(modelOptions.value.find((m) => m.key === patch.agentModel)) || "";
+	}
+	return next;
 }
 
 async function refreshFolderRunDefaults() {
@@ -1046,14 +1066,8 @@ function handleFolderPropertiesChanged(event) {
 }
 
 function statsUsageSnapshot(stats = {}) {
-	const own = stats?.usage || {};
-	const expert = stats?.expertUsage || {};
 	const last = stats?.lastUsage || {};
 	return {
-		input_tokens: Number(own.inputTokens || 0) + Number(expert.inputTokens || 0),
-		output_tokens: Number(own.outputTokens || 0) + Number(expert.outputTokens || 0),
-		cache_read_tokens: Number(own.cacheReadTokens || 0) + Number(expert.cacheReadTokens || 0),
-		cache_write_tokens: Number(own.cacheWriteTokens || 0) + Number(expert.cacheWriteTokens || 0),
 		last_input_tokens: Number(last.inputTokens || stats?.contextTokens || 0),
 		last_cache_read_tokens: Number(last.cacheReadTokens || 0),
 		last_cache_write_tokens: Number(last.cacheWriteTokens || 0),
@@ -1074,12 +1088,11 @@ function mergeStatsUsageIntoState(opId, stats = {}) {
 	// Per-turn usage remains presentation/context data. Header totals are replaced
 	// only from the revisioned absolute sessions ledger, never added to task/stats.
 	const next = statsUsageSnapshot(stats);
-	stateStatsByOpId.set(key, next);
 	const base = chatState.value.usage || {};
 	const hasLedgerUsage = Boolean(stats.ledgerUsage && typeof stats.ledgerUsage === "object");
-	const ledgerApplied = mergeLedgerUsageIntoState(stats.ledgerUsage);
+	const ledger = applyLedgerUsageSnapshot(base, stats.ledgerUsage);
 	const ledgerCost = Number(stats?.ledgerCostUsd);
-	const usageBase = chatState.value.usage || base;
+	const usageBase = ledger.applied ? ledger.usage : base;
 	const canApplyLegacyLedgerCost = Number(usageBase.ledger_revision || 0) <= 0;
 	const nextContextUsage = mergeStatsContextUsage(
 		chatState.value.contextUsage,
@@ -1088,19 +1101,22 @@ function mergeStatsUsageIntoState(opId, stats = {}) {
 			rolloverTriggerTokens: Number(chatState.value.rolloverTriggerTokens || 0),
 		},
 	);
-	chatState.value = {
-		...chatState.value,
-		contextUsage: nextContextUsage,
-		usage: {
-			...usageBase,
-			last_input_tokens: next.last_input_tokens || Number(usageBase.last_input_tokens || 0),
-			last_cache_read_tokens: next.last_cache_read_tokens || Number(usageBase.last_cache_read_tokens || 0),
-			last_cache_write_tokens: next.last_cache_write_tokens || Number(usageBase.last_cache_write_tokens || 0),
-			cost_usd: canApplyLegacyLedgerCost && !hasLedgerUsage && !ledgerApplied && Number.isFinite(ledgerCost) && ledgerCost >= 0
-				? ledgerCost
-				: Number(usageBase.cost_usd || 0),
-		},
+	const usage = {
+		...usageBase,
+		last_input_tokens: next.last_input_tokens || Number(usageBase.last_input_tokens || 0),
+		last_cache_read_tokens: next.last_cache_read_tokens || Number(usageBase.last_cache_read_tokens || 0),
+		last_cache_write_tokens: next.last_cache_write_tokens || Number(usageBase.last_cache_write_tokens || 0),
+		cost_usd: canApplyLegacyLedgerCost && !hasLedgerUsage && !ledger.applied && Number.isFinite(ledgerCost) && ledgerCost >= 0
+			? ledgerCost
+			: Number(usageBase.cost_usd || 0),
 	};
+	if (sameStatsFields(base, usage) && sameStatsFields(chatState.value.contextUsage, nextContextUsage)) return;
+	chatState.value = {...chatState.value, contextUsage: nextContextUsage, usage};
+}
+
+function sameStatsFields(previous, next) {
+	return previous === next || (previous && next && Object.keys(previous).length === Object.keys(next).length
+		&& Object.keys(next).every(key => Object.hasOwn(previous, key) && Object.is(previous[key], next[key])));
 }
 
 function resetTimelinePagination(conversationUuid = "") {
@@ -1126,6 +1142,7 @@ function resetTimelinePagination(conversationUuid = "") {
 }
 
 function resetOperationStore(conversationUuid = "") {
+	reasoningBase = null;
 	conversationStateRequests.invalidate();
 	operationFrameBuffer.reset();
 	pendingLiveUpdates = [];
@@ -1133,7 +1150,6 @@ function resetOperationStore(conversationUuid = "") {
 	operationsById.value = new Map();
 	orderedOpIds.value = [];
 	revisionByOpId.value = new Map();
-	stateStatsByOpId.clear();
 	lastFrameSeq.value = 0;
 	resetTimelinePagination(conversationUuid);
 }
@@ -2022,6 +2038,7 @@ async function saveAgentRunConfig(patch, successText) {
 
 async function selectAgentModel(modelKey) {
 	await saveAgentRunConfig({model: modelKey || ""}, modelKey ? `Agent 模型已设为 ${modelKey}` : "Agent 模型已跟随主模型");
+	if (modelQuery.value) modelQuery.value = "";
 }
 
 async function selectAgentThinking(level) {
@@ -2400,7 +2417,17 @@ function withRawTimeline(list) {
 }
 
 const reuseProjectedMessages = createTimelineReuse();
+let reasoningBase = null;
 function projectOperationMessages(operations = orderedOperationsList()) {
+	const tail = operations.at(-1);
+	const extended = reasoningBase && extendReasoningTail(reasoningBase, operations, toRaw(messages.value));
+	reasoningBase = tail?.opType === "reasoning" && tail.lifecycle === "active" ? operations : null;
+	if (extended) {
+		const timeline = extended.at(-1).localTimeline;
+		markRaw(timeline);
+		markRaw(timeline.at(-1));
+		return extended;
+	}
 	return withRawTimeline(reuseProjectedMessages(projectOperationMessagesFromOperations(operations, operationProjectionOptions())));
 }
 
@@ -2414,11 +2441,9 @@ function replaceOperationSnapshots(operations = [], {frameSeq = null} = {}) {
 	const ops = normalizeOperations(operations).map(op => markRaw(toRaw(op)));
 	const byId = new Map();
 	const revisions = new Map();
-	stateStatsByOpId.clear();
 	for (const op of ops) {
 		byId.set(op.opId, op);
 		revisions.set(op.opId, Number(op.revision || 0) || 0);
-		if (op?.opType === "stats" && op.payload) stateStatsByOpId.set(op.opId, statsUsageSnapshot(op.payload));
 	}
 	operationsById.value = byId;
 	orderedOpIds.value = ops.map((op) => op.opId);
@@ -2717,7 +2742,7 @@ function flushProjectedMessages() {
 		scheduleTerminalStateRefresh(pendingTerminalFrame);
 		pendingTerminalFrame = null;
 	}
-	noteVisibleOutput(messages.value);
+	noteVisibleOutput(messages.value, {signature: afterSignature});
 	if (shouldScrollForImpact(scrollImpact)) scheduleScrollBottom({cause: scrollImpact});
 	else if (preserveAnchor) void restoreScrollAnchor(preserveAnchor);
 }
@@ -2827,6 +2852,8 @@ function applyLiveOperationMessage(updates = []) {
 		return;
 	}
 	const store = {operationsById: operationsById.value};
+	const single = updates.length === 1 ? updates[0] : null;
+	const previous = single?.opType === "stats" && single.action === "patch" ? latestStatsOperation.value : null;
 	let changed = false;
 	let gap = false;
 	let impact = "none";
@@ -2846,6 +2873,20 @@ function applyLiveOperationMessage(updates = []) {
 		ws.send(JSON.stringify({type: "live_resync"}));
 	}
 	if (!changed) return;
+	// A progress patch cannot change operation order or the run lifecycle. Never
+	// bypass a pending transcript batch, recovery snapshot or mixed update.
+	if (previous?.payload?.live && previous.opId === single.opId && !streamFlushPending
+		&& rootTurnRunning.value && previous.runId && previous.runId === activeRunId.value) {
+		const stats = store.operationsById.get(single.opId).payload;
+		const last = turns.value.at(-1);
+		const sameTurn = last?.localStats?.live && last.localStats.runId === stats.runId;
+		const beforeOutput = last?.turnUuid === activeRunTurnUuid.value && !last.localStats
+			&& last.events.every(event => event.persistentRunIndicator);
+		if (stats.live && stats.runId === previous.runId && !last?.stats?.combinedControllerStats && (sameTurn || beforeOutput)) {
+			triggerRef(operationsById);
+			return;
+		}
+	}
 	pendingProjectionOps = orderedOperationsList();
 	pendingScrollImpact = mergeScrollImpact(pendingScrollImpact, impact);
 	scheduleProjectedMessagesFlush();
@@ -2896,8 +2937,8 @@ function visibleEventSignatureForMessages(list = []) {
 	return parts.join("|");
 }
 
-function noteVisibleOutput(list = messages.value, {force = false} = {}) {
-	const sig = visibleEventSignatureForMessages(list);
+function noteVisibleOutput(list = messages.value, {force = false, signature} = {}) {
+	const sig = signature ?? visibleEventSignatureForMessages(list);
 	if (force || sig !== visibleOutputSignature) {
 		visibleOutputSignature = sig;
 		lastVisibleOutputAt = Date.now();
@@ -3230,9 +3271,27 @@ function scrollToTurnIndex(index) {
 	}, 700);
 }
 
-function searchResultNode(opId) {
-	return Array.from(scroller.value?.querySelectorAll('[data-search-op-id]') || [])
-		.find(node => node.dataset.searchOpId === opId) || null;
+function searchResultNode(opId, resource) {
+	const direct = Array.from(scroller.value?.querySelectorAll('[data-search-op-id]') || [])
+		.find(node => node.dataset.searchOpId === opId);
+	if (direct || !resource) return direct || null;
+	// Tool rows may be folded. Fall back to the visible source turn, also
+	// after loading an older operation window; never expand hidden content.
+	const op = operationsById.value.get(opId);
+	const turnId = resource.turnUuid || op?.runRootTurnId || op?.turnId || op?.turnUuid;
+	if (!turnId) return null;
+	const index = turns.value.findIndex(turn => (turn.user?.turnUuid || turn.turnUuid) === turnId);
+	const block = scroller.value?.querySelector(`.turn-block[data-turn-index="${index}"]`);
+	return block?.querySelector('[data-search-op-id]') || block;
+}
+
+async function locateFromResources(item) {
+	const opId = item.operationId || (item.turnUuid && `run:${item.turnUuid}`);
+	if (!opId) return;
+	if (messageVisibility.hiddenIds.value.has(opId)) return ElMessage.info('这条消息已隐藏，请在隐藏内容中预览');
+	workItemReturn.value = null;
+	noteReturn.value = null;
+	await locateSearchResult({opId, resource: item});
 }
 
 function releaseSearchWindow() {
@@ -3306,7 +3365,7 @@ async function locateSearchResult(hit) {
 			releaseSearchWindow();
 			await nextTick();
 		}
-		if (!searchResultNode(hit.opId)) {
+		if (!searchResultNode(hit.opId, hit.resource)) {
 			const data = await Api.conversationOperationWindow(uuid, hit.opId);
 			if (!current()) return false;
 			const incoming = normalizeOperations(data?.operations || []);
@@ -3333,7 +3392,7 @@ async function locateSearchResult(hit) {
 		}
 		if (!current()) return false;
 		if (messageVisibility.hiddenIds.value.has(hit.opId)) throw new Error('这条消息已隐藏，请在隐藏内容中预览');
-		const node = searchResultNode(hit.opId);
+		const node = searchResultNode(hit.opId, hit.resource);
 		if (!node) throw new Error('目标消息目前无法在历史记录中显示');
 		if (scrollFrame) window.cancelAnimationFrame(scrollFrame);
 		scrollFrame = 0;
@@ -3495,7 +3554,11 @@ async function loadEarlierOperations() {
 		const merged = mergeOperationSnapshots(orderedOperationsList(), incoming);
 		replaceOperationSnapshots(merged);
 		messages.value = projectOperationMessages(merged);
-		if (chatState.value) chatState.value = {...chatState.value, operations: merged};
+		if (chatState.value) chatState.value = {
+			...chatState.value, operations: merged,
+			modelCalls: mergeLedgerRows(chatState.value.modelCalls, data?.modelCalls),
+			toolCalls: mergeLedgerRows(chatState.value.toolCalls, data?.toolCalls),
+		};
 		syncRunStateFromOperations(merged, chatState.value);
 		const nextCursor = Number(data?.nextBeforeDisplaySeq || 0) || 0;
 		const cursorProgressed = nextCursor > 0 && nextCursor < requestedCursor;
@@ -3647,8 +3710,12 @@ function scheduleScrollBottom(options = {}) {
 		scrollFrame = 0;
 		await nextTick();
 		if ((force || autoScrollLocked.value) && scroller.value) {
+			const el = scroller.value;
+			const height = el.scrollHeight;
+			// A collapsed reasoning strip can grow horizontally without moving the tail.
+			if (!force && options.cause === "tail" && el.scrollTop + el.clientHeight >= height) return;
 			runProgrammaticScroll(() => {
-				scroller.value.scrollTop = scroller.value.scrollHeight;
+				el.scrollTop = height;
 			}, Number(options?.durationMs || 120));
 			updateScrollerOverflow();
 			scheduleActiveTurnFromScroll({force: true});
@@ -4365,6 +4432,12 @@ async function load(options = {}) {
 	}
 }
 
+function onContextEditorSaved(_conversation, meta = {}) {
+	if (meta?.visibility) messageVisibility.apply(meta.visibility);
+	load({fresh: true, replaceOperations: true});
+	emit("conversations-refresh");
+}
+
 async function deleteTurnSuffix(turn) {
 	const conversationUuid = activeConversationUuid.value;
 	const turnUuid = String(turn?.user?.turnUuid || "").trim();
@@ -4698,8 +4771,11 @@ watch(() => props.conversationUuid, async (next, prev) => {
 }, {immediate: false});
 watch(() => props.conversationUuid, next => collabRequests.reset(next), {immediate: true});
 watch(activeConversationUuid, next => workItems.setConversation(next), {immediate: true});
-// The server owns whether a focused turn is still running; re-read it at each start and stop.
-watch(running, () => workItems.schedule(300));
+// Only an initial running snapshot can reuse the task read made on entry.
+watch(running, active => {
+	const restoredTurn = active && loading.value && !sendPending.value ? activeRunTurnUuid.value : "";
+	workItems.schedule(300, restoredTurn);
+});
 watch(searchReturnPosition, value => { if (!value) { workItemReturn.value = null; noteReturn.value = null; } });
 watch([activeConversationUuid, loading], ([uuid, busy]) => {
 	if (!busy && window.__openbearPendingConversationLocate && window.__openbearPendingConversationLocate.conversationUuid === uuid) {
@@ -4768,7 +4844,7 @@ function activityReadSnapshot() {
 			&& !(props.navigationObscured && window.matchMedia("(max-width: 760px)").matches),
 		focused: document.hasFocus(),
 		ready: componentMounted && !loading.value && !streamFlushPending && turns.value.length > 0 && !turns.value.at(-1)?.stats?.live,
-		atLatest: Boolean(el && el.clientHeight > 0 && scrollerDistanceFromBottom(el) <= 12),
+		get atLatest() { return Boolean(el && el.clientHeight > 0 && scrollerDistanceFromBottom(el) <= 12); },
 		running: running.value || sendPending.value,
 		operation: operationsById.value.get(item?.activityResult?.opId),
 	};
@@ -4812,6 +4888,7 @@ onBeforeUnmount(() => {
 	observedScrollerWidth = 0;
 	readingAnchor = null;
 	activityReadTracker?.dispose();
+	workItems.setConversation("");
 	window.removeEventListener("focus", scheduleActivityRead);
 	window.removeEventListener("blur", scheduleActivityRead);
 	window.removeEventListener("resize", scheduleActivityRead);
@@ -4878,6 +4955,7 @@ onBeforeUnmount(() => {
 						@open-search="searchOpen = true"
 						@open-memory="taskMemoryDrawer?.open()"
 						@open-work-items="workItems.open()"
+						@open-resources="resources?.open()"
 						@open-notes="userNotes.openPanel({mobile: true})"
 						@open-context="contextEditor?.open()"
 						@toggle-scroll-lock="toggleAutoScrollLock"
@@ -4983,7 +5061,7 @@ onBeforeUnmount(() => {
 			<MessageVisibilityBar v-show="!contextEditorOpen"/>
 			<ConversationNotesSelection v-if="!contextEditorOpen" :scroller="scroller"/>
 			<ConversationSearch :conversation-uuid="activeConversationUuid" v-model:open="searchOpen" @locate="locateSearchResult"/>
-			<ContextEditor v-if="!isLocalConversation" ref="contextEditor" :conversation-uuid="activeConversationUuid" :busy="running" @open-change="contextEditorOpen = $event" @created="emit('conversation-created', $event.conversationUuid)" @saved="load(); emit('conversations-refresh')"/>
+			<ContextEditor v-if="!isLocalConversation && !isAssistant" ref="contextEditor" :conversation-uuid="activeConversationUuid" :busy="running" @open-change="contextEditorOpen = $event" @saved="onContextEditorSaved"/>
 			<aside class="console-controls" v-show="!contextEditorOpen" :inert="contextEditorOpen" v-if="!isAssistant" aria-label="会话工具与导航">
 				<ConversationNotes @locate="locateFromNotes" @insert-text="insertNoteTextToDraft"/>
 				<el-tooltip v-if="!isLocalConversation" :content="hiddenMessageCount ? `隐藏内容 · ${hiddenMessageCount} 条` : '隐藏内容'" placement="left" :show-after="260">
@@ -4996,6 +5074,8 @@ onBeforeUnmount(() => {
 				</el-tooltip>
 				<TaskMemoryDrawer ref="taskMemoryDrawer" :conversation-uuid="activeConversationUuid"/>
 				<WorkItemsDrawer :conversation-uuid="activeConversationUuid" @locate="locateFromWorkItems"/>
+				<ConversationResources v-if="activeConversationUuid && !isLocalConversation" :key="activeConversationUuid" ref="resources"
+					:conversation-uuid="activeConversationUuid" :title="conversationTitle" :turns="turns" @locate="locateFromResources" @insert-text="insertNoteTextToDraft"/>
 			<TurnMinimap
 				:turns="turns"
 				:active-turn-index="activeTurnIndex"
@@ -5039,6 +5119,7 @@ onBeforeUnmount(() => {
 				:confirmation-errors="confirmationErrors"
 				:pending-steering="pendingSteering"
 				:model-menu-open="modelMenuOpen"
+				:all-models="modelOptions"
 				:model-groups="modelGroups"
 				:current-model="currentModel"
 				:current-model-info="currentModelInfo"
@@ -5152,8 +5233,8 @@ onBeforeUnmount(() => {
 	--console-float-control-gap: 8px;
 	--console-float-minimap-top: calc(
 		var(--console-float-rail-top)
-		+ var(--console-float-control-size) * 2
-		+ var(--console-float-control-gap) * 2
+		+ var(--console-float-control-size) * 3
+		+ var(--console-float-control-gap) * 3
 	);
 	--console-float-minimap-max-height: calc(8 * .42rem + 7 * .22rem + .84rem);
 	--console-float-rail-bottom: min(

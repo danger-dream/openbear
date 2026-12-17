@@ -2,7 +2,7 @@
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import {ChatLineRound, CollectionTag, DataAnalysis, EditPen, Hide, Lock, Money, MoreFilled, Search, Timer, Unlock} from "@element-plus/icons-vue";
 import {useMessageVisibility} from './messageVisibility.js';
-import {ListChecks, StickyNote} from "@lucide/vue";
+import {Files, ListChecks, StickyNote} from "@lucide/vue";
 import {useWorkItems} from "./workItems.js";
 const visibility = useMessageVisibility();
 const workItems = useWorkItems();
@@ -23,7 +23,7 @@ const props = defineProps({
 	notesEnabled: {type: Boolean, default: false},
 	notesCount: {type: Number, default: 0},
 });
-const emit = defineEmits(["open-hidden", "open-search", "open-memory", "open-work-items", "open-notes", "open-context", "toggle-scroll-lock", "scroll-to-turn"]);
+const emit = defineEmits(["open-hidden", "open-search", "open-memory", "open-work-items", "open-resources", "open-notes", "open-context", "toggle-scroll-lock", "scroll-to-turn"]);
 const phone = ref(false);
 const menuOpen = ref(false);
 const navigationOpen = ref(false);
@@ -79,6 +79,7 @@ function turnLabel(turn, index) { return shortText(visibility.userContent(turn),
 			</section>
 			<div class="mobile-tool-actions">
 				<button type="button" :disabled="!props.conversationUuid || props.conversationUuid.startsWith('local:')" @click="chooseAction('open-work-items')"><ListChecks class="mobile-lucide" :stroke-width="1.7"/><span>任务</span><small v-if="workItemsSummary.total" :class="{'mobile-attention': workItemsSummary.attention}">{{ workItemsSummary.attention ? `${workItemsSummary.attention} 项等你定` : `${workItemsSummary.done}/${workItemsSummary.total}` }}</small></button>
+				<button v-if="props.conversationUuid && !props.conversationUuid.startsWith('local:')" type="button" @click="chooseAction('open-resources')"><Files class="mobile-lucide" :stroke-width="1.7"/><span>会话资源</span></button>
 				<button v-if="props.notesEnabled" type="button" @click="chooseAction('open-notes')"><StickyNote class="mobile-lucide" :stroke-width="1.7"/><span>便签</span><small v-if="props.notesCount">{{ props.notesCount }}</small></button>
 				<button type="button" :disabled="!props.conversationUuid || props.conversationUuid.startsWith('local:')" @click="chooseAction('open-hidden')"><Hide/><span>隐藏内容</span><small v-if="props.hiddenCount">{{ props.hiddenCount }}</small></button>
 				<button type="button" :disabled="!props.conversationUuid || props.conversationUuid.startsWith('local:')" @click="chooseAction('open-memory')"><CollectionTag/><span>任务记忆</span></button>

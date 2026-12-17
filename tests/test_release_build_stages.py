@@ -155,9 +155,14 @@ class FakeDocker:
                 put(out / "node_modules/module.js", "// npm ci simulation\n")
                 put(out / "toolchain/bin/node", "node")
                 put(out / "toolchain/bin/npm", "npm")
+                put(out / "toolchain/ssh", "ssh")
             if out:
                 for name in re.findall(r"/out/([a-zA-Z0-9_.-]*toolchain[a-zA-Z0-9_.-]*\.json)", script):
                     put(out / name, json.dumps({"node": "v20.20.2", "npm": "11.11.0", "python": "3.12.9", "git": "git version 2.47", "bash": "GNU bash", "pytest-xdist": "3.8.0", "execnet": "2.1.2"}))
+            if "go mod download" in script:
+                (out / "gomod").mkdir()
+            if "-o /out/openbear-test-node " in script:
+                put(out / "openbear-test-node", "fixture")
             if "go test -race ./..." in script:
                 for arch in ("amd64", "arm64"):
                     (out / f"openbear-gateway-linux-{arch}").write_bytes(b"\x7fELF" + script.encode()[:64] + arch.encode())
@@ -169,7 +174,7 @@ class FakeDocker:
                 if failed is not None:
                     put(out / re.search(r"cache_dir=/out/(\S+)", script)[1] / "v/cache/lastfailed", json.dumps(dict.fromkeys(failed, True)))
                 return self.response(args, kwargs, code, "2 tests\n" + self.error_text)
-            if "node --test --test-concurrency=2" in script:
+            if "node --test --test-concurrency=" in script:
                 return self.response(args, kwargs, self.test_returncode, self.tap + self.error_text)
             if "npm run build -- --outDir /out/dist" in script:
                 put(out / "dist/index.html", '<script type="module" src="/assets/main.js"></script>')
@@ -257,10 +262,12 @@ def test_recipe_uses_candidate_frozen_lock_extra_tools_and_real_postinstall():
     text = (build.IMAGES / "python-env.sh").read_text()
     assert 'uv sync --frozen --extra dev --python "$base_python"' in text
     assert "pytest-xdist==3.8.0 execnet==2.1.2 pytest-timeout==2.4.0" in text
+    assert "imageio-ffmpeg==0.6.0" in text and "/opt/testenv/.venv/bin/ffmpeg -version" in text
     assert "rm -rf /opt/testenv" in text and "--inexact" not in text
     node = (build.IMAGES / "node-env.sh").read_text()
     assert "npm ci --include=dev" in node and "--ignore-scripts" not in node
     assert "npm@11.11.0" in node and "v20.20.2" in node
+    assert "cp /usr/bin/ssh /out/toolchain/ssh" in node
 
 
 def test_dependency_fingerprint_normalizes_only_own_versions(config):
@@ -293,9 +300,10 @@ def test_tests_copy_source_readonly_shared_node_no_network_and_report_counts(con
     assert result["ok"], result
     executed = next(i for i in reversed(docker.created) if "node --test" in i["script"] or "python -m pytest" in i["script"])
     args = executed["args"]
+    expected = build.stage_resources(config, name)
     assert args[args.index("--network") + 1] == "none"
-    assert args[args.index("--cpus") + 1] == "2"
-    assert args[args.index("--memory") + 1] == "6g"
+    assert args[args.index("--cpus") + 1] == str(expected["cpus"])
+    assert args[args.index("--memory") + 1] == expected["memory"]
     assert args[args.index("--cap-drop") + 1] == "ALL"
     assert "--pids-limit" in args
     assert executed["Config"]["Labels"][build.LABEL] == config["runId"]
@@ -309,11 +317,11 @@ def test_tests_copy_source_readonly_shared_node_no_network_and_report_counts(con
     assert result["counts"]["skipped"] == 1
     assert result["toolchain"]["node"] == "v20.20.2"
     if name.startswith("py"):
-        assert "pytest -q -n 2 --dist=worksteal --junitxml=/out/junit.xml" in executed["script"]
+        assert f"pytest -q -n {expected['workers']} --dist=worksteal --junitxml=/out/junit.xml" in executed["script"]
         assert result["testCases"][1] == {"id": "tests.test_real::test_skip", "status": "skipped", "skipReason": "live credentials absent"}
         assert "junitSha256" in result["outputs"]
     else:
-        assert "node --test --test-concurrency=2" in executed["script"]
+        assert f"node --test --test-concurrency={expected['workers']}" in executed["script"]
     assert not docker.containers
 
 
@@ -459,7 +467,7 @@ def test_gateway_is_built_once_per_gateway_source_and_reused_by_later_candidates
 def test_containers_drop_every_capability_unless_a_stage_adds_one_back(config, docker):
     prepare(config, docker)
     default = docker.created[0]["args"]
-    assert default[default.index("--cpus") + 1] == "2" and "--cap-add" not in default
+    assert default[default.index("--cpus") + 1] == str(build.stage_resources(config, "env")["cpus"]) and "--cap-add" not in default
     stage_ = build.Stage(config, "env")
     stage_.out.mkdir(parents=True)
     stage_.log_path.touch()
@@ -862,3 +870,26 @@ def test_imported_test_helper_change_runs_consumers_and_blocks_release(config, d
     assert not second['ok'] and not second['plan']['reuse']
     assert '--junitxml=/out/junit.xml' in docker.pytest_scripts[1]
     assert second['failedNodeIds'] == [B]
+
+
+def test_python_matrix_uses_one_source_bound_offline_node(config, docker):
+    put(config["sourceDir"] / "tests/test_servers.py", "# real node fixture")
+    docker.images[build.GO_BASE] = "sha256:" + "d" * 64
+    result = prepare(config, docker)
+    binary = config["runDir"] / result["testNode"]["path"]
+    builds = [c for c in docker.created if "-o /out/openbear-test-node " in c["script"]]
+    assert len(builds) == 1 and builds[0]["args"][builds[0]["args"].index("--network") + 1] == "none"
+    assert "GOPROXY=off" in builds[0]["script"]
+    for name in ("py311", "py312", "py313"):
+        assert stage(config, name)["ok"]
+        run = next(c for c in reversed(docker.created) if "python -m pytest" in c["script"])
+        assert run["mounts"]["/inputs/openbear-test-node"] == binary
+        ssh = Path(result["nodeDir"]) / "toolchain/ssh"
+        assert f"type=bind,src={ssh},dst=/usr/bin/ssh,readonly" in run["args"]
+        assert "ssh -V" in run["script"]
+        assert "export OPENBEAR_TEST_NODE=/inputs/openbear-test-node" in run["script"]
+    put(binary, "mismatch")
+    assert not stage(config, "py311")["ok"]
+    before = build.normalize_dependencies(config["sourceDir"])
+    put(config["sourceDir"] / "node/cmd/openbear-node/main.go", "package main // changed")
+    assert build.normalize_dependencies(config["sourceDir"]) != before

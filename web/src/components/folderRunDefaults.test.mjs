@@ -62,6 +62,20 @@ test('effective defaults normalize inherited values against the selected models 
   });
 });
 
+test('a model chosen without its own thinking level starts at that model default', () => {
+  const models = [
+    {key: 'primary', thinkingLevels: ['low', 'medium', 'high'], defaultThinkingLevel: 'medium', supportsFast: true},
+    {key: 'cheap', thinkingLevels: ['low', 'medium'], defaultThinkingLevel: 'low', supportsFast: false},
+  ];
+  const fallback = {mainModel: 'primary', mainThinkingLevel: 'medium', mainFastMode: false, agentModel: '', agentThinkLevel: '', agentFastMode: null};
+  const chosen = normalizedRunDefaults({local: {mainModel: 'cheap', agentModel: 'cheap'}, inherited: {}, fallback, resolved: {}}, models);
+  assert.equal(chosen.mainThinkingLevel, 'low');
+  assert.equal(chosen.agentThinkLevel, 'low');
+  const explicit = normalizedRunDefaults({local: {mainModel: 'cheap', mainThinkingLevel: 'medium', agentModel: 'cheap', agentThinkLevel: ''}, inherited: {}, fallback, resolved: {}}, models);
+  assert.equal(explicit.mainThinkingLevel, 'medium');
+  assert.equal(explicit.agentThinkLevel, '');
+});
+
 test('removed model overrides keep their stored value but effective defaults use the server fallback model', () => {
   const models = [{key: 'fallback', thinkingLevels: ['low'], defaultThinkingLevel: 'low', supportsFast: false}];
   const value = normalizedRunDefaults({

@@ -23,6 +23,7 @@ from app.agents.dao import AgentDAO
 from app.agents.control import AgentControlService
 from app.runtime.scheduler import ControllerRuns, ExecutionScheduler
 from app.user_interactions import InteractionService
+from app.web_console.access_log import access_logger
 from app.web_console.artifacts_api import WebAdminArtifactsMixin
 from app.web_console.extensions_api import WebAdminExtensionsMixin
 from app.web_console.auth_api import WebAdminAuthMixin
@@ -36,6 +37,7 @@ from app.web_console.conversation_overview import WebAdminConversationOverviewMi
 from app.web_console.conversation_prompt import WebAdminConversationPromptMixin
 from app.web_console.conversation_batch import WebAdminConversationBatchMixin
 from app.web_console.conversation_retention import WebAdminConversationRetentionMixin
+from app.web_console.conversation_files import WebAdminConversationFilesMixin
 from app.web_console.prompt_policy import PromptPolicyMixin
 from app.web_console.context_editor import WebAdminContextEditorMixin
 from app.web_console.conversation_tree import WebAdminConversationTreeMixin
@@ -104,6 +106,7 @@ class WebAdminServer(
     WebAdminReferenceMixin,
     WebAdminAuthMixin,
     WebAdminArtifactsMixin,
+    WebAdminConversationFilesMixin,
     WebAdminExtensionsMixin,
     WebAdminConversationsMixin,
     WebAdminConversationTreeMixin,
@@ -249,7 +252,7 @@ class WebAdminServer(
         if not self.config.managed.enabled:
             await self.ensure_secret_key()
         app = self.make_app()
-        self._runner = web.AppRunner(app)
+        self._runner = web.AppRunner(app, access_log_class=access_logger(app))
         await self._runner.setup()
         self._site = web.TCPSite(self._runner, self.config.web.host, self.config.web.port)
         if self.interaction_telegram:

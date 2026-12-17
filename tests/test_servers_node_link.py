@@ -284,7 +284,7 @@ async def test_revocation_is_noticed_inside_the_channel(env, monkeypatch):
 
     async def revoked_meanwhile(conn, sql, params=()):
         row = await original(conn, sql, params)
-        return None if sql.startswith('SELECT public_key FROM server_nodes') else row
+        return None if sql.startswith('SELECT public_key') and 'FROM server_nodes' in sql else row
     monkeypatch.setattr(hub_module, 'one', revoked_meanwhile)
     async with aiohttp.ClientSession() as http:
         async with connect(http, e, server_id) as ws:
@@ -363,7 +363,8 @@ async def test_signed_parameters_are_what_the_controller_goes_by(env):
             sig = base64.b64decode(json.loads(welcome.data)['paramsSig'])
             controller.verify(sig, hub_module.signed('server-params', hub_module.params_base(base, params)))
             config = await first_message(channel)
-            assert config == {'t': 'config', 'interval': hub_module.REPORT_INTERVAL, 'protocol': 1, 'protocolMin': 1, 'signedParams': True}
+            assert config == {'t': 'config', 'interval': hub_module.REPORT_INTERVAL, 'protocol': 1, 'protocolMin': 1, 'signedParams': True,
+                              'reportStream': True}
             session = e.servers.hub.sessions[server_id]
             assert session.version == '1.2.0' and session.incompatible == ''
         # Parameters changed after signing: refused, with a refusal the node can verify.

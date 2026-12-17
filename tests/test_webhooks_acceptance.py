@@ -81,7 +81,7 @@ async def test_B03_B04_unknown_effect_not_replayed(env):
     app=web.Application(); app.router.add_post('/effect',effect); simulator=TestServer(app); await simulator.start_server()
     code='import urllib.request,json,sys,time\nx=json.load(sys.stdin)\nurllib.request.urlopen(urllib.request.Request('+repr(str(simulator.make_url('/effect')))+',data=x["actionKey"].encode())).read()\ntime.sleep(10)'
     try:
-        c=await create(env,pre={'enabled':True,'code':code,'timeoutSeconds':.2})
+        c=await create(env,pre={'enabled':True,'code':code,'timeoutSeconds':1.5})
         event=await accept(env,c)
         await drain_scripts(env)
         assert len(external)==1

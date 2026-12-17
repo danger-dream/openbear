@@ -9,11 +9,11 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 MAX_NOTE_TITLE_CHARS = 200
 MAX_NOTE_ICON_CHARS = 16
 MAX_NOTE_CONTENT_CHARS = 2_000_000
-MAX_ASSET_BYTES = 25 * 1024 * 1024
 
 _FENCE_BLOCK_RE = re.compile(r"```[\s\S]*?```|~~~[\s\S]*?~~~")
 _REF_OR_MD_LINK_RE = re.compile(r"!\[([^\]]*)\]\([^)]+\)|\[([^\]]+)\]\([^)]+\)")
@@ -96,13 +96,35 @@ def summarize_markdown(content: str, *, max_chars: int = 160) -> tuple[str, int]
     return plain[:max_chars], char_count
 
 
-def sanitize_filename(name: str, fallback_ext: str = ".png") -> str:
-    base = Path(str(name or "").strip()).name
+def sanitize_filename(name: str, fallback_ext: str = "", *, default_stem: str = "file") -> str:
+    raw = unquote(str(name or "").strip())
+    base = Path(raw).name
     stem = Path(base).stem
     ext = Path(base).suffix.lower()
-    clean_stem = _SAFE_FILENAME_RE.sub("_", stem).strip("._-")[:80] or "image"
-    clean_ext = ext if re.fullmatch(r"\.[a-z0-9]{1,8}", ext) else fallback_ext
+    clean_stem = _SAFE_FILENAME_RE.sub("_", stem).strip("._-")[:120] or default_stem
+    clean_ext = ext if re.fullmatch(r"\.[a-z0-9]{1,12}", ext) else fallback_ext
     return f"{clean_stem}{clean_ext}"
+
+
+def is_image_asset_mime(mime_type: str) -> bool:
+    mime = str(mime_type or "").split(";", 1)[0].strip().lower()
+    return mime in ALLOWED_IMAGE_MIMES
+
+
+def detect_asset_mime(data: bytes, filename: str = "", declared_mime: str = "") -> tuple[str, bool]:
+    try:
+        return sniff_image_mime(data, filename=filename, declared_mime=declared_mime), True
+    except KBNoteError:
+        pass
+    mime = ""
+    if filename:
+        guessed, _ = mimetypes.guess_type(filename)
+        mime = (guessed or "").split(";", 1)[0].strip().lower()
+    if not mime:
+        cand = str(declared_mime or "").split(";", 1)[0].strip().lower()
+        if re.fullmatch(r"[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*", cand):
+            mime = cand
+    return mime or "application/octet-stream", False
 
 
 def sniff_image_mime(data: bytes, filename: str = "", declared_mime: str = "") -> str:
@@ -700,54 +722,27 @@ class KBNotesDAO:
     def _blob_path(self, sha256_hex: str) -> Path:
         return (self.asset_root / "blobs" / sha256_hex[:2] / sha256_hex).resolve()
 
-    async def store_asset(
+    async def _finalize_asset_record(
         self,
         owner_chat_id: int,
         *,
-        data: bytes,
-        filename: str = "image.png",
+        digest: str,
+        size_bytes: int,
+        head_bytes: bytes,
+        filename: str,
         mime_type: str = "",
         note_uuid: str = "",
         source_path: str = "",
     ) -> dict[str, Any]:
-        if not data:
-            raise KBNoteError("empty_asset", "上传图片内容为空")
-        if len(data) > MAX_ASSET_BYTES:
-            raise KBNoteError("asset_too_large", f"单张图片大小不能超过 {MAX_ASSET_BYTES // (1024 * 1024)} MiB")
-
-        detected_mime = sniff_image_mime(data, filename=filename, declared_mime=mime_type)
-        ext = ALLOWED_IMAGE_MIMES.get(detected_mime, ".png")
-        safe_name = sanitize_filename(filename, fallback_ext=ext)
-        digest = hashlib.sha256(data).hexdigest()
-
-        cur = await self.db.conn.execute(
-            """
-            SELECT asset_uuid, filename, mime_type, size_bytes, storage_relpath
-            FROM kb_note_assets
-            WHERE owner_chat_id=? AND sha256=?
-            LIMIT 1
-            """,
-            (owner_chat_id, digest),
+        detected_mime, is_image = detect_asset_mime(head_bytes, filename=filename, declared_mime=mime_type)
+        ext = ALLOWED_IMAGE_MIMES.get(detected_mime, ".png") if is_image else ""
+        safe_name = sanitize_filename(
+            filename,
+            fallback_ext=ext,
+            default_stem="image" if is_image else "file",
         )
-        existing = await cur.fetchone()
-        blob_file = self._blob_path(digest)
-        if not blob_file.exists():
-            blob_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp_file = blob_file.with_suffix(f".tmp.{uuid.uuid4().hex}")
-            tmp_file.write_bytes(data)
-            tmp_file.replace(blob_file)
 
-        if existing is not None:
-            asset_uuid = str(existing["asset_uuid"])
-            stored_name = str(existing["filename"])
-            return {
-                "assetUuid": asset_uuid,
-                "filename": stored_name,
-                "mimeType": str(existing["mime_type"]),
-                "sizeBytes": int(existing["size_bytes"]),
-                "url": f"/api/kb-notes/assets/{asset_uuid}/{stored_name}",
-            }
-
+        # Only the blob is shared; names, MIME and note ownership belong to each upload.
         asset_uuid = uuid.uuid4().hex
         relpath = f"blobs/{digest[:2]}/{digest}"
         ts = now_ms()
@@ -766,7 +761,7 @@ class KBNotesDAO:
                     str(note_uuid or "").strip(),
                     safe_name,
                     detected_mime,
-                    len(data),
+                    size_bytes,
                     digest,
                     relpath,
                     str(source_path or "")[:300],
@@ -777,29 +772,98 @@ class KBNotesDAO:
             "assetUuid": asset_uuid,
             "filename": safe_name,
             "mimeType": detected_mime,
-            "sizeBytes": len(data),
+            "isImage": is_image,
+            "sizeBytes": size_bytes,
             "url": f"/api/kb-notes/assets/{asset_uuid}/{safe_name}",
         }
+
+    async def store_asset(
+        self,
+        owner_chat_id: int,
+        *,
+        data: bytes,
+        filename: str = "file",
+        mime_type: str = "",
+        note_uuid: str = "",
+        source_path: str = "",
+    ) -> dict[str, Any]:
+        if not data:
+            raise KBNoteError("empty_asset", "上传文件内容为空")
+
+        digest = hashlib.sha256(data).hexdigest()
+        blob_file = self._blob_path(digest)
+        if not blob_file.exists():
+            blob_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = blob_file.with_suffix(f".tmp.{uuid.uuid4().hex}")
+            tmp_file.write_bytes(data)
+            tmp_file.replace(blob_file)
+
+        return await self._finalize_asset_record(
+            owner_chat_id,
+            digest=digest,
+            size_bytes=len(data),
+            head_bytes=data[:2048],
+            filename=filename,
+            mime_type=mime_type,
+            note_uuid=note_uuid,
+            source_path=source_path,
+        )
+
+    async def store_asset_from_file(
+        self,
+        owner_chat_id: int,
+        *,
+        temp_path: Path,
+        size_bytes: int,
+        sha256_hex: str,
+        head_bytes: bytes,
+        filename: str = "file",
+        mime_type: str = "",
+        note_uuid: str = "",
+        source_path: str = "",
+    ) -> dict[str, Any]:
+        if size_bytes <= 0 or not temp_path.is_file():
+            raise KBNoteError("empty_asset", "上传文件内容为空")
+
+        blob_file = self._blob_path(sha256_hex)
+        if not blob_file.exists():
+            blob_file.parent.mkdir(parents=True, exist_ok=True)
+            temp_path.replace(blob_file)
+        else:
+            temp_path.unlink(missing_ok=True)
+
+        return await self._finalize_asset_record(
+            owner_chat_id,
+            digest=sha256_hex,
+            size_bytes=size_bytes,
+            head_bytes=head_bytes,
+            filename=filename,
+            mime_type=mime_type,
+            note_uuid=note_uuid,
+            source_path=source_path,
+        )
 
     async def get_asset(self, owner_chat_id: int, asset_uuid: str) -> dict[str, Any]:
         target = re.sub(r"[^a-zA-Z0-9_-]", "", str(asset_uuid or "").strip())
         if not target:
-            raise KBNoteNotFound("未找到对应的图片资源")
+            raise KBNoteNotFound("未找到对应的资源文件")
         cur = await self.db.conn.execute(
             "SELECT * FROM kb_note_assets WHERE owner_chat_id=? AND asset_uuid=? LIMIT 1",
             (owner_chat_id, target),
         )
         row = await cur.fetchone()
         if row is None:
-            raise KBNoteNotFound("未找到对应的图片资源")
+            raise KBNoteNotFound("未找到对应的资源文件")
         relpath = str(row["storage_relpath"] or "")
         file_path = (self.asset_root / relpath).resolve()
         if not file_path.is_relative_to(self.asset_root) or not file_path.is_file():
-            raise KBNoteNotFound("图片资源文件已不存在")
+            raise KBNoteNotFound("资源文件已不存在")
+        mime_type = str(row["mime_type"])
         return {
             "assetUuid": str(row["asset_uuid"]),
             "filename": str(row["filename"]),
-            "mimeType": str(row["mime_type"]),
+            "mimeType": mime_type,
+            "isImage": is_image_asset_mime(mime_type),
             "sizeBytes": int(row["size_bytes"] or 0),
             "path": file_path,
         }

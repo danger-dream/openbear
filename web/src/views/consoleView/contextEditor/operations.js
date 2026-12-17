@@ -194,6 +194,53 @@ export function deleteEntries(doc, ids) {
   next.entries = next.entries.filter(e => !chosen.has(e.entryId));
   return next;
 }
+export function rangeFrom(doc, entryId) {
+  const index = (doc?.entries || []).findIndex(e => e.entryId === entryId);
+  return index < 0 ? [] : doc.entries.slice(index).map(e => e.entryId);
+}
+export function rangeBefore(doc, entryId) {
+  const index = (doc?.entries || []).findIndex(e => e.entryId === entryId);
+  return index <= 0 ? [] : doc.entries.slice(0, index).map(e => e.entryId);
+}
+export function turnRange(doc, entryId) {
+  const entries = doc?.entries || [], index = entries.findIndex(e => e.entryId === entryId);
+  if (index < 0) return [];
+  let start = index;
+  while (start > 0 && entries[start].message?.role !== 'user') start--;
+  if (entries[start].message?.role !== 'user') start = 0;
+  let end = index + 1;
+  while (end < entries.length && entries[end].message?.role !== 'user') end++;
+  return entries.slice(start, end).map(e => e.entryId);
+}
+export function shiftSelectionRange(visibleIds, anchorId, targetId) {
+  const to = visibleIds.indexOf(targetId);
+  if (to < 0) return [];
+  const from = anchorId ? visibleIds.indexOf(anchorId) : -1;
+  if (from < 0) return [targetId];
+  const [start, end] = from <= to ? [from, to] : [to, from];
+  return visibleIds.slice(start, end + 1);
+}
+export function entryDeletionPreview(doc, ids) {
+  const entries = doc?.entries || [], selectedSet = new Set(ids);
+  const selectedIds = entries.filter(e => selectedSet.has(e.entryId)).map(e => e.entryId);
+  const removedSet = new Set(selectedIds), orphanedCalls = [];
+  for (const p of relations(doc).pairs) {
+    if (removedSet.has(p.entryId)) p.results.forEach(id => removedSet.add(id));
+    else if (p.results.some(id => removedSet.has(id))) {
+      orphanedCalls.push(`${p.entryId}.tool_calls[${p.call.id}]`);
+      p.results.forEach(id => removedSet.add(id));
+    }
+  }
+  const removedIds = entries.filter(e => removedSet.has(e.entryId)).map(e => e.entryId);
+  const linkedResultCount = Math.max(0, removedIds.length - selectedIds.length);
+  return {
+    selectedIds,
+    removedIds,
+    linkedResultCount,
+    orphanedCalls,
+    impact: removedIds.map(id => `${id}.message`).concat(orphanedCalls),
+  };
+}
 export function diffDocument(baseline, working) {
   const out = [];
   for (const field of ['system', 'tools']) if (!same(baseline[field], working[field])) out.push({id: field, before: baseline[field], after: working[field]});

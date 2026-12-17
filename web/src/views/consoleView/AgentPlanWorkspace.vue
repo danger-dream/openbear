@@ -373,7 +373,8 @@ function selectRelevantStep(check) {
 .step-button { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; overflow: hidden; border: 0; border-radius: 10px; background: transparent; padding: 8px; color: inherit; text-align: left; cursor: pointer; transition: background .18s ease, box-shadow .18s ease, transform .18s ease; }
 .step-button:hover { background: var(--ob-hover); }
 .step-button.active:not(.is-current) { background: rgb(var(--ob-surface-rgb) / 0.82); box-shadow: inset 0 0 0 1px rgb(var(--ob-blue-rgb) / 0.2); }
-.step-button.is-current { background: linear-gradient(90deg, rgb(var(--ob-blue-rgb) / 0.15), rgb(var(--ob-blue-rgb) / 0.055)); box-shadow: inset 3px 0 0 var(--blue), inset 0 0 0 1px rgb(var(--ob-blue-rgb) / 0.15), 0 3px 10px rgb(var(--ob-blue-rgb) / 0.07); animation: current-step-breathe 2.4s ease-in-out infinite; }
+.step-button.is-current { overflow: visible; background: linear-gradient(90deg, rgb(var(--ob-blue-rgb) / 0.15), rgb(var(--ob-blue-rgb) / 0.055)); box-shadow: inset 3px 0 0 var(--blue), inset 0 0 0 1px rgb(var(--ob-blue-rgb) / 0.14), 0 3px 10px rgb(var(--ob-blue-rgb) / 0.05); }
+.step-button.is-current::before { content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit; box-shadow: inset 0 0 0 1px rgb(var(--ob-blue-rgb) / 0.116), 0 4px 14px rgb(var(--ob-blue-rgb) / 0.075); opacity: 0; animation: current-step-breathe 2.4s ease-in-out infinite; }
 .step-button.is-current:hover { background: linear-gradient(90deg, rgb(var(--ob-blue-rgb) / 0.18), rgb(var(--ob-blue-rgb) / 0.075)); }
 .step-number { display: grid; width: 25px; height: 25px; place-items: center; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--ob-surface); color: var(--ob-text-subtle); font-size: 10px; transition: border-color .18s ease, background .18s ease, color .18s ease, box-shadow .18s ease; }
 .step-number svg { width: 12px; }
@@ -392,17 +393,18 @@ function selectRelevantStep(check) {
 .step-status.tone-active { border-color: rgb(var(--ob-blue-rgb) / 0.2); background: rgb(var(--ob-blue-rgb) / 0.11); color: var(--ob-blue); }
 .step-status.tone-danger { border-color: rgb(var(--ob-danger-rgb) / 0.16); background: rgb(var(--ob-danger-rgb) / 0.07); color: var(--red); }
 .step-status.tone-warning { border-color: rgb(var(--ob-orange-rgb) / 0.16); background: rgb(var(--ob-orange-rgb) / 0.07); color: var(--orange); }
-.step-status i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 0 rgb(var(--ob-blue-rgb) / 0.35); animation: step-status-pulse 1.35s ease-out infinite; }
+.step-status i { position: relative; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.step-status i::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: currentColor; opacity: 0; animation: step-status-pulse 1.35s ease-out infinite; }
 .step-arrow { color: var(--ob-text-muted); font-size: 13px; transition: color .18s ease, transform .18s ease; }
 .step-button.active .step-arrow, .step-button.is-current .step-arrow { color: var(--blue); transform: translateX(1px); }
 
 @keyframes step-icon-spin { to { transform: rotate(360deg); } }
-@keyframes step-status-pulse { 70%, 100% { box-shadow: 0 0 0 5px transparent; } }
-@keyframes current-step-breathe { 0%, 100% { box-shadow: inset 3px 0 0 var(--blue), inset 0 0 0 1px rgb(var(--ob-blue-rgb) / 0.14), 0 3px 10px rgb(var(--ob-blue-rgb) / 0.05); } 50% { box-shadow: inset 3px 0 0 var(--blue), inset 0 0 0 1px rgb(var(--ob-blue-rgb) / 0.24), 0 4px 14px rgb(var(--ob-blue-rgb) / 0.12); } }
+@keyframes step-status-pulse { 0% { opacity: .35; transform: scale(1); } 70%, 100% { opacity: 0; transform: scale(3); } }
+@keyframes current-step-breathe { 50% { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
 	.step-button, .step-number, .step-arrow { transition: none; }
-	.step-button.is-current, .step-running-icon, .step-status i { animation: none; }
+	.step-button.is-current::before, .step-running-icon, .step-status i::after { animation: none; }
 }
 
 .version-switcher { display: grid; gap: 5px; margin: 13px 7px 0; border-top: 1px solid var(--line); padding-top: 10px; }

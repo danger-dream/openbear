@@ -77,7 +77,7 @@ async def test_removal_stops_jobs_and_benchmarks_before_disconnect(env, monkeypa
 async def test_offline_removal_reports_work_could_not_be_stopped(env, monkeypatch, uninstall, bench_failure):
     e = env
     sid, _ = await server_with_node(e)
-    # Hide the session without reconnecting it; removal still revokes the stored registration.
+    # A server deletion forgets the server; an uninstall needs the registration to reach the node.
     session = e.servers.hub.sessions.pop(sid)
     if bench_failure:
         async def offline_stop(owner, server_id):
@@ -88,7 +88,11 @@ async def test_offline_removal_reports_work_could_not_be_stopped(env, monkeypatc
         out = await api(e, 'DELETE', f'/api/servers/{sid}' + ('/node?uninstall=1' if uninstall else ''))
         assert out['work']['offline']
         assert out['work']['note'] == '节点离线，没能停止它上面仍在运行的任务'
-        assert await one(e.db.conn, 'SELECT 1 FROM server_nodes WHERE server_id=?', (sid,)) is None
+        kept = await one(e.db.conn, 'SELECT 1 FROM server_nodes WHERE server_id=?', (sid,))
+        assert bool(kept) is uninstall
+        if uninstall:
+            assert out['uninstallPending'] and not out['uninstalled']
+            assert (await api(e, 'GET', f'/api/servers/{sid}'))['item']['node']['uninstallPending']
     finally:
         # Keep fixture cleanup responsible for the fake connection.
         e.servers.hub.sessions[sid] = session
@@ -378,3 +382,68 @@ async def test_missing_jobs_feature_does_not_bypass_unconfirmed_benchmark_stop(e
     assert out['error'] == 'server_work_stop_failed'
     assert out['errors'][0]['kind'] == 'bench'
     assert sid in e.servers.hub.sessions and sid not in e.servers.bench.paused
+
+
+@pytest.mark.parametrize('action', ['resume', 'cancel', 'replace', 'detach'])
+async def test_offline_uninstall_bound_to_exact_enrollment(env, action):
+    from tests.test_servers import run_fake, wait_for, _greeted
+    e = env
+    sid, node = await server_with_node(e)
+    await node.kill()
+
+    async def offline():
+        return sid not in e.servers.hub.sessions
+
+    await wait_for(offline)
+    path = f'/api/servers/{sid}/node'
+    result = await api(e, 'DELETE', path + '?uninstall=1')
+    assert result['uninstallPending'] and not result['uninstalled']
+    if action == 'detach':
+        detached = await api(e, 'DELETE', path)
+        assert not detached['uninstalled'] and not detached['item']['node'] and node.config_path.exists()
+        return
+    if action == 'cancel':
+        assert (await api(e, 'POST', path + '/cancel-uninstall'))['ok']
+    if action == 'replace':
+        back, *_ = await start_fake(e, sid, caps={'exec': True})
+    else:
+        back = await run_fake(e, node.config_path)
+    if action == 'resume':
+        async def removed():
+            return not await one(e.db.conn, 'SELECT 1 FROM server_nodes WHERE server_id=?', (sid,))
+        await wait_for(removed)
+        await asyncio.wait_for(back.wait(), 5)
+        assert not node.config_path.exists()
+    else:
+        await wait_for(lambda: _greeted(e, sid, back))
+        assert not (await api(e, 'GET', f'/api/servers/{sid}'))['item']['node']['uninstallPending']
+        assert (await e.servers.hub.call(sid, 'ping', {}, timeout=2))['ok']
+        assert back.config_path.exists()
+
+
+async def test_connection_lost_during_node_cleanup_resumes_with_same_registration(env, monkeypatch):
+    from tests.test_servers import run_fake, wait_for
+    e = env
+    sid, node = await server_with_node(e)
+    before = e.servers.components.before_node_removal
+    attempts = []
+
+    async def drop_after_cleanup(owner, session):
+        await before(owner, session)
+        attempts.append(session)
+        if len(attempts) == 1:
+            await node.kill()
+            raise InstanceError('node_connection_lost', 502)
+
+    monkeypatch.setattr(e.servers.components, 'before_node_removal', drop_after_cleanup)
+    path = f'/api/servers/{sid}/node'
+    result = await api(e, 'DELETE', path + '?uninstall=1')
+    assert result['uninstallPending'] and not result['uninstalled']
+    assert (await api(e, 'GET', f'/api/servers/{sid}'))['item']['node']['uninstallPending']
+    back = await run_fake(e, node.config_path)
+    await asyncio.wait_for(back.wait(), 5)
+
+    async def removed():
+        return not await one(e.db.conn, 'SELECT 1 FROM server_nodes WHERE server_id=?', (sid,))
+    await wait_for(removed)
+    assert len(attempts) == 2 and attempts[0] is not attempts[1] and not node.config_path.exists()

@@ -74,7 +74,7 @@ test('tool lists and native fields own scrolling instead of growing their docume
 
 test('form reset loses to footer grid, model selector, navigation and primary button styles', () => {
   assert.equal(specificity(inputBase),1000);assert.equal(specificity(buttonBase),1000);
-  const submit=css(['.ce-surface .ce-actions','.context-editor .ce-submit']);assert.equal(submit.display,'grid');assert.equal(submit['grid-template-columns'],'auto auto minmax(100px,145px) auto auto');
+  const submit=css(['.ce-surface .ce-actions','.context-editor .ce-submit']);assert.equal(submit.display,'grid');assert.equal(submit['grid-template-columns'],'auto auto');
   assert.equal(css([inputBase,'.context-editor .ce-footer input','.context-editor .ce-submit input']).width,'100%');
   assert.equal(css([inputBase,'.context-editor .ce-request select']).width,'auto');
   assert.equal(css([inputBase,'.ce-surface .ce-tools-toolbar input']).width,'min(330px,60%)');
@@ -116,7 +116,7 @@ test('short mobile editor removes the fixed tree from the document pane and keep
   const source=readFileSync(new URL('../ContextEditor.vue',import.meta.url),'utf8');
   const {descriptor}=parse(source);const template=descriptor.template.content;
   const rail=template.slice(template.indexOf('class="ce-compact-toolbar"'),template.indexOf('<div class="ce-content">'));
-  assert.match(rail,/@click="close"/);assert.match(rail,/@click="saveDraft"/);
+  assert.match(rail,/@click="close"/);assert.match(rail,/@click="saveCompact"/);
   for(const name of ['outline','document','controls'])assert.ok(rail.includes(`switchCompactPanel('${name}')`));
   // The normal-height directory, original selectors/footer and drafts are not
   // destroyed when changing compact panels; CSS changes only their visibility.

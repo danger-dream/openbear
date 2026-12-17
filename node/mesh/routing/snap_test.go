@@ -23,10 +23,7 @@ func (r *Router) advertSnap(peers []string) (*advert, []string) {
 		return nil, nil
 	}
 	now := r.now()
-	since := now.Sub(r.sent)
-	urgentReady := r.dueUrgent && since >= advertGap
-	costReady := r.dueCost && since >= costAdvertGap
-	if !r.sent.IsZero() && !urgentReady && !costReady && since < advertEvery {
+	if !r.due(now) {
 		return nil, nil
 	}
 	a := &advert{
@@ -55,7 +52,7 @@ func (r *Router) advertSnap(peers []string) (*advert, []string) {
 		}
 	}
 	r.indexAdvertRoutes(a)
-	r.sent, r.dueUrgent, r.dueCost = now, false, false
+	r.advertised(now)
 	var destPeers []string
 	for _, p := range peers {
 		if r.known[p] || r.leaves[p] {

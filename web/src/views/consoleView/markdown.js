@@ -2,11 +2,9 @@ import MarkdownIt from "markdown-it";
 import { contextResourceUrl, onSessionEnd } from '../../sessionBoundary.js';
 import cjkFriendly from "markdown-it-cjk-friendly";
 import texmath from "markdown-it-texmath";
-import katex from "katex";
-import hljs from "highlight.js";
 import "highlight.js/styles/github.css";
-import "katex/dist/katex.min.css";
 import "markdown-it-texmath/css/texmath.css";
+import { highlighterFor, lazyKatex, markdownLibsVersion, onMarkdownLibsLoaded } from "./markdownLibs.js";
 import { referenceFromUrl, referenceKey, boundReference, preserveReferenceDestinations } from "../../references/codec.js";
 import { referenceChipOpen, referenceChipClose, escapeReferenceHtml } from "../../references/presentation.js";
 
@@ -20,6 +18,7 @@ const PLAIN_TEXT_CACHE_MAX_SOURCE_CHARS = 80000;
 const markdownCache = new Map();
 const plainTextCache = new Map();
 onSessionEnd(() => { markdownCache.clear(); plainTextCache.clear(); });
+onMarkdownLibsLoaded(() => markdownCache.clear());
 
 export function escapeHtmlText(value) {
 	return String(value ?? "")
@@ -33,10 +32,10 @@ export function escapeHtmlText(value) {
 export function highlightCodeHtml(code, lang = "", {maxChars = MAX_HIGHLIGHT_CHARS} = {}) {
 	const source = String(code ?? "");
 	const language = String(lang || "").trim().split(/\s+/)[0];
+	markdownLibsVersion();
 	try {
-		if (language && hljs.getLanguage(language) && source.length <= maxChars) {
-			return hljs.highlight(source, {language}).value;
-		}
+		const hljs = source.length <= maxChars ? highlighterFor(language) : null;
+		if (hljs) return hljs.highlight(source, {language}).value;
 	} catch {
 		// Safe escaped text is the reliable fallback for unknown grammars.
 	}
@@ -53,9 +52,8 @@ function createMarkdownRenderer({highlightCode = true} = {}) {
 		highlight(code, lang) {
 			try {
 				const language = String(lang || "").trim().split(/\s+/)[0];
-				if (highlightCode && language && hljs.getLanguage(language) && String(code || "").length <= MAX_HIGHLIGHT_CHARS) {
-					return hljs.highlight(code, {language}).value;
-				}
+				const hljs = highlightCode && String(code || "").length <= MAX_HIGHLIGHT_CHARS ? highlighterFor(language) : null;
+				if (hljs) return hljs.highlight(code, {language}).value;
 				return renderer.utils.escapeHtml(code);
 			} catch {
 				return renderer.utils.escapeHtml(code);
@@ -66,7 +64,7 @@ function createMarkdownRenderer({highlightCode = true} = {}) {
 	// text (e.g. **中文。**Vue). Apply the same CJK rules to live and final output.
 	renderer.use(cjkFriendly);
 	renderer.use(texmath, {
-		engine: katex,
+		engine: lazyKatex,
 		delimiters: ["dollars", "brackets"],
 		katexOptions: {throwOnError: false, strict: "ignore"},
 	});
@@ -74,13 +72,13 @@ function createMarkdownRenderer({highlightCode = true} = {}) {
 	function renderCodeBlock(code, lang = "") {
 		const source = String(code || "");
 		const language = String(lang || "").trim().split(/\s+/)[0];
-		const canHighlight = Boolean(highlightCode && language && hljs.getLanguage(language) && source.length <= MAX_HIGHLIGHT_CHARS);
+		const hljs = highlightCode && source.length <= MAX_HIGHLIGHT_CHARS ? highlighterFor(language) : null;
 		const label = language || "代码块";
 		const escapedLabel = renderer.utils.escapeHtml(label);
 		const className = language ? ` language-${renderer.utils.escapeHtml(language)}` : "";
 		let highlighted;
 		try {
-			highlighted = canHighlight ? hljs.highlight(source, {language}).value : renderer.utils.escapeHtml(source);
+			highlighted = hljs ? hljs.highlight(source, {language}).value : renderer.utils.escapeHtml(source);
 		} catch {
 			highlighted = renderer.utils.escapeHtml(source);
 		}
@@ -234,6 +232,7 @@ export function renderMarkdownRaw(text, options = {}) {
 export function renderMarkdown(text, options = {}) {
 	const source = String(text || "");
 	if (!source) return "";
+	markdownLibsVersion();
 	const live = Boolean(options?.live || options?.disableCache || options?.highlight === false);
 	// A source-only cache key cannot represent different frozen bindings.
 	// Server capsules also show whether the server still exists, which is not a property of the source.

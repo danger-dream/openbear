@@ -631,7 +631,8 @@ class AgentsConfig(BaseModel):
     plan_review_prompt: str = Field(default="", alias="planReviewPrompt")
     plan_execution_prompt: str = Field(default="", alias="planExecutionPrompt")
     plan_context_restore_prompt: str = Field(default="", alias="planContextRestorePrompt")
-    # AgentWait oversight: review deadlines and anomaly wake thresholds.
+    # AgentWait oversight: anomaly wake thresholds. The two review deadlines are
+    # no longer used; they stay so configs saved by earlier versions still load.
     supervision_first_review_s: int = Field(default=300, alias="supervisionFirstReviewS", ge=30, le=3600)
     supervision_max_review_interval_s: int = Field(default=900, alias="supervisionMaxReviewIntervalS", ge=60, le=7200)
     supervision_repeat_failures: int = Field(default=3, alias="supervisionRepeatFailures", ge=2, le=20)

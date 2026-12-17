@@ -413,3 +413,68 @@ async def test_same_model_id_on_another_provider_invalidates_usage_not_selection
     assert runtime.window_version > old_version
     assert not (await store.load())['usage_known']
     assert await store.restore_messages() == messages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("idle_s,min_tokens,compacted", [
+    (4000, 1000, True),     # the cache lapsed on a large context: compact before writing it again
+    (60, 1000, False),      # the cache is still warm
+    (4000, 50_000, False),  # too small to be worth it
+])
+async def test_a_request_after_the_cache_lapsed_compacts_first(db, idle_s, min_tokens, compacted):
+    from types import SimpleNamespace
+
+    from app.context.runtime import WindowRuntime
+    from app.db.engine import now_ts
+
+    store = agent_store(db)
+    rotations = []
+
+    async def rotated(detail):
+        rotations.append(detail)
+    runtime = WindowRuntime(store, WindowPolicy(100000, trigger_tokens=90000, retain_tokens=300, dialogue_tokens=0),
+                            backend=SimpleNamespace(protocol="responses", _base="https://one.invalid"), model="m",
+                            on_rotated=rotated, cache_ttl_s=3600, cache_expired_min_tokens=min_tokens)
+    messages = [human(), *[item for index in range(1, 7) for item in batch(index, text="x" * 2000)]]
+    messages = await runtime.prepare(messages, system="system", tools=[])
+    await runtime.begin_request()
+    assert await runtime.prepare(messages, system="system", tools=[]) == messages and not rotations
+    await db.conn.execute("UPDATE context_windows SET state_json=json_set(state_json,'$.lastRequestAt',?) WHERE owner_key=?",
+                          (now_ts() - idle_s, store.owner.key))
+    await db.conn.commit()
+    after = await runtime.prepare(messages, system="system", tools=[])
+    assert bool(rotations) == compacted
+    if compacted:
+        assert rotations[0]["source"] == "cache_expired" and len(after) < len(messages)
+
+
+@pytest.mark.asyncio
+async def test_compaction_only_for_a_lapsed_cache_is_skipped_when_it_fails(db):
+    from types import SimpleNamespace
+
+    from app.context.runtime import WindowRuntime
+    from app.context.strategies import ContextCompressionError
+    from app.db.engine import now_ts
+
+    class Failing:
+        async def compress(self, request):
+            raise ContextCompressionError("summary_models_failed; original_context_preserved")
+
+    async def strategy():
+        return "model_summary"
+
+    def runtime(trigger):
+        return WindowRuntime(agent_store(db), WindowPolicy(100000, trigger_tokens=trigger, retain_tokens=300, dialogue_tokens=0),
+                             backend=SimpleNamespace(protocol="responses", _base="https://one.invalid"), model="m",
+                             strategy_resolver=strategy, strategies={"model_summary": Failing()},
+                             cache_ttl_s=3600, cache_expired_min_tokens=1000)
+    messages = [human(), *[item for index in range(1, 7) for item in batch(index, text="x" * 2000)]]
+    first = runtime(90000)
+    messages = await first.prepare(messages, system="system", tools=[])
+    await first.begin_request()
+    await db.conn.execute("UPDATE context_windows SET state_json=json_set(state_json,'$.lastRequestAt',?)", (now_ts() - 4000,))
+    await db.conn.commit()
+    assert await first.prepare(messages, system="system", tools=[]) == messages
+    # Over the threshold the compaction is required, and its failure still stops the request.
+    with pytest.raises(ContextCompressionError):
+        await runtime(1000).prepare(messages, system="system", tools=[])

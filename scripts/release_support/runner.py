@@ -12,6 +12,7 @@ from . import build, candidate, node_compat, scope, versions
 from .common import Commands, ReleaseError, State, atomic_json, fingerprint, load, process_ticks, sha
 from .github import GitHub
 from .publication import asset_metadata, delete_candidates, publish, push_candidate
+from .remote import RemoteExecutor
 
 TEST_STAGES = ("py311", "py312", "py313", "frontend")
 DEFAULT_IMAGES = {"pythonImages": {v: f"openbear-release-python:{version}" for v, version in
@@ -108,6 +109,8 @@ def matrix_contract(results):
         for case in results[name]["testCases"]:
             if case.get("flaky"):
                 flaky.setdefault(case["id"], []).append(name)
+    for item in (results.get("frontend") or {}).get("flaky") or []:
+        flaky.setdefault(f"frontend::{item}", []).append("frontend")
     # A timing flake shows up in one version; the same test failing in several is a real
     # bug that only appears under load, even if every rerun passed.
     repeated = {case: names for case, names in flaky.items() if len(names) > 1}
@@ -129,6 +132,12 @@ class Runner:
         self.command = command or Commands(directory, token, value.get("timeout", 1800))
         self.support = Path(__file__).resolve().parent
         self.cache = repo / ".release-runs/cache"
+        self.remote = RemoteExecutor(value["remote"], value["runId"], directory, self.command) if value.get("remote") else None
+
+    def docker_cmd(self, args, label):
+        if self.remote:
+            return self.remote.docker(*args, label=label)
+        return self.command(["docker", *args], label)
 
     @property
     def value(self):
@@ -141,14 +150,14 @@ class Runner:
         removed = []
         # Labels are checked by Docker; never global prune or name substrings.
         for kind, list_args in (("container", ["ps", "-aq"]), ("network", ["network", "ls", "-q"]), ("volume", ["volume", "ls", "-q"])):
-            ids = self.command(["docker", *list_args, "--filter", "label=" + label], "cleanup-list").splitlines()
+            ids = self.docker_cmd([*list_args, "--filter", "label=" + label], "cleanup-list").splitlines()
             for object_id in ids:
-                inspect = json.loads(self.command(["docker", kind, "inspect", object_id], "cleanup-inspect"))[0]
+                inspect = json.loads(self.docker_cmd([kind, "inspect", object_id], "cleanup-inspect"))[0]
                 labels = inspect.get("Labels") or inspect.get("Config", {}).get("Labels") or {}
                 if labels.get("openbear.release.run") != self.value["runId"]:
                     raise ReleaseError("Cleanup object does not belong to this run", code=2)
-                args = ["docker", kind, "rm"] + (["-f"] if kind == "container" else []) + [object_id]
-                self.command(args, "cleanup-owned")
+                args = [kind, "rm"] + (["-f"] if kind == "container" else []) + [object_id]
+                self.docker_cmd(args, "cleanup-owned")
                 removed.append({"kind": kind, "id": object_id})
         return {"ok": True, "removed": removed, "ownedResourcesRemaining": []}
 
@@ -158,7 +167,9 @@ class Runner:
             raise ReleaseError("This release needs explicitly authorized private-container cgroup remounts; resume with --approve-container-cgroup after obtaining this run's authorization", code=2)
         if not self.github.token:
             raise ReleaseError("Provide GH_TOKEN (or GITHUB_TOKEN) in the environment; it is never read from application data")
-        self.command(["docker", "info", "--format", "{{.ServerVersion}}"], "docker-info")
+        self.docker_cmd(["info", "--format", "{{.ServerVersion}}"], "docker-info")
+        if self.remote:
+            self.remote.ensure_dirs()
         self.value["dockerReady"] = True
         self.state.save()
         self.command.recover_children()
@@ -208,7 +219,7 @@ class Runner:
             self.state.save()
         resolved, unprotected = {}, []
         for name, image in {**self.value["environment"]["pythonImages"], "systemd": self.value["environment"]["systemdImage"]}.items():
-            metadata = json.loads(self.command(["docker", "image", "inspect", image], "image-inspect"))[0]
+            metadata = json.loads(self.docker_cmd(["image", "inspect", image], "image-inspect"))[0]
             resolved[name] = metadata["Id"]
             if build.KEEP_LABEL not in ((metadata.get("Config") or {}).get("Labels") or {}):
                 unprotected.append(image)
@@ -270,16 +281,93 @@ class Runner:
         atomic_json(self.directory / "scope.json", result)
         return result
 
-    def build_config(self):
-        return {"schema": 1, "runId": self.value["runId"], "version": self.value["version"],
-                "previousVersion": self.value["previousVersion"], "sourceDir": str(self.directory / "source"),
-                "runDir": str(self.directory), "cacheDir": str(self.cache), "previousAssets": str(self.directory / "previous-assets"),
-                "pythonImages": {k: self.value["images"][k] for k in ("311", "312", "313")},
-                "systemdImage": self.value["images"]["systemd"], "releaseScope": self.value.get("scope")}
+    def build_config(self, *, for_remote=False):
+        verify_only = self.value.get("kind") == "verify"
+        if for_remote and self.remote:
+            base = self.remote.remote_run_dir
+            cfg = {"schema": 1, "runId": self.value["runId"], "version": self.value["version"],
+                   "previousVersion": self.value["previousVersion"], "sourceDir": base + "/source",
+                   "runDir": base, "cacheDir": self.remote.remote_cache_dir, "previousAssets": base + "/previous-assets",
+                   "pythonImages": {k: self.value["images"][k] for k in ("311", "312", "313")},
+                   "systemdImage": self.value["images"]["systemd"], "releaseScope": self.value.get("scope")}
+            if verify_only:
+                cfg["verifyOnly"] = True
+            for key in ("stageCpus", "stageWorkers"):
+                if key in self.remote.config:
+                    cfg[key] = self.remote.config[key]
+            return cfg
+        cfg = {"schema": 1, "runId": self.value["runId"], "version": self.value["version"],
+               "previousVersion": self.value["previousVersion"], "sourceDir": str(self.directory / "source"),
+               "runDir": str(self.directory), "cacheDir": str(self.cache), "previousAssets": str(self.directory / "previous-assets"),
+               "pythonImages": {k: self.value["images"][k] for k in ("311", "312", "313")},
+               "systemdImage": self.value["images"]["systemd"], "releaseScope": self.value.get("scope")}
+        if verify_only:
+            cfg["verifyOnly"] = True
+        return cfg
+
+    def sync_remote_inputs(self, *, include_previous=True):
+        if not self.remote:
+            return
+        inputs = {"source": self.value["candidate"]["sourceFingerprint"],
+                  "previous": self.value.get("previousAssetsMetadata") if include_previous else None,
+                  "target": self.remote.target, "remoteRunDir": self.remote.remote_run_dir}
+
+        def operation():
+            self.remote.ensure_dirs("previous-assets")
+            self.remote.push_dir(self.directory / "source", "source", label="remote-sync-source")
+            if include_previous and (self.directory / "previous-assets").is_dir():
+                self.remote.push_dir(self.directory / "previous-assets", "previous-assets", label="remote-sync-previous")
+            return {"ok": True, "remoteRunDir": self.remote.remote_run_dir}
+
+        self.state.execute("remote-sync", inputs, operation)
+
+    def write_build_config(self):
+        atomic_json(self.directory / "build-config.json", self.build_config())
+        if self.remote:
+            remote_cfg = self.directory / "build-config-remote.json"
+            atomic_json(remote_cfg, self.build_config(for_remote=True))
+            self.remote.push_file(remote_cfg, "build-config.json", label="remote-push-build-config")
 
     def build_stage(self, name):
-        self.command([self.value["python"], str(self.support / "build.py"), "--config", str(self.directory / "build-config.json"), "--stage", name], name)
-        result = load(self.directory / "results" / name / "result.json")
+        if not self.remote:
+            self.command([self.value["python"], str(self.support / "build.py"), "--config", str(self.directory / "build-config.json"), "--stage", name], name)
+            result = load(self.directory / "results" / name / "result.json")
+            if not result.get("ok"):
+                raise ReleaseError(name + " failed; see its result/log")
+            return result
+        if name == "package" and (self.directory / "build/manifest.json").is_file():
+            # Ensure reused local build tree exists on the remote host before packaging.
+            self.remote.push_dir(self.directory / "build", "build", label="remote-sync-build")
+        remote_run = self.remote.remote_run_dir
+        cmd = [self.remote.config["python"], remote_run + "/source/scripts/release_support/build.py",
+               "--config", remote_run + "/build-config.json", "--stage", name]
+        error = None
+        try:
+            self.remote.run(cmd, name)
+        except ReleaseError as exc:
+            error = exc
+        finally:
+            self.remote.pull_dir("results/" + name, self.directory / "results" / name, label="remote-pull-" + name, check=False)
+        if error is None:
+            if name == "env":
+                self.remote.pull_file("environment.json", self.directory / "environment.json", label="remote-pull-env")
+                env_data = self.remote.rewrite_paths(load(self.directory / "environment.json"), skip_keys={"nodeDir"})
+                atomic_json(self.directory / "environment.json", env_data)
+            elif name == "build":
+                self.remote.pull_dir("build", self.directory / "build", label="remote-pull-build", delete=True)
+            elif name == "package":
+                self.remote.pull_dir("assets", self.directory / "assets", label="remote-pull-assets", delete=True)
+                self.remote.pull_file("package-manifest.json", self.directory / "package-manifest.json", label="remote-pull-manifest")
+        result_path = self.directory / "results" / name / "result.json"
+        if result_path.is_file():
+            result = self.remote.rewrite_paths(load(result_path), skip_keys={"nodeDir"})
+            atomic_json(result_path, result)
+        elif error is not None:
+            raise error
+        else:
+            raise ReleaseError(name + " produced no result.json on remote host")
+        if error is not None:
+            raise error
         if not result.get("ok"):
             raise ReleaseError(name + " failed; see its result/log")
         return result
@@ -288,15 +376,42 @@ class Runner:
         if not approved:
             raise ReleaseError("Container cgroup approval is required for this invocation", code=2)
         package = self.value["stages"]["package"]["result"]
-        cfg = {"schema": 1, "runId": self.value["runId"], "version": self.value["version"],
-               "previousVersion": self.value["previousVersion"], "currentAssets": str(self.directory / "assets"),
-               "previousAssets": str(self.directory / "previous-assets"), "assets": package["assets"],
-               "previousAssetsMetadata": self.value["previousAssetsMetadata"], "image": self.value["images"]["systemd"],
-               "outputDir": str(self.directory / "acceptance"), "cacheDir": str(self.cache / "uv")}
-        path = self.directory / ("acceptance-config-" + case + ".json")
-        atomic_json(path, cfg)
-        self.command([self.value["python"], str(self.support / "acceptance.py"), "--config", str(path), "--case", case, "--approve-container-cgroup"], "acceptance-" + case)
-        result = load(self.directory / "acceptance" / ("case-" + case.lower()) / "report.json")
+        if not self.remote:
+            cfg = {"schema": 1, "runId": self.value["runId"], "version": self.value["version"],
+                   "previousVersion": self.value["previousVersion"], "currentAssets": str(self.directory / "assets"),
+                   "previousAssets": str(self.directory / "previous-assets"), "assets": package["assets"],
+                   "previousAssetsMetadata": self.value.get("previousAssetsMetadata") or {}, "image": self.value["images"]["systemd"],
+                   "outputDir": str(self.directory / "acceptance"), "cacheDir": str(self.cache / "uv")}
+            path = self.directory / ("acceptance-config-" + case + ".json")
+            atomic_json(path, cfg)
+            self.command([self.value["python"], str(self.support / "acceptance.py"), "--config", str(path), "--case", case, "--approve-container-cgroup"], "acceptance-" + case)
+        else:
+            remote_run = self.remote.remote_run_dir
+            cfg = {"schema": 1, "runId": self.value["runId"], "version": self.value["version"],
+                   "previousVersion": self.value["previousVersion"], "currentAssets": remote_run + "/assets",
+                   "previousAssets": remote_run + "/previous-assets", "assets": package["assets"],
+                   "previousAssetsMetadata": self.value.get("previousAssetsMetadata") or {}, "image": self.value["images"]["systemd"],
+                   "outputDir": remote_run + "/acceptance", "cacheDir": self.remote.remote_cache_dir + "/uv"}
+            path = self.directory / ("acceptance-config-" + case + "-remote.json")
+            atomic_json(path, cfg)
+            self.remote.push_file(path, f"acceptance-config-{case}.json", label=f"remote-push-acceptance-{case}")
+            cmd = [self.remote.config["python"], remote_run + "/source/scripts/release_support/acceptance.py",
+                   "--config", f"{remote_run}/acceptance-config-{case}.json", "--case", case, "--approve-container-cgroup"]
+            error = None
+            try:
+                self.remote.run(cmd, "acceptance-" + case)
+            except ReleaseError as exc:
+                error = exc
+            finally:
+                self.remote.pull_dir("acceptance/case-" + case.lower(), self.directory / "acceptance" / ("case-" + case.lower()),
+                                     label="remote-pull-acceptance-" + case, check=False)
+            if error is not None:
+                raise error
+        report_path = self.directory / "acceptance" / ("case-" + case.lower()) / "report.json"
+        result = load(report_path)
+        if self.remote:
+            result = self.remote.rewrite_paths(result)
+            atomic_json(report_path, result)
         expected = package["assets"][f"openbear-{self.value['version']}.zip"]["sha256"]
         if not result.get("ok") or not result["cleanup"]["ok"] or result["zipSha256"] != expected:
             raise ReleaseError("Real installation/upgrade was not cleanly verified: " + case)
@@ -449,6 +564,8 @@ class Runner:
         self.value["cleanup"] = self.cleanup_owned()
         if self.value.get("published"):
             delete_candidates(self.state, self.github)
+            if self.remote:
+                self.remote.cleanup_run_dir()
             for name in ("source", "build", "package", "previous-assets"):
                 path = self.directory / name
                 if path.exists() and not path.is_symlink():
@@ -508,14 +625,14 @@ class Runner:
             identity = self.value["candidate"]
             self.state.execute("source", identity["sourceFingerprint"], lambda: candidate.export(self.repo, self.directory, self.state, self.command),
                 valid=lambda result: candidate.source_matches(self.directory / "source", identity))
-            self.push_candidate()
             previous = self.state.execute("previous-assets", self.value["previous"]["id"], self.previous_assets,
                 valid=lambda result: asset_metadata(self.directory / "previous-assets", result["assets"]))
             self.value["scope"] = self.state.execute("scope", {"candidate": identity["sourceFingerprint"],
                 "previousCommit": self.value["previousSourceCommit"], "policy": scope.POLICY}, self.classify_scope)
             self.state.save()
             print("Release scope: " + self.value["scope"]["kind"], flush=True)
-            atomic_json(self.directory / "build-config.json", self.build_config())
+            self.sync_remote_inputs(include_previous=True)
+            self.write_build_config()
             self.state.execute("env", {"images": {k: self.value["images"][k] for k in ("311", "312", "313")},
                                      "dependencies": build.normalize_dependencies(self.directory / "source")},
                                      lambda: self.build_stage("env"), valid=lambda _: (self.directory / "environment.json").is_file())
@@ -535,6 +652,9 @@ class Runner:
                     lambda: self.acceptance(case, approved))
             self.parallel(operations)
             candidate.assert_local(self.repo, self.value, self.command)
+            # Push the throwaway candidate branch only after tests and acceptance pass,
+            # so unverified code never touches GitHub.
+            self.push_candidate()
             prerelease = versions.prerelease(self.value["version"])
             self.state.execute("publication", {"candidate": identity, "notes": self.value["notes"], "assets": package["assets"]},
                                lambda: publish(self.directory, self.state, self.command, self.github, latest=not prerelease, prerelease=prerelease))
@@ -561,3 +681,109 @@ class Runner:
             self.develop()
         finally:
             self.report()
+
+    def export_verify_source(self) -> dict:
+        """Export current approved public working files into an isolated single-commit git tree.
+
+        Never modifies local git history, working tree, version files or GitHub.
+        """
+        source = self.directory / "source"
+        if source.exists():
+            if source.is_symlink():
+                raise ReleaseError("Verify source directory cannot be a symlink")
+            shutil.rmtree(source)
+        source.mkdir()
+        raw = self.command(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], "verify-git", cwd=self.repo)
+        files = sorted({p for p in raw.split("\0") if p and candidate.valid_path(p) and (self.repo / p).is_file() and not (self.repo / p).is_symlink()})
+        if not files:
+            raise ReleaseError("No approved public files found to verify")
+        contents = {}
+        for rel in files:
+            src = self.repo / rel
+            dst = source / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            data = src.read_bytes()
+            dst.write_bytes(data)
+            dst.chmod(0o755 if os.access(src, os.X_OK) else 0o644)
+            contents[rel] = sha(data)
+        self.command(["git", "init", "-b", "main"], "verify-git", cwd=source)
+        self.command(["git", "add", "--all"], "verify-git", cwd=source)
+        self.command(["git", "-c", "user.name=OpenBear Verify", "-c", "user.email=verify@openbear.invalid",
+                      "commit", "-q", "-m", "verify: local working snapshot"], "verify-git", cwd=source)
+        commit = self.command(["git", "rev-parse", "HEAD"], "verify-git", cwd=source).strip()
+        ident = {"localCommit": commit, "publicCommit": commit, "version": self.value["version"],
+                 "files": contents, "sourceFingerprint": fingerprint(contents)}
+        self.value["candidate"] = ident
+        self.state.save()
+        return {"sourceDir": str(source), "publicCommit": commit, "sourceFingerprint": ident["sourceFingerprint"], "fileCount": len(files)}
+
+    def verify(self, *, approved=False, include_acceptance=False):
+        """Run full container tests, build, package, smoke (and optional case-A install) without touching GitHub."""
+        invocation = {"startedAt": time.time(), "pid": os.getpid(), "startTicks": process_ticks(os.getpid())}
+        self.value.setdefault("invocations", []).append(invocation)
+        self.state.save()
+        try:
+            if include_acceptance and not approved:
+                raise ReleaseError("Case-A acceptance requires --approve-container-cgroup", code=2)
+            self.docker_cmd(["info", "--format", "{{.ServerVersion}}"], "docker-info")
+            if self.remote:
+                self.remote.ensure_dirs("previous-assets")
+            self.value["dockerReady"] = True
+            self.state.save()
+            self.command.recover_children()
+            self.cleanup_owned()
+            resolved = {}
+            targets = dict(self.value["environment"]["pythonImages"])
+            if include_acceptance:
+                targets["systemd"] = self.value["environment"]["systemdImage"]
+            else:
+                resolved["systemd"] = self.value["environment"]["systemdImage"]
+            for name, image in targets.items():
+                metadata = json.loads(self.docker_cmd(["image", "inspect", image], "image-inspect"))[0]
+                resolved[name] = metadata["Id"]
+            self.value["images"] = resolved
+            self.state.save()
+            (self.directory / "previous-assets").mkdir(exist_ok=True)
+            self.state.execute("source", "verify", self.export_verify_source)
+            identity = self.value["candidate"]
+            self.sync_remote_inputs(include_previous=False)
+            self.write_build_config()
+            self.state.execute("env", {"images": {k: self.value["images"][k] for k in ("311", "312", "313")},
+                                       "dependencies": build.normalize_dependencies(self.directory / "source")},
+                               lambda: self.build_stage("env"), valid=lambda _: (self.directory / "environment.json").is_file())
+            environment = load(self.directory / "environment.json")
+            matrix, built = self.run_tests(environment, with_build=True)
+            atomic_json(self.directory / "matrix-summary.json", matrix)
+            package = self.state.execute("package", {"candidate": identity["sourceFingerprint"], "build": built},
+                                         lambda: self.build_stage("package"),
+                                         valid=lambda result: asset_metadata(self.directory / "assets", result["assets"]))
+            operations = {"smoke": lambda: self.state.execute("smoke",
+                {"assets": package["assets"], "validator": sha((self.support / "build.py").read_bytes()),
+                 "image": environment["pythonImages"]["312"]}, lambda: self.build_stage("smoke"))}
+            if include_acceptance:
+                harness = acceptance_fingerprint(self.support)
+                operations["acceptance-A"] = lambda: self.state.execute("acceptance-A",
+                    {"assets": package["assets"], "image": self.value["images"]["systemd"], "harness": harness},
+                    lambda: self.acceptance("A", approved))
+            self.parallel(operations)
+            self.value.pop("lastError", None)
+            self.value["completed"] = True
+            self.value["completedAt"] = time.time()
+        except BaseException as exc:
+            self.value["lastError"] = {"type": type(exc).__name__, "message": self.command.redact(str(exc)),
+                "exitCode": getattr(exc, "code", 130 if isinstance(exc, KeyboardInterrupt) else 1)}
+            raise
+        finally:
+            self.command.cancel_all()
+            try:
+                self.value["cleanup"] = self.cleanup_owned()
+                if self.value.get("completed") and self.remote:
+                    self.remote.cleanup_run_dir()
+            except Exception as exc:
+                self.value["cleanup"] = {"ok": False, "error": str(exc)}
+                self.value["lastError"] = {"message": "Cleanup failed: " + str(exc)}
+                raise
+            finally:
+                invocation["finishedAt"] = time.time()
+                self.state.save()
+                self.report()

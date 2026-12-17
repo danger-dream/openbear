@@ -14,14 +14,14 @@ import (
 
 // Advertisement parameters (README, "Advertisements").
 const (
-	advertEvery  = 5 * time.Second
-	advertExpiry = 30 * time.Second
+	// advertHold is how long another relay's advertisement is kept without
+	// a newer one: three refreshes at the quiet cadence can be lost. Relays
+	// of every cadence hold them so long, so a mesh turning quiet never
+	// finds the refreshes of the relays that turned first overdue.
+	advertHold = 60 * time.Second
 	// advertGap is the shortest time between two of this relay's own
 	// advertisements, so a burst of state changes goes out as one.
 	advertGap = 100 * time.Millisecond
-	// costAdvertGap limits pure cost-only advertisements per origin to at most
-	// once every 2 seconds; state changes still go out after advertGap.
-	costAdvertGap = 2 * time.Second
 	// Each origin's new advertisements are accepted at originRate a second
 	// with bursts of originBurst, twice what advertGap lets it send. A
 	// neighbor's messages that do not decode or verify are taken at
@@ -33,6 +33,41 @@ const (
 	senderRate, senderBurst = 50.0, 100.0
 	maxAdvertCost           = 1e6
 )
+
+// cadence is how often a relay advertises what is not a state change;
+// state changes go out after advertGap whatever the cadence.
+type cadence struct {
+	// every is how often a relay advertises with nothing new to say.
+	every time.Duration
+	// A pure cost change goes out once it moved by changePct of the larger
+	// cost and by changeMinMs, at most every costGap; one that also moved
+	// by bigPct of the smaller cost and bigMinMs at most every bigGap.
+	changePct, changeMinMs float64
+	costGap                time.Duration
+	bigPct, bigMinMs       float64
+	bigGap                 time.Duration
+	// fresh: every refresh carries the costs as measured, so a change too
+	// small to go out on its own is at most one refresh old.
+	fresh bool
+	// repeats: an advertisement with a link's new state goes out again
+	// this many times, a second later and then twice as long each time, as
+	// refreshes are too far apart to make up for one lost.
+	repeats int
+}
+
+// legacyCadence is what relays sent before quietCadence, and send until
+// the controller turns every relay quiet (Config.Quiet).
+var legacyCadence = cadence{every: 5 * time.Second, changePct: 0.02, changeMinMs: 2, costGap: 2 * time.Second,
+	bigPct: 0.02, bigMinMs: 2, bigGap: 2 * time.Second}
+
+// quietCadence: every advertisement is flooded to every relay over every
+// link, so the cadence is what each link carries for each relay. On 48
+// hours of the mesh's own links replayed (cadence_replay_test.go) it
+// sends 69-72% fewer than legacyCadence with routes as close to the best
+// and failover as fast; a refresh every 30 s sent 77-82% fewer, but kept a
+// path 10% off the best up to a tenth longer.
+var quietCadence = cadence{every: 15 * time.Second, changePct: 0.10, changeMinMs: 5, costGap: 15 * time.Second,
+	bigPct: 0.5, bigMinMs: 20, bigGap: 2 * time.Second, fresh: true, repeats: 2}
 
 // Format is how an advertisement is written on the wire.
 type Format uint8
@@ -274,19 +309,26 @@ type builder struct {
 	leaves map[string]bool
 }
 
+// maxUnknownEntries leaves room for relays or members added/removed in another
+// rollout wave before this node applies the same revision.
+const maxUnknownEntries = 256
+
 func newBuilder(origin string, seq uint64, links, routes int, known, leaves map[string]bool) (*builder, error) {
 	if !known[origin] || seq == 0 {
 		return nil, errors.New("advert from an unknown relay")
 	}
-	if links > len(known) || routes > len(known)+len(leaves) {
+	if links > len(known)+maxUnknownEntries || routes > len(known)+len(leaves)+maxUnknownEntries {
 		return nil, errors.New("advert lists more relays than there are")
 	}
 	return &builder{a: &advert{origin: origin, seq: seq, links: map[string]advLink{}, members: map[string]advLink{}}, known: known, leaves: leaves}, nil
 }
 
 func (b *builder) link(peer string, cost float64, state string) error {
-	if !b.known[peer] || peer == b.a.origin || state == "" || math.IsNaN(cost) || cost < 0 || cost > maxAdvertCost {
+	if peer == "" || peer == b.a.origin || state == "" || math.IsNaN(cost) || cost < 0 || cost > maxAdvertCost {
 		return errors.New("advert link is invalid")
+	}
+	if !b.known[peer] {
+		return nil
 	}
 	if _, dup := b.a.links[peer]; dup {
 		return errors.New("advert repeats a link")
@@ -313,8 +355,11 @@ func (b *builder) route(dest, nh string) error {
 	if b.a.routes == nil {
 		b.a.routes = map[string]string{}
 	}
-	if (!b.known[dest] && !b.leaves[dest]) || (!b.known[nh] && !(nh == dest && b.leaves[dest])) || dest == b.a.origin || nh == b.a.origin {
+	if dest == "" || nh == "" || dest == b.a.origin || nh == b.a.origin {
 		return errors.New("advert route is invalid")
+	}
+	if (!b.known[dest] && !b.leaves[dest]) || (!b.known[nh] && !(nh == dest && b.leaves[dest])) {
+		return nil
 	}
 	if _, dup := b.a.routes[dest]; dup {
 		return errors.New("advert repeats a route")
@@ -447,27 +492,19 @@ func decodeCompact(raw []byte, ids map[uint32]string, known, leaves map[string]b
 		id, ok := ids[uint32(v)]
 		return id, ok && known[id]
 	}
-	nodeID := func() (string, bool) {
-		v, ok := next()
-		if !ok || v > math.MaxUint32 {
-			return "", false
-		}
-		id, ok := ids[uint32(v)]
-		return id, ok
-	}
 	origin, ok1 := relay()
 	seq, ok2 := next()
 	links, ok3 := next()
 	if !ok1 || !ok2 || !ok3 {
 		return nil, errors.New("advert from an unknown relay")
 	}
-	b, err := newBuilder(origin, seq, int(min(links, uint64(len(known)+1))), 0, known, leaves)
+	b, err := newBuilder(origin, seq, int(min(links, uint64(len(known)+maxUnknownEntries+1))), 0, known, leaves)
 	if err != nil {
 		return nil, err
 	}
 	for range links {
-		peer, ok := relay()
-		if !ok || len(data) == 0 {
+		v, ok := next()
+		if !ok || v > math.MaxUint32 || len(data) == 0 {
 			return nil, errors.New("advert link is invalid")
 		}
 		state, ok := byteState[data[0]]
@@ -479,8 +516,14 @@ func decodeCompact(raw []byte, ids map[uint32]string, known, leaves map[string]b
 		if !ok {
 			return nil, errors.New("advert link is invalid")
 		}
-		if err := b.link(peer, float64(cost)/10, state); err != nil {
-			return nil, err
+		c := float64(cost) / 10
+		if math.IsNaN(c) || c < 0 || c > maxAdvertCost {
+			return nil, errors.New("advert link is invalid")
+		}
+		if peer, ok := ids[uint32(v)]; ok {
+			if err := b.link(peer, c, state); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(data) == 0 {
@@ -492,19 +535,26 @@ func decodeCompact(raw []byte, ids map[uint32]string, known, leaves map[string]b
 	case 0:
 	case 1:
 		count, ok := next()
-		if !ok || count > uint64(len(known)+len(leaves)) {
+		if !ok || count > uint64(len(known)+len(leaves)+maxUnknownEntries) {
 			return nil, errors.New("advert lists more relays than there are")
 		}
 		b.a.routes = map[string]string{}
 		for range count {
-			dest, ok1 := nodeID()
+			dv, ok1 := next()
 			hv, ok2 := next()
-			nh, found := dest, ok2
-			if ok2 && hv != 0 {
-				nh, found = ids[uint32(min(hv, math.MaxUint32))]
-			}
-			if !ok1 || !found {
+			if !ok1 || !ok2 || dv > math.MaxUint32 || hv > math.MaxUint32 {
 				return nil, errors.New("advert route is invalid")
+			}
+			dest, hasDest := ids[uint32(dv)]
+			if !hasDest {
+				continue
+			}
+			nh, hasNH := dest, true
+			if hv != 0 {
+				nh, hasNH = ids[uint32(hv)]
+			}
+			if !hasNH {
+				continue
 			}
 			if err := b.route(dest, nh); err != nil {
 				return nil, err

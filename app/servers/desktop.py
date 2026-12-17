@@ -173,6 +173,8 @@ class _StreamSink:
     Handshake leftovers share the same budget as relay data.
     """
 
+    desktop_stream = True
+
     def __init__(self, capacity: int = 256 * 1024):
         if capacity < 1:
             raise ValueError('invalid_sink_capacity')

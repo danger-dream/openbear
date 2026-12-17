@@ -16,7 +16,7 @@ const filteredTurns = computed(() => props.turns
 	.map((turn, index) => ({turn, index}))
 	.filter(({turn, index}) => !filter.value.trim() || `${index + 1} ${visibility.userContent(turn)}`.toLowerCase().includes(filter.value.trim().toLowerCase())));
 
-watch(() => [props.activeTurnIndex, props.turns.length], async () => {
+watch([() => props.activeTurnIndex, () => props.turns.length, () => props.turns[props.activeTurnIndex]?.id], async () => {
 	await nextTick();
 	rail.value?.querySelector(".turn-minimap-dot.active")?.scrollIntoView({block: "nearest"});
 }, {immediate: true, flush: "post"});

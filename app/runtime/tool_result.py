@@ -17,5 +17,6 @@ class ToolOutcome:
     status: str = "unknown"  # completed | failed | denied | cancelled | unknown
     effect_state: str = "unknown"  # not_started | reported | unknown
     business_success: bool | None = None
+    # Ordered input blocks (images, audio and adjacent labels); only local paths, never encoded data.
     images: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)

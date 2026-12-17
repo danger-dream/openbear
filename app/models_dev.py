@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -26,6 +27,10 @@ DEFAULT_REFRESH_INTERVAL_S = 24 * 60 * 60
 DEFAULT_OVERRIDES_PATH = Path(__file__).with_name("models_dev_overrides.json")
 _MAX_CATALOG_BYTES = 16 * 1024 * 1024
 _USER_AGENT = "OpenBear models.dev catalog cache"
+_THINKING_SUFFIX_RE = re.compile(
+    r"-(minimal|low|medium|med|high|xhigh|max|thinking|reasoning|think)$",
+    re.IGNORECASE,
+)
 
 _RATE_KEY_MAP = {
     "input": "input",
@@ -365,6 +370,22 @@ class ModelsDevCatalog:
             for model_id, provider_ids in canonical_sources.items()
             if len(provider_ids) == 1
         }
+        self._canonical_pairs: set[tuple[str, str]] = {
+            (provider_id, model_id)
+            for model_id, provider_ids in canonical_sources.items()
+            for provider_id in provider_ids
+        }
+        casefold_ids: dict[str, list[str]] = {}
+        for provider in catalog.get("providers", {}).values():
+            models = provider.get("models") if isinstance(provider, dict) else None
+            if not isinstance(models, dict):
+                continue
+            for mid in models:
+                key = str(mid).casefold()
+                bucket = casefold_ids.setdefault(key, [])
+                if str(mid) not in bucket:
+                    bucket.append(str(mid))
+        self._model_ids_by_casefold: dict[str, list[str]] = casefold_ids
         self._catalog = catalog
         self._meta = dict(metadata)
         self._provider_count = provider_count
@@ -527,6 +548,258 @@ class ModelsDevCatalog:
         ))
         return items[:max(1, min(int(limit or 500), 1000))]
 
+    def _sources_for_casefold_id(self, candidate_id: str, *, preferred_provider: str = "") -> list[dict[str, Any]]:
+        """Look up model sources across all case-variants, ranking canonical & family providers first."""
+        wanted = str(candidate_id or "").strip()
+        if not wanted or self._catalog is None:
+            return []
+        collected: list[dict[str, Any]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        variant_ids = [wanted]
+        for real_id in getattr(self, "_model_ids_by_casefold", {}).get(wanted.casefold(), ()):
+            if real_id not in variant_ids:
+                variant_ids.append(real_id)
+        for real_id in variant_ids:
+            for item in self.list_model_sources(real_id):
+                pair = (str(item.get("providerId") or ""), str(item.get("modelId") or ""))
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    collected.append(item)
+        if not collected:
+            return []
+        pref = str(preferred_provider or "").strip().casefold()
+        canonical_providers = {
+            self.default_provider_for_model(str(item.get("modelId") or "")).casefold()
+            for item in collected
+            if self.default_provider_for_model(str(item.get("modelId") or ""))
+        }
+
+        def _family_rank(item: dict[str, Any]) -> int:
+            pid = str(item.get("providerId") or "").casefold()
+            if item.get("isDefault"):
+                return 0
+            if any(pid.startswith(f"{canon}-") for canon in canonical_providers):
+                return 1
+            return 2
+
+        collected.sort(key=lambda item: (
+            0 if (pref and str(item["providerId"]).casefold() == pref) else 1,
+            _family_rank(item),
+            0 if str(item.get("modelId") or "") == wanted else 1,
+            str(item["providerName"]).casefold(),
+            str(item["providerId"]).casefold(),
+        ))
+        return collected
+
+    def _pick_recommended_candidate(
+        self,
+        candidates: list[dict[str, Any]],
+        *,
+        preferred_provider: str = "",
+        canonical_provider: str = "",
+    ) -> dict[str, Any] | None:
+        if not candidates:
+            return None
+        pref = str(preferred_provider or "").strip().casefold()
+        if pref:
+            for item in candidates:
+                if str(item.get("providerId") or "").casefold() == pref:
+                    return item
+        for item in candidates:
+            if item.get("isDefault"):
+                return item
+        canon = str(canonical_provider or "").strip().casefold()
+        if canon:
+            family_prefix = f"{canon}-"
+            for item in candidates:
+                if str(item.get("providerId") or "").casefold().startswith(family_prefix):
+                    return item
+        return candidates[0]
+
+    def match_model_source(self, model_id: str) -> dict[str, Any]:
+        """Match a local/upstream model ID to models.dev with confidence and reason.
+
+        Layers:
+        1. ``exact``: exact match (or case-insensitive exact match, or explicit
+           ``vendor/model`` / ``vendor:model`` prefix match).
+        2. ``suggested``: exact match after stripping a trailing thinking-effort
+           suffix such as ``-low``, ``-high``, or ``-thinking``.
+        3. ``none``: no match found.
+        """
+        raw = str(model_id or "").strip()
+        empty = {
+            "modelId": raw,
+            "confidence": "none",
+            "reason": "",
+            "suffix": "",
+            "matchedModelId": "",
+            "defaultProviderId": "",
+            "source": None,
+            "metadata": None,
+            "candidates": [],
+        }
+        if not raw or self._catalog is None:
+            return empty
+
+        def _build(
+            confidence: str,
+            reason: str,
+            candidates: list[dict[str, Any]],
+            *,
+            preferred_provider: str = "",
+            suffix: str = "",
+        ) -> dict[str, Any]:
+            canonical_provider = ""
+            if candidates:
+                canonical_provider = self.default_provider_for_model(str(candidates[0].get("modelId") or ""))
+            picked = self._pick_recommended_candidate(
+                candidates,
+                preferred_provider=preferred_provider,
+                canonical_provider=canonical_provider,
+            )
+            metadata = None
+            source = None
+            matched_model_id = ""
+            default_provider_id = ""
+            if picked is not None:
+                matched_model_id = str(picked.get("modelId") or "")
+                default_provider_id = str(picked.get("providerId") or "")
+                source = {
+                    "providerId": default_provider_id,
+                    "providerName": str(picked.get("providerName") or default_provider_id),
+                    "modelId": matched_model_id,
+                    "modelName": str(picked.get("modelName") or matched_model_id),
+                    "isDefault": bool(picked.get("isDefault")),
+                }
+                record = self.get_model(default_provider_id, matched_model_id)
+                if isinstance(record, dict):
+                    metadata = models_dev_metadata_to_openbear(
+                        record,
+                        include_thinking=(confidence != "suggested"),
+                    )
+            return {
+                "modelId": raw,
+                "confidence": confidence,
+                "reason": reason,
+                "suffix": suffix,
+                "matchedModelId": matched_model_id,
+                "defaultProviderId": default_provider_id,
+                "source": source,
+                "metadata": metadata,
+                "candidates": candidates,
+            }
+
+        # 1) Direct exact / case-insensitive match
+        candidates = self._sources_for_casefold_id(raw)
+        if candidates:
+            return _build("exact", "精确同名匹配", candidates)
+
+        # 2) Explicit vendor prefix (e.g. google/gemini-4-neon or openai:gpt-5.4)
+        for sep in ("/", ":"):
+            if sep in raw:
+                prefix, rest = raw.split(sep, 1)
+                prefix = prefix.strip()
+                rest = rest.strip()
+                if prefix and rest:
+                    candidates = self._sources_for_casefold_id(rest, preferred_provider=prefix)
+                    if candidates:
+                        return _build("exact", "识别提供者前缀并精确匹配", candidates, preferred_provider=prefix)
+
+        # 3) Strip trailing thinking/reasoning effort suffix (e.g. gemini-4-neon-low)
+        m = _THINKING_SUFFIX_RE.search(raw)
+        if m:
+            suffix = m.group(0)
+            stripped = raw[:m.start()].strip()
+            preferred_provider = ""
+            if "/" in stripped:
+                preferred_provider, stripped = [p.strip() for p in stripped.split("/", 1)]
+            elif ":" in stripped:
+                preferred_provider, stripped = [p.strip() for p in stripped.split(":", 1)]
+            if stripped:
+                candidates = self._sources_for_casefold_id(stripped, preferred_provider=preferred_provider)
+                if candidates:
+                    return _build(
+                        "suggested",
+                        f"按去除 {suffix} 后缀匹配",
+                        candidates,
+                        preferred_provider=preferred_provider,
+                        suffix=suffix,
+                    )
+
+        return empty
+
+    def search_models(self, query: str = "", *, limit: int = 30) -> list[dict[str, Any]]:
+        """Search models across all providers, ranking canonical sources first."""
+        if self._catalog is None:
+            return []
+        providers = self._catalog.get("providers", {})
+        if not isinstance(providers, dict):
+            return []
+        raw_query = str(query or "").strip()
+        needle = raw_query.casefold()
+        terms = [t for t in needle.split() if t]
+        canonical_pairs = getattr(self, "_canonical_pairs", set())
+        cap = max(1, min(int(limit or 30), 100))
+
+        scored: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        for provider_id, provider in providers.items():
+            if not isinstance(provider, dict):
+                continue
+            provider_key = str(provider_id)
+            provider_name = _clean_text(provider.get("name")) or provider_key
+            models = provider.get("models")
+            if not isinstance(models, dict):
+                continue
+            for model_id, model in models.items():
+                if not isinstance(model, dict):
+                    continue
+                model_key = str(model_id)
+                default_provider_for_key = self.default_provider_for_model(model_key)
+                is_canonical = (provider_key, model_key) in canonical_pairs or (
+                    default_provider_for_key == provider_key
+                )
+                is_canonical_family = bool(
+                    not is_canonical
+                    and default_provider_for_key
+                    and provider_key.casefold().startswith(f"{default_provider_for_key.casefold()}-")
+                )
+                if not terms and not is_canonical:
+                    continue
+                model_name = _clean_text(model.get("name")) or model_key
+                haystack = f"{provider_key} {provider_name} {model_key} {model_name}".casefold()
+                if terms and not all(term in haystack for term in terms):
+                    continue
+                model_key_cf = model_key.casefold()
+                model_name_cf = model_name.casefold()
+                exact_id = 0 if (needle and model_key_cf == needle) else 1
+                prefix_id = 0 if (needle and model_key_cf.startswith(needle)) else 1
+                prefix_name = 0 if (needle and model_name_cf.startswith(needle)) else 1
+                canonical_rank = 0 if is_canonical else (1 if is_canonical_family else 2)
+                record = self.get_model(provider_key, model_key) or model
+                projected = models_dev_metadata_to_openbear(record)
+                limit_info = record.get("limit") if isinstance(record.get("limit"), dict) else {}
+                item = {
+                    "providerId": provider_key,
+                    "providerName": provider_name,
+                    "modelId": model_key,
+                    "name": model_name,
+                    "isDefault": is_canonical,
+                    "contextWindow": int(projected.get("contextWindow") or _positive_int(limit_info.get("context")) or 0),
+                    "maxTokens": int(projected.get("maxTokens") or _positive_int(limit_info.get("output")) or 0),
+                    "reasoning": bool(projected.get("reasoning", False)),
+                    "input": list(projected.get("input") or []),
+                    "supportsFast": bool(projected.get("supportsFast", False)),
+                    "status": _clean_text(record.get("status")),
+                    "metadata": projected,
+                }
+                scored.append((
+                    (canonical_rank, exact_id, prefix_id, prefix_name, model_name_cf, provider_name.casefold(), model_key_cf),
+                    item,
+                ))
+
+        scored.sort(key=lambda pair: pair[0])
+        return [item for _, item in scored[:cap]]
+
     async def start(self) -> None:
         """Schedule an immediate refresh and periodic conditional refreshes."""
         if self._refresh_task is not None and not self._refresh_task.done():
@@ -645,7 +918,11 @@ class ModelsDevCatalog:
             return {"ok": False, "status": "failed", "error": error, **self.status()}
 
 
-def models_dev_metadata_to_openbear(record: Mapping[str, Any]) -> dict[str, Any]:
+def models_dev_metadata_to_openbear(
+    record: Mapping[str, Any],
+    *,
+    include_thinking: bool = True,
+) -> dict[str, Any]:
     """Project one provider-model record onto OpenBear's supported public fields.
 
     A missing whole cost table remains omitted.  Within a schema-valid table,
@@ -708,7 +985,7 @@ def models_dev_metadata_to_openbear(record: Mapping[str, Any]) -> dict[str, Any]
         out["fastRequest"] = None
 
     raw_options = record.get("reasoning_options")
-    if isinstance(raw_options, list):
+    if include_thinking and isinstance(raw_options, list):
         out["reasoningOptions"] = _json_clone(raw_options)
         levels: list[str] = []
         for option in raw_options:

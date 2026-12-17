@@ -92,14 +92,18 @@ type engine struct {
 	// pins: the fixed paths' pairs through this node and their states (fixedpath.go).
 	pins *pinRuns
 
-	mu        sync.Mutex
-	configMu  sync.Mutex
-	closeOnce sync.Once
-	done      chan struct{}
-	events    *eventLog
-	hs        map[string]*handshakes
-	entry     entryTrack
-	conns     connTrack
+	mu          sync.Mutex
+	configMu    sync.Mutex
+	flowsMu     sync.Mutex
+	flowsSaved  time.Time
+	warmMu      sync.Mutex
+	pendingWarm []netip.Addr
+	closeOnce   sync.Once
+	done        chan struct{}
+	events      *eventLog
+	hs          map[string]*handshakes
+	entry       entryTrack
+	conns       connTrack
 }
 
 type handshakes struct {
@@ -217,6 +221,10 @@ func startEngine(dir string, c *Config, privateKey string, dev tun.Device, host 
 	if err = e.applyConfig(c); err != nil {
 		return fail(err)
 	}
+	restoredFlows, restoredIncoming, restoredRemotes := e.restoreFlows(dir, c.Self.Address)
+	e.warmMu.Lock()
+	e.pendingWarm = restoredRemotes
+	e.warmMu.Unlock()
 	restored := map[string]bool{}
 	if e.control == nil {
 		restored = e.restoreEndpoints(loadState(dir).Endpoints)
@@ -236,6 +244,7 @@ func startEngine(dir string, c *Config, privateKey string, dev tun.Device, host 
 	} else {
 		go e.watchStreams()
 	}
+	warmedE2E := e.warmRestoredE2E()
 	go e.watchConns()
 	go e.watchGateways()
 	go e.watchPins()
@@ -247,7 +256,11 @@ func startEngine(dir string, c *Config, privateKey string, dev tun.Device, host 
 	if e.health != nil && !c.isRelay() {
 		go e.probeEntry()
 	}
-	e.events.add("start", fmt.Sprintf("%s up, revision %d, %d peers, %d learned addresses restored", name, c.Revision, len(e.peers), len(restored)))
+	startMsg := fmt.Sprintf("%s up, revision %d, %d peers, %d learned addresses restored", name, c.Revision, len(e.peers), len(restored))
+	if restoredFlows > 0 || restoredIncoming > 0 {
+		startMsg += fmt.Sprintf(", %d flows restored (%d incoming, %d e2e warmed)", restoredFlows, restoredIncoming, warmedE2E)
+	}
+	e.events.add("start", startMsg)
 	return e, nil
 }
 
@@ -385,6 +398,9 @@ func (e *engine) applyConfig(next *Config) error {
 			return fmt.Errorf("%w; route rollback: %v", err, restoreErr)
 		}
 	}
+	if err == nil {
+		e.warmRestoredE2E()
+	}
 	return err
 }
 
@@ -415,8 +431,12 @@ func (e *engine) applyDataConfig(next *Config) error {
 // reroute applies what the attachment now says, for the same config.
 func (e *engine) reroute() error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.applyLocked(e.cfg, false)
+	err := e.applyLocked(e.cfg, false)
+	e.mu.Unlock()
+	if err == nil {
+		e.warmRestoredE2E()
+	}
+	return err
 }
 
 // recheckLocal applies the host routes again when this machine's own
@@ -712,6 +732,7 @@ func (e *engine) reloadCertificate() error {
 
 func (e *engine) close() {
 	e.closeOnce.Do(func() {
+		e.saveFlows(true)
 		close(e.done)
 		if e.health != nil {
 			e.health.Close()

@@ -104,10 +104,9 @@ class WebhookService:
             return {}
         h=self.host
         folder=await h._tree_folder_run_defaults(owner,folder_id)
-        _,defaults=await h._web_run_defaults_candidate(owner)
         # Overlay per field, then normalize against the final model using the
         # same host rules as folder/new-conversation defaults. False is explicit.
-        effective=h._apply_folder_run_defaults(defaults,{**folder,**overrides})
+        effective=h._apply_folder_run_defaults(h._web_system_run_defaults(),{**folder,**overrides})
         if overrides:
             validated,error=h._validate_web_defaults_patch(overrides,effective)
             if error: raise WebhookError(error[0],status=error[1],details={'field':'target.runConfig'})

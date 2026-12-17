@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from urllib.parse import quote, unquote, urlsplit
 
+from app.conversation_files.protection import protection
 from app.tools.file_state import normalize_path
 from app.web_console.core import *
 from app.web_console.live_stream import *
@@ -228,6 +229,9 @@ class WebAdminArtifactsMixin:
     ) -> dict[str, Any] | None:
         if not self._web_artifact_source_allowed(source):
             return None
+        # Hold through the copy and registration, including the deduplication path.
+        if '/artifacts/sessions/' in str(source):
+            _file_guard = protection(self.db).reserve(str(source.resolve()))
         conv_uuid = str(conversation.get("conversation_uuid") or "").strip()
         if not conv_uuid:
             return None
@@ -286,6 +290,12 @@ class WebAdminArtifactsMixin:
                 )
                 existing = await cur.fetchone()
                 if existing is not None:
+                    # Deduplication retains just the first source path. Protect the
+                    # other original as well if it was a conversation scratch file.
+                    if str(source) != existing['source_path'] and '/artifacts/sessions/' in str(source):
+                        await self.db.conn.execute('''INSERT INTO conversation_files
+                            (conversation_uuid,turn_uuid,kind,path,created_at) VALUES (?,?,'delivered',?,?)''',
+                            (conv_uuid, turn_uuid or '', str(source), now_ts()))
                     with contextlib.suppress(OSError):
                         tmp_path.unlink()
                     remember(str(existing["artifact_uuid"]))

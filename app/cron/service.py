@@ -124,8 +124,7 @@ class CronService:
     async def run_defaults(self, owner, folder_id, config):
         overrides = {k: v for k, v in config.run_config.wire().items() if v is not None}
         folder = await self.host._tree_folder_run_defaults(owner, folder_id)
-        _, defaults = await self.host._web_run_defaults_candidate(owner)
-        effective = self.host._apply_folder_run_defaults(defaults, {**folder, **overrides})
+        effective = self.host._apply_folder_run_defaults(self.host._web_system_run_defaults(), {**folder, **overrides})
         if overrides:
             validated, error = self.host._validate_web_defaults_patch(overrides, effective)
             if error:
