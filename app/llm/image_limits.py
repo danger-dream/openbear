@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import math
 import re
 import warnings
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
@@ -22,6 +26,29 @@ class ImageLimits:
     max_dimension: int = 0
     max_patches: int = 0
     first_frame: bool = False
+
+
+@dataclass
+class _ImageCopies:
+    remaining: int = 16 * 1024 * 1024
+    copies: dict[tuple[bytes, str, ImageLimits], tuple[bytes, str, str]] = field(default_factory=dict)
+
+
+_copies: ContextVar[_ImageCopies | None] = ContextVar("request_image_copies", default=None)
+
+
+@contextmanager
+def request_image_copies() -> Iterator[_ImageCopies]:
+    """Share only converted bytes between estimation and transport of one attempt."""
+    cache = _ImageCopies()
+    token = _copies.set(cache)
+    try:
+        yield cache
+    finally:
+        _copies.reset(token)
+        # Child tasks can outlive the request that created their context.
+        cache.remaining = 0
+        cache.copies.clear()
 
 
 _OPENAI_MAX_IMAGES = 1500
@@ -131,6 +158,23 @@ def prepare_image(data: bytes, mime: str, limits: ImageLimits) -> tuple[bytes, s
             return encoded, out_mime, note
 
 
+def _request_image(data: bytes, mime: str, limits: ImageLimits) -> tuple[bytes, str, str]:
+    cache = _copies.get()
+    if cache is None:
+        return prepare_image(data, mime, limits)
+    # Re-read/validate every source, including a file replaced at the same path.
+    key = (hashlib.sha256(data).digest(), mime, limits)
+    cached = cache.copies.get(key)
+    if cached is not None:
+        return cached
+    result = prepare_image(data, mime, limits)
+    size = len(result[0])
+    if result[2] and size <= cache.remaining and len(cache.copies) < 64:
+        cache.copies[key] = result
+        cache.remaining -= size
+    return result
+
+
 def _content_lists(payload: dict[str, Any]):
     def visit(content):
         if not isinstance(content, list):
@@ -198,7 +242,7 @@ def prepare_image_payload(payload: dict[str, Any], *, base_url: str, protocol: s
             limits = image_limits(model, base_url, count, detail)
             try:
                 data = base64.b64decode(inline[0], validate=True)
-                prepared, mime, note = prepare_image(data, inline[1], limits)
+                prepared, mime, note = _request_image(data, inline[1], limits)
             except (OSError, ValueError, SyntaxError, Image.DecompressionBombError,
                     Image.DecompressionBombWarning) as exc:
                 text_type = "input_text" if protocol == "responses" else "text"
