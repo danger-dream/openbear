@@ -19,6 +19,7 @@ from app.agent.transcript_repair import is_role_alternation_bridge_prefix
 from app.llm.base import AgentResult, Message, OpenBearLLMError, apply_provider_billing
 from app.llm.error_classify import is_malformed_tool_call, is_output_repetition
 from app.llm.events import StreamEvent, Usage
+from app.llm.image_limits import request_image_copies
 from app.llm.retry import RetryPolicy, retry_wait_payload, wait_for_retry
 from app.runtime.lifecycle import _consume_cleanup_result, current_session
 from app.runtime.thinking_recovery import is_anthropic_prefix_mismatch
@@ -442,13 +443,14 @@ class ModelCallDriver:
 
         while True:
             # Preparation is outside the physical provider failure boundary.
-            request = await _invoke(prepare, copy.deepcopy(tail))
-            if not isinstance(request, PreparedRequest):
-                raise TypeError("prepare must return PreparedRequest")
-            outcome = await execute_attempt(
-                request, settle=settle, after_settle=settled, on_start=on_start, on_event=on_event,
-                logical_partial=logical, mode=request.metadata.get("mode", "auto"),
-            )
+            with request_image_copies():
+                request = await _invoke(prepare, copy.deepcopy(tail))
+                if not isinstance(request, PreparedRequest):
+                    raise TypeError("prepare must return PreparedRequest")
+                outcome = await execute_attempt(
+                    request, settle=settle, after_settle=settled, on_start=on_start, on_event=on_event,
+                    logical_partial=logical, mode=request.metadata.get("mode", "auto"),
+                )
             attempts += 1
             attempt = outcome.response
             error = outcome.error

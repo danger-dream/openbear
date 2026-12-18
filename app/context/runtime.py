@@ -17,11 +17,18 @@ from app.agent.native_continuation import (
     serialize_messages,
     validate_model_context,
 )
-from app.context.configuration import normalize_strategy
 from app.context import image_one_turn
+from app.context.configuration import normalize_strategy
 from app.context.media_recovery import reference_earlier_round_media, reference_historical_media
 from app.context.prompts import effective_context_prompt
-from app.context.store import ArchivePlan, ControllerBoundary, RequestTicket, SavePlan, StaleWindow, WindowStore
+from app.context.store import (
+    ArchivePlan,
+    ControllerBoundary,
+    RequestTicket,
+    SavePlan,
+    StaleWindow,
+    WindowStore,
+)
 from app.context.strategies import (
     CompressionRequest,
     ContextCompressionError,
@@ -42,6 +49,7 @@ from app.context.window import (
 )
 from app.llm.base import Message
 from app.llm.events import Usage
+from app.llm.image_work import has_images, run_image_work
 
 
 @dataclass
@@ -323,15 +331,14 @@ class ContextManager:
 
         last_raw: list[tuple[list[Message], InputEstimate]] = []
 
-        def raw_estimator(items: list[Message]) -> InputEstimate:
-            raw = estimate_request(request_view(items) if request_view else items, system=system, tools=tools, backend=self.backend,
+        def raw_estimator(items: list[Message], view: list[Message]) -> InputEstimate:
+            raw = estimate_request(view, system=system, tools=tools, backend=self.backend,
                                    model=self.model, max_tokens=self.policy.max_output_tokens,
                                    request_options=self.request_options)
             last_raw[:] = [(items, raw)]
             return raw
 
-        def estimator(items: list[Message]) -> InputEstimate:
-            raw = raw_estimator(items)
+        def adjust(raw: InputEstimate) -> InputEstimate:
             tokens = raw.tokens
             if calibrated:
                 previous = int(calibration["estimate"])
@@ -347,7 +354,15 @@ class ContextManager:
                     tokens = round(actual * raw.tokens / previous)
             return InputEstimate(max(0, tokens), raw.media_unknown, raw.request_bytes, raw.reasoning)
 
-        measured = estimator(messages)
+        def estimator(items: list[Message]) -> InputEstimate:
+            return adjust(raw_estimator(items, request_view(items) if request_view else items))
+
+        async def measure(items: list[Message]) -> InputEstimate:
+            # Reference overlays may supply images absent from the stored messages.
+            view = request_view(items) if request_view else items
+            return await run_image_work(has_images(view), raw_estimator, items, view)
+
+        measured = adjust(await measure(messages))
         before_estimate = measured
         retired_media = 0
         retire_source = "media_payload_recovery"
@@ -365,7 +380,7 @@ class ContextManager:
             retire_source = "image_one_turn"
         if retired_media:
             calibrated = False
-            measured = estimator(messages)
+            measured = adjust(await measure(messages))
         self.last_estimate = measured
         exact = int((saved or {}).get("usage_tokens") or 0) if (saved or {}).get("usage_known") and (saved or {}).get("route_fingerprint") == route else 0
         threshold = self.policy.threshold
@@ -396,7 +411,7 @@ class ContextManager:
                     route = self.route = self.request_route(system, tools)
                     calibrated, neutral_ratio = False, 0.0
                     messages = neutral_context(messages)
-                    measured = estimator(messages)
+                    measured = adjust(await measure(messages))
             self._active_compression = {
                 "strategy": self.active_strategy, "scope": "agent" if self.store.owner.kind == "agent" else "root",
                 "ownerKind": self.store.owner.kind, "ownerId": self.store.owner.key,
@@ -434,6 +449,7 @@ class ContextManager:
             try:
                 selected = await strategy.compress(CompressionRequest(
                     working, estimator, self.policy.target(attempt), ceiling,
+                    image_work=has_images(request_view(working) if request_view else working),
                     active_task_uuid=self.store.owner.task_uuid if self.store.owner.kind == "agent" else "",
                     active_run_root_turn_uuid=self.active_run_root_turn_uuid,
                     dialogue_target=self.policy.dialogue_target(attempt),
@@ -448,7 +464,7 @@ class ContextManager:
                 for message in outgoing:
                     if source_of(message).get("kind") == "required_runtime":
                         message["openbear_context_source"] = {**source_of(message), "kind": "runtime"}
-                measured = estimator(outgoing)
+                measured = adjust(await measure(outgoing))
                 self.last_estimate = measured
         if ceiling and measured.tokens > ceiling:
             raise RequiredContextTooLarge(measured.tokens, ceiling)
@@ -473,7 +489,7 @@ class ContextManager:
             **(selected.detail if selected else {}),
         }
         # Without rotation nothing touched the last measured list since then.
-        outgoing_raw = (last_raw[0][1] if not rotated and last_raw and last_raw[0][0] is outgoing else None) or raw_estimator(outgoing)
+        outgoing_raw = (last_raw[0][1] if not rotated and last_raw and last_raw[0][0] is outgoing else None) or await measure(outgoing)
         carried: dict[str, Any] = {}
         if rotated and calibrated and saved:
             # The selection was judged with this calibration; the very next

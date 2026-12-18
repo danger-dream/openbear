@@ -28,6 +28,7 @@ from app.context.store import ContextOwner, StaleWindow, WindowStore
 from app.context.window import WindowPolicy
 from app.db.dao import MessageDAO
 from app.db.engine import now_ts
+from app.llm.image_work import has_images, run_image_work
 from app.references import BUNDLE_FIELD
 from app.task_memory import (
     TaskMemoryDAO,
@@ -331,9 +332,11 @@ class WebAdminContextEditorMixin:
                 else:
                     options['service_tier'] = fast_request_mode(provider, definition)
             # Preview the exact existing serializer, not a UI approximation.
-            payload = backend.build_payload(deserialize_messages([e['message'] for e in doc['entries']]), model=model,
-                                            system=doc['system'], tools=doc['tools'], max_tokens=max_tokens, stream=True,
-                                            **options)
+            messages = deserialize_messages([e['message'] for e in doc['entries']])
+            payload = await run_image_work(
+                has_images(messages), backend.build_payload, messages, model=model, system=doc['system'],
+                tools=doc['tools'], max_tokens=max_tokens, stream=True, **options,
+            )
         return doc, issues, payload, label, backend, model
 
     async def handle_api_context_editor_preview(self, request):
