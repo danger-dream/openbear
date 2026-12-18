@@ -153,6 +153,8 @@ test("desktop 3-pane picker shows labeled family rail with All & Favorites, dedu
 	assert.equal(wrapper.emitted("select-model")[0][0].key, "Parrot备用/gpt-6-astra");
 
 	// Right bottom specs show context/compression, max output, and input modalities
+	assert.equal(wrapper.find(".rcm-model-window").exists(), false);
+	assert.equal(wrapper.find(".rcm-context").exists(), false);
 	const specsText = wrapper.find(".rcm-specs").text();
 	assert.match(specsText, /1\.05M \/ 300K/);
 	assert.match(specsText, /128K/);
@@ -262,6 +264,27 @@ test("stacked mobile/compact mode renders family pills, channel strip, and close
 	assert.deepEqual(wrapper.findAll(".rcm-ch-pill").map((el) => el.text()), ["OpenAI", "Parrot备用"]);
 	await wrapper.find(".rcm-close-btn").trigger("click");
 	assert.equal(wrapper.emitted("close").length, 1);
+	wrapper.unmount();
+});
+
+test("stacked picker shows channel-specific context windows and keeps main usage out of Agent settings", async () => {
+	const alternate = { ...sampleModels[1], contextWindow: 800000 };
+	const wrapper = mountMenu({ stacked: true, models: [sampleModels[0], alternate, sampleModels[5]] });
+	const details = () => wrapper.get(".rcm-context").text();
+	assert.deepEqual(wrapper.findAll(".rcm-model-window").map(el => el.text()), ["1.05M", "未声明"]);
+	assert.match(wrapper.get(".model-select").attributes("aria-label"), /上下文 1\.05M/);
+	assert.match(details(), /上下文 1\.05M.*待实测.*压缩阈值 300K/);
+	await wrapper.setProps({ modelQuery: "Parrot备用", contextUsedDisplay: "216K" });
+	assert.equal(wrapper.get(".rcm-model-window").text(), "800K");
+	assert.match(details(), /上下文 1\.05M.*已用 216K/);
+	await wrapper.get(".model-select").trigger("click");
+	await wrapper.setProps({ modelQuery: "", currentModel: wrapper.emitted("select-model")[0][0].key, agentEffectiveModel: alternate.key });
+	assert.match(details(), /上下文 800K.*压缩阈值 500K/);
+	await wrapper.findAll(".rcm-scope-tab")[1].trigger("click");
+	assert.match(details(), /上下文 800K.*压缩阈值 500K/);
+	assert.doesNotMatch(details(), /已用|216K/);
+	await wrapper.setProps({ agentModel: sampleModels[5].key });
+	assert.match(details(), /上下文 未声明.*压缩阈值 自动/);
 	wrapper.unmount();
 });
 
