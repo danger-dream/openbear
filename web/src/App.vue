@@ -1283,7 +1283,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <DesktopPage v-if="showingDesktop" :key="desktopPath" in-app />
+  <div v-if="showingDesktop" class="flex h-full flex-col">
+    <DesktopPage :key="desktopPath" in-app />
+  </div>
   <LoginView v-if="isLoginPath" />
   <div v-else v-show="!showingDesktop" class="app-shell h-full flex" :class="{'is-console': active === 'console', 'is-settings': active === 'settings' && pageHeaderReady, 'is-admin': ['memory', 'secrets', 'docs', 'notes', 'cron', 'skills', 'mcp', 'instances', 'servers'].includes(active) && pageHeaderReady}">
     <NotificationOnboarding />

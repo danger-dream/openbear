@@ -61,6 +61,7 @@ const roleText = computed(() => relay.value ? (m.value.front?.length ? '前置�
 const features = computed(() => {
   const out = [];
   if (relay.value && m.value.noTransit) out.push(['notransit', '不中转']);
+  if (m.value.stun) out.push(['stun', '穿透服务']);
   const fast = (mesh.work?.fastPorts || []).filter(p => p.serverId === props.id);
   if (fast.length) out.push(['fast', `快速端口 ${fast.map(p => `:${p.port}`).join(' ')}`]);
   if (m.value?.gateway?.subnets?.length) out.push(['lan', m.value.gateway.backup ? '备用网关' : '共享局域网']);
@@ -388,6 +389,11 @@ const listenChanged = computed(() => !isAuto(m.value, 'listen') && listenAuto.va
 function setListen(t, on) {
   m.value.auto = (m.value.auto || []).filter(f => f !== 'listen');
   m.value.listen = {udp: 0, tcp: 0, tls: 0, ...(m.value.listen || {}), [t]: on ? ports.value[t] : 0};
+  if (t === 'udp' && !on && m.value.stun) m.value.stun = false;
+  void save();
+}
+function setStun(on) {
+  m.value.stun = on;
   void save();
 }
 const portText = ref({}), portLocal = ref({});
@@ -635,6 +641,12 @@ const changes = computed(() => (data.value?.draft?.changes || []).filter(c => c.
             </div>
             <small v-for="w in portWarnings" :key="w.text || w" class="ob-warn m3-block">{{ w.text || w }}</small>
             <template #hint>别的节点主动连它时用的协议和端口。只有被别人连的节点才需要开；成员开 UDP 是为了打洞直连。{{ relay ? '' : '只有中转可以开 TLS。' }}</template>
+          </MeshFr>
+          <MeshFr label="穿透服务" :errors="at('stun')">
+            <button type="button" class="m3-sw" role="switch" :aria-checked="Boolean(m.stun)" :disabled="(!listens(m, 'udp') || site || m.announce === false) && !m.stun" @click="setStun(!m.stun)"><i></i><span>帮助远程桌面直连和中转</span></button>
+            <small v-if="site && !m.stun" class="m3-faint m3-block">当前是站点中转，不对外宣告地址；如果这台有公网 IP，请先在上方「角色 → 中转类型」改成公网中转再开启。</small>
+            <small v-else-if="m.announce === false && !m.stun" class="m3-faint m3-block">当前已设为「不对外宣告」，需在下方「对外地址」开启对外宣告后才能提供穿透服务。</small>
+            <template #hint>未加入组网的设备（如手机）远控时，先尝试直连。连不上时，可就近经这台节点转发，再沿组网最快线路到达目标。请选有公网地址的节点，无需另开端口，中转会占用带宽。</template>
           </MeshFr>
           <MeshFr label="对外地址" sub="别人连它用" :auto="m.front?.length && !m.publicEndpointAuto ? {value: '未设置', why: '前置机不自动探测公网 IP；国内节点要连它时请在下方填写入口地址'} : site ? {value: '没有公网地址', why: '站点中转在 NAT 后，别人连不进来，由它主动连公网中转或和别的站点中转打洞'} : {value: `公网 IPv4 ${m.publicEndpointAuto || '（暂无）'}`, why: '节点上报的公网 IP，变了会跟着变'}" :changed="Boolean(m.publicEndpoint) || m.announce === false || Boolean(m.publicPorts && Object.keys(m.publicPorts).length)" restorable @restore="addressAuto">
             <MeshAddress :key="id" :member="m" :item="items.find(i => i.id === id)" :online="online" :site="site" :errors="[...at('publicEndpoint'), ...at('publicPorts'), ...at('announce')]" name="m3-node-address" @change="save" />

@@ -29,6 +29,7 @@ Usage:
   openbear-node probe      print what this machine would report, then exit
   openbear-node mesh run --dir DIR   the mesh data plane, started by its own service
   openbear-node version
+  openbear-node license      print the OpenBear license
 `
 
 func main() {
@@ -87,6 +88,9 @@ func run(args []string) error {
 			log.Printf("mesh: bypass group: %v", err)
 		}
 		return meshRun(ctx, *dir)
+	case "license":
+		fmt.Print(node.License)
+		return nil
 	case "version", "--version":
 		fmt.Printf("openbear-node %s (protocol v%d)\n", node.Version, node.ProtocolVersion)
 		return nil

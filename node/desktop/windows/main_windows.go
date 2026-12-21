@@ -15,6 +15,17 @@ import (
 )
 
 func Worker(args []string) error {
+	if len(args) == 3 && args[0] == "--wait-display" {
+		waitDisplay(args[1], args[2])
+		return nil
+	}
+	if len(args) == 1 && args[0] == "--restore-display" {
+		if cursorHiddenMarkerExists() {
+			restoreSystemCursors()
+		}
+		recoverDisplay()
+		return nil
+	}
 	if len(args) == 1 && args[0] == "--check" {
 		if err := user.NewProc("CreateWindowExW").Find(); err != nil {
 			return err
@@ -87,6 +98,7 @@ func runWorkerLoop(inReader io.Reader, outWriter io.Writer, expectedDesktop stri
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
+		recoverDisplay()
 		monitors := enumerate()
 		virtual := monitor{left: metric(76), top: metric(77), Width: metric(78), Height: metric(79)}
 		if len(monitors) == 0 || virtual.Width <= 0 || virtual.Height <= 0 {
@@ -102,7 +114,9 @@ func runWorkerLoop(inReader io.Reader, outWriter io.Writer, expectedDesktop stri
 
 		var frameSeq atomic.Uint64
 		forceIDRCh := make(chan struct{}, 2)
-		updateKbpsCh := make(chan int, 4)
+		probe := &pointerProbe{}
+		cursors := newCursorReader()
+		hider := newCursorHider()
 
 		in := inputs{virtual: virtual, send: func(events []nativeInput) int {
 			if ctx.Err() != nil {
@@ -128,7 +142,12 @@ func runWorkerLoop(inReader io.Reader, outWriter io.Writer, expectedDesktop stri
 			return
 		}
 		defer card.close()
+		resolution := &resolutionSession{}
+		defer resolution.restore()
 		s := session{
+			resize:   resolution.resize,
+			hold:     resolution.hold,
+			adopt:    resolution.adopt,
 			metrics:  card.update,
 			monitors: monitors,
 			in:       in,
@@ -141,9 +160,9 @@ func runWorkerLoop(inReader io.Reader, outWriter io.Writer, expectedDesktop stri
 			video: func(vctx context.Context, spec videoSpec, software bool, ch chan<- videoFrame) {
 				allowHW := !software && strings.EqualFold(expectedDesktop, "Default")
 				captureVideoNative(vctx, spec, allowHW, liveControls{
-					forceIDR:   forceIDRCh,
-					updateKbps: updateKbpsCh,
-					frameSeq:   &frameSeq,
+					forceIDR: forceIDRCh,
+					frameSeq: &frameSeq,
+					pointer:  probe,
 				}, ch)
 			},
 			forceIDR: func() {
@@ -152,21 +171,10 @@ func runWorkerLoop(inReader io.Reader, outWriter io.Writer, expectedDesktop stri
 				default:
 				}
 			},
-			setBitrate: func(kbps int) {
-				select {
-				case updateKbpsCh <- kbps:
-				default:
-					select {
-					case <-updateKbpsCh:
-					default:
-					}
-					select {
-					case updateKbpsCh <- kbps:
-					default:
-					}
-				}
-			},
-			audio: audioFn,
+			audio:    audioFn,
+			cursor:   cursors.read,
+			hide:     hider.set,
+			embedded: probe.embedded.Load,
 		}
 		s.run(ctx, stop, commands, out)
 	}()

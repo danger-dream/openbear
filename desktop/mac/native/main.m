@@ -6,6 +6,8 @@
 #import "Capture.h"
 #import "Control.h"
 #import "PermissionGuide.h"
+#import "Pointer.h"
+#import "Resolution.h"
 #import "Wire.h"
 #include <signal.h>
 #include <math.h>
@@ -63,14 +65,16 @@ static BOOL validConfig(NSDictionary *config) {
     BDInput *_input;
     NSDictionary *_config, *_display;
     uint64_t _generation;
-    BOOL _control, _ending, _inSession;
+    BOOL _control, _ending, _inSession, _paused;
     OBPermissionGuide *_guide;
     NSPanel *_card;
     NSTextField *_stats;
     NSArray<NSString *> *_lines;
     EventHotKeyRef _stopKey;
     EventHandlerRef _stopHandler;
-    NSTimer *_timer;
+    NSTimer *_timer, *_pointerTimer, *_restoreTimer;
+    BDPointer *_pointer;
+    BDResolution *_resolution;
     NSTimeInterval _lastHealthAt;
     dispatch_source_t _term, _interrupt, _hangup, _guideRequest;
 }
@@ -157,17 +161,26 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
 
 - (void)resetSession {
     BDAdvance();
+    [_pointer unsent];
     _control = NO;
     _inSession = NO;
+    _paused = NO;
     [self hideMetrics];
     [_input releaseAll];
     [_capture close];
     _capture = nil;
+    if (!_restoreTimer) [_resolution restore];
     _config = nil;
     _display = nil;
 }
 
+- (void)cancelRestore {
+    [_restoreTimer invalidate];
+    _restoreTimer = nil;
+}
+
 - (void)finish:(NSString *)message notify:(BOOL)notify {
+    [self cancelRestore];
     if (self.agentSocket.length) {
         [self resetSession];
         BDFinish(notify, message);
@@ -177,12 +190,14 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
     _ending = YES;
     [self resetSession];
     [_timer invalidate];
+    [_pointerTimer invalidate];
     BDFinish(notify, message);
 }
 
 - (void)stopSharing:(id)sender { [self finish:nil notify:YES]; }
 
 - (void)quitApp:(id)sender {
+    [self cancelRestore];
     [self resetSession];
     [_timer invalidate];
     _exit(0);
@@ -235,6 +250,18 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
                                                name:NSApplicationDidChangeScreenParametersNotification object:nil];
     _timer = [NSTimer timerWithTimeInterval:0.8 repeats:YES block:^(NSTimer * __unused timer) { [weakSelf safetyCheck]; }];
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+    _pointer = [BDPointer new];
+    _resolution = [BDResolution new];
+    _pointerTimer = [NSTimer timerWithTimeInterval:0.033 repeats:YES block:^(NSTimer * __unused timer) { [weakSelf sendPointer]; }];
+    [NSRunLoop.mainRunLoop addTimer:_pointerTimer forMode:NSRunLoopCommonModes];
+}
+
+/* The video shows the pointer only to a viewer watching; one in control
+ * draws its own from these messages. */
+- (void)sendPointer {
+    if (_ending || !_display || !_config) return;
+    NSData *message = [_pointer messageOn:_input.bounds drawn:!_control];
+    if (message && !BDSend(_generation, 3, message)) [_pointer unsent];
 }
 
 - (void)publishDisplay {
@@ -242,6 +269,7 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
     BOOL capable = BDControlAvailable();
     NSMutableDictionary *status = [_display mutableCopy];
     status[@"control"] = @(capable);
+    status[@"viewport"] = @YES;
     status[@"locked"] = @(!BDUnlocked());
     [self showMetrics];
     BDStatus(_generation, status);
@@ -260,6 +288,8 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
     }
     if (_control && !BDControlAvailable()) {
         _control = NO;
+        [_capture showCursor:YES];
+        [_resolution restore];
         [_input releaseAll];
         [self publishDisplay];
         BDError(_generation, controlError);
@@ -270,7 +300,18 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
     if (!validConfig(config)) { [self finish:@"共享参数无效。请检查显示器、分辨率、帧率和码率。" notify:YES]; return; }
     if (!CGPreflightScreenCaptureAccess()) { [self finish:screenError notify:YES]; return; }
 
-    if (_capture && _config && !previous &&
+    BOOL follow = [config[@"control"] boolValue] && BDControlAvailable() &&
+        integerInRange(config[@"viewportWidth"], 400, 3840) && integerInRange(config[@"viewportHeight"], 400, 2160);
+    int width = follow ? [config[@"viewportWidth"] intValue] : 0;
+    int height = follow ? [config[@"viewportHeight"] intValue] : 0;
+    [self cancelRestore];
+    if (_paused) {
+        _config = [config copy];
+        if (!follow) [_resolution restore];
+        return;
+    }
+    if (_capture && _config && _display && !previous &&
+        [_config[@"viewportWidth"] intValue] == width && [_config[@"viewportHeight"] intValue] == height &&
         [_config[@"monitor"] isEqual:config[@"monitor"]] &&
         [_config[@"fps"] isEqual:config[@"fps"]] &&
         [_config[@"height"] isEqual:config[@"height"]] &&
@@ -278,6 +319,7 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
         BOOL newCtrl = [config[@"control"] boolValue] && BDControlAvailable();
         if (_control && !newCtrl) [_input releaseAll];
         _control = newCtrl;
+        [_capture showCursor:!_control];
         int newKbps = [config[@"kbps"] intValue];
         if (newKbps != [_config[@"kbps"] intValue]) {
             [_capture updateBitrate:newKbps];
@@ -288,6 +330,7 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
     }
 
     _generation = BDAdvance();
+    [_pointer unsent];
     _control = NO;
     [_input releaseAll];
     [_capture close];
@@ -297,13 +340,20 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
     media[@"control"] = @([_config[@"control"] boolValue] && BDControlAvailable());
     _capture = [[BDCapture alloc] initWithConfig:media generation:_generation];
     __weak OBApp *weakSelf = self;
+    _capture.adjustDisplay = ^BOOL(CGDirectDisplayID display) {
+        OBApp *app = weakSelf;
+        if (!app || app->_ending) return NO;
+        if (!follow || !BDControlAvailable()) return [app->_resolution restore];
+        return [app->_resolution resize:display width:width height:height];
+    };
+    uint64_t generation = _generation;
     _capture.onFailure = ^(NSString *message) {
         OBApp *app = weakSelf;
         if (!app || app->_ending) return;
         if (app->_config) {
             NSDictionary *saved = [app->_config copy];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                if (app && !app->_ending && app->_config) {
+                if (app && !app->_ending && app->_config && BDCurrent(generation)) {
                     [app configure:saved keeping:0];
                 }
             });
@@ -339,6 +389,36 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
         for (id line in values) if (![line isKindOfClass:NSString.class] || [line length] > 32) return;
         _lines = [values copy];
         if ([type isEqual:@"metrics"]) { [self showMetrics]; return; }
+    }
+    if ([type isEqual:@"disconnect"]) {
+        if (self.agentSocket.length && _config && !_restoreTimer) {
+            __weak OBApp *weakSelf = self;
+            _restoreTimer = [NSTimer scheduledTimerWithTimeInterval:6 repeats:NO block:^(NSTimer *timer) {
+                OBApp *app = weakSelf;
+                if (!app || timer != app->_restoreTimer) return;
+                app->_restoreTimer = nil;
+                [app->_resolution restore];
+            }];
+        }
+        _generation = BDAdvance();
+        BDStatus(_generation, @{@"t":@"disconnectAck"});
+        return;
+    }
+    if ([type isEqual:@"pause"]) {
+        id flag = event[@"paused"];
+        if (!flag || CFGetTypeID((__bridge CFTypeRef)flag) != CFBooleanGetTypeID() || _paused == [flag boolValue]) return;
+        _paused = [flag boolValue];
+        if (_paused) {
+            _generation = BDAdvance();
+            [_input releaseAll];
+            [_capture close];
+            _capture = nil;
+            _display = nil;
+            [self hideMetrics];
+        } else if (_config) {
+            [self configure:_config keeping:0];
+        }
+        return;
     }
     if ([type isEqual:@"config"]) { [self configure:event keeping:0]; return; }
     if ([type isEqual:@"release"]) { [_input releaseAll]; return; }

@@ -16,7 +16,14 @@ const form = reactive({points: (props.settings.accessPoints || []).map(p => ({..
   unlock: props.settings.checks?.unlock !== false, route: props.settings.checks?.route !== false, ipcheck: props.settings.checks?.ipcheck !== false,
   ipcheckDays: props.settings.ipcheckDays || 7,
   minuteDays: props.settings.retention?.minuteDays ?? 31, hourDays: props.settings.retention?.hourDays ?? 400,
-  latency: latencyForm(props.settings.latency), httpbl: '', httpblDrop: false});
+  latency: latencyForm(props.settings.latency), httpbl: '', httpblDrop: false,
+  stun: (props.settings.stun || []).map(s => s.replace(/^stun:/, '')).join(', ')});
+const meshStun = computed(() => props.settings.meshStun || []);
+const stunHint = computed(() => {
+  const use = '远程桌面和动态域名优先使用组网里的「穿透服务」。没有可用节点时才用这里的地址，留空使用 Cloudflare 和 Google 的公共服务。';
+  if (meshStun.value.length) return `${use}当前节点：${meshStun.value.map(s => s.replace(/^stun:/, '')).join('、')}。`;
+  return `${use}多个地址用逗号分隔，最多 4 个，例如 stun.example.com:3478。`;
+});
 // IP 情报's credentials: the http:BL key is kept in the vault (shown only as kept), Radar reads with a 动态域名 account.
 const intel = computed(() => props.settings.ipIntel || {httpbl: false, cloudflare: ''});
 const httpblKey = () => form.httpbl.trim() ? {ipIntel: {httpblKey: form.httpbl.trim()}} : form.httpblDrop ? {ipIntel: {httpblKey: ''}} : {};
@@ -166,10 +173,11 @@ async function save() {
   try {
     const interval = Number(form.latency.intervalS);
     if (!Number.isInteger(interval) || interval < 3 || interval > 600) { tab.value = 'latency'; error.value = '探测间隔应为 3–600 秒的整数。'; return; }
+    const stun = form.stun.split(/[\s,，]+/).map(s => s.trim()).filter(Boolean);
     const result = ok(await Api.saveServerSettings({accessPoints: points, defaultAccess: form.defaultAccess, timezone: form.timezone.trim(), reminders: {
       enabled: form.enabled, time: form.time, expiryDays: form.expiryDays, trafficPercents: form.trafficPercents, autoRenew: form.autoRenew},
       checks: {unlock: form.unlock, route: form.route, ipcheck: form.ipcheck}, ipcheckDays: form.ipcheckDays, retention: {minuteDays: form.minuteDays, hourDays: form.hourDays},
-      latency: {...form.latency, intervalS: interval}, ...httpblKey()})).settings;
+      latency: {...form.latency, intervalS: interval}, stun, ...httpblKey()})).settings;
     if (remoteOnline.value && addressesChanged(result)) moved.value = result;
     else emit('saved', result);
   } catch (e) { error.value = safeError(e); }
@@ -264,6 +272,9 @@ onMounted(load);
         </div>
         <div class="ob-field"><span>时区</span>
           <div class="ob-ctl"><input v-model="form.timezone" v-bind="noAutofill" class="mono" aria-label="时区" /><small>流量周期和提醒时间都按这个时区计算，例如 Asia/Shanghai。</small></div>
+        </div>
+        <div class="ob-field"><span>备用 STUN</span>
+          <div class="ob-ctl"><input v-model="form.stun" v-bind="noAutofill" class="mono" placeholder="留空自动选择" aria-label="STUN 服务器" /><small>{{ stunHint }}</small></div>
         </div>
       </section>
       <section v-show="tab === 'checks'" class="sv-set-block sv-set-lead" aria-labelledby="sv-set-checks" data-checks>

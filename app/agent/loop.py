@@ -420,6 +420,8 @@ class Agent:
         emergency_overflow_tries = 0  # 本轮 run 已触发的应急窗口缩减次数（防无限重试）
         empty_retry = 0           # 已触发的「空响应」补救重试次数
         reasoning_only_retry = 0  # 已触发的「只思考无正文」补救重试次数
+        answer_phase = getattr(renderer, "on_answer_phase", None)
+        answer_boundary = getattr(renderer, "set_answer_boundary", None)
         open_rendered = False         # 当前 renderer 草稿里是否已有可封口内容（正文/工具行）
         native_continuation = str(getattr(self._backend, "protocol", "") or "").lower() == "responses"
         # One frozen set drives both serializer budgeting and every physical
@@ -842,6 +844,10 @@ class Agent:
                 async def observe(event, partial, outcome):
                     nonlocal full_text, reasoning_text, open_rendered, encrypted_reasoning_text, tool_input_active
                     result.live_output.observe(event)
+                    if answer_phase and event.kind in ("content", "answer_phase", "finish"):
+                        if event.details.get("answerPhase") or event.details.get("answerStart"):
+                            await answer_phase(event.details.get("answerPhase", ""),
+                                               new_message=bool(event.details.get("answerStart")))
                     full_text, reasoning_text = partial.text, partial.reasoning
                     new_output = bool(event.text) and (
                         event.kind in {"content", "reasoning"}
@@ -1397,6 +1403,8 @@ class Agent:
                 # 软分段后把插话作为 user 注入，再继续请求模型。
                 final_steers = _drain_steers()
                 if final_steers:
+                    if answer_boundary:
+                        answer_boundary("steering")
                     if full_text or reasoning_text:
                         assistant_message, native_turn_complete = _assistant_message(
                             content=full_text,
@@ -1428,6 +1436,8 @@ class Agent:
                 if async_agent_tool_result_seen and agent_wait_required:
                     wait_callback = getattr(tool_context, "agent_wait", None) if tool_context is not None else None
                     if callable(wait_callback):
+                        if answer_boundary:
+                            answer_boundary("agent_wait")
                         if full_text or reasoning_text:
                             assistant_message, native_turn_complete = _assistant_message(
                                 content=full_text,
@@ -1527,6 +1537,9 @@ class Agent:
                 if finish_policy is not None and not empty_response_failed:
                     decision = await finish_policy(full_text)
                     if decision.get("action") in {"repair", "continue"}:
+                        if answer_boundary:
+                            answer_boundary("incomplete" if finish not in ("stop", "") else
+                                            decision.get("reason") or decision["action"])
                         if full_text or reasoning_text:
                             await _persist_assistant(content=full_text, reasoning=reasoning_text, signature=signature, tool_calls=[], native_output_items=list(native_output_items or []))
                             convo.append({"role": "assistant", "content": full_text})
@@ -1535,6 +1548,8 @@ class Agent:
                             tool_schemas[:] = [s for s in tool_schemas if s.get("function", {}).get("name", s.get("name")) in {"Webhook", "History"}]
                         convo.append({"role": "user", "content": decision["message"], "_openbear_source": {"kind": "runtime"}})
                         return RuntimeDecision.continue_()
+                if answer_boundary:
+                    answer_boundary("complete" if finish in ("stop", "") else "incomplete")
                 result.text = full_text
                 # 实时落库普通字段；完整 model-visible context 只进私有 checkpoint。
                 if full_text or reasoning_text or native_output_items:

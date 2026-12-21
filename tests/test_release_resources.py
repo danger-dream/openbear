@@ -87,3 +87,12 @@ def test_pinned_whitespace_policy_still_checks_first_party(repo):
     (repo / 'first-party.py').write_text('value = 1 \n')
     _git(repo, 'add', 'first-party.py')
     assert _git(repo, 'diff', '--cached', '--check', check=False).returncode != 0
+
+
+def test_distribution_license(tmp_path):
+    from scripts import updater
+
+    assert 'LICENSE' in build.TOP_FILES and 'LICENSE' in updater.REPLACE_FILES
+    shutil.copy2(ROOT / 'LICENSE', tmp_path)
+    assert 'LICENSE' in build.audit_package(tmp_path)
+    assert (ROOT / 'node/LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()

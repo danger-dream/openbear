@@ -23,6 +23,7 @@ from app.context.window import (
 )
 from app.llm.base import Message
 from app.llm.events import Usage
+from app.llm.image_work import run_image_work
 from app.runtime.model_call import PreparedRequest, execute_attempt
 from app.utils import estimate_tokens
 
@@ -40,6 +41,7 @@ class CompressionRequest:
     active_task_uuid: str = ""
     active_run_root_turn_uuid: str = ""
     dialogue_target: int = 0
+    image_work: bool = False
 
 
 @dataclass
@@ -56,10 +58,12 @@ class ContextStrategy(Protocol):
 class SlidingWindowStrategy:
     async def compress(self, request: CompressionRequest) -> CompressionResult:
         try:
-            selected = select_window(request.messages, estimate=request.estimate, target=request.target,
-                                     input_ceiling=request.input_ceiling, dialogue_target=request.dialogue_target,
-                                     active_task_uuid=request.active_task_uuid,
-                                     active_run_root_turn_uuid=request.active_run_root_turn_uuid)
+            selected = await run_image_work(
+                request.image_work, select_window, request.messages, estimate=request.estimate,
+                target=request.target, input_ceiling=request.input_ceiling,
+                dialogue_target=request.dialogue_target, active_task_uuid=request.active_task_uuid,
+                active_run_root_turn_uuid=request.active_run_root_turn_uuid,
+            )
         except ActiveContextUnavailable as exc:
             raise ContextCompressionError(str(exc)) from exc
         return CompressionResult(selected.messages, selected.changed, {

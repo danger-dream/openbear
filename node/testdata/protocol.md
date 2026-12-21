@@ -88,7 +88,7 @@ The node's first sealed message, and again when its addresses or browser change.
 ```json
 {"t": "hello", "info": "<ref:info>", "caps": {"exec": "<bool>", "terminal": "<bool>", "browser": "<bool>"},
  "version": "<string>", "build": "<hex64>", "endpoint": "<string>", "backup": "<bool>",
- "features": ["fs.edit", "jobs", "exec.shell", "mesh", "net", "access.mesh", "net.ports", "ddns", "http.local", "mesh.confirmed", "fs.transfer", "fs.write.noReplace", "host", "host.processIdentity", "net.http", "net.http.v2", "net.dns", "net.smtp_banner", "front", "latency", "latency.http", "mesh.standby", "browser.update", "mesh.proxy.entries", "mesh.routing.members", "mesh.routing.paths", "mesh.routing.paths.backup", "mesh.routing.paths.probe", "mesh.routing.noTransit", "mesh.routing.tuning", "mesh.routing.smooth", "mesh.routing.quiet", "mesh.fastPorts", "mesh.forwards", "exec.env", "desktop.builtin", "desktop.guide"],
+ "features": ["fs.edit", "jobs", "exec.shell", "mesh", "net", "access.mesh", "net.ports", "ddns", "http.local", "mesh.confirmed", "fs.transfer", "fs.write.noReplace", "host", "host.processIdentity", "net.http", "net.http.v2", "net.dns", "net.smtp_banner", "front", "latency", "latency.http", "mesh.standby", "browser.update", "mesh.proxy.entries", "mesh.routing.members", "mesh.routing.paths", "mesh.routing.paths.backup", "mesh.routing.paths.probe", "mesh.routing.noTransit", "mesh.routing.tuning", "mesh.routing.smooth", "mesh.routing.quiet", "mesh.fastPorts", "mesh.forwards", "mesh.turn", "exec.env", "desktop.builtin", "desktop.guide"],
  "protocol": 1, "protocolMin": 1, "front?": "<bool>", "frontAccess?": "<ref:frontAccess>"}
 ```
 

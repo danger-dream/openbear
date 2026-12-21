@@ -43,21 +43,66 @@ export function lastAnswerIndex(events = []) {
 	return -1;
 }
 
-// Keep every unsegmented formal reply produced after the last tool/action
-// boundary visible outside the fold (for example a formal reply followed by a
-// background-task wake-up addendum, or interleaved final text parts).
+const bookkeeping = new Set(['WorkItem', 'AgentInfo', 'AgentWait', 'ContextCompaction']);
+
+function isBookkeeping(event) {
+	if (event.kind === 'model_retry') return true;
+	if (event.kind !== 'tool' || event.operation?.opType === 'agent') return false;
+	const calls = event.calls || [];
+	return calls.length ? calls.every(call => bookkeeping.has(call.name)) : bookkeeping.has(event.toolName);
+}
+
+// Relative size is only a compatibility hint for a verified historical reply.
+// New responses carry the provider phase or the runtime's continuation reason.
+function historicalReport(text, visibleLength) {
+	return visibleLength > 0 && text.length >= 2 * visibleLength
+		&& /\n\s*\n|^#{1,6}\s|^\s*\|.*\||^\s*[-*+]\s|^\d+[.、] |\/artifacts\//m.test(text);
+}
+
 export function finalAnswerIndices(events = []) {
 	const last = lastAnswerIndex(events);
 	if (last < 0) return new Set();
 	const indices = new Set([last]);
-	for (let index = last - 1; index >= 0; index--) {
+	const visible = new Set([events[last].message.content.trim()]);
+	let visibleLength = events[last].message.content.length;
+	let contiguous = true, closingOnly = true, interrupted = false;
+	let historical = -1;
+	for (let index = events.length - 1; index >= 0; index--) {
 		const event = events[index];
-		if (isWorkActionEvent(event)) break;
-		if (isTextAnswer(event)) {
-			if (event.operation?.payload?.segmentBoundary) break;
+		if (isWorkActionEvent(event)) {
+			if (index < last) contiguous = false;
+			if (!isBookkeeping(event)) closingOnly = false;
+			if (event.interruption) interrupted = true;
+		}
+		if (index >= last || !isTextAnswer(event)) continue;
+		const op = event.operation;
+		const payload = op?.payload || {};
+		const text = event.message.content;
+		// Reasoning can split one formal reply into multiple runtime cuts without a work boundary.
+		if (payload.segmentBoundary || (payload.answerType === 'progress' && payload.answerSource !== 'runtime')) contiguous = false;
+		let expose = contiguous;
+		if (!expose && !op?.internal && !payload.internal && !payload.hidden && !event.error
+			&& payload.complete && !visible.has(text.trim())) {
+			if (payload.answerType === 'final') {
+				expose = true;
+			} else if (payload.answerType === 'candidate') {
+				if (payload.answerSource === 'history' || payload.answerSource === 'history_footer') {
+					if ((closingOnly || (payload.answerSource === 'history_footer' && !interrupted))
+						&& historicalReport(text, visibleLength)
+						&& (historical < 0 || text.length >= events[historical].message.content.length)) historical = index;
+				} else {
+					expose = (closingOnly && payload.continuationReason === 'work_items')
+						|| (!interrupted && payload.continuationReason === 'collab_receipt');
+				}
+			}
+		}
+		if (expose) {
 			indices.add(index);
+			visible.add(text.trim());
+			visibleLength += text.length;
 		}
 	}
+	if (historical >= 0) indices.add(historical);
 	return indices;
 }
 

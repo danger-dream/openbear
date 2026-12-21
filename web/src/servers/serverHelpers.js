@@ -293,6 +293,7 @@ const ERRORS = {
   no_public_ipv6: '这台服务器没有可用的公网 IPv6 地址。',
   no_public_ip: '这台服务器没有可用的公网 IPv4 或 IPv6 地址。',
   invalid_ipcheck_days: 'IP 质量检测间隔不正确，请选择 1、7、15 或 30 天。',
+  invalid_stun_servers: 'STUN 服务器地址格式不正确，请填写 主机 或 主机:端口，最多 4 个。',
   invalid_unit: '流量统计单位不正确，请选择按小时、按日或按月。',
   node_update_running: '节点正在更新，请等本次更新结束后再试。',
   command_required: '还没有填写要运行的命令，请填写后再启动任务。',

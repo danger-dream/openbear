@@ -1501,7 +1501,7 @@ def bind_work_items_finish(ctx: Any, runtime: WorkItemsRuntime, *, on_status: An
             return decision
         if on_status is not None:
             await on_status("任务还有没收尾的项，继续处理 …")
-        return {"action": "continue", "message": reminder["message"]}
+        return {"action": "continue", "reason": "work_items", "message": reminder["message"]}
 
     ctx.finish_policy = finish
 

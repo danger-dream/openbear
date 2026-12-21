@@ -72,7 +72,7 @@ KEEP_LABEL = "openbear.release.keep"
 TEST_TIMEOUT = 120
 # More failures than this in one run are not timing flakes; they block without a rerun.
 RERUN_LIMIT = 10
-TOP_FILES = ("pyproject.toml", "uv.lock", "openbear.service", "openbear.json.example", "README.md")
+TOP_FILES = ("pyproject.toml", "uv.lock", "openbear.service", "openbear.json.example", "README.md", "LICENSE")
 OPTIONAL_FILES = ("Dockerfile", ".dockerignore", "docs/instances.md")
 ANOMALIES = (
     "Task exception was never retrieved", "Task was destroyed but it is pending",
@@ -1040,6 +1040,7 @@ print(json.dumps(c))
                 archive.write(package / relative, relative)
         with zipfile.ZipFile(temp_zip) as archive:
             require(archive.testzip() is None, "ZIP CRC failure")
+            require(archive.read("LICENSE") == (self.source / "LICENSE").read_bytes(), "ZIP license mismatch")
         os.replace(temp_zip, pending / name)
         shutil.copy2(package / "scripts/install.sh", pending / "install.sh")
         shutil.copy2(package / "release-meta.json", pending / "release-meta.json")

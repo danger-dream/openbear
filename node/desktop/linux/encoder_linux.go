@@ -42,8 +42,8 @@ func checkEncoder(ctx context.Context, binary string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "bgr0",
-		"-video_size", "32x32", "-i", "pipe:0", "-vf", "format=yuv420p", "-fps_mode", "passthrough",
-		"-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-threads", "1",
+		"-video_size", "32x32", "-i", "pipe:0", "-vf", desktopFilter(32, 32), "-fps_mode", "passthrough",
+		"-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-threads", "1", "-x264-params", desktopX264,
 		"-bsf:v", "h264_metadata=aud=insert:delete_filler=1", "-f", "avi", "pipe:1")
 	cmd.Stdin = bytes.NewReader(make([]byte, 32*32*4))
 	out, err := cmd.Output()

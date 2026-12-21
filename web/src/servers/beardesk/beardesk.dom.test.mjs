@@ -113,7 +113,7 @@ function installFakeNativeWS(t) {
   return sockets;
 }
 
-async function completeHandshake(sock, { control = true, platform = 'windows', name = '测试主机' } = {}) {
+async function completeHandshake(sock, { control = true, platform = 'windows', name = '测试主机', hello } = {}) {
   const ticket = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
   const nonce = 'n1';
   const seal = await makePeerCrypto(ticket, nonce, 'out');
@@ -122,7 +122,7 @@ async function completeHandshake(sock, { control = true, platform = 'windows', n
 
   await waitUntil(() => sock.sent.length >= 1);
   const openMsg = JSON.parse(sock.sent[0]);
-  sock.deliver(JSON.stringify({ t: 'hello', ticket, nonce, rtc: false }));
+  sock.deliver(JSON.stringify({ t: 'hello', ticket, nonce, rtc: false, ...hello }));
   await waitUntil(() => sock.sent.length >= 2);
   await open(sock.sent[1]); // consume 'start'
 
@@ -379,3 +379,27 @@ test('Windows SAS button and multi-session banner (attach without disconnecting 
 
   await unmount();
 });
+
+for (const configured of [false, true]) {
+  test(`the controller relay suggests enabling traversal only when there is no TURN entry (configured=${configured})`, async t => {
+    installWebCodecsMock(t);
+    const sockets = installFakeNativeWS(t);
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'RTCPeerConnection');
+    globalThis.RTCPeerConnection = class {
+      createDataChannel() { return {}; }
+      async createOffer() { throw new Error('ice'); }
+      close() {}
+    };
+    t.after(() => original ? Object.defineProperty(globalThis, 'RTCPeerConnection', original) : delete globalThis.RTCPeerConnection);
+    const { page, unmount } = mountApp(t, {
+      render: () => h(BearDesk, { serverId: 'srv-win', name: '公司工作机', platform: 'windows' }),
+    }, { width: 1440, height: 900 });
+    await waitUntil(() => sockets.length === 1);
+    await completeHandshake(sockets[0], { hello: { rtc: true, turn: configured ? [{ urls: 'turn:one:51999' }] : [] } });
+    await waitUntil(() => document.querySelector('.bd-metrics')?.textContent.includes('经主控中继'));
+    await page.locator('.bd-peer').click();
+    await waitUntil(() => document.querySelector('.bd-dl'));
+    assert.equal(document.querySelector('.bd-root').textContent.includes('打开「穿透服务」'), !configured);
+    await unmount();
+  });
+}

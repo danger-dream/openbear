@@ -220,3 +220,34 @@ func TestStreamSurvivesReconnect(t *testing.T) {
 		t.Fatalf("A connected %d times", c)
 	}
 }
+
+func TestStreamBindOptionsIncludesOwnGatewaySubnetsForTURN(t *testing.T) {
+	own := netip.MustParsePrefix("10.0.6.0/24")
+	remote := netip.MustParsePrefix("10.20.20.0/24")
+	routes := []netip.Prefix{remote}
+	cfg := &Config{
+		Network: Network{Prefix: netip.MustParsePrefix("100.96.0.0/16"), MTU: 1392},
+		Self: Self{
+			Role:          "relay",
+			Address:       netip.MustParseAddr("100.96.0.14"),
+			Listen:        Listen{UDP: 51999},
+			STUN:          true,
+			TURNKey:       strings.Repeat("k", 64),
+			GatewayRoutes: &routes,
+			Gateway:       &Gateway{Subnets: []netip.Prefix{own}},
+		},
+	}
+	opt := (&streamBind{dir: t.TempDir()}).options(cfg)
+	hasOwn, hasRemote := false, false
+	for _, r := range opt.TURN.Routes {
+		if r == own {
+			hasOwn = true
+		}
+		if r == remote {
+			hasRemote = true
+		}
+	}
+	if !hasOwn || !hasRemote {
+		t.Fatalf("TURN.Routes = %v, want both %v and %v", opt.TURN.Routes, remote, own)
+	}
+}

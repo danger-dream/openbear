@@ -44,6 +44,8 @@ func Uninstall(configPath string, fromCLI bool) error {
 	}
 	os.RemoveAll(browserDataDir(configPath))
 	os.RemoveAll(jobsDir(configPath))
+	os.Remove(filepath.Join(filepath.Dir(configPath), "node.log"))
+	os.Remove(filepath.Join(filepath.Dir(configPath), "node.log.1"))
 	os.Remove(filepath.Dir(configPath)) // only when empty
 	if managed {
 		os.Remove(plistPath)

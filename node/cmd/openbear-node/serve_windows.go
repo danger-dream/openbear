@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
 
 	"golang.org/x/sys/windows/svc"
 
@@ -16,13 +15,13 @@ import (
 	"openbear/node/mesh"
 )
 
-const logLimit = 1 << 20
-
 // serve runs the node as the Windows service when the service manager
 // started it. After an update the service exits with an error and its
 // recovery settings start the new binary; run by hand, it starts a copy.
 func serve(ctx context.Context, _ func(), configPath string, logger *log.Logger, run func(context.Context) error) error {
 	if ok, _ := svc.IsWindowsService(); !ok {
+		closeLog := attachNodeLog("", logger, true)
+		defer closeLog()
 		err := run(ctx)
 		if !errors.Is(err, node.ErrRestart) {
 			return err
@@ -36,14 +35,8 @@ func serve(ctx context.Context, _ func(), configPath string, logger *log.Logger,
 		next.Stdout, next.Stderr = os.Stdout, os.Stderr
 		return next.Start()
 	}
-	path := filepath.Join(filepath.Dir(configPath), "node.log")
-	if info, err := os.Stat(path); err == nil && info.Size() > logLimit {
-		os.Remove(path)
-	}
-	if f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
-		defer f.Close()
-		logger.SetOutput(f)
-	}
+	closeLog := attachNodeLog(configPath, logger, false)
+	defer closeLog()
 	return svc.Run(node.ServiceName, &service{ctx: ctx, run: run, logger: logger})
 }
 

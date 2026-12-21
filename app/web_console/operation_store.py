@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.db.maintenance import prune_rows
 from app.web_console.activity import record_completion
+from app.web_console.answer_history import enrich_answer_history
 from app.web_console.core import *
 from app.web_console.event_frame_retention import prune_event_frames
 from app.web_console.live_operations import LiveOperation, LiveOperationStore
@@ -1129,6 +1130,7 @@ class WebAdminOperationsMixin:
             self._live_operation_public(conv_uuid, dict(row), include_tool_details=include_tool_details)
             for row in await cur.fetchall()
         ])
+        await enrich_answer_history(self.db.conn, conv_uuid, operations)
         from app.instances.presentation import enrich_operations as enrich_instance_operations
         operations = await enrich_cron_operations(self.db.conn, operations, conv_uuid)
         return await enrich_instance_operations(self.db.conn, operations, conv_uuid)
@@ -1339,6 +1341,7 @@ class WebAdminOperationsMixin:
         from app.cron.presentation import enrich_operations as enrich_cron_operations
         await enrich_operations(self.db.conn, operations)
         await enrich_cron_operations(self.db.conn, operations, conv_uuid)
+        await enrich_answer_history(self.db.conn, conv_uuid, operations)
         from app.instances.presentation import enrich_operations as enrich_instance_operations
         await enrich_instance_operations(self.db.conn, operations, conv_uuid)
         return operations, {

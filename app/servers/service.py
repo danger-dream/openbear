@@ -292,6 +292,59 @@ def node_url(raw):
     return value
 
 
+_STUN_ENTRY = re.compile(r'^(?:stun:)?(\[[0-9a-fA-F:.]{2,45}\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::(\d{1,5}))?$')
+# What asks STUN (remote desktop, dynamic DNS) asks at most this many: a node's dynamic DNS probe takes no more.
+MAX_STUN = 4
+DEFAULT_STUN = ('stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302')
+
+
+def clean_stun_servers(raw):
+    """Normalize the STUN servers the user entered to stun:host:port (default port 3478); empty list means automatic."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_STUN:
+        raise InstanceError('invalid_stun_servers')
+    out = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise InstanceError('invalid_stun_servers')
+        text = item.strip()
+        if not text:
+            continue
+        m = _STUN_ENTRY.fullmatch(text)
+        if not m:
+            raise InstanceError('invalid_stun_servers')
+        host, port_s = m.group(1), m.group(2)
+        if host.startswith('['):
+            try:
+                ipaddress.ip_address(host[1:-1])
+            except ValueError:
+                raise InstanceError('invalid_stun_servers') from None
+        port = int(port_s) if port_s else 3478
+        if not 1 <= port <= 65535:
+            raise InstanceError('invalid_stun_servers')
+        url = f'stun:{host}:{port}'
+        if url not in out:
+            out.append(url)
+    return out
+
+
+def stun_for_family(urls, family):
+    # DNS names resolve on the probing node, not necessarily on the controller's network.
+    result = []
+    for url in urls:
+        host = url.removeprefix('stun:').rpartition(':')[0].strip('[]')
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            if (ip.version == 6) != (family == 'v6'):
+                continue
+        result.append(url)
+    return result
+
+
 class ServerService:
     def __init__(self, db, host, instances):
         self.db, self.host, self.instances = db, host, instances
@@ -461,7 +514,22 @@ class ServerService:
                 'reminders': reminder_rules.clean({}, value.get('reminders')), 'checks': clean_switches({}, value.get('checks')),
                 'frontPort': value.get('frontPort') or fronts.DEFAULT_PORT, 'retention': clean_retention({}, value.get('retention')),
                 'latency': latencies.clean_settings({}, value.get('latency')),
-                'ipcheckDays': value['ipcheckDays'] if value.get('ipcheckDays') in ip_quality.EVERY_DAYS else 7}
+                'ipcheckDays': value['ipcheckDays'] if value.get('ipcheckDays') in ip_quality.EVERY_DAYS else 7,
+                'stun': value.get('stun') if isinstance(value.get('stun'), list) else []}
+
+    async def stun_servers(self, owner, *, mesh=None, family=None):
+        """The STUN servers remote desktop and dynamic DNS ask, as stun:host:port: the mesh members
+        serving STUN, else the ones the user entered, else public ones."""
+        if mesh is None:
+            mesh = await self.mesh.stun_servers(owner)
+        if family:
+            mesh = stun_for_family(mesh, family)
+        if mesh:
+            return list(mesh)[:MAX_STUN]
+        custom = (await self.settings())['stun']
+        if family:
+            custom = stun_for_family(custom, family)
+        return list(custom or DEFAULT_STUN)[:MAX_STUN]
 
     async def _metrics_settings(self, settings):
         if self.metrics.conn is None:
@@ -474,7 +542,7 @@ class ServerService:
         """settings with meshAccess, the built-in access point over the mesh, what latency targets there are, and
         what IP 情报 reads with (worked out, not stored)."""
         return {**(value or await self.settings()), 'meshAccess': (await self.mesh.access(owner))[0], 'latencyCatalog': self.latency.view(),
-                'ipIntel': await self.intel.view(owner)}
+                'ipIntel': await self.intel.view(owner), 'meshStun': await self.mesh.stun_servers(owner)}
 
     async def mesh_point(self, owner, server_id):
         """The mesh access point as resolve() takes it for one server, or None when it cannot use it now."""
@@ -505,7 +573,7 @@ class ServerService:
                 raise
 
     async def _save_settings(self, data, owner=None):
-        if not isinstance(data, dict) or set(data) - {'accessPoints', 'defaultAccess', 'timezone', 'reminders', 'checks', 'frontPort', 'retention', 'latency', 'ipIntel', 'ipcheckDays'}:
+        if not isinstance(data, dict) or set(data) - {'accessPoints', 'defaultAccess', 'timezone', 'reminders', 'checks', 'frontPort', 'retention', 'latency', 'ipIntel', 'ipcheckDays', 'stun'}:
             raise InstanceError('invalid_server_settings')
         intel = data.get('ipIntel')
         if intel is not None and (not isinstance(intel, dict) or set(intel) - {'httpblKey'}):
@@ -542,6 +610,8 @@ class ServerService:
             if data['ipcheckDays'] not in ip_quality.EVERY_DAYS or type(data['ipcheckDays']) is not int:
                 raise InstanceError('invalid_ipcheck_days')
             value['ipcheckDays'] = data['ipcheckDays']
+        if 'stun' in data:
+            value['stun'] = clean_stun_servers(data['stun'])
         # Kept in the vault, not the settings: written first, so a bad key leaves the rest unsaved too.
         if intel and 'httpblKey' in intel:
             await self.intel.save_httpbl_key(intel['httpblKey'])
@@ -702,6 +772,7 @@ class ServerService:
         if include_checks:
             view_settings['latencyCatalog'] = self.latency.view()
             view_settings['ipIntel'] = await self.intel.view(owner)
+            view_settings['meshStun'] = await self.mesh.stun_servers(owner)
         return {'ok': True, 'items': items, 'settings': view_settings,
                 'node': (await self.node_release(follow=False))['release']}
 

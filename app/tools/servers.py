@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from app.instances.contracts import InstanceError
 from app.runtime.tool_result import ToolOutcome
+from app.servers import mesh_turn
 from app.servers.mesh_lines import RANGES as LINE_RANGES
 from app.servers.mesh_trend import RANGES as TREND_RANGES
 from app.servers.service import BATCH_PARALLEL, JOB_WAIT_MAX, clip_output
@@ -2911,8 +2912,8 @@ class ServersTool:
                 continue
             entry = {'name': names.get(sid, sid), 'state': 'added' if p is None else ('removed' if c is None else 'changed'), 'changedKeys': keys}
             if wanted is not None and sid in wanted:
-                entry['before'] = {k: (p or {}).get(k) for k in keys}
-                entry['after'] = {k: (c or {}).get(k) for k in keys}
+                entry['before'] = mesh_turn.config_view({k: (p or {}).get(k) for k in keys})
+                entry['after'] = mesh_turn.config_view({k: (c or {}).get(k) for k in keys})
             changed_items.append((sid, entry))
         total_changed = len(changed_items)
         if wanted is not None and params.get('onlyFiltered') is True:

@@ -43,6 +43,91 @@ def test_direct_paths_limited_to_authenticated_node_lan_and_session_pin():
         assert 'lan' not in desktop._hello({**msg, 'lan': [None, item, {**endpoint, 'pin': 'bad'}]}, '', lan)
 
 
+def _offer(*candidates):
+    return 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n' + ''.join(f'a=candidate:{c}\r\n' for c in candidates) + 'a=end-of-candidates\r\n'
+
+
+HOST = '1 1 udp 2122260223 4f3b1c2e-host.local 52413 typ host generation 0'
+REAL = '2 1 udp 1686052607 93.184.216.10 51110 typ srflx raddr 10.10.10.253 rport 52413 generation 0'
+REAL_CN = '3 1 udp 1686052607 93.184.216.10 52413 typ srflx raddr 10.10.10.253 rport 52413 generation 0'
+PROXY = '4 1 udp 1686052607 93.184.216.50 48264 typ srflx raddr 10.10.10.253 rport 52413 generation 0'
+V6 = '5 1 udp 1686052351 2408:8000::1 52413 typ srflx raddr :: rport 52413'
+
+
+def test_proxied_stun_candidates_dropped_only_beside_a_known_address():
+    known = desktop._public('93.184.216.10')
+    sdp, dropped = desktop._drop_proxied(_offer(HOST, REAL, REAL_CN, PROXY, V6), known)
+    assert dropped == ['93.184.216.50']
+    assert sdp == _offer(HOST, REAL, REAL_CN, V6)
+    # Nothing matches: which one is true is unknown, all stay.
+    assert desktop._drop_proxied(_offer(HOST, PROXY), known) == (_offer(HOST, PROXY), [])
+    assert desktop._drop_proxied(_offer(REAL, PROXY), frozenset()) == (_offer(REAL, PROXY), [])
+    # IPv6 ones stay: temporary addresses rotate, a known one says nothing of the others.
+    other = '6 1 udp 1686052351 2408:8000::2 40000 typ srflx raddr :: rport 52413'
+    assert desktop._drop_proxied(_offer(REAL, PROXY, V6, other), desktop._public('2408:8000::1')) == (_offer(REAL, PROXY, V6, other), [])
+    assert desktop._drop_proxied(_offer(V6, other), known | desktop._public('2408:8000::1')) == (_offer(V6, other), [])
+    assert desktop._public('10.0.0.1', '100.96.0.3', '', None, 'x', '[2408:8000::1]') == desktop._public('2408:8000::1')
+
+
+async def test_relay_drops_proxied_candidates_and_tells_the_browser(monkeypatch):
+    monkeypatch.setattr(desktop, 'REVALIDATE_SECONDS', 60)
+    sink, to_node, to_browser, from_browser = desktop._StreamSink(), asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
+
+    async def emit(msg):
+        data = json.dumps(msg).encode()
+        await sink.send_bytes(desktop.HEADER.pack(1, len(data)) + data)
+
+    class Terminal:
+        async def input(self, data):
+            to_node.put_nowait(json.loads(data[desktop.HEADER.size:]))
+
+    class Socket:
+        async def send_json(self, msg):
+            to_browser.put_nowait(msg)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            msg = await from_browser.get()
+            if msg is None:
+                raise StopAsyncIteration
+            return SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps(msg))
+
+    async def authorized():
+        return True
+    known = (desktop._public('93.184.216.10'), desktop._public('93.184.216.20'))
+    bridge = asyncio.create_task(desktop._bridge(Socket(), Terminal(), sink, '', authorized, known=known))
+    await emit({'t': 'hello', 'nonce': 'n' * 43, 'ticket': 't' * 43, 'rtc': True, 'trickle': True, 'split': True})
+    hello = await asyncio.wait_for(to_browser.get(), 2)
+    assert hello['t'] == 'hello' and hello['trickle'] and hello['split']
+    from_browser.put_nowait({'t': 'offer', 'sdp': _offer(HOST, REAL, PROXY), 'attempt': 3})
+    offer = await asyncio.wait_for(to_node.get(), 2)
+    assert offer == {'t': 'offer', 'sdp': _offer(HOST, REAL), 'attempt': 3}
+    company = '7 1 udp 1686052607 93.184.216.20 28912 typ srflx raddr 10.20.20.4 rport 62882'
+    exit_ = '8 1 udp 1686052607 93.184.216.60 30000 typ srflx raddr 10.20.20.4 rport 62882'
+    await emit({'t': 'answer', 'sdp': _offer(company, exit_), 'attempt': 3})
+    answer = await asyncio.wait_for(to_browser.get(), 2)
+    assert answer == {'t': 'answer', 'sdp': _offer(company), 'attempt': 3,
+                      'ignored': {'local': ['93.184.216.50'], 'remote': ['93.184.216.60']}}
+    from_browser.put_nowait({'t': 'offer', 'sdp': _offer(HOST, REAL), 'attempt': 4})
+    assert (await asyncio.wait_for(to_node.get(), 2))['sdp'] == _offer(HOST, REAL)
+    await emit({'t': 'answer', 'sdp': _offer(company), 'attempt': 4})
+    assert 'ignored' not in await asyncio.wait_for(to_browser.get(), 2)
+    offer = {'t': 'offer', 'sdp': _offer(), 'attempt': 5, 'trickle': True, 'split': True}
+    from_browser.put_nowait({**offer, 'turn': 'not allowed'})
+    assert await asyncio.wait_for(to_node.get(), 2) == offer
+    item = {'t': 'candidate', 'candidate': 'candidate:' + HOST, 'attempt': 5}
+    from_browser.put_nowait({**item, 'attempt': 4})
+    from_browser.put_nowait({**item, 'endpoint': 'ignored'})
+    assert await asyncio.wait_for(to_node.get(), 2) == item
+    await emit({**item, 'attempt': 4})
+    await emit({**item, 'extra': True})
+    assert await asyncio.wait_for(to_browser.get(), 2) == item
+    from_browser.put_nowait(None)
+    assert await asyncio.wait_for(bridge, 2) == 'closed'
+
+
 async def test_desktop_status_follows_latest_report_and_does_not_grant_access():
     hub = NodeHub(SimpleNamespace(metrics=SimpleNamespace(observe=lambda *_: None)))
     node = Session('x11', None, None, '')
@@ -149,12 +234,15 @@ async def test_native_desktop_login_consent_relay_and_revocation(env, node_binar
             await ws.send_json({'t': 'open', 'control': True, 'mesh': 'ignored'})
             assert (await ws.receive_json(timeout=4))['t'] == 'waiting'
             assert (await ws.receive_json(timeout=4))['code'] == 'denied'
-        assert await received.get() == (1, {'t': 'open', 'control': True, 'origin': e.url, 'mesh': ''})
+        assert await received.get() == (1, {'t': 'open', 'control': True, 'origin': e.url, 'mesh': '', 'stun': ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']})
+        node.front = True
         async with e.app.ws_connect(route, headers=headers) as ws:
             await ws.send_json({'t': 'open', 'control': False})
             assert (await ws.receive_json(timeout=4))['t'] == 'waiting'
-            assert (await ws.receive_json(timeout=4))['ticket'] == 'b' * 43
-            assert (await received.get())[1]['control'] is False
+            hello = await ws.receive_json(timeout=4)
+            assert hello['ticket'] == 'b' * 43 and hello['stun'] == ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']
+            opened = (await received.get())[1]
+            assert opened['control'] is False and opened['stun'] == [], 'a front asks no STUN server; the browser still does'
             assert await ws.receive_bytes(timeout=5) == large
             await ws.send_bytes(b'c' * 75000)
             assert await asyncio.wait_for(received.get(), 4) == (2, b'c' * 75000)
@@ -309,3 +397,16 @@ async def test_builtin_desktop_never_fetches_or_installs_a_separate_package(env,
     node.caps['exec'] = False
     await api(env, 'GET', url + 'status', status=403)
     assert len(calls) == 1
+
+
+def test_trickle_rejects_unsafe_candidates_and_preserves_proxy_filter():
+    stream = desktop._Candidates(desktop._public('93.184.216.10'))
+    assert not stream.take({'candidate': 'candidate:' + REAL + '\r\na=bad'})
+    assert not stream.take({'candidate': 'candidate:' + 'z' * 1024})
+    assert not stream.take({'candidate': 'candidate:' + PROXY})
+    assert stream.take({'candidate': 'candidate:' + REAL}) == ['candidate:' + REAL]
+    assert stream.take({'candidate': ''}) == ['']
+    assert not stream.take({'candidate': 'candidate:' + HOST})
+    stream = desktop._Candidates(desktop._public('93.184.216.10'))
+    assert not stream.take({'candidate': 'candidate:' + PROXY})
+    assert stream.take({'candidate': ''}) == ['candidate:' + PROXY, '']

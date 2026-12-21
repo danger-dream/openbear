@@ -462,9 +462,10 @@ def probe_method(method):
     return 'url' if method in URL_GROUP_OF else method
 
 
-def probe_spec(source, family, allow_private, method=None):
+def probe_spec(source, family, allow_private, method=None, stun=None, *, abroad=False):
     """The ddns.watch entry for one record's source; key hashes method, family and the
-    parameters that change what is seen, so records sharing them share one probe."""
+    parameters that change what is seen, so records sharing them share one probe. stun: the
+    servers a source naming none asks, DEFAULT_STUN when not given."""
     group = URL_GROUP_OF.get(method or method_of(source, family))
     method = probe_method(method or method_of(source, family))
     p = source['params']
@@ -474,11 +475,13 @@ def probe_spec(source, family, allow_private, method=None):
             'urls': urls if method == 'url' else [],
             'bindIface': p['bindIface'] if method in ('url', 'stun') else '',
             'iface': p['iface'] if method == 'nic' else '',
-            'stun': (p['stun'] or DEFAULT_STUN) if method == 'stun' else [],
+            'stun': list(p['stun'] or stun or DEFAULT_STUN) if method == 'stun' else [],
             'cmd': p['cmd'] if method == 'cmd' else '',
             'v6Select': dict(p['v6Select']) if method == 'nic' and family == 'v6' else dict(DEFAULT_V6_SELECT),
             # Only a nic probe for v6 filters by it (ULA); the controller filters everything else.
             'allowPrivate': bool(allow_private) if method == 'nic' and family == 'v6' else False}
+    if method == 'stun' and family == 'v4' and abroad:
+        spec['abroad'] = True
     identity = {k: v for k, v in spec.items() if k not in ('intervalS', 'confirm')}
     spec['key'] = 'p_' + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:10]
     return spec

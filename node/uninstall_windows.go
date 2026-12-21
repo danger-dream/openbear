@@ -73,7 +73,7 @@ func Uninstall(configPath string, fromCLI bool) error {
 		if configPath == DefaultConfigPath {
 			dirs = append(dirs, filepath.Dir(dir))
 		}
-		removeAfterExit([]string{exe, filepath.Join(dir, "node.log")}, dirs)
+		removeAfterExit([]string{exe, filepath.Join(dir, "node.log"), filepath.Join(dir, "node.log.1")}, dirs)
 	}
 	return nil
 }

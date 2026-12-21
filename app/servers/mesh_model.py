@@ -11,7 +11,7 @@ import re
 
 from app.instances.contracts import InstanceError
 from app.instances.servers import LOCAL
-from app.servers import mesh_auto, mesh_autolinks, mesh_config, mesh_fast, mesh_forward, mesh_limits, mesh_paths, mesh_proxy
+from app.servers import mesh_auto, mesh_autolinks, mesh_config, mesh_fast, mesh_forward, mesh_limits, mesh_paths, mesh_proxy, mesh_turn
 from app.servers.mesh_config import (
     BRIDGE_NETS,
     HEALTH,
@@ -43,7 +43,7 @@ MAX_STUN = 8
 BIAS_SPAN = 10000
 RELAY_MODES = ('public', 'site')
 MEMBER_KEYS = {'serverId', 'role', 'relayMode', 'address', 'controlAddress', 'publicEndpoint', 'listen', 'tags', 'gateway', 'uploadLimitMbps', 'entry',
-               'proxy', 'keepRoutes', 'takeover', 'removing', 'auto', 'announce', 'publicPorts', 'direct', 'noTransit'}
+               'proxy', 'keepRoutes', 'takeover', 'removing', 'auto', 'announce', 'publicPorts', 'direct', 'noTransit', 'stun'}
 ENTRY_MODES = ('upstreams', 'fixed', 'failover')
 LINK_ORIGINS = ('manual', 'auto')
 DOC_KEYS = {'settings', 'members', 'relayLinks', 'directLinks', 'rules', 'lineRules', 'exitGroups', 'limits', 'paths', 'fastPorts', 'forwards'}
@@ -390,6 +390,13 @@ def _member(raw, p, before, errors):
             m['noTransit'] = True
         else:
             m.pop('noTransit', None)
+    if 'stun' in raw:
+        if type(raw['stun']) is not bool:
+            errors.add(f'{p}.stun', 'invalid_member', '穿透服务须是开或关')
+        elif raw['stun']:
+            m['stun'] = True
+        else:
+            m.pop('stun', None)
     if 'publicPorts' in raw:
         # A port mapping: the port others dial for each transport, when it is not the one listened on.
         ports = raw['publicPorts']
@@ -830,6 +837,7 @@ def validate(doc, facts, *, applying=False, applied=None):
             else:
                 errors.add('settings.prefix', 'prefix_conflict', f'地址段和 {name(sid)} 的本机网段 {other} 冲突')
 
+    serving = {m['serverId'] for m in active(applied) if m.get('stun')} if applied else set()
     addresses, controls = {}, {}
     for sid, m in live.items():
         p = f'members[{index[sid]}]'
@@ -874,6 +882,17 @@ def validate(doc, facts, *, applying=False, applied=None):
             errors.add(f'{p}.listen.tls', 'tls_relay_only', '只有中转可以开启 TLS 监听')
         if m['role'] != 'relay' and m.get('noTransit'):
             errors.add(f'{p}.noTransit', 'no_transit_relay_only', '只有中转可以设为不中转')
+        if m.get('stun'):
+            if not m['listen']['udp']:
+                errors.add(f'{p}.stun', 'stun_requires_udp', '开启穿透服务需要先开启 UDP 监听端口')
+            elif is_site(m):
+                errors.add(f'{p}.stun', 'stun_site_relay', '站点中转不对外宣告地址，不能提供穿透服务；如这台有公网 IP，请先把「中转类型」改为公网中转')
+            elif m.get('announce') is False:
+                errors.add(f'{p}.stun', 'stun_not_announced', '已设为「不对外宣告」，不能提供穿透服务；请先在「对外地址」开启对外宣告')
+            elif not endpoint_host(m, facts):
+                errors.add(f'{p}.stun', 'stun_requires_endpoint', '开启穿透服务需要节点有可用的对外地址')
+            elif sid not in serving and mesh_turn.FEATURE not in (f.get('features') or ()):
+                errors.add(f'{p}.stun', 'stun_needs_update', '当前组网服务不支持穿透，请先更新节点并等待组网服务升级完成')
         if m['role'] == 'member':
             used = set()
             for j, c in enumerate(m['entry']['candidates']):
@@ -1324,7 +1343,7 @@ def _pins(facts, sid):
 SCHEMA_ERRORS = frozenset({'config_schema_node_outdated', 'config_schema_controller_outdated', 'config_schema_mismatch'})
 # Problems the draft keeps and apply refuses: a data plane to update, a fixed path the mesh cannot carry now.
 APPLY_ERRORS = (SCHEMA_ERRORS | mesh_paths.APPLY_ERRORS | mesh_proxy.APPLY_ERRORS | mesh_fast.APPLY_ERRORS | mesh_forward.APPLY_ERRORS
-                | {'gateway_backup_needs_update', 'gateway_snat_needs_update'})
+                | {'gateway_backup_needs_update', 'gateway_snat_needs_update', 'stun_needs_update'})
 
 
 def schema_span(r):

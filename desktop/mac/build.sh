@@ -14,7 +14,7 @@ cp native/Info.plist "$app/Contents/Info.plist"
 cp native/OpenBear.icns "$app/Contents/Resources/"
 /usr/bin/xcrun --sdk macosx clang -std=gnu11 -fobjc-arc -fblocks -O2 -Wall -Wextra \
     -arch arm64 -mmacosx-version-min=14.0 \
-    native/main.m native/Wire.m native/Capture.m native/Control.m native/PermissionGuide.m \
+    native/main.m native/Wire.m native/Capture.m native/Control.m native/PermissionGuide.m native/Pointer.m native/Resolution.m \
     -framework Cocoa -framework QuartzCore -framework ApplicationServices -framework Carbon \
     -framework CoreMedia -framework CoreVideo -framework AudioToolbox \
     -framework ScreenCaptureKit -framework VideoToolbox -framework IOKit \

@@ -81,7 +81,7 @@ export function inspectAccessUnit(au) {
   return idr && sps && pps ? sps : slice ? 'delta' : null;
 }
 
-function glSurface(canvas, present) {
+function glSurface(canvas, present, fallback) {
   const glCanvas = document.createElement('canvas');
   glCanvas.setAttribute('aria-hidden', 'true');
   glCanvas.className = 'bd-live-picture bd-live-gl';
@@ -144,16 +144,41 @@ function glSurface(canvas, present) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
   canvas.after(glCanvas);
-  const queue = [];
-  let raf = 0;
-  let skipped = 0;
-  let ended = false;
+  let pending = null, raf = 0, skipped = 0, ended = false;
+
+  function close() {
+    if (ended) return;
+    ended = true;
+    glCanvas.removeEventListener('webglcontextlost', lost);
+    cancelAnimationFrame(raf);
+    pending?.close();
+    pending = null;
+    glCanvas.remove();
+    if (!gl.isContextLost()) {
+      gl.deleteTexture(tex);
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  }
+  function fail(frame) {
+    if (ended) return;
+    pending = null;
+    close();
+    fallback(frame, skipped, true);
+  }
+  function lost(event) {
+    event.preventDefault();
+    fail(pending);
+  }
+  glCanvas.addEventListener('webglcontextlost', lost);
 
   function paint() {
     raf = 0;
-    if (ended || !queue.length) return;
-    const frame = queue.shift();
-    if (queue.length) raf = requestAnimationFrame(paint);
+    if (ended || !pending) return;
+    const frame = pending;
+    pending = null;
     try {
       const w = frame.displayWidth;
       const h = frame.displayHeight;
@@ -166,36 +191,26 @@ function glSurface(canvas, present) {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (gl.isContextLost()) return fail(frame);
       present(w, h, 1, frame.timestamp, (performance.now() - t0) * 1000, 'webgl');
-    } finally {
-      frame.close();
+    } catch {
+      return fail(frame);
     }
+    frame.close();
   }
 
   return {
     isGL: true,
-    push(frame) {
+    push(frame, immediate) {
       if (ended) { frame.close(); return; }
-      while (queue.length >= 2) {
-        queue.shift().close();
-        skipped++;
-      }
-      queue.push(frame);
-      if (!raf) raf = requestAnimationFrame(paint);
+      if (pending) { pending.close(); skipped++; }
+      pending = frame;
+      if (raf) return;
+      if (immediate) paint();
+      else raf = requestAnimationFrame(paint);
     },
     get skipped() { return skipped; },
-    close() {
-      ended = true;
-      cancelAnimationFrame(raf);
-      raf = 0;
-      while (queue.length) queue.shift().close();
-      gl.deleteTexture(tex);
-      gl.deleteProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      glCanvas.remove();
-    },
+    close,
   };
 }
 
@@ -365,7 +380,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
   const timingById = new Map();
   const timingHistory = [];
   if (typeof window !== 'undefined') window.__beardeskTiming = timingHistory;
-  let lastPaint = -Infinity, surface = null, useCanvas = false, slowPaints = 0;
+  let lastPaint = -Infinity, surface = null, useCanvas = false, triedGL = false, slowPaints = 0;
 
   function recordTiming(ts, renderUs, mode) {
     const info = timingByTs.get(ts);
@@ -407,20 +422,19 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     surface = null;
     useCanvas = true;
     dropped += skipped;
-    if (!frame) return keyframe();
+    if (!frame) {
+      lastRequest = -Infinity;
+      return keyframe();
+    }
     pending = frame;
     render(fresh ? 1 : 0);
   }
 
   function fastPath(frame) {
-    if (!highRate() || useCanvas) {
-      slowPaints = 0;
-      detach();
-      return false;
-    }
-    if (!surface && slowPaints === 0) {
-      const gls = glSurface(canvas, present);
-      if (gls) surface = gls;
+    if (useCanvas) return false;
+    if (!surface && !triedGL) {
+      triedGL = true;
+      try { surface = glSurface(canvas, present, fallback); } catch { useCanvas = true; }
     }
     if (surface?.isGL) {
       const w = frame.displayWidth;
@@ -430,10 +444,12 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
         canvas.height = h;
         onSize(w, h);
       }
-      surface.push(frame);
+      // An isolated frame need not wait a full display interval. Coalesce
+      // backlogged decoder output rather than presenting stale pictures.
+      surface.push(frame, !inflight.size && !highRate());
       return true;
     }
-    if (slowPaints < 6) return false;
+    if (!highRate() || slowPaints < 6) return false;
     if (!surface) {
       surface = videoSurface(canvas, present, fallback);
       if (!surface) { useCanvas = true; return false; }
@@ -464,6 +480,8 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
   }
 
   function reset() {
+    if (document.hidden) cadence.reset();
+    if (surface?.isGL) triedGL = false;
     detach();
     const old = decoder;
     decoder = null;
@@ -599,6 +617,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     },
     refresh() {
       reset();
+      triedGL = useCanvas = false;
       lastRequest = -Infinity;
       keyframe();
     },
@@ -606,7 +625,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
       reset();
       cadence.reset();
       received = dropped = failed = slowPaints = 0;
-      useCanvas = software = false;
+      triedGL = useCanvas = software = false;
       lastRequest = -Infinity;
       timingHistory.length = 0;
       canvas.width = canvas.height = 1;

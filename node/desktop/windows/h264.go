@@ -126,6 +126,15 @@ func (ps *parameterSets) normalizeMFT(b []byte) ([]byte, error) {
 		}
 		switch b[h] & 31 {
 		case 7:
+			raw := b[h+1 : end]
+			if tagged := desktopSPS(raw); !bytes.Equal(tagged, raw) {
+				delta := len(tagged) - len(raw)
+				b = append(append(b[:h+1:h+1], tagged...), b[end:]...)
+				end += delta
+				if j >= 0 {
+					j, next = j+delta, next+delta
+				}
+			}
 			ps.sps = bytes.Clone(b[i:end])
 			sps = true
 		case 8:

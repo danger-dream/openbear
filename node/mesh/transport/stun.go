@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"time"
 )
 
 // A STUN binding request (RFC 5389) from the WireGuard socket. Responses
@@ -27,6 +28,65 @@ type stunWaiter struct {
 
 func isSTUN(p []byte) bool {
 	return len(p) >= 20 && len(p)%4 == 0 && p[0]&0xc0 == 0 && binary.BigEndian.Uint32(p[4:8]) == stunCookie && int(binary.BigEndian.Uint16(p[2:4]))+20 == len(p)
+}
+
+// buildSTUNResponse returns an RFC 5389 Binding Success Response containing
+// XOR-MAPPED-ADDRESS for from (IPv4 or IPv6).
+func buildSTUNResponse(tx [12]byte, from netip.AddrPort) []byte {
+	addr := from.Addr().Unmap()
+	var attrLen int
+	var family byte
+	var ipBytes []byte
+	if addr.Is4() {
+		family = 0x01
+		a4 := addr.As4()
+		ipBytes = a4[:]
+		attrLen = 8
+	} else {
+		family = 0x02
+		a16 := addr.As16()
+		ipBytes = a16[:]
+		attrLen = 20
+	}
+	msgLen := 4 + attrLen
+	resp := make([]byte, 20+msgLen)
+	binary.BigEndian.PutUint16(resp[0:2], stunResponse)
+	binary.BigEndian.PutUint16(resp[2:4], uint16(msgLen))
+	binary.BigEndian.PutUint32(resp[4:8], stunCookie)
+	copy(resp[8:20], tx[:])
+	binary.BigEndian.PutUint16(resp[20:22], stunXOR)
+	binary.BigEndian.PutUint16(resp[22:24], uint16(attrLen))
+	resp[25] = family
+	binary.BigEndian.PutUint16(resp[26:28], from.Port()^uint16(stunCookie>>16))
+	var mask [16]byte
+	binary.BigEndian.PutUint32(mask[0:4], stunCookie)
+	copy(mask[4:16], tx[:])
+	for i := range ipBytes {
+		resp[28+i] = ipBytes[i] ^ mask[i]
+	}
+	return resp
+}
+
+// serveSTUN answers a standard RFC 5389 Binding Request on u when STUNServer
+// is enabled. Returns true when p was a STUN request (answered or dropped).
+func (b *Bind) serveSTUN(u *udpSocket, p []byte, from netip.AddrPort) bool {
+	if !isSTUN(p) || binary.BigEndian.Uint16(p[0:2]) != stunRequest {
+		return false
+	}
+	if len(p) > 256 {
+		return true
+	}
+	now := time.Now()
+	b.mu.Lock()
+	ok := b.opt.STUNServer && b.reflectLimit.allow(from.Addr(), now)
+	b.mu.Unlock()
+	if !ok {
+		return true
+	}
+	var tx [12]byte
+	copy(tx[:], p[8:20])
+	u.WriteToUDPAddrPort(buildSTUNResponse(tx, from), from)
+	return true
 }
 
 // stunReply takes a response to one of this node's requests and reports

@@ -7,7 +7,13 @@ import { canDesktop, hasLegacyDesktop, platformOf, safeError } from './serverHel
 import '../instances/instances.css';
 import './servers.css';
 
-const BearDesk = defineAsyncComponent(() => import('./beardesk/BearDesk.vue'));
+const BearDesk = defineAsyncComponent({
+  loader: () => import('./beardesk/BearDesk.vue'),
+  onError(_error, _retry, fail) {
+    status.value = {title: '远程桌面加载失败', detail: '请检查网络后重试。'};
+    fail();
+  },
+});
 const LegacyDesktop = defineAsyncComponent(() => import('./LegacyDesktop.vue'));
 const props = defineProps({inApp: Boolean});
 const params = new URLSearchParams(window.location.search);
@@ -209,7 +215,17 @@ onBeforeUnmount(() => {
     </section>
   </div>
   <LegacyDesktop v-else-if="legacy" :item="item" :in-app="inApp" @back="back" @native="load()" />
-  <BearDesk v-else :server-id="id" :name="item.name" :platform="platform" :view-only="viewOnly" :files="item.live.caps?.exec === true" @back="back" @legacy="fromNative" />
+  <Suspense v-else>
+    <BearDesk :server-id="id" :name="item.name" :platform="platform" :view-only="viewOnly" :files="item.live.caps?.exec === true" @back="back" @legacy="fromNative" />
+    <template #fallback>
+      <div class="desktop-status">
+        <section class="session-boundary">
+          <p class="desk-name">{{ item.name }}</p>
+          <h1 role="status">正在连接远程桌面…</h1>
+        </section>
+      </div>
+    </template>
+  </Suspense>
 </template>
 
 <style scoped>

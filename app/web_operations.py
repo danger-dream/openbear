@@ -1033,6 +1033,10 @@ def web_event_operation_specs(event: dict[str, Any]) -> list[dict[str, Any]]:
             spec_payload = spec.get("payload") if isinstance(spec.get("payload"), dict) else {}
             if execution_run_uuid:
                 spec_payload.setdefault("runId", execution_run_uuid)
+            if spec["op_type"] == "assistant_message" and typ in {"cut", "final"}:
+                for key in ("answerType", "answerSource", "continuationReason"):
+                    if event.get(key):
+                        spec_payload[key] = event[key]
             if event.get("internal"):
                 spec["internal"] = True
                 spec_payload["internal"] = True

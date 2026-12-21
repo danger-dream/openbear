@@ -273,13 +273,16 @@ func TestMeshLocalAddresses(t *testing.T) {
 		{name: "docker0", flags: net.FlagUp, addrs: []net.Addr{cidr("172.17.0.1/16")}},
 		{name: "br-3f2a", flags: net.FlagUp, addrs: []net.Addr{cidr("172.18.0.1/16")}},
 		{name: "bridge100", flags: net.FlagUp, addrs: []net.Addr{cidr("192.168.64.1/24")}},
+		{name: "vEthernet (WSL (Hyper-V firewall))", flags: net.FlagUp, addrs: []net.Addr{cidr("172.28.32.1/20")}},
+		{name: "vEthernet (Default Switch)", flags: net.FlagUp, addrs: []net.Addr{cidr("172.30.96.1/20")}},
+		{name: "vEthernet (External)", flags: net.FlagUp, addrs: []net.Addr{cidr("10.20.20.9/24")}},
 		{name: "obmesh0", flags: net.FlagUp, addrs: []net.Addr{cidr("100.96.0.2/16"), cidr("10.99.0.1/24")}},
 		{name: "utun3", flags: net.FlagUp, addrs: []net.Addr{cidr("100.96.0.3/32"), cidr("10.98.0.1/24")}},
 		{name: "utun4", flags: net.FlagUp, addrs: []net.Addr{cidr("10.8.0.2/24")}},
 	}
 	mesh := []netip.Prefix{netip.MustParsePrefix("100.96.0.0/16")}
 	got := meshLocalAddresses(ifaces, mesh)
-	want := []string{"10.8.0.2/24", "10.20.20.7/24", "172.20.1.2/16", "192.168.9.9/24"}
+	want := []string{"10.8.0.2/24", "10.20.20.7/24", "10.20.20.9/24", "172.20.1.2/16", "192.168.9.9/24"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}

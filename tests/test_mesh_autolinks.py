@@ -994,3 +994,54 @@ async def test_no_change_autolinks_updates_settings_only_and_routine_events_and_
     after_doc = copy.deepcopy(applied_doc)
     after_doc['_autoLinksState'] = {'measuredAt': 999}
     assert mesh_autolinks.align_draft(draft_stale_state, applied_doc, after_doc) == after_doc
+
+
+def test_ratio_build_hysteresis_and_idle_drop_cooldown():
+    names = ['SG-A', 'SG-B', 'SG-C']
+    doc = make_doc(
+        *(make_member(n, 'relay') for n in names),
+        pairs=[_link('SG-A', 'SG-B'), _link('SG-B', 'SG-C')],
+        auto_links={'holdS': 0},
+    )
+    facts = matrix_facts(names)
+    key = mesh_autolinks.pair_key('SG-A', 'SG-C')
+
+    def statuses(leg_rtt, probe_rtt, real_rtt=None):
+        st = {}
+        for a, b in (('SG-A', 'SG-B'), ('SG-B', 'SG-C')):
+            _up(st, a, b, leg_rtt)
+            _up(st, b, a, leg_rtt)
+        st['SG-A']['status']['probes'].append(_probe('SG-C', probe_rtt))
+        st['SG-C']['status']['probes'].append(_probe('SG-A', probe_rtt))
+        if real_rtt is not None:
+            _up(st, 'SG-A', 'SG-C', real_rtt)
+            _up(st, 'SG-C', 'SG-A', real_rtt)
+        return st
+
+    # Indirect path 13ms (6.5 + 6.5) vs direct 2ms: saves 11ms (85%), below ratio floor 12.5ms -> must not build.
+    r_border = mesh_autolinks.optimize(doc, facts, statuses(6.5, 2.0), state=None, now_ms=10_000)
+    assert not r_border['changed']
+
+    # Indirect path 15ms (7.5 + 7.5) vs direct 2ms: saves 13ms (87% >= 10% and >= 12.5ms) -> builds with 12.5ms floor.
+    r_build = mesh_autolinks.optimize(doc, facts, statuses(7.5, 2.0), state=r_border['state'], now_ms=20_000)
+    assert r_build['changed'] and r_build['added'][0]['key'] == key
+    assert '12.5ms' in r_build['added'][0]['reason']
+    built_doc, state = r_build['doc'], r_build['state']
+
+    # Gain drops to 9.5ms (< keepMs 10ms) for 6h -> idle drop AND enters 24h disappointed cooldown.
+    t0 = 100_000
+    r_idle = mesh_autolinks.optimize(built_doc, facts, statuses(6.0, 2.5, real_rtt=2.5), state=state, now_ms=t0)
+    assert not r_idle['changed']
+    t_drop = t0 + 6 * 3600_000
+    r_drop = mesh_autolinks.optimize(built_doc, facts, statuses(6.0, 2.5, real_rtt=2.5), state=r_idle['state'], now_ms=t_drop)
+    assert r_drop['changed'] and r_drop['dropped'][0]['code'] == 'idle'
+    assert r_drop['state']['disappointed'][key] == t_drop + mesh_autolinks.DISAPPOINT_TTL_MS
+
+    # Even if gain immediately jumps back above threshold, cooldown blocks immediate rebuild.
+    r_cool = mesh_autolinks.optimize(r_drop['doc'], facts, statuses(10.0, 2.0), state=r_drop['state'], now_ms=t_drop + 3600_000)
+    assert not r_cool['changed']
+
+    # After 24h cooldown expires, it can rebuild again.
+    r_after = mesh_autolinks.optimize(r_drop['doc'], facts, statuses(10.0, 2.0), state=r_cool['state'],
+                                      now_ms=t_drop + mesh_autolinks.DISAPPOINT_TTL_MS + 1000)
+    assert r_after['changed'] and r_after['added'][0]['key'] == key

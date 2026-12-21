@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"runtime"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -50,13 +52,45 @@ func extractTimingID(p []byte) uint64 {
 }
 
 type MediaQueue struct {
-	Packets chan []byte
-	Dropped atomic.Uint64
-	lost    bool
-	Request chan struct{}
+	mu         sync.Mutex
+	paused     atomic.Bool
+	waitingKey bool
+	Packets    chan []byte
+	Dropped    atomic.Uint64
+	lost       bool
+	Request    chan struct{}
+}
+
+func (q *MediaQueue) pause(paused bool) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.paused.Swap(paused) == paused {
+		return false
+	}
+	q.lost = false
+	q.waitingKey = true
+	for {
+		select {
+		case <-q.Packets:
+		case <-q.Request:
+		default:
+			return true
+		}
+	}
 }
 
 func (q *MediaQueue) Offer(p []byte) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.paused.Load() {
+		return
+	}
+	if q.waitingKey {
+		if !KeyFrame(p) {
+			return
+		}
+		q.waitingKey = false
+	}
 	if p[0] == 1 {
 		if q.lost && !KeyFrame(p) {
 			q.Dropped.Add(1)
@@ -80,6 +114,31 @@ func (q *MediaQueue) Offer(p []byte) {
 	}
 }
 
+// mergeCursor is the pointer message next, keeping the shape old said when
+// next, which says only where the pointer is now, replaces it unsent.
+func mergeCursor(old, next []byte) []byte {
+	var o, n map[string]json.RawMessage
+	if json.Unmarshal(old[1:], &o) != nil || json.Unmarshal(next[1:], &n) != nil {
+		return next
+	}
+	if _, ok := n["shape"]; ok {
+		return next
+	}
+	if _, ok := n["image"]; ok {
+		return next
+	}
+	for _, k := range []string{"shape", "image", "hx", "hy"} {
+		if v, ok := o[k]; ok {
+			n[k] = v
+		}
+	}
+	b, err := json.Marshal(n)
+	if err != nil {
+		return next
+	}
+	return append([]byte{next[0]}, b...)
+}
+
 func (s *call) session(ws *WorkerSession) {
 	defer s.cancel()
 	var first packet
@@ -96,6 +155,7 @@ func (s *call) session(ws *WorkerSession) {
 	}
 	via, writer := first.via, first.write
 	s.route.Store(via)
+	s.connected.Store(true)
 	if s.opts.OnStateChange != nil {
 		s.opts.OnStateChange("connected", via)
 		defer s.opts.OnStateChange("ready", "待机")
@@ -103,11 +163,12 @@ func (s *call) session(ws *WorkerSession) {
 	var sent, frames, totalFrames, keys atomic.Uint64
 	var lastTxUs atomic.Int64
 	events := make(chan []byte, 32)
-	send := func(p []byte) error {
+	sendPacket := func(write sendFunc, tx *Box, p []byte) error {
 		t0 := time.Now()
-		err := writer(s.tx.Seal(p))
+		err := write(tx.Seal(p))
 		txUs := time.Since(t0).Microseconds()
 		if err != nil {
+			s.stop(fmt.Sprintf("sending to the viewer over %s: %v", s.route.Load(), err))
 			return err
 		}
 		if p[0] == 1 {
@@ -128,6 +189,7 @@ func (s *call) session(ws *WorkerSession) {
 		sent.Add(uint64(len(p)))
 		return nil
 	}
+	send := func(p []byte) error { return sendPacket(writer, s.tx, p) }
 	status := func(v any) error { return send(append([]byte{3}, JSONBytes(v)...)) }
 	policy := Envelope{"t": "policy", "platform": runtime.GOOS, "control": s.control}
 	if s.opts.Capabilities != nil {
@@ -147,6 +209,9 @@ func (s *call) session(ws *WorkerSession) {
 	var finishing atomic.Bool
 	stopped := make(chan struct{}, 1)
 	switches := make(chan handoff)
+	// cursor holds the latest pointer message only: one replaces the last,
+	// so a stalled viewer link never holds media behind them.
+	cursor := make(chan []byte, 1)
 	go func() {
 		defer close(done)
 		var codec IMA
@@ -164,6 +229,19 @@ func (s *call) session(ws *WorkerSession) {
 			p[0] = hdr[0]
 			if _, err := io.ReadFull(b, p[1:]); err != nil {
 				return
+			}
+			if p[0] == 3 && bytes.Contains(p[1:], []byte("disconnectAck")) {
+				var msg struct{ T string }
+				if json.Unmarshal(p[1:], &msg) == nil && msg.T == "disconnectAck" {
+					select {
+					case s.disconnectAck <- struct{}{}:
+					default:
+					}
+					continue
+				}
+			}
+			if s.ctx.Err() != nil {
+				continue
 			}
 			if p[0] == 2 {
 				block := codec.Encode(p[1:])
@@ -186,21 +264,58 @@ func (s *call) session(ws *WorkerSession) {
 				q.Offer(p)
 				continue
 			}
+			if bytes.HasPrefix(p[1:], []byte(`{"t":"cursor"`)) {
+				select {
+				case old := <-cursor:
+					p = mergeCursor(old, p)
+				default:
+				}
+				cursor <- p
+				continue
+			}
 			select {
 			case events <- p:
 			case <-s.ctx.Done():
-				return
+				continue
 			}
 		}
 	}()
 	go func() {
 		defer s.cancel()
+		video, sound := q.Packets, audio
+		// Before a switch the relay writer alone owns both queues. After the
+		// switch barrier only the dedicated writer consumes them.
+		split := func(media sendFunc) {
+			if media == nil {
+				return
+			}
+			video, sound = nil, nil
+			go func() {
+				for {
+					var p []byte
+					select {
+					case <-s.ctx.Done():
+						return
+					case p = <-audio:
+					case p = <-q.Packets:
+						if q.paused.Load() {
+							continue
+						}
+					}
+					if sendPacket(media, s.mediaTx, p) != nil {
+						return
+					}
+				}
+			}()
+		}
+		split(first.media)
 		handle := func(p []byte) bool {
 			var m struct{ T string }
 			if json.Unmarshal(p[1:], &m) != nil {
 				return false
 			}
 			if m.T == "stop" {
+				s.intentional.Store(true)
 				finishing.Store(true)
 				if send(p) == nil {
 					select {
@@ -219,6 +334,10 @@ func (s *call) session(ws *WorkerSession) {
 			select {
 			case <-s.ctx.Done():
 				return
+			case <-s.replaced:
+				s.intentional.Store(true)
+				status(Envelope{"t": "error", "code": "replaced", "message": "已在别的窗口打开了这台设备的远程桌面，这里的连接已断开。"})
+				return
 			case change := <-switches:
 				// This is the last frame on the relay. Don't let new media
 				// overtake it: the viewer acknowledges on the chosen path.
@@ -226,7 +345,9 @@ func (s *call) session(ws *WorkerSession) {
 					return
 				}
 				select {
-				case writer = <-change.resume:
+				case next := <-change.resume:
+					writer = next.write
+					split(next.media)
 				case <-s.ctx.Done():
 					return
 				}
@@ -234,15 +355,24 @@ func (s *call) session(ws *WorkerSession) {
 				if !handle(p) {
 					return
 				}
-			case block := <-audio:
+			case block := <-sound:
 				if send(block) != nil {
 					return
 				}
-			case p := <-q.Packets:
+			case p := <-cursor:
+				if send(p) != nil {
+					return
+				}
+			case p := <-video:
+				if q.paused.Load() {
+					continue
+				}
 				if send(p) != nil {
 					return
 				}
 			case <-done:
+				s.intentional.Store(true)
+				s.end.set("capture worker ended")
 				for len(events) > 0 {
 					if !handle(<-events) {
 						return
@@ -269,7 +399,7 @@ func (s *call) session(ws *WorkerSession) {
 	defer func() { write([]byte(`{"t":"release"}`)) }()
 	// Closing the worker on cancellation also releases held inputs, even if a write is blocked.
 	askIDR := func() {
-		if time.Since(lastIDR) > 350*time.Millisecond {
+		if !q.paused.Load() && time.Since(lastIDR) > 350*time.Millisecond {
 			lastIDR = time.Now()
 			write([]byte(`{"t":"idr"}`))
 		}
@@ -279,11 +409,12 @@ func (s *call) session(ws *WorkerSession) {
 		case <-s.ctx.Done():
 			return
 		case <-q.Request:
-			if !finishing.Load() {
+			if !finishing.Load() && !q.paused.Load() {
 				askIDR()
 			}
 		case <-tick.C:
-			if time.Since(last) > 10*time.Second {
+			if time.Since(last) > stallLimit {
+				s.stop(fmt.Sprintf("nothing from the viewer for %s", stallLimit))
 				return
 			}
 			fps, idrs := frames.Swap(0), keys.Swap(0)
@@ -295,7 +426,7 @@ func (s *call) session(ws *WorkerSession) {
 					return
 				}
 			}
-			if budget.Observe(active, fps, idrs) {
+			if !q.paused.Load() && budget.Observe(active, fps, idrs) {
 				active.FPS = budget.Ceiling
 				if !write(JSONBytes(active)) {
 					return
@@ -304,33 +435,21 @@ func (s *call) session(ws *WorkerSession) {
 				good, bad = 0, 0
 			}
 			d := q.Dropped.Load()
-			if d > prevDrop {
-				bad++
-				good = 0
-			} else if time.Since(lastChange) > 3*time.Second {
-				bad = max(0, bad-1)
-				good++
-			}
-			prevDrop = d
-			if desired.FPS > 0 && time.Since(lastChange) > 4*time.Second && (bad >= 3 || good >= 12) {
-				newCfg := active
-				if bad >= 3 {
-					newCfg.Kbps = max(min(700, desired.Kbps), active.Kbps*2/3)
-					newCfg.FPS = max(min(15, desired.FPS), active.FPS*3/4)
-				} else {
-					newCfg.Kbps = min(desired.Kbps, active.Kbps*5/4)
-					newCfg.FPS = min(budget.Ceiling, active.FPS+5)
-				}
-				bad = 0
-				good = 0
-				lastChange = time.Now()
-				if newCfg != active {
-					active = newCfg
-					if !write(JSONBytes(active)) {
-						return
+			if !q.paused.Load() {
+				bad, good = observeNetwork(bad, good, d-prevDrop, fps)
+				if desired.FPS > 0 && time.Since(lastChange) >= 3*time.Second && (bad >= 3 || good >= 4) {
+					newCfg := adaptNetwork(active, desired, budget.Ceiling, bad >= 3)
+					bad, good = 0, 0
+					if newCfg != active {
+						lastChange = time.Now()
+						active = newCfg
+						if !write(JSONBytes(active)) {
+							return
+						}
 					}
 				}
 			}
+			prevDrop = d
 			p := append([]byte{3}, JSONBytes(Envelope{
 				"t": "stats", "rtt": max(0, rtt), "fps": fps, "kbps": kbps,
 				"dropped": d, "targetFps": active.FPS, "targetKbps": active.Kbps,
@@ -346,6 +465,7 @@ func (s *call) session(ws *WorkerSession) {
 			}
 			p, e := s.rx.Open(v.body)
 			if e != nil {
+				s.stop("a packet from the viewer did not open")
 				return
 			}
 			last = time.Now()
@@ -353,6 +473,7 @@ func (s *call) session(ws *WorkerSession) {
 				T, Text, Code, Action string
 				Queue, SessionID      int
 				Time, Rtt             int64
+				Paused                *bool
 			}
 			if len(p) > 130<<10 || json.Unmarshal(p, &msg) != nil || len(msg.Text) > 65536 || len(msg.Code) > 48 {
 				continue
@@ -373,6 +494,7 @@ func (s *call) session(ws *WorkerSession) {
 				}
 				next, ok := s.handoff(switches, msg.Action, msg.Code)
 				if !ok {
+					s.stop("switching to " + msg.Action + " failed")
 					return
 				}
 				last = time.Now()
@@ -397,8 +519,23 @@ func (s *call) session(ws *WorkerSession) {
 				default:
 				}
 				continue
+			case "pause":
+				if msg.Paused == nil || !q.pause(*msg.Paused) {
+					continue
+				}
+				bad, good = 0, 0
+				prevDrop = q.Dropped.Load()
+				lastChange = time.Now()
+				if !write(JSONBytes(Envelope{"t": "pause", "paused": *msg.Paused})) {
+					return
+				}
+				if !*msg.Paused {
+					lastIDR = time.Time{}
+					askIDR()
+				}
+				continue
 			case "feedback":
-				if msg.Queue > 3 {
+				if !q.paused.Load() && msg.Queue > 3 {
 					bad += 2
 					good = 0
 				}
@@ -421,8 +558,7 @@ func (s *call) session(ws *WorkerSession) {
 				active = c
 				lastChange = time.Now()
 				prevDrop = q.Dropped.Load()
-				bad = 0
-				good = 0
+				bad, good = 0, 0
 				p = JSONBytes(c)
 			case "release":
 				p = []byte(`{"t":"release"}`)

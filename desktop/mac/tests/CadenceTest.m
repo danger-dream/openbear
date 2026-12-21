@@ -45,6 +45,7 @@ static bool collect(uint64_t generation, uint8_t kind, NSData *payload) {
 @end
 @implementation BDCapture (Synthetic)
 - (void)measure:(int)count {
+    _width = W; _height = H; _kbps = KBPS;
     _encoder = createEncoder(W, H, _fps, KBPS);
     CHECK(_encoder, "hardware encoder unavailable");
     double begin = started = nowMS();
@@ -81,6 +82,17 @@ static bool collect(uint64_t generation, uint8_t kind, NSData *payload) {
     }
     NSData *times = [NSJSONSerialization dataWithJSONObject:timeline options:0 error:NULL];
     CHECK([times writeToFile:@"cadence.json" atomically:YES], "timeline write failed");
+    if (!simulate) {
+        int before = intra;
+        [self updateBitrate:16000];
+        dispatch_sync(_samples, ^{});
+        OK(VTCompressionSessionCompleteFrames(_encoder, kCMTimeInvalid));
+        CHECK(intra == before + 1, "bitrate change did not refresh the idle desktop");
+        CFTypeRef value = NULL;
+        OK(VTSessionCopyProperty(_encoder, kVTCompressionPropertyKey_AverageBitRate, NULL, &value));
+        CHECK([(__bridge NSNumber *)value intValue] == 16000000, "wrong new bitrate");
+        CFRelease(value);
+    }
     VTCompressionSessionInvalidate(_encoder);
     CFRelease(_encoder); _encoder = NULL;
     CVPixelBufferRelease(_lastFrame); _lastFrame = NULL;

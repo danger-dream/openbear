@@ -175,36 +175,45 @@ type videoEvent struct {
 	data    []byte
 }
 
-func captureLinuxVideo(ctx context.Context, encoderPath string, x *x11Session, mon x11Monitor, outW, outH, fps, kbps int, frameSeq *atomic.Uint64, out chan<- videoEvent) {
+// drawMouse: the video shows the pointer, for a viewer only watching; one
+// in control draws its own.
+func captureLinuxVideo(ctx context.Context, encoderPath string, x *x11Session, mon x11Monitor, outW, outH, fps, kbps int, drawMouse bool, frameSeq *atomic.Uint64, out chan<- videoEvent) {
 	defer close(out)
 	// Fast zero-pipe-copy path: system ffmpeg x11grab uses MIT-SHM + SIMD BGRA->YUV420 + libx264 directly.
 	// Falls back to Go jezek/xgb MIT-SHM pipe if x11grab is unavailable.
-	if captureViaX11Grab(ctx, mon, outW, outH, fps, kbps, frameSeq, out) {
+	if captureViaX11Grab(ctx, mon, outW, outH, fps, kbps, drawMouse, frameSeq, out) {
 		return
 	}
 	captureViaGoSHMPipe(ctx, encoderPath, x, mon, outW, outH, fps, kbps, frameSeq, out)
 }
 
-func captureViaX11Grab(ctx context.Context, mon x11Monitor, outW, outH, fps, kbps int, frameSeq *atomic.Uint64, out chan<- videoEvent) bool {
+// FFmpeg otherwise converts RGB with the SD matrix, even for HD desktops.
+const desktopX264 = "repeat-headers=1:scenecut=0:bframes=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off"
+
+func desktopFilter(w, h int) string {
+	return fmt.Sprintf("scale=%d:%d:flags=fast_bilinear:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p", w, h)
+}
+
+func captureViaX11Grab(ctx context.Context, mon x11Monitor, outW, outH, fps, kbps int, drawMouse bool, frameSeq *atomic.Uint64, out chan<- videoEvent) bool {
 	disp := os.Getenv("DISPLAY")
 	if disp == "" {
 		disp = ":0"
 	}
 	threads := cgroupThreadCap(outH)
 	vbv := max(1, kbps/10, 2*kbps/max(fps, 1))
-	filter := "format=yuv420p"
-	if outW != mon.Width || outH != mon.Height {
-		filter = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,setsar=1,format=yuv420p", outW, outH)
+	draw := "0"
+	if drawMouse {
+		draw = "1"
 	}
 	args := []string{
 		"-hide_banner", "-nostdin", "-nostats", "-loglevel", "error",
 		"-f", "x11grab",
 		"-framerate", strconv.Itoa(fps),
 		"-video_size", fmt.Sprintf("%dx%d", mon.Width, mon.Height),
-		"-draw_mouse", "1",
+		"-draw_mouse", draw,
 		"-i", fmt.Sprintf("%s+%d,%d", disp, mon.X, mon.Y),
 		"-an", "-sn", "-dn",
-		"-vf", filter,
+		"-vf", desktopFilter(outW, outH),
 		"-fps_mode", "passthrough",
 		"-c:v", "libx264", "-profile:v", "baseline",
 		"-bf", "0", "-g", strconv.Itoa(fps * 2),
@@ -213,7 +222,7 @@ func captureViaX11Grab(ctx context.Context, mon x11Monitor, outW, outH, fps, kbp
 		"-bufsize", strconv.Itoa(vbv) + "k",
 		"-preset", "ultrafast", "-tune", "zerolatency",
 		"-threads", strconv.Itoa(threads),
-		"-x264-params", "repeat-headers=1:scenecut=0:bframes=0",
+		"-x264-params", desktopX264,
 		"-flags:v", "-global_header",
 		"-bsf:v", "h264_metadata=aud=insert:delete_filler=1",
 		"-flush_packets", "1",
@@ -266,10 +275,6 @@ func captureViaGoSHMPipe(ctx context.Context, encoderPath string, x *x11Session,
 
 	threads := cgroupThreadCap(outH)
 	vbv := max(1, kbps/10, 2*kbps/max(fps, 1))
-	filter := "format=yuv420p"
-	if outW != mon.Width || outH != mon.Height {
-		filter = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,setsar=1,format=yuv420p", outW, outH)
-	}
 	args := []string{
 		"-hide_banner", "-nostdin", "-nostats", "-loglevel", "error",
 		"-f", "rawvideo", "-pixel_format", "bgr0",
@@ -278,7 +283,7 @@ func captureViaGoSHMPipe(ctx context.Context, encoderPath string, x *x11Session,
 		"-probesize", "32", "-analyzeduration", "1",
 		"-i", "pipe:0",
 		"-an", "-sn", "-dn",
-		"-vf", filter,
+		"-vf", desktopFilter(outW, outH),
 		"-fps_mode", "passthrough",
 		"-c:v", "libx264", "-profile:v", "baseline",
 		"-bf", "0", "-g", strconv.Itoa(fps * 2),
@@ -287,7 +292,7 @@ func captureViaGoSHMPipe(ctx context.Context, encoderPath string, x *x11Session,
 		"-bufsize", strconv.Itoa(vbv) + "k",
 		"-preset", "ultrafast", "-tune", "zerolatency",
 		"-threads", strconv.Itoa(threads),
-		"-x264-params", "repeat-headers=1:scenecut=0:bframes=0",
+		"-x264-params", desktopX264,
 		"-flags:v", "-global_header",
 		"-bsf:v", "h264_metadata=aud=insert:delete_filler=1",
 		"-flush_packets", "1",

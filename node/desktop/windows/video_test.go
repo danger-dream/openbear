@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 func TestVideoSpecs(t *testing.T) {
@@ -15,6 +16,29 @@ func TestVideoSpecs(t *testing.T) {
 		s := newVideoSpec(monitor{Width: tt[0], Height: tt[1], left: -tt[0], top: -125}, cfg)
 		if s.width != tt[2] || s.height != tt[3] {
 			t.Fatalf("%+v", s)
+		}
+	}
+}
+
+func TestRefineIdleDesktop(t *testing.T) {
+	key := [][]byte{{0, 0, 1, 0x65, 1}}
+	small := [][]byte{{0, 0, 1, 0x41, 0}}
+	large := [][]byte{make([]byte, 32000)}
+	for _, fps := range []int{15, 30, 60} {
+		s := videoSpec{fps: fps, kbps: 9000}
+		budget := fps * 2 / 5
+		if s.refinement(0, true, false, small) != 0 || s.refinement(0, true, false, nil) != 1 {
+			t.Fatal("a tiny update should not arm refinement, but a buffered first input needs a follow-up")
+		}
+		left := s.refinement(0, true, false, large)
+		if left != budget || s.refinement(0, true, false, key) != budget || s.refinement(0, false, true, key) != budget {
+			t.Fatal("motion or an explicit refresh must allow the desktop to sharpen")
+		}
+		for i := 0; i < budget; i++ {
+			left = s.refinement(left, false, false, large)
+		}
+		if left != 0 || s.refinement(left, false, false, key) != 0 {
+			t.Fatal("idle frame triggered another burst")
 		}
 	}
 }
@@ -69,5 +93,12 @@ func TestNoNextAUD(t *testing.T) {
 	var got []byte
 	if err := readAVI(r, func(p []byte) bool { got = p; return false }); err != nil || !bytes.Equal(got, frame) {
 		t.Fatalf("waited for next frame: %v", err)
+	}
+}
+
+func TestCaptureWait(t *testing.T) {
+	period := time.Second / 30
+	if captureTimeout(period, period, false, false, false) != 8 || captureTimeout(period, period, true, false, false) != 24 || captureTimeout(period, 5*time.Millisecond, true, true, false) != 5 || captureTimeout(period, period, true, false, true) != 1 {
+		t.Fatal("motion must retain cadence; idle acquisition must respect refinement and IDR deadlines")
 	}
 }

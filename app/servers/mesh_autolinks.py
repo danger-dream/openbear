@@ -718,12 +718,20 @@ def _shortest_dists(g, relays):
     return {s: _dijkstra_dist(g, s, relays) for s in g}
 
 
+def ratio_floor_ms(cfg):
+    """Minimum gain (ms) for a ratio-qualified build: midway between keepMs and buildMs so short
+    links keep hysteresis above keepMs instead of flapping across the same line."""
+    keep, build = float(cfg['keepMs']), float(cfg['buildMs'])
+    return (keep + build) / 2.0
+
+
 def meets(cfg, building):
     """(meets(cut, before), floor): whether a node pair cut ms off a cost of before counts, and the
-    least cut that can. Building: buildMs, or buildRatio of before and keepMs; keeping: keepMs."""
+    least cut that can. Building: buildMs, or buildRatio of before and ratio_floor_ms; keeping: keepMs."""
     keep, build, ratio = float(cfg['keepMs']), float(cfg['buildMs']), float(cfg['buildRatio'])
     if building:
-        return (lambda cut, before: cut >= build or (cut >= keep and cut >= ratio * before)), min(keep, build)
+        floor = ratio_floor_ms(cfg)
+        return (lambda cut, before: cut >= build or (cut >= floor and cut >= ratio * before)), floor
     return (lambda cut, before: cut >= keep), keep
 
 
@@ -930,7 +938,7 @@ def format_reason(hits, facts, cfg=None):
         if cut >= float(cfg['buildMs']):
             text += f'（快 {cut:.0f}ms，新建门槛 {_ms_text(cfg["buildMs"])}）'
         else:
-            text += f'（快 {cut:.0f}ms、{cut / b_cost * 100:.0f}%，新建门槛 {float(cfg["buildRatio"]) * 100:.0f}% 且 {_ms_text(cfg["keepMs"])}）'
+            text += f'（快 {cut:.0f}ms、{cut / b_cost * 100:.0f}%，新建门槛 {float(cfg["buildRatio"]) * 100:.0f}% 且 {_ms_text(ratio_floor_ms(cfg))}）'
     if count > 1:
         text += f' 等 {count} 对'
     return text[:500]
@@ -1117,6 +1125,7 @@ def optimize(doc, facts, statuses=None, probes=None, *, state=None, now_ms=0, hi
                                 'why': f'实测最好只快 {top:g}ms，{keep_text}；探测时预计快 {probe_hits[0][0]:.0f}ms'})
                 continue
         if idle_ms >= drop_after_ms:
+            _disappoint(st, k, now_ms)
             forget(k)
             to_remove.add(k)
             dropped.append({'key': k, 'a': a, 'b': b, 'kind': info['kind'], 'code': 'idle',

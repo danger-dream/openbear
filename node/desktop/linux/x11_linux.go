@@ -49,6 +49,7 @@ var domKeyToX11 = func() map[string]byte {
 }()
 
 type x11Monitor struct {
+	output randr.Output
 	Name   string `json:"name"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
@@ -330,7 +331,12 @@ func (s *x11Session) Monitors() []x11Monitor {
 						name = an.Name
 					}
 				}
+				var output randr.Output
+				if len(m.Outputs) == 1 {
+					output = m.Outputs[0]
+				}
 				list = append(list, x11Monitor{
+					output: output,
 					Name:   name,
 					Width:  int(m.Width),
 					Height: int(m.Height),

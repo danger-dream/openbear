@@ -107,6 +107,9 @@ type meshTUN struct {
 	// mtu is the network's, which the outer device's packets may reach;
 	// the OS interface has e2eOverhead less.
 	mtu atomic.Int32
+	// mss is the most TCP SYNs to and from the OS offer, 0 for what they
+	// say: what this node's interface sends whole (underlay.go).
+	mss atomic.Int32
 	// entryProbe is a member's probing of its entry (entryprobe.go).
 	entryProbe *entryProbe
 	// paths: which packets may be large (large.go).
@@ -260,6 +263,7 @@ func (t *meshTUN) sendLocal(p ipv4, backing []byte, r *routing) {
 	if r.gateways != nil {
 		r.gateways.use(p.dst)
 	}
+	t.clampSYN(p.b)
 	hop := r.hop(p.dst)
 	if h, ok := r.pins.local(r.nodes.self, z.addr); ok {
 		// A fixed path's first relay; end to end even when the
@@ -357,6 +361,7 @@ func (t *meshTUN) deliverInner(bufs [][]byte, offset int) {
 			t.stats.DroppedACL.Add(1)
 		default:
 			if !t.takeFastReply(p.b) {
+				t.clampSYN(p.b)
 				out = append(out, b)
 			}
 			t.stats.Delivered.Add(1)
@@ -364,6 +369,14 @@ func (t *meshTUN) deliverInner(bufs [][]byte, offset int) {
 	}
 	if len(out) > 0 {
 		t.Device.Write(out, offset)
+	}
+}
+
+// clampSYN holds the MSS a SYN from or to the OS offers to what this node
+// sends whole.
+func (t *meshTUN) clampSYN(b []byte) {
+	if m := t.mss.Load(); m > 0 {
+		clampMSS(b, int(m))
 	}
 }
 
@@ -563,6 +576,7 @@ func (t *meshTUN) WriteWithMetadata(bufs [][]byte, offset int, metadata []conn.R
 			}
 			if t.filter.inbound(p) {
 				if !t.takeFastReply(p.b) {
+					t.clampSYN(p.b)
 					out = append(out, b)
 				}
 				t.stats.Delivered.Add(1)

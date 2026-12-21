@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -972,6 +973,45 @@ func (a *Agent) publicIPs(ctx context.Context) (string, string, string) {
 	}
 	a.ipAt = time.Now()
 	return a.ipv4, a.ipv6, a.ipv4Proxy
+}
+
+// ownIPv4 tells whether addr is this machine's IPv4 rather than a proxy's exit: the one
+// services in China see, or abroad for a server the user puts outside China. An address
+// that is neither is looked up again first, at most once in ipRefreshCooldown, since the
+// line's own may have changed. With none known (a front asks no echo service, or every
+// lookup failed) any address is.
+func (a *Agent) ownIPv4(ctx context.Context, addr netip.Addr, abroad, bound bool) bool {
+	check := func() (ok, stale bool) {
+		a.ipMu.Lock()
+		defer a.ipMu.Unlock()
+		line, exit := a.ipv4, a.ipv4Proxy
+		if abroad && exit != "" {
+			line, exit = exit, line
+		}
+		switch addr.String() {
+		case line:
+			return true, false
+		case exit:
+			return false, false
+		}
+		// The echo lookups use the default route. A bound interface can have
+		// its own mapping; exclude only an identified proxy exit there.
+		if bound {
+			return true, false
+		}
+		return line == "", time.Since(a.ipAt) >= ipRefreshCooldown
+	}
+	ok, stale := check()
+	if ok || !stale {
+		return ok
+	}
+	if ch := a.currentChannel(); ch != nil {
+		a.refreshIPs(ctx, ch, true)
+	} else {
+		a.publicIPs(ctx)
+	}
+	ok, _ = check()
+	return ok
 }
 
 // pickPublicV4: the machine's IPv4, and the exit traffic abroad leaves from when the

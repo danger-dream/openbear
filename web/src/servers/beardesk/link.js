@@ -8,6 +8,14 @@ import { directPaths } from './directPaths.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+// How long direct routes get before the session starts on the relay; the
+// rest of them carry on and the session switches when one is ready.
+const DIRECT_GRACE = 500;
+// Reconnects in a row before the viewer is shown an error.
+const MAX_RETRIES = 8;
+// Errors from the controller after which a new session may well work: the
+// session or the device's tunnel ended, as a stalled link ends them.
+const RECOVERABLE = new Set(['ended']);
 const encode = s => enc.encode(s);
 export function nativeDesktopWsUrl(serverId, loc = typeof location !== 'undefined' ? location : { protocol: 'https:', host: 'localhost' }) {
   const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -79,6 +87,10 @@ export function connectNative({
     let write;
     let seal;
     let open;
+    let openMedia;
+    let goodbye = false;
+    let closing;
+    let mediaRx = Promise.resolve();
     let tx = Promise.resolve();
     let rx = Promise.resolve();
     let last = Date.now();
@@ -92,11 +104,12 @@ export function connectNative({
 
     const destroy = () => {
       ended = true;
+      clearTimeout(closing);
       clearInterval(beat);
       abort.abort();
       switching?.finish(false);
       seal = null;
-      open = null;
+      open = openMedia = null;
       write = null;
       try { sock.close(); } catch {}
     };
@@ -104,7 +117,7 @@ export function connectNative({
     function fail(fatal = '', skip = false, code = '') {
       if (ended || stopped) return;
       destroy();
-      if (fatal || retries >= 5) {
+      if (fatal || retries >= MAX_RETRIES) {
         emitState('error', path, fatal || '连接已断开，请检查设备后重试。', code || hadCode);
         return;
       }
@@ -157,11 +170,32 @@ export function connectNative({
         if (!obj) return;
         if (online && !ended) sendRaw(encode(JSON.stringify(obj)));
       },
-      destroy,
+      close() {
+        if (!ended && goodbye && sock.readyState === 1) {
+          try {
+            sock.send('{"t":"goodbye"}');
+            closing = setTimeout(destroy, 1200);
+            return;
+          } catch {}
+        }
+        destroy();
+      },
     };
 
-    function receive(b) {
-      if (ended) return;
+    function receive(b, media = false) {
+      if (ended || stopped) return;
+      if (media) {
+        mediaRx = mediaRx.then(async () => {
+          if (ended || stopped) return;
+          const p = await openMedia(b);
+          if (ended || stopped) return;
+          last = Date.now();
+          if (p[0] === 1) onPacket(1, p.subarray(1));
+          else if (p[0] === 4 || p[0] === 5) onPacket(2, unpackAudio(p));
+          else throw new Error('media');
+        }).catch(() => fail('会话校验或数据处理失败，请重新连接。', false, 'crypto_error'));
+        return;
+      }
       rx = rx.then(async () => {
         if (ended || !open) return;
         const p = await open(b);
@@ -180,7 +214,7 @@ export function connectNative({
           online = true;
           onMessage(m);
           emitState('open', path);
-          if (path === 'relay') direct?.watch(promote);
+          if (path === 'relay') direct?.upgrade(promote);
           return;
         }
         if (m.t === 'switchReady') {
@@ -228,15 +262,18 @@ export function connectNative({
         return;
       }
       // Keep ticket strictly ephemeral inside this connection's key derivation only.
-      [seal, open] = await Promise.all(['in', 'out'].map(d => makeCrypto(ticket, nonce, d)));
+      goodbye = hello.goodbye === true;
+      const keys = hello.split ? ['in', 'out', 'media'] : ['in', 'out'];
+      [seal, open, openMedia] = await Promise.all(keys.map(d => makeCrypto(ticket, nonce, d)));
 
       if (ended) return;
       direct = directPaths({ ...hello, rtc: rtc && hello.rtc }, {
         sock, signal: abort.signal, receive, lost: () => fail('', true),
-        show: (route, hint) => emitState('connecting', route, hint),
+        report: items => { if (!ended) onMessage({ t: 'paths', items }); },
       });
+      emitState('connecting', '', '正在连接桌面…');
       choosing = true;
-      const selected = await direct.choose(skipRoutes);
+      const selected = await direct.start(DIRECT_GRACE, skipRoutes);
       choosing = false;
       if (ended) return;
       if (selected && !selected.closed) {
@@ -246,7 +283,6 @@ export function connectNative({
       } else {
         path = 'relay';
         write = b => sock.send(b);
-        emitState('connecting', path, '正在连接加密中继…');
       }
       last = Date.now();
       sendRaw(encode('start'));
@@ -264,7 +300,12 @@ export function connectNative({
       }
       let m;
       try { m = JSON.parse(data); } catch { return; }
-      if (m.t === 'error') {
+      if (m.t === 'goodbye' && stopped) { destroy(); return; }
+      if (m.t === 'error' && RECOVERABLE.has(m.code) && seal) {
+        hadError = m.message || '';
+        hadCode = m.code;
+        fail('', true);
+      } else if (m.t === 'error') {
         fail(m.message || '桌面暂不可用，请稍后重试。', false, m.code || 'error');
       } else if (m.t === 'denied') {
         fail(m.message || '没有远程桌面权限。', false, 'denied');
@@ -278,7 +319,7 @@ export function connectNative({
         waiting = false;
         last = Date.now();
         negotiate(m).catch(() => fail('无法协商加密会话。', false, 'negotiate_failed'));
-      } else if (m.t === 'answer' || m.t === 'skip') {
+      } else if (m.t === 'candidate' || m.t === 'answer' || m.t === 'skip') {
         direct?.signal(m);
       }
     };
@@ -300,7 +341,7 @@ export function connectNative({
     close() {
       stopped = true;
       clearTimeout(timer);
-      current?.destroy();
+      current?.close();
     },
   };
 }

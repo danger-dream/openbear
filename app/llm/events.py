@@ -50,6 +50,7 @@ class StreamEvent:
     kind:
       - "output_started" provider 已开始输出块（无内容；区分 preflight 拒绝）
       - "content"    正文增量（text）
+      - "answer_phase"  上游迟到的当前正文阶段（details.answerPhase），不含原生消息
       - "reasoning"  思考增量（text）；anthropic 还可带 signature
       - "encrypted_reasoning" 加密思考展示（text，整段替换）；不作为可读思考聚合或回灌
       - "tool_input" 参数生成活动（details，仅工具名/字节数/时间，不含参数，不可执行）

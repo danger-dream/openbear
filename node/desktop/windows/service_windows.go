@@ -253,9 +253,12 @@ type managedSession struct {
 	targetSession uint32
 	desktopName   string
 	lastConfig    []byte
+	paused        bool
+	writeMu       sync.Mutex
 	workerConn    net.Conn
 	workerProc    windows.Handle
 	switchCh      chan struct{}
+	done          chan struct{}
 }
 
 func newManagedSession(parent context.Context) (*managedSession, *transport.WorkerSession, error) {
@@ -277,6 +280,7 @@ func newManagedSession(parent context.Context) (*managedSession, *transport.Work
 		outWriter:   ow,
 		desktopName: "Default",
 		switchCh:    make(chan struct{}, 4),
+		done:        make(chan struct{}),
 	}
 	go ms.run()
 	ws := &transport.WorkerSession{
@@ -284,10 +288,15 @@ func newManagedSession(parent context.Context) (*managedSession, *transport.Work
 		Out: or,
 		Finish: func() {
 			cancel()
+			ms.closeWorkerConn()
 			_ = iw.Close()
 			_ = ir.Close()
 			_ = ow.Close()
 			_ = or.Close()
+			select {
+			case <-ms.done:
+			case <-time.After(2 * time.Second):
+			}
 		},
 	}
 	return ms, ws, nil
@@ -361,6 +370,7 @@ func (ms *managedSession) run() {
 	defer func() {
 		ms.killActiveWorker()
 		_ = ms.outWriter.Close()
+		close(ms.done)
 	}()
 
 	go func() {
@@ -383,23 +393,25 @@ func (ms *managedSession) run() {
 		for scan.Scan() && ms.ctx.Err() == nil {
 			line := append([]byte(nil), scan.Bytes()...)
 			var m struct {
-				T    string `json:"t"`
-				Text string `json:"text"`
+				T      string `json:"t"`
+				Paused *bool  `json:"paused"`
 			}
 			if json.Unmarshal(line, &m) != nil {
 				continue
 			}
-			if m.T == "config" {
-				ms.mu.Lock()
-				ms.lastConfig = line
-				ms.mu.Unlock()
-			}
+			ms.writeMu.Lock()
 			ms.mu.Lock()
+			if m.T == "config" {
+				ms.lastConfig = line
+			} else if m.T == "pause" && m.Paused != nil {
+				ms.paused = *m.Paused
+			}
 			c := ms.workerConn
 			ms.mu.Unlock()
 			if c != nil {
 				_, _ = c.Write(append(line, '\n'))
 			}
+			ms.writeMu.Unlock()
 		}
 		ms.cancel()
 	}()
@@ -433,6 +445,16 @@ func (ms *managedSession) run() {
 	}
 }
 
+func (ms *managedSession) closeWorkerConn() {
+	ms.mu.Lock()
+	c := ms.workerConn
+	ms.workerConn = nil
+	ms.mu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
+}
+
 func (ms *managedSession) killActiveWorker() {
 	ms.mu.Lock()
 	c := ms.workerConn
@@ -444,9 +466,30 @@ func (ms *managedSession) killActiveWorker() {
 		_ = c.Close()
 	}
 	if p != 0 {
-		_ = windows.TerminateProcess(p, 0)
+		// Let the worker restore system cursors and release held keys before forcing termination.
+		if st, _ := windows.WaitForSingleObject(p, 500); st != windows.WAIT_OBJECT_0 {
+			_ = windows.TerminateProcess(p, 0)
+		}
 		_ = windows.CloseHandle(p)
 	}
+}
+
+func (ms *managedSession) restoreDisplayIfNeeded(sessionID uint32, desktop string) {
+	if !cursorHiddenMarkerExists() && (!resolutionPending() || displayHeld()) {
+		return
+	}
+	tok, err := duplicateSystemTokenForSession(sessionID)
+	if err != nil {
+		return
+	}
+	defer tok.Close()
+	cmdLine := fmt.Sprintf(`"%s" desktop-worker --restore-display`, ms.exe)
+	proc, _, err := spawnProcessInSession(tok, `winsta0\`+desktop, cmdLine)
+	if err != nil {
+		return
+	}
+	_, _ = windows.WaitForSingleObject(proc, 2000)
+	_ = windows.CloseHandle(proc)
 }
 
 func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string {
@@ -480,7 +523,10 @@ func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string 
 	ms.mu.Lock()
 	ms.workerProc = proc
 	ms.mu.Unlock()
-	defer ms.killActiveWorker()
+	defer func() {
+		ms.killActiveWorker()
+		ms.restoreDisplayIfNeeded(sessionID, desktop)
+	}()
 
 	connCh := make(chan net.Conn, 1)
 	go func() {
@@ -507,14 +553,23 @@ func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string 
 		return ""
 	}
 
+	// Replay state in order when switching between the user and secure desktops.
+	ms.writeMu.Lock()
 	ms.mu.Lock()
 	ms.workerConn = conn
-	cfg := ms.lastConfig
+	cfg, paused := ms.lastConfig, ms.paused
 	ms.mu.Unlock()
-
+	if paused {
+		_, _ = io.WriteString(conn, "{\"t\":\"pause\",\"paused\":true}\n")
+	}
 	if len(cfg) > 0 {
 		_, _ = conn.Write(append(cfg, '\n'))
 	}
+	ms.writeMu.Unlock()
+
+	// Closing the pipe wakes both the read loop here and readCommands in the worker.
+	stopWatch := context.AfterFunc(ms.ctx, ms.closeWorkerConn)
+	defer stopWatch()
 
 	b := bufio.NewReaderSize(conn, 65536)
 	for ms.ctx.Err() == nil {
@@ -545,6 +600,12 @@ func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string 
 }
 
 func Options(_ string) transport.ServeOptions {
+	if cursorHiddenMarkerExists() || resolutionPending() {
+		if exe, err := os.Executable(); err == nil {
+			ms := managedSession{exe: exe}
+			ms.restoreDisplayIfNeeded(windows.WTSGetActiveConsoleSessionId(), "Default")
+		}
+	}
 	var activeMu sync.Mutex
 	var activeMS *managedSession
 	hostName, _ := os.Hostname()

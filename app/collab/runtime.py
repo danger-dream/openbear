@@ -118,7 +118,7 @@ def bind_finish(host, ctx, *, collab_request_id: str) -> None:
             return decision
         reminded["done"] = True
         service.hold_result(collab_request_id, text)
-        return {"action": "continue", "message": (
+        return {"action": "continue", "reason": "collab_receipt", "message": (
             "<collab-request-protocol internal=\"true\">你在处理另一个会话的请求，但还没有声明结果。"
             "调用 ConversationRequest(action=respond) 声明 outcome：completed（附一句说明）、"
             "needs_input（写清缺什么）或 rejected（写明原因）。上面的正文已作为结果保留，声明后不必重写。"

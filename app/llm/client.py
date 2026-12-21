@@ -18,9 +18,21 @@ import httpx
 
 from app.llm.base import OpenBearLLMError
 from app.llm.error_payloads import normalize_error_payload
+from app.llm.image_work import has_images, run_image_work
 from app.logging import get_logger
 
 log = get_logger("llm.client")
+
+
+async def _request_body(url: str, headers: dict[str, str], payload: dict) -> dict[str, Any]:
+    messages = payload.get("messages") or payload.get("input")
+    if not isinstance(messages, list) or not has_images(messages):
+        return {"headers": headers, "json": payload}
+    # Let HTTPX encode the same bytes as json=, without passing the object back for a second encode.
+    request = await run_image_work(True, httpx.Request, "POST", url, json=payload)
+    outgoing = httpx.Headers(headers)
+    outgoing.setdefault("Content-Type", request.headers["Content-Type"])
+    return {"headers": outgoing, "content": request.content}
 
 
 async def _iter_sse_lines(response: httpx.Response) -> AsyncIterator[str]:
@@ -114,7 +126,8 @@ class HTTPClient:
                 read=float(read_timeout_s),
             )
         try:
-            resp = await self._http.post(url, headers=headers, json=payload, **request_kwargs)
+            body = await _request_body(url, headers, payload)
+            resp = await self._http.post(url, **body, **request_kwargs)
         except httpx.TimeoutException as e:
             raise OpenBearLLMError(f"请求超时: {e}", retryable=True, protocol=protocol) from e
         except httpx.HTTPError as e:
@@ -176,8 +189,9 @@ class HTTPClient:
             async with AsyncExitStack() as stack:
                 try:
                     async with asyncio.timeout(opening_budget()):
+                        body = await _request_body(url, headers, payload)
                         resp = await stack.enter_async_context(self._http.stream(
-                            "POST", url, headers=headers, json=payload, timeout=stream_timeout))
+                            "POST", url, **body, timeout=stream_timeout))
                 except TimeoutError:
                     raise OpenBearLLMError("流式响应头等待超时", retryable=True, protocol=protocol) from None
                 if resp.status_code >= 400:

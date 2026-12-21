@@ -5,7 +5,7 @@ import { getThemeState, setThemeMode, subscribeTheme } from '../../theme.js';
 import { connectNative } from './link.js';
 import { soundPlayer, videoPlayer } from './media.js';
 import { browserShortcut, buildShortcutItems, detectClientOS, isCrossPlatform, isEditableTarget, mapShortcutEvent } from './shortcuts.js';
-import { createDesktopStage, ZOOM_OPTIONS } from './stage.js';
+import { createDesktopStage, pictureWidth, viewportSize, ZOOM_OPTIONS } from './stage.js';
 import { ICONS } from './icons.js';
 import DeskFiles from './DeskFiles.vue';
 
@@ -19,7 +19,7 @@ const props = defineProps({
 
 const emit = defineEmits(['legacy', 'back']);
 
-const ROUTES = { lan: '局域网直连', mesh: '组网直连', rtc: 'WebRTC', relay: '加密中继' };
+const ROUTES = { lan: '局域网直连', mesh: '组网直连', rtc: '点对点直连', relay: '经主控中继' };
 const SHEET_TITLES = { status: '连接状态', settings: '画面设置', keys: '发送快捷键', clip: '剪贴板与文本' };
 const MAX_CLIP_BYTES = 64 * 1024;
 const SENTINEL = '\u200b';
@@ -49,7 +49,8 @@ function toggleTheme() {
 // Viewport & compact detection
 const isCompact = ref(false);
 const viewportStyle = reactive({ '--bd-vh': '100dvh', '--bd-top': '0px', '--bd-safe': 'env(safe-area-inset-bottom, 0px)' });
-let compactMq = null;
+const shortLandscape = ref(false);
+let compactMq = null, landscapeMq = null;
 
 function syncViewport() {
   const v = window.visualViewport;
@@ -57,6 +58,7 @@ function syncViewport() {
   viewportStyle['--bd-top'] = `${v?.offsetTop ?? 0}px`;
   viewportStyle['--bd-safe'] = v && v.height < window.innerHeight - 100 ? '0px' : 'env(safe-area-inset-bottom, 0px)';
   if (compactMq) isCompact.value = compactMq.matches;
+  if (landscapeMq && !softKeyboard.value) shortLandscape.value = landscapeMq.matches;
 }
 
 // Connection & stream state
@@ -65,7 +67,7 @@ const config = reactive({
   monitor: 0,
   fps: 30,
   kbps: 4500,
-  height: 1080,
+  height: 0,
   audio: false,
   control: false,
 });
@@ -77,6 +79,7 @@ const hasFrame = ref(false);
 const frameWidth = ref(0);
 const frameHeight = ref(0);
 const routeName = ref('');
+const directPathsState = ref([]);
 const statusDetail = ref('');
 const hostError = ref('');
 const errorCode = ref('');
@@ -100,10 +103,45 @@ const sheetDragging = ref(false);
 const sheetOffset = ref(0);
 const sheetShade = ref(1);
 const immersive = ref(false);
+const floatingTools = computed(() => shortLandscape.value && !transition.active);
+const toolsOpen = ref(false);
 const filesOpen = ref(false);
 const trackpad = ref(false);
 const scaleState = reactive({ mode: 'fit', label: '适应', percent: 100 });
-const showPortraitTip = ref(false);
+const portraitTipTop = ref(0);
+const followWindow = ref(true);
+
+// Pick the profile once. Resizing a window or rotating a phone must not
+// overwrite the other device's preferences in the middle of a session.
+function loadPreferences() {
+  const phone = isCompact.value;
+  const key = `openbear.beardesk.${phone ? 'phone' : 'desktop'}`;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if ([2000, 4500, 9000, 16000].includes(saved?.kbps)) config.kbps = saved.kbps;
+    if ([15, 30, 45, 60].includes(saved?.fps)) config.fps = saved.fps;
+    if ([0, 540, 720, 1080, 1440, 2160].includes(saved?.height)) config.height = saved.height;
+    if (typeof saved?.followWindow === 'boolean') followWindow.value = saved.followWindow;
+    if (phone) trackpad.value = saved?.trackpad === true;
+  } catch {}
+  watch([() => config.kbps, () => config.fps, () => config.height, followWindow, trackpad], () => {
+    const { kbps, fps, height } = config;
+    const prefs = { kbps, fps, height, followWindow: followWindow.value };
+    if (phone) prefs.trackpad = trackpad.value;
+    try { localStorage.setItem(key, JSON.stringify(prefs)); } catch {}
+  });
+}
+
+const canFollow = computed(() => config.control && permitted.value && display.value.viewport === true);
+const following = computed(() => canFollow.value && followWindow.value);
+const zoomOptions = computed(() => canFollow.value ? [['follow', '远程分辨率跟随窗口'], ...ZOOM_OPTIONS] : ZOOM_OPTIONS);
+const viewport = ref(null);
+const autoHeight = computed(() => {
+  if (config.kbps >= 16000) return 2160;
+  if (config.kbps >= 9000 || (config.kbps >= 4500 && following.value && viewport.value?.viewportHeight > 1080)) return 1440;
+  return 1080;
+});
+let viewportTimer = 0;
 const softKeyboard = ref(false);
 const composingText = ref('');
 const latchedMods = ref([]);
@@ -191,7 +229,22 @@ const monitors = computed(() => {
   return list;
 });
 const canAudio = computed(() => display.value.audio === true);
-const routeLabel = computed(() => ROUTES[routeName.value] || '已连接');
+const suggestTraversal = computed(() => routeName.value === 'relay' && directPathsState.value.some(p => p.via === 'rtc' && !p.turn));
+const routeLabel = computed(() => {
+  const rtc = routeName.value === 'rtc' && directPathsState.value.find(p => p.via === 'rtc');
+  if (rtc?.identifying) return '线路待确认';
+  return rtc?.relay ? `经「${rtc.relay}」中转` : ROUTES[routeName.value] || '已连接';
+});
+// The direct routes other than the one in use, and how trying them went; the one in use
+// too when it has a note (addresses WebRTC left out).
+const directRows = computed(() => directPathsState.value
+  .filter(p => p.via !== routeName.value || p.note)
+  .map(p => {
+    const text = p.via === routeName.value ? '正在使用'
+      : p.state === 'ok' ? '可用' : p.state === 'trying' ? (p.reason || '正在尝试…') : (p.reason || '没有连通');
+    const label = p.relay ? '节点中转' : p.identifying ? '线路待确认' : ROUTES[p.via];
+    return { via: p.via, label, text: p.note ? `${text}；${p.note}` : text };
+  }));
 const rttText = computed(() => (stats.value.rtt == null ? '– ms' : `${Math.round(stats.value.rtt)} ms`));
 const bitrateText = computed(() => (stats.value.kbps == null ? '– Mbps' : `${(stats.value.kbps / 1000).toFixed(2)} Mbps`));
 const streamSizeText = computed(() => (frameWidth.value ? `${frameWidth.value} × ${frameHeight.value}` : '等待画面'));
@@ -207,7 +260,7 @@ const soundLabel = computed(() => {
 });
 const gestureHint = computed(() => (
   isCompact.value
-    ? '双指缩放或滚动，长按右键。直点模式放大后，单指滑动可平移画面。'
+    ? '双指滑动滚动网页，捏合缩放，长按右键。直点模式下单指可拖动滚动条，放大后可平移画面。'
     : '按住 Alt 滚轮缩放，放大后按住 Alt 拖动画面。'
 ));
 const keysHint = computed(() => (
@@ -244,13 +297,47 @@ function send(obj) {
   if (online.value && link) link.send(obj);
 }
 
-function sendConfig() {
+function measureViewport() {
+  const el = stageEl.value;
+  if (!el || document.hidden || softKeyboard.value || window.visualViewport?.height < window.innerHeight - 100) return null;
+  return viewportSize(pictureWidth(el), el.clientHeight);
+}
+
+function scheduleViewport() {
+  clearTimeout(viewportTimer);
+  if (!following.value) return;
+  viewportTimer = setTimeout(() => {
+    if (!following.value) return;
+    const next = measureViewport();
+    if (!next || (next.viewportWidth === viewport.value?.viewportWidth && next.viewportHeight === viewport.value?.viewportHeight)) return;
+    viewport.value = next;
+    sendConfig();
+  }, 550);
+}
+
+watch(following, active => {
+  clearTimeout(viewportTimer);
+  viewport.value = active ? measureViewport() : null;
+  if (active || scaleState.mode === 'follow') stage?.setZoom(active ? 'follow' : 'fit');
+  if (active && viewport.value) sendConfig();
+}, { flush: 'post' });
+
+function chooseZoom(mode) {
+  const enable = mode === 'follow';
+  const restore = following.value && !enable;
+  followWindow.value = enable;
+  stage?.setZoom(mode);
+  if (restore) sendConfig();
+}
+
+function sendConfig(initialViewport = null) {
   send({
     t: 'config',
     monitor: config.monitor,
     fps: config.fps,
     kbps: config.kbps,
-    height: config.height,
+    height: config.height || (config.kbps === 4500 && initialViewport?.viewportHeight > 1080 ? 1440 : autoHeight.value),
+    ...(initialViewport || (following.value && viewport.value ? viewport.value : {})),
     audio: config.audio,
     control: config.control,
   });
@@ -301,6 +388,7 @@ function focusIme(useSoft = false) {
     if (!useSoft || softKeyboard.value) return;
     imeEl.value.blur();
   }
+  if (useSoft) toolsOpen.value = false;
   softKeyboard.value = useSoft;
   imeEl.value.inputMode = useSoft ? 'text' : 'none';
   resetImeValue();
@@ -695,6 +783,16 @@ async function toggleSound() {
 }
 
 // Fullscreen & immersive toolbar hiding
+watch(floatingTools, () => {
+  toolsOpen.value = false;
+  if (following.value) stage?.setZoom('follow');
+}, { flush: 'post' });
+
+function toggleTools() {
+  if (!toolsOpen.value) releaseInputs();
+  toolsOpen.value = !toolsOpen.value;
+}
+
 function setImmersive(active) {
   immersive.value = Boolean(active);
 }
@@ -726,15 +824,16 @@ function onFullscreenChange() {
 }
 
 function onGlobalKeydown(e) {
-  if (e.key === 'Escape' && immersive.value && !sheetOpen.value && !filesOpen.value) {
+  if (e.key === 'Escape' && (toolsOpen.value || immersive.value) && !sheetOpen.value && !filesOpen.value) {
     e.stopPropagation();
-    exitFullscreen();
+    if (toolsOpen.value) toolsOpen.value = false;
+    else exitFullscreen();
   }
 }
 
 // Portrait quick fill-height action
 function fillPortraitHeight() {
-  stage?.setZoom('height');
+  chooseZoom('height');
   showNotice('单指平移，双指缩放。点下方「铺高」可切回适应。', 2200);
 }
 
@@ -743,6 +842,7 @@ function onMonitorChange(e) {
   releaseInputs();
   clearPicture();
   config.monitor = Number(e.target.value);
+  if (following.value) stage?.setZoom('follow');
   sendConfig();
 }
 
@@ -782,7 +882,7 @@ function startFeedback() {
   let previous = performance.now();
   samplingTimer = setInterval(() => {
     const now = performance.now();
-    if (!video) return;
+    if (!video || document.hidden) return;
     const sample = video.sample((now - previous) / 1000);
     previous = now;
     rendered.value = sample;
@@ -799,6 +899,8 @@ function showTransition(title, caption = '', canRetry = false, fatal = false) {
 }
 
 function teardown() {
+  clearTimeout(viewportTimer);
+  viewport.value = null;
   clearInterval(samplingTimer);
   samplingTimer = 0;
   closeSheet();
@@ -843,7 +945,9 @@ function handleDisplay(msg) {
 }
 
 function handleMessage(msg) {
-  if (msg.t === 'policy') {
+  if (msg.t === 'paths') {
+    directPathsState.value = Array.isArray(msg.items) ? msg.items : [];
+  } else if (msg.t === 'policy') {
     policy.value = msg;
     if (msg.control !== true) {
       config.control = false;
@@ -888,7 +992,14 @@ function handleStateChange(st) {
       transition.active = false;
       config.control = Boolean(desiredControl.value && policy.value.control === true);
       startFeedback();
-      sendConfig();
+      if (document.hidden) send({ t: 'pause', paused: true });
+      // The first config must carry the intended size: an intermediate empty
+      // viewport would restore the host before the resumed session takes over.
+      const current = generation;
+      nextTick(() => {
+        if (current !== generation || !online.value) return;
+        sendConfig(config.control && followWindow.value ? measureViewport() : null);
+      });
     }
   } else if (st.state === 'closed' && /停止共享|结束共享/.test(statusDetail.value)) {
     shutdown();
@@ -915,6 +1026,7 @@ function beginConnect() {
   shutdown();
   hostError.value = '';
   errorCode.value = '';
+  directPathsState.value = [];
 
   const issue = !window.isSecureContext
     ? '请通过 HTTPS 或 localhost 打开，才能安全连接并解码画面。'
@@ -956,10 +1068,14 @@ function onVisibilityChange() {
   if (!online.value) return;
   if (document.hidden) {
     releaseInputs();
+    send({ t: 'pause', paused: true });
     video?.reset();
     sound?.flush();
     closeSheet();
   } else {
+    syncViewport();
+    scheduleViewport();
+    send({ t: 'pause', paused: false });
     video?.refresh();
     if (config.audio && !sound?.active()) {
       sound?.start().catch(() => showNotice('请重新开启声音'));
@@ -986,11 +1102,14 @@ onMounted(() => {
     compactMq = window.matchMedia('(max-width: 760px), (pointer: coarse)');
     isCompact.value = compactMq.matches;
     compactMq.addEventListener?.('change', syncViewport);
+    landscapeMq = window.matchMedia('(pointer: coarse) and (orientation: landscape) and (max-height: 520px)');
+    landscapeMq.addEventListener?.('change', syncViewport);
   }
   window.visualViewport?.addEventListener('resize', syncViewport);
   window.visualViewport?.addEventListener('scroll', syncViewport);
   window.addEventListener('resize', syncViewport);
   syncViewport();
+  loadPreferences();
 
   sound = soundPlayer();
   stage = createDesktopStage({
@@ -1003,8 +1122,11 @@ onMounted(() => {
     allowed: () => allowed.value,
     focus: () => focusIme(false),
     isCompact: () => isCompact.value,
+    pixelWheel: () => effectivePlatform.value === 'darwin',
+    onViewport: scheduleViewport,
     onScaleChange: st => Object.assign(scaleState, st),
-    onPortraitTip: v => { showPortraitTip.value = v; },
+    onPortraitTip: top => { portraitTipTop.value = top; },
+    initialTrackpad: trackpad.value,
     onTrackpadChange: v => { trackpad.value = v; },
     onNotice: (m, d) => showNotice(m, d),
   });
@@ -1048,6 +1170,7 @@ onBeforeUnmount(() => {
   unsubTheme();
   unsubSession();
   compactMq?.removeEventListener?.('change', syncViewport);
+  landscapeMq?.removeEventListener?.('change', syncViewport);
   window.visualViewport?.removeEventListener('resize', syncViewport);
   window.visualViewport?.removeEventListener('scroll', syncViewport);
   window.removeEventListener('resize', syncViewport);
@@ -1069,7 +1192,7 @@ onBeforeUnmount(() => {
   <div
     ref="rootEl"
     class="bd-root"
-    :class="{ 'is-immersive': immersive, 'is-dark': isDark }"
+    :class="{ 'is-immersive': immersive && !floatingTools, 'is-dark': isDark, 'is-landscape': floatingTools, 'tools-open': toolsOpen }"
     :style="viewportStyle"
   >
     <header class="bd-header">
@@ -1134,8 +1257,8 @@ onBeforeUnmount(() => {
             <label class="bd-scale" :title="`当前 ${scaleState.percent}% · 选择缩放方式`">
               <span>{{ scaleState.label }}</span>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.down" /></svg>
-              <select :value="scaleState.mode" aria-label="缩放模式" @change="stage?.setZoom($event.target.value)">
-                <option v-for="[val, text] in ZOOM_OPTIONS" :key="val" :value="val">{{ text }}</option>
+              <select :value="scaleState.mode" aria-label="缩放模式" @change="chooseZoom($event.target.value)">
+                <option v-for="[val, text] in zoomOptions" :key="val" :value="val">{{ text }}</option>
               </select>
             </label>
             <button type="button" class="bd-btn bd-icon" title="放大画面" aria-label="放大画面" @click="stage?.stepZoom('in')">
@@ -1205,6 +1328,7 @@ onBeforeUnmount(() => {
           </button>
 
           <button
+            v-if="!floatingTools"
             type="button"
             class="bd-btn bd-icon"
             :title="immersive ? '退出全屏' : '全屏'"
@@ -1340,12 +1464,12 @@ onBeforeUnmount(() => {
         <span ref="compositionEl" class="bd-composition" :hidden="!composingText">{{ composingText }}</span>
 
         <!-- Approved portrait quick fill-height control -->
-        <div v-if="showPortraitTip && !immersive && hasFrame" class="bd-portrait-tip" @pointerdown.stop>
+        <div v-if="portraitTipTop && !trackpad && !immersive && !floatingTools && hasFrame" class="bd-portrait-tip" :style="{ top: `${portraitTipTop}px` }" @pointerdown.stop>
           <button type="button" class="bd-btn bd-portrait-btn" @click.stop="fillPortraitHeight">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.expand" /></svg>
             <span>铺满高度</span>
           </button>
-          <span>双指缩放，放大后单指平移</span>
+          <span>双指上下滑动可滚动网页</span>
         </div>
 
         <div v-if="!hasFrame" class="bd-waiting" role="status">{{ waitingText }}</div>
@@ -1370,7 +1494,7 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.keyboard" /></svg>
           <span>键盘</span>
         </button>
-        <button type="button" class="bd-btn" :disabled="!allowed" @click="stage?.toggleTrackpad()">
+        <button type="button" class="bd-btn" :disabled="!allowed" :aria-pressed="String(trackpad)" @click="stage?.toggleTrackpad()">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="trackpad ? ICONS.pad : ICONS.pointer" /></svg>
           <span>{{ trackpad ? '触控板' : '直点' }}</span>
         </button>
@@ -1420,8 +1544,8 @@ onBeforeUnmount(() => {
           <label class="bd-scale" :title="`当前 ${scaleState.percent}% · 选择缩放方式`">
             <span>{{ scaleState.label }}</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.down" /></svg>
-            <select :value="scaleState.mode" aria-label="选择缩放方式" @change="stage?.setZoom($event.target.value)">
-              <option v-for="[val, text] in ZOOM_OPTIONS" :key="val" :value="val">{{ text }}</option>
+            <select :value="scaleState.mode" aria-label="选择缩放方式" @change="chooseZoom($event.target.value)">
+              <option v-for="[val, text] in zoomOptions" :key="val" :value="val">{{ text }}</option>
             </select>
           </label>
           <button type="button" class="bd-btn bd-icon" title="放大画面" aria-label="放大画面" @click="stage?.stepZoom('in')">
@@ -1441,9 +1565,20 @@ onBeforeUnmount(() => {
       </footer>
     </main>
 
-    <!-- Reveal bar in fullscreen immersive mode -->
+    <template v-if="floatingTools">
+      <div v-if="toolsOpen" class="bd-tools-outside" aria-hidden="true" @click="toolsOpen = false" />
+      <button
+        type="button"
+        class="bd-btn bd-landscape-handle"
+        :aria-expanded="String(toolsOpen)"
+        :aria-label="toolsOpen ? '收起工具栏' : '显示工具栏'"
+        @click="toggleTools"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.down" /></svg>
+      </button>
+    </template>
     <button
-      v-if="immersive"
+      v-else-if="immersive"
       type="button"
       class="bd-btn bd-reveal"
       title="显示工具栏"
@@ -1485,12 +1620,25 @@ onBeforeUnmount(() => {
         <section v-show="activePanel === 'settings'">
           <label class="bd-row">
             <span>显示器</span>
-            <select :value="String(config.monitor)" :disabled="monitors.length < 2" @change="onMonitorChange">
+            <select class="bd-monitor" :value="String(config.monitor)" :disabled="monitors.length < 2" @change="onMonitorChange">
               <option v-for="(m, idx) in monitors" :key="idx" :value="String(idx)">
                 {{ m.name || `显示器 ${idx + 1}` }}{{ m.width ? ` · ${m.width}×${m.height}` : '' }}
               </option>
             </select>
           </label>
+
+          <div v-if="display.viewport" class="bd-row">
+            <span>远程分辨率跟随窗口</span>
+            <button
+              type="button"
+              class="bd-btn bd-switch"
+              :disabled="!canFollow"
+              :aria-pressed="String(following)"
+              aria-label="远程分辨率跟随窗口"
+              :title="canFollow ? '关闭或断开后恢复原分辨率' : '仅在控制时可用'"
+              @click="chooseZoom(following ? 'fit' : 'follow')"
+            />
+          </div>
 
           <div class="bd-row">
             <span>画面缩放</span>
@@ -1501,8 +1649,8 @@ onBeforeUnmount(() => {
               <label class="bd-scale">
                 <span>{{ scaleState.label }}</span>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.down" /></svg>
-                <select :value="scaleState.mode" aria-label="缩放模式" @change="stage?.setZoom($event.target.value)">
-                  <option v-for="[val, text] in ZOOM_OPTIONS" :key="val" :value="val">{{ text }}</option>
+                <select :value="scaleState.mode" aria-label="缩放模式" @change="chooseZoom($event.target.value)">
+                  <option v-for="[val, text] in zoomOptions" :key="val" :value="val">{{ text }}</option>
                 </select>
               </label>
               <button type="button" class="bd-btn bd-icon" aria-label="放大画面" @click="stage?.stepZoom('in')">
@@ -1514,8 +1662,9 @@ onBeforeUnmount(() => {
           <hr class="bd-hr" />
 
           <label class="bd-row">
-            <span>分辨率上限</span>
+            <span>视频分辨率上限</span>
             <select :value="String(config.height)" @change="onHeightChange">
+              <option value="0">自动 · 最高 {{ autoHeight }}p</option>
               <option value="540">540p</option>
               <option value="720">720p</option>
               <option value="1080">1080p</option>
@@ -1525,7 +1674,7 @@ onBeforeUnmount(() => {
           </label>
 
           <label class="bd-row">
-            <span>画质</span>
+            <span>画质与码率</span>
             <select :value="String(config.kbps)" @change="onKbpsChange">
               <option value="2000">流畅 · 2 Mbps</option>
               <option value="4500">均衡 · 4.5 Mbps</option>
@@ -1547,6 +1696,8 @@ onBeforeUnmount(() => {
               >{{ fps }}</button>
             </div>
           </div>
+
+          <p class="bd-hint">帧率影响流畅度。画面静止时，码率和帧率会降低。</p>
 
           <div class="bd-row">
             <span>主机声音</span>
@@ -1578,7 +1729,10 @@ onBeforeUnmount(() => {
             <span>刷新画面</span>
           </button>
 
-          <p class="bd-hint">{{ gestureHint }}</p>
+          <p class="bd-hint">
+            <template v-if="following">随窗时显示完整桌面，关闭跟随或断开时恢复原分辨率。</template>
+            {{ gestureHint }}
+          </p>
         </section>
 
         <!-- Connection status -->
@@ -1586,16 +1740,23 @@ onBeforeUnmount(() => {
           <strong class="bd-device-name">{{ displayName }}</strong>
           <dl class="bd-dl">
             <dt>连接方式</dt><dd>{{ routeLabel }}</dd>
+            <template v-for="row in directRows" :key="row.via">
+              <dt>{{ row.label }}</dt><dd>{{ row.text }}</dd>
+            </template>
             <dt>操作权限</dt><dd>{{ permissionLabel }}</dd>
             <dt>画面</dt><dd>{{ streamSizeText }}</dd>
             <dt>编码器</dt><dd>{{ display.encoder || '–' }}</dd>
             <dt>往返延迟</dt><dd>{{ rttText }}</dd>
+            <template v-if="stats.targetKbps && stats.targetFps">
+              <dt>当前编码目标</dt><dd>{{ stats.targetKbps / 1000 }} Mbps · {{ stats.targetFps }} fps</dd>
+            </template>
             <dt>接收码率</dt><dd>{{ bitrateText }}</dd>
             <dt>接收 / 呈现</dt><dd>{{ rendered.receivedFps ?? '–' }} / {{ fpsValue }} fps</dd>
             <dt>解码队列</dt><dd>{{ rendered.queue ?? '–' }} 帧</dd>
             <dt>传输 / 本地丢帧</dt><dd>{{ stats.dropped ?? '–' }} / {{ rendered.dropped ?? '–' }} 帧</dd>
             <dt>主机声音</dt><dd>{{ soundLabel }}</dd>
           </dl>
+          <p v-if="suggestTraversal" class="bd-hint">想降低延迟？在组网里给一台离你近、有公网地址的节点打开「穿透服务」。</p>
           <p v-if="hostError || statusDetail" class="bd-hint">{{ hostError || statusDetail }}</p>
           <div class="bd-pair">
             <button type="button" class="bd-btn" @click="beginConnect">
@@ -1739,7 +1900,8 @@ onBeforeUnmount(() => {
   --bd-panel: #ffffff;
   --bd-canvas: #f7f9f8;
   --bd-well: #eef1f0;
-  --bd-stage: #e6eae9;
+  --bd-stage: #1c1e21;
+  --bd-floating-panel: rgba(255, 255, 255, 0.95);
   --bd-line: #dfe4e2;
   --bd-edge: #cdd4d2;
   --bd-accent: #117f70;
@@ -1772,6 +1934,7 @@ onBeforeUnmount(() => {
   --bd-canvas: #15191a;
   --bd-well: #2b3031;
   --bd-stage: #101213;
+  --bd-floating-panel: rgba(28, 32, 33, 0.95);
   --bd-line: #323939;
   --bd-edge: #454d4d;
   --bd-accent: #70d5bc;
@@ -2125,8 +2288,13 @@ onBeforeUnmount(() => {
   display: block;
 }
 
+.bd-cursor[hidden] {
+  display: none;
+}
+
 .bd-cursor {
   position: absolute;
+  transform-origin: 2px 2px;
   width: 23px;
   height: 23px;
   margin: -2px 0 0 -2px;
@@ -2166,14 +2334,13 @@ onBeforeUnmount(() => {
 
 .bd-portrait-tip {
   position: absolute;
-  top: calc(50% + min(28.125vw, 110px) + 22px);
   left: 0;
   right: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  color: var(--bd-muted);
+  color: #bcc2c7;
   font-size: 12px;
   pointer-events: none;
 }
@@ -2282,6 +2449,76 @@ onBeforeUnmount(() => {
 
 .bd-root.is-immersive :is(.bd-header, .bd-footer, .bd-touchbar, .bd-modifiers) {
   display: none;
+}
+
+/* Keep both toolbar states out of the stage layout, including during rotation. */
+.bd-root.is-landscape .bd-stage {
+  padding-inline: max(calc(34px + env(safe-area-inset-left)), env(safe-area-inset-right));
+}
+
+.bd-root.is-landscape :is(.bd-header, .bd-touchbar, .bd-footer) {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 3;
+  background: var(--bd-floating-panel);
+  backdrop-filter: blur(12px);
+}
+
+.bd-root.is-landscape:not(.tools-open) :is(.bd-header, .bd-touchbar, .bd-footer) {
+  display: none;
+}
+
+.bd-root.is-landscape .bd-header {
+  top: 0;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+}
+
+.bd-root.is-landscape .bd-touchbar {
+  bottom: calc(37px + var(--bd-safe));
+  box-shadow: 0 -2px 8px rgb(0 0 0 / 12%);
+}
+
+.bd-root.is-landscape .bd-footer {
+  bottom: 0;
+}
+
+.bd-tools-outside {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  touch-action: none;
+}
+
+.bd-btn.bd-landscape-handle {
+  position: absolute;
+  left: env(safe-area-inset-left);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 4;
+  width: 34px;
+  min-height: 50px;
+  padding: 0 8px 0 0;
+  background: transparent;
+  color: #eef1f4;
+}
+
+.bd-landscape-handle svg {
+  width: 26px;
+  height: 42px;
+  padding: 10px 3px;
+  border: 1px solid rgb(255 255 255 / 20%);
+  border-left: 0;
+  border-radius: 0 12px 12px 0;
+  background: rgb(65 70 75 / 78%);
+}
+
+.bd-landscape-handle path {
+  transform-origin: center;
+  transform: rotate(-90deg);
+}
+
+.bd-landscape-handle[aria-expanded="true"] path {
+  transform: rotate(90deg);
 }
 
 /* Sheet dialog */
@@ -2648,6 +2885,9 @@ onBeforeUnmount(() => {
   }
   .bd-phone-zoom .bd-icon {
     width: 34px;
+  }
+  .bd-row > .bd-monitor {
+    width: min(268px, calc(100% - 68px));
   }
   .bd-desk-theme {
     display: none;

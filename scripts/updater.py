@@ -55,6 +55,7 @@ REPLACE_FILES = (
     "openbear.json.example",
     "README.md",
     "README",
+    "LICENSE",
     "release-meta.json",
     "gateway/README.md",
     "Dockerfile",

@@ -44,7 +44,11 @@ func (a *Agent) ddnsRead(ctx context.Context, s ddnsSpec) (string, string, error
 	case "nic":
 		addr, detail, err = ddnsNIC(s)
 	case "stun":
-		addr, detail, err = ddnsSTUN(ctx, s.stun, s.v6, s.bindIface)
+		var own func(netip.Addr) bool
+		if !s.v6 {
+			own = func(addr netip.Addr) bool { return a.ownIPv4(ctx, addr, s.abroad, s.bindIface != "") }
+		}
+		addr, detail, err = ddnsSTUN(ctx, s.stun, s.v6, s.bindIface, own)
 	case "cmd":
 		if !a.config().Capabilities.Exec {
 			return "", "", ddnsFail("capability_disabled", "command execution is off on this node")

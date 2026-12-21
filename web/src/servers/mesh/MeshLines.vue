@@ -47,6 +47,7 @@ const holdMs = computed(() => autoSetting('holdS', 1800) * 1000);
 const dropAfterMs = computed(() => autoSetting('dropAfterS', 21600) * 1000);
 const keepMs = computed(() => autoSetting('keepMs', 10));
 const buildMs = computed(() => autoSetting('buildMs', 15));
+const ratioBuildMs = computed(() => Number(((keepMs.value + buildMs.value) / 2).toFixed(2)));
 const buildPct = computed(() => Math.round(autoSetting('buildRatio', 0.1) * 100));
 const LINK_FIELDS = [['transport', '协议'], ['dialer', '主动连的一端'], ['bias', '偏好']];
 const biasText = v => v > 0 ? `少走 +${v} ms` : v < 0 ? `优先 ${v} ms` : '正常';
@@ -291,7 +292,7 @@ const entries = computed(() => (work.value?.members || []).map((m, idx) => ({m, 
       </div>
       <div class="m3-autolinks-bar">
         <button type="button" class="m3-sw" role="switch" :aria-checked="autoLinksEnabled" aria-label="自动调整线路" @click="setAutoLinksEnabled(!autoLinksEnabled)"><i></i><span>自动调整线路</span></button>
-        <span class="instance-muted">{{ autoLinksEnabled ? `按实测自动补更快的中转线路和成员的入口中转，遵守连接限制：有节点对快 ${buildMs} ms（或快 ${buildPct}% 且 ${keepMs} ms）以上、持续 ${durationText(holdMs)}才新建，连续 ${durationText(dropAfterMs)}没有节点对快 ${keepMs} ms 以上才拆除，网络变动时暂停判断，两次调整至少隔 10 分钟` : '已关闭：不测速，也不自动改线路' }}</span>
+        <span class="instance-muted">{{ autoLinksEnabled ? `按实测自动补更快的中转线路和成员的入口中转，遵守连接限制：有节点对快 ${buildMs} ms（或快 ${buildPct}% 且 ${ratioBuildMs} ms）以上、持续 ${durationText(holdMs)}才新建，连续 ${durationText(dropAfterMs)}没有节点对快 ${keepMs} ms 以上才拆除，网络变动时暂停判断，两次调整至少隔 10 分钟` : '已关闭：不测速，也不自动改线路' }}</span>
       </div>
       <div v-if="lastAutoChange" class="m3-auto-log">
         <div class="m3-auto-h"><b>最近一次调整</b><span class="m3-faint"><template v-if="lastAutoChange.at"><time :title="timeLabel(lastAutoChange.at)">{{ relativeTime(lastAutoChange.at, Date.now()) }}</time></template><template v-if="lastAutoChange.added"> · 新建 {{ lastAutoChange.added }} 条</template><template v-if="lastAutoChange.dropped"> · 拆除 {{ lastAutoChange.dropped }} 条</template></span></div>

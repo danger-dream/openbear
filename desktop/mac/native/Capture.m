@@ -89,6 +89,9 @@ static VTCompressionSessionRef createEncoder(int width, int height, int fps, int
                           (__bridge CFDictionaryRef)spec, NULL, NULL, NULL, NULL, &encoder);
         if (result || !encoder) continue;
         VTSessionSetProperty(encoder, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+        VTSessionSetProperty(encoder, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+        VTSessionSetProperty(encoder, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2);
+        VTSessionSetProperty(encoder, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
         VTSessionSetProperty(encoder, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFNumberRef)@0);
         VTSessionSetProperty(encoder, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(fps));
         VTSessionSetProperty(encoder, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(fps * 2));
@@ -121,6 +124,7 @@ static NSScreen *screenForID(CGDirectDisplayID displayID) {
     NSDictionary *_displayStatus;
     CGRect _bounds;
     SCStream *_stream;
+    SCStreamConfiguration *_streamConfig;
     BOOL _started, _retired;
     int _fps, _width, _height;
     dispatch_queue_t _samples;
@@ -197,6 +201,11 @@ static NSScreen *screenForID(CGDirectDisplayID displayID) {
         self.onFailure(@"所选显示器已断开。请检查显示器后重新连接。");
         return;
     }
+    if (self.adjustDisplay && self.adjustDisplay(displays[chosen].displayID)) {
+        self.adjustDisplay = nil;
+        [self startKeepingDisplay:displays[chosen].displayID];
+        return;
+    }
     _displayID = displays[chosen].displayID;
     _bounds = CGDisplayBounds(_displayID);
     int nativeWidth = [monitors[chosen][@"width"] intValue];
@@ -217,13 +226,16 @@ static NSScreen *screenForID(CGDirectDisplayID displayID) {
     cfg.height = _height;
     cfg.scalesToFit = YES;
     cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-    cfg.minimumFrameInterval = (_fps >= 60) ? CMTimeMake(1, _fps + 5) : CMTimeMake(1, _fps);
+    cfg.colorSpaceName = kCGColorSpaceSRGB;
+    cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
+    cfg.minimumFrameInterval = CMTimeMake(1, _fps);
     cfg.queueDepth = 4;
     cfg.showsCursor = ![_config[@"control"] boolValue];
     cfg.capturesAudio = [_config[@"audio"] boolValue];
     cfg.sampleRate = 48000;
     cfg.channelCount = 2;
     cfg.excludesCurrentProcessAudio = YES;
+    _streamConfig = cfg;
     _stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
     NSError *error = nil;
     if (![_stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:_samples error:&error]) {
@@ -356,13 +368,29 @@ static NSScreen *screenForID(CGDirectDisplayID displayID) {
     });
 }
 
+- (void)showCursor:(BOOL)show {
+    if (!_stream || !_streamConfig || _streamConfig.showsCursor == show) return;
+    _streamConfig.showsCursor = show;
+    [_stream updateConfiguration:_streamConfig completionHandler:nil];
+}
+
 - (void)updateBitrate:(int)kbps {
     if (kbps < 250) return;
     dispatch_async(_samples, ^{
-        self->_kbps = kbps;
-        if (self->_encoder) {
-            VTSessionSetProperty(self->_encoder, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(kbps * 1000));
+        if (!self->_encoder || !BDCurrent(self->_generation) || self->_kbps == kbps) return;
+        if (VTSessionSetProperty(self->_encoder, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(kbps * 1000))) {
+            VTCompressionSessionRef fresh = createEncoder(self->_width, self->_height, self->_fps, kbps);
+            if (!fresh) {
+                [self fail:@"调整视频码率失败。请降低画质后重试。"];
+                return;
+            }
+            VTCompressionSessionInvalidate(self->_encoder);
+            CFRelease(self->_encoder);
+            self->_encoder = fresh;
         }
+        self->_kbps = kbps;
+        atomic_store(&self->_forceIDR, true);
+        [self encodeCurrentFrame];
     });
 }
 

@@ -8,6 +8,9 @@ import (
 )
 
 func TestWin64Layout(t *testing.T) {
+	if unsafe.Sizeof(deviceMode{}) != 220 || unsafe.Offsetof(deviceMode{}.width) != 172 || unsafe.Offsetof(deviceMode{}.refresh) != 184 {
+		t.Fatal("unexpected DEVMODEW ABI")
+	}
 	if unsafe.Sizeof(bitmapHeader{}) != 40 || unsafe.Sizeof(cursorInfo{}) != 24 || unsafe.Sizeof(iconInfo{}) != 32 {
 		t.Fatal("unexpected capture ABI")
 	}

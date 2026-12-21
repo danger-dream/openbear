@@ -19,7 +19,7 @@ func peerWithOptions(t *testing.T, opts ServeOptions) *endpoint {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serveClient(ctx, a, opts, make(chan struct{}, 1))
+		serveClient(ctx, a, opts, &slot{})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -156,6 +156,15 @@ func TestSessionCapabilitiesSASAndSessionAction(t *testing.T) {
 			if cfg.Metrics[1] != "主控中继" || cfg.Metrics[0] != "00:00:00" {
 				t.Fatal(cfg.Metrics)
 			}
+			for _, want := range []Config{{FPS: 15, Kbps: 2000, Height: 720}, {FPS: 60, Kbps: 16000, Height: 2160}} {
+				send(`{"t":"feedback","queue":5}`)
+				want.T, want.Control = "config", true
+				send(string(JSONBytes(want)))
+				if !scan.Scan() || json.Unmarshal(scan.Bytes(), &cfg) != nil || cfg.FPS != want.FPS ||
+					cfg.Kbps != want.Kbps || cfg.Height != want.Height || cfg.Control != allow {
+					t.Fatalf("quality change did not reach worker: want %+v, got %s", want, scan.Text())
+				}
+			}
 			send(`{"t":"metrics","metrics":["spoof"]}`)
 			send(`{"t":"unsupported"}`)
 			send(`{"t":"sas"}`)
@@ -214,6 +223,32 @@ func TestLiveMetrics(t *testing.T) {
 		t.Fatal(got)
 	}
 	if got := metrics(time.Second, "rtc", 0, 304, -1, true); got[1] != "WebRTC" || got[3] != "304 Kbps" || got[4] != "- ms" {
+		t.Fatal(got)
+	}
+}
+
+func TestAFrontAsksNoSTUNServer(t *testing.T) {
+	mesh := []string{"stun:198.51.100.11:51999"}
+	if got := iceServers(mesh, false); len(got) != 1 || strings.Join(got[0].URLs, ",") != mesh[0] {
+		t.Fatalf("the controller's: %v", got)
+	}
+	if got := iceServers(nil, false); len(got) != 1 || strings.Join(got[0].URLs, ",") != strings.Join(stunServers, ",") {
+		t.Fatalf("none given: %v", got)
+	}
+	for _, stun := range [][]string{mesh, nil} {
+		if got := iceServers(stun, true); got != nil {
+			t.Fatalf("a front asked %v", got)
+		}
+	}
+}
+
+func TestDesktopTURNOnlyOnOrdinaryNodes(t *testing.T) {
+	r := turnServer{"turn:relay.example:51999?transport=udp", "viewer", "secret"}
+	if got := iceServers(nil, true, r); len(got) != 0 {
+		t.Fatalf("front received ICE servers: %+v", got)
+	}
+	got := iceServers([]string{"stun:example.test:51999"}, false, turnServer{}, r, r, r)
+	if len(got) != 3 || got[1].URLs[0] != r.URLs || got[1].Username != r.Username || got[1].Credential != r.Credential {
 		t.Fatal(got)
 	}
 }

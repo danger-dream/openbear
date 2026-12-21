@@ -27,14 +27,18 @@ export function connectWithin(connect, { permission, signal, timeout, promptTime
       done(value);
     };
     const cancel = () => finish(reject, new Error('cancel'));
+    const reset = ms => {
+      if (settled) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(reject, new Error('timeout')), ms);
+    };
     function update() {
       if (permission?.state === 'denied') {
         finish(reject, new Error('local network denied'));
         return;
       }
-      clearTimeout(timer);
       const waiting = permission?.state === 'prompt' && promptTimeout > 0;
-      timer = setTimeout(() => finish(reject, new Error('timeout')), waiting ? promptTimeout : timeout);
+      reset(waiting ? promptTimeout : timeout);
       if (waiting) onPrompt?.();
     }
     if (signal.aborted) return cancel();
@@ -42,6 +46,6 @@ export function connectWithin(connect, { permission, signal, timeout, promptTime
     permission?.addEventListener('change', update);
     update();
     if (settled) return;
-    Promise.resolve().then(() => settled ? undefined : connect()).then(v => finish(resolve, v), e => finish(reject, e));
+    Promise.resolve().then(() => settled ? undefined : connect(reset)).then(v => finish(resolve, v), e => finish(reject, e));
   });
 }

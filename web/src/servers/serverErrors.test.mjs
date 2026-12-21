@@ -5,7 +5,7 @@ import {errorText, safeError} from './serverHelpers.js';
 
 const added = ['check_not_for_front', 'invalid_front', 'invalid_front_address', 'invalid_front_exit', 'front_exit_duplicate',
   'front_exit_is_front', 'front_is_exit', 'front_exit_not_ready', 'front_exit_offline', 'front_serve_failed', 'front_port_fronts_offline',
-  'invalid_front_port', 'invalid_httpbl_key', 'secret_save_failed', 'no_public_ipv4', 'invalid_ipcheck_days', 'invalid_unit',
+  'invalid_front_port', 'invalid_httpbl_key', 'secret_save_failed', 'no_public_ipv4', 'invalid_ipcheck_days', 'invalid_stun_servers', 'invalid_unit',
   'node_update_running', 'command_required', 'pattern_timeout'];
 
 test('new server errors explain the reason in Chinese instead of echoing a code', () => {

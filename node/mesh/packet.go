@@ -143,6 +143,58 @@ func decTTL(b []byte) bool {
 	return true
 }
 
+// clampMSS lowers the MSS a TCP SYN in b, a whole IPv4 packet, offers to mss
+// and patches the TCP checksum (RFC 1624).
+func clampMSS(b []byte, mss int) {
+	p, ok := parseIPv4(b)
+	if !ok || p.proto != protoTCP || p.fragmented() {
+		return
+	}
+	tcp := p.b[p.ihl:]
+	if len(tcp) < 20 || tcp[13]&0x02 == 0 {
+		return
+	}
+	end := int(tcp[12]>>4) * 4
+	if end < 20 || end > len(tcp) {
+		return
+	}
+	for i := 20; i < end; {
+		switch kind := tcp[i]; {
+		case kind == 0:
+			return
+		case kind == 1:
+			i++
+		case i+1 >= end || tcp[i+1] < 2 || i+int(tcp[i+1]) > end:
+			return
+		case kind == 2 && tcp[i+1] == 4:
+			if int(binary.BigEndian.Uint16(tcp[i+2:])) <= mss {
+				return
+			}
+			// The checksum sums 16-bit words from the header's start: at an
+			// odd offset the value straddles two of them.
+			words := []int{i + 2}
+			if i%2 == 1 {
+				words = []int{i + 1, i + 3}
+			}
+			sum := uint32(^binary.BigEndian.Uint16(tcp[16:18]))
+			for _, w := range words {
+				sum += uint32(^binary.BigEndian.Uint16(tcp[w:]))
+			}
+			binary.BigEndian.PutUint16(tcp[i+2:], uint16(mss))
+			for _, w := range words {
+				sum += uint32(binary.BigEndian.Uint16(tcp[w:]))
+			}
+			for sum > 0xffff {
+				sum = sum&0xffff + sum>>16
+			}
+			binary.BigEndian.PutUint16(tcp[16:18], ^uint16(sum))
+			return
+		default:
+			i += int(tcp[i+1])
+		}
+	}
+}
+
 func headerChecksum(h []byte) uint16 {
 	var sum uint32
 	for i := 0; i+1 < len(h); i += 2 {

@@ -71,7 +71,7 @@ const offline = computed(() => node.value?.state === 'offline' || !online.value)
 const users = computed(() => members.value.filter(x => !isRelay(x) && x.entry?.candidates?.some(c => c.relay === id.value)));
 // Most used first: a member's entries come before its settings; a relay has no entries.
 const tabs = computed(() => [['overview', '状态'], !relay.value && ['entry', '入口', ['entry']],
-  ['settings', '配置', ['role', 'relayMode', 'noTransit', 'address', 'publicEndpoint', 'listen', 'tags', 'uploadLimitMbps', 'gateway']], ['proxy', '代理', ['proxy']], ['peers', '对端'], ['events', '事件'], ['probe', '测试']].filter(Boolean)
+  ['settings', '配置', ['role', 'relayMode', 'noTransit', 'stun', 'address', 'publicEndpoint', 'listen', 'tags', 'uploadLimitMbps', 'gateway']], ['proxy', '代理', ['proxy']], ['peers', '对端'], ['events', '事件'], ['probe', '测试']].filter(Boolean)
   .map(([key, label, fields = []]) => ({key, label, bad: fields.some(f => errorsUnder(mesh.errors, `members[${index.value}].${f}`).length)})));
 // A relay has no entry tab: a tab asked for that is not there opens the status.
 watch(tabs, list => { if (!list.some(t => t.key === tab.value)) tab.value = 'overview'; }, {immediate: true});
@@ -358,6 +358,11 @@ const modeErrors = computed(() => (mesh.errors || []).filter(e => e.path?.starts
 function setListen(transport, on) {
   leaveAuto('listen');
   m.value.listen = {udp: 0, tcp: 0, tls: 0, ...(m.value.listen || {}), [transport]: on ? ports.value[transport] : 0};
+  if (transport === 'udp' && !on && m.value.stun) m.value.stun = false;
+  void save();
+}
+function setStun(on) {
+  m.value.stun = on;
   void save();
 }
 // A port is checked as typed and written to the draft only when it is one the controller takes.
@@ -657,6 +662,12 @@ onMounted(() => { void detailPoll.run(); void routePoll.run(); });
           <small v-for="e in at('listen')" :key="e" class="ob-bad">{{ e }}</small>
           <small v-for="w in portWarnings[''] || []" :key="w.text" class="instance-muted">{{ w.text }}</small>
           <MeshAuto v-if="listenAuto" :auto="isAuto('listen')" :reason="listenAuto.reason" :value="openText(listenAuto.value)" :same="sameOpen(listenAuto.value, m.listen)" @restore="backToAuto('listen')" />
+        </MeshField>
+        <MeshField label="穿透服务" help="未加入组网的设备（如手机）远控时，先尝试直连。连不上时，可就近经这台节点转发，再沿组网最快线路到达目标。请选有公网地址的节点，无需另开端口，中转会占用带宽。">
+          <label class="ob-check"><input type="checkbox" :checked="Boolean(m.stun)" :disabled="(!listens(m, 'udp') || site || m.announce === false) && !m.stun" @change="setStun($event.target.checked)" /><span>帮助远程桌面直连和中转</span></label>
+          <small v-if="site && !m.stun" class="instance-muted">当前是站点中转，不对外宣告地址；如有公网 IP，请先将中转类型改为公网中转。</small>
+          <small v-else-if="m.announce === false && !m.stun" class="instance-muted">当前已设为不对外宣告，需开启对外地址后才能提供穿透服务。</small>
+          <small v-for="e in at('stun')" :key="e" class="ob-bad">{{ e }}</small>
         </MeshField>
       </section>
 
