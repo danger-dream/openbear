@@ -164,6 +164,7 @@
   "logLevel": "INFO",
   "contextManagement": {
     "defaultStrategy": "sliding_window",
+    "compactOnCacheExpiry": true,
     "retainTokens": 40000,
     "dialogueTokens": 10000
   }
