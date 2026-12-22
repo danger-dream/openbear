@@ -14,6 +14,7 @@ import {
 	isUltraThinkingLevel,
 	modelIdPart,
 	modelProviderPart,
+	rolloverTriggerForModel,
 	sliderThinkingLabel,
 } from "./modelPickerCatalog.js";
 
@@ -44,6 +45,7 @@ const props = defineProps({
 	agentDefaultThinkingLabel: { type: String, default: "模型默认" },
 	running: { type: Boolean, default: false },
 	contextStrategy: { type: String, default: "sliding_window" },
+	contextUsedDisplay: { type: String, default: "待实测" },
 	strategySaving: { type: Boolean, default: false },
 	stacked: { type: Boolean, default: false },
 	showClose: { type: Boolean, default: false },
@@ -404,9 +406,17 @@ function selectLogicalGroup(group) {
 	selectChannelModel(chosen);
 }
 
+function contextWindowText(model) {
+	const tokens = Number(model?.contextWindow);
+	return tokens > 0 && Number.isFinite(tokens) ? fmtTokens(tokens) : "未声明";
+}
+
+const contextTrigger = computed(() => rolloverTriggerForModel(effectiveModelObj.value));
+
 function modelRowAriaLabel(group) {
 	const primary = pickDefaultChannelForGroup(group) || group.channels[0];
-	return primary ? `${group.name}（${primary.key}）` : group.name;
+	const label = primary ? `${group.name}（${primary.key}）` : group.name;
+	return props.stacked ? `${label}，上下文 ${contextWindowText(primary)}` : label;
 }
 
 function toggleFavorite(cid) {
@@ -646,6 +656,7 @@ defineExpose({ blurSearch });
 									<span v-if="selectedLogicalCid === group.cid" class="rcm-check" aria-hidden="true">
 										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
 									</span>
+									<span v-if="props.stacked" class="rcm-model-window">{{ contextWindowText(pickDefaultChannelForGroup(group)) }}</span>
 								</button>
 								<span v-if="group.channels.length > 1" class="rcm-channel-badge" :title="`共 ${group.channels.length} 个可用渠道`">{{ group.channels.length }} 渠道</span>
 								<button
@@ -739,6 +750,10 @@ defineExpose({ blurSearch });
 				>
 					{{ modelProviderPart(ch) }}
 				</button>
+			</div>
+			<div class="rcm-context" aria-live="polite" aria-atomic="true">
+				<span>上下文 {{ contextWindowText(effectiveModelObj) }}</span>
+				<small><template v-if="!isAgentTab">已用 {{ props.contextUsedDisplay }} · </template>压缩阈值 {{ contextTrigger > 0 ? fmtTokens(contextTrigger) : '自动' }}</small>
 			</div>
 		</div>
 
@@ -1144,6 +1159,15 @@ defineExpose({ blurSearch });
 	white-space: nowrap;
 }
 .rcm-model-row.is-selected .rcm-model-name { font-weight: 580; }
+.rcm-model-window {
+	margin-left: auto;
+	flex: none;
+	font-size: 11.5px;
+	font-variant-numeric: tabular-nums;
+	color: var(--ob-text-subtle);
+	white-space: nowrap;
+}
+.rcm-model-row.is-selected .rcm-model-window { color: var(--ob-blue); }
 .rcm-check {
 	width: 14px;
 	height: 14px;
@@ -1452,6 +1476,21 @@ defineExpose({ blurSearch });
 	flex: 1 1 auto;
 }
 .rcm-stacked-ch-pills::-webkit-scrollbar { display: none; }
+.rcm-context {
+	margin-left: auto;
+	flex: none;
+	text-align: right;
+	white-space: nowrap;
+	font-size: 12px;
+	line-height: 1.25;
+	font-variant-numeric: tabular-nums;
+	color: var(--ob-text-strong);
+}
+.rcm-context small {
+	display: block;
+	font-size: 11px;
+	color: var(--ob-text-subtle);
+}
 .rcm-ch-pill {
 	height: 26px;
 	padding: 0 10px;
