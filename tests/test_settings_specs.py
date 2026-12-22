@@ -115,7 +115,9 @@ def test_dual_strategy_settings_preserve_summary_and_remove_only_reminder():
     spec = get_spec("contextManagement.retainTokens")
     assert spec is not None and spec.parse("40000") == 40_000
     assert get_spec("contextManagement.dialogueTokens").parse("0") == 0
-    assert len(group_specs("compaction")) == 12
+    expiry = get_spec("contextManagement.compactOnCacheExpiry")
+    assert expiry in group_specs("compaction") and expiry.kind == "bool"
+    assert len(group_specs("compaction")) == 13
     with pytest.raises(ValueError):
         spec.parse("10000")
 

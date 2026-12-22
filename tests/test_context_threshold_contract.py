@@ -134,6 +134,34 @@ async def test_web_first_request_reaches_model_with_unchanged_output_limit(web_e
     assert not any(op["opType"] == "context_compaction" for op in operations)
 
 
+@pytest.mark.parametrize("enabled,trigger,expected", [
+    (True, 90000, "cache_expired"),
+    (False, 90000, None),
+    (False, 8000, "pre_model_request"),
+])
+async def test_web_cache_expiry_toggle_preserves_threshold(web_env, monkeypatch, enabled, trigger, expected):
+    from tests.test_context_strategies import SUMMARY
+    from tests.test_web_admin import FakeRunFactory, FakeStreamBackend
+
+    row, _, _ = await setup_manual(web_env)
+    server = web_env.server
+    assert server.config.context_management.compact_on_cache_expiry is True
+    server.config.context_management.compact_on_cache_expiry = enabled
+    server.config.models.providers["openai"].models[0].rollover_trigger_tokens = trigger
+    monkeypatch.setattr("app.web_console.chat_runtime.CACHE_EXPIRED_COMPACT_MIN_TOKENS", 1000)
+    await web_env.db.conn.execute("UPDATE context_windows SET state_json=json_set(state_json,'$.lastRequestAt',1)")
+    await web_env.db.conn.commit()
+    backend = FakeStreamBackend(summary=SUMMARY)
+    server.llm_factory = FakeRunFactory(backend, context_window=128000)
+    live = server._live_for(row)
+    await live.publish({"type": "accepted", "turnUuid": "resume"})
+    assert await server._run_web_turn(row["internal_chat_id"], "Continue", _WebStreamRenderer(live),
+                                      conversation=row, root_turn_uuid="resume")
+    assert backend.seen_opts[0]["cache_ttl"] == "1h"
+    rotations = await web_env.db.conn.execute("SELECT reason FROM context_window_rotations")
+    assert [r[0] for r in await rotations.fetchall()] == ([expected] if expected else [])
+
+
 async def test_agent_first_request_keeps_model_output_limit(agent_env):
     dao, task_uuid, agent = agent_env
     backend = RecordingBackend()

@@ -52,7 +52,7 @@ from app.web_console.notification_delivery import (
 )
 
 # The controller's requests ask for a 1-hour prompt cache (prompt_cache_ttl below).
-# Past it, a context larger than this is compacted before it is written again.
+# Optional expiry compaction uses the same interval without changing the provider cache.
 CONTROLLER_PROMPT_CACHE_TTL_S = 3600
 CACHE_EXPIRED_COMPACT_MIN_TOKENS = 200_000
 
@@ -647,7 +647,7 @@ class WebAdminChatRunMixin:
                 strategy_resolver=lambda: conversation_strategy(self.db, conversation_uuid, self.config.context_management.default_strategy),
                 image_one_turn_resolver=lambda: conversation_image_one_turn(self.db, conversation_uuid=conversation_uuid),
                 strategies={"model_summary": ModelSummaryStrategy(self.config, self.llm_factory, model_label, on_model_call=_summary_model_call)},
-                cache_ttl_s=CONTROLLER_PROMPT_CACHE_TTL_S,
+                cache_ttl_s=CONTROLLER_PROMPT_CACHE_TTL_S if self.config.context_management.compact_on_cache_expiry else 0,
                 cache_expired_min_tokens=CACHE_EXPIRED_COMPACT_MIN_TOKENS,
             )
             persister.window_runtime = window_runtime
