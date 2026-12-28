@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import * as Vue from 'vue';
 import {parse} from '@vue/compiler-sfc';
 import {parse as parseJs} from '@babel/parser';
+import {createWorkspaceCache} from '../workspaceCache.js';
+import {assetHeaders} from '../workspacePreviews.js';
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return {promise, resolve, reject}; };
@@ -28,10 +30,15 @@ function editor(name, overrides = {}) {
     };
   }});
   const timers = new Map(); let timerId = 0;
+  const cache = createWorkspaceCache();
+  cache.bind('editor-test');
+  let refresh, blocker;
   const context = vm.createContext({...Vue,
     onMounted: () => {}, onBeforeUnmount: fn => unmount.push(fn),
     defineProps: () => ({activeType: 'memory'}), defineEmits: () => () => {},
     usePageSubject: () => () => {}, useResourceChanges: () => {},
+    useReloadBlocker: check => { blocker = check; },
+    useWorkspaceRefresh: resume => { refresh = resume; }, workspaceSnapshot: cache.begin, assetHeaders,
     openRequest: Vue.ref(null), takeOpenRequest: () => null,
     Api: api, apiError: error => error.message || String(error),
     ElMessage: Object.fromEntries(['success', 'warning', 'error', 'info'].map(kind => [kind, text => notices.push({kind, text})])),
@@ -47,6 +54,7 @@ function editor(name, overrides = {}) {
     run: code => vm.runInContext(code, context), get: name => vm.runInContext(name, context),
     set(name, value) { context.input = value; vm.runInContext(`${name} = input`, context); },
     notices, requests, unmount() { unmount.forEach(fn => fn()); },
+    reloadBlocked: () => Boolean(blocker()), resume: () => refresh(),
     confirm(fn) { confirmation = fn; }, get confirms() { return confirms; },
   };
 }
@@ -66,6 +74,7 @@ for (const [action, flag] of [['save', null], ['activate', 'is_active'], ['activ
     await e.run(`${action}()`);
     assert.equal(e.requests.filter(r => r.method === 'updateTemplate').length, 1);
     assert.equal(e.get('saving.value'), true);
+    assert.ok(e.reloadBlocked());
     e.run('editing.value.content = "new draft during write"');
     write.resolve({ok: true}); await settle();
     e.run('editing.value.content = "new draft during refresh"');
@@ -76,6 +85,7 @@ for (const [action, flag] of [['save', null], ['activate', 'is_active'], ['activ
     assert.equal(e.get('saving.value'), false);
     if (flag) assert.equal(e.get(`editing.value.${flag}`), 1);
     assert.match(e.notices[0].text, /后续修改仍未保存/);
+    assert.ok(e.reloadBlocked());
     e.unmount();
   });
 }
@@ -174,6 +184,11 @@ for (const asset of assets) {
   test(`${asset.name}: new asset preserves later edits, records returned ID, and next save updates rather than creates again`, async () => {
     const gate = deferred(); const e = await setup({[asset.create]: () => gate.promise, [asset.update]: async () => ({ok: true, item: {id: 99}})});
     const pending = e.run('save()'); await e.run('save()'); await settle();
+    if (asset.name !== 'Secrets') {
+      const count = e.requests.length;
+      e.resume(); await settle();
+      assert.equal(e.requests.length, count, 'foreground refresh must not reload an editor during save');
+    }
     assert.equal(e.requests.filter(r => r.method === asset.create).length, 1);
     e.run(asset.mutate); gate.resolve({ok: true, item: {id: 99}}); await pending;
     assert.equal(e.get('dialogOpen.value'), true); assert.equal(e.get('editing.value.id'), 99);
