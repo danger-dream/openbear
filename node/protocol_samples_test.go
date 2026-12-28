@@ -343,7 +343,7 @@ func TestProtocolSamplesCoverEveryOneOnce(t *testing.T) {
 		"call:uninstall", "call:update", "enroll:error", "enroll:request", "enroll:response", "entry", "info", "job", "msg:auth", "msg:auth.params",
 		"msg:call", "msg:challenge", "msg:close", "msg:config", "msg:hello", "msg:build.confirmed", "msg:reply", "msg:reply/error", "msg:report", "msg:term.ack",
 		"msg:term.close", "msg:term.closed", "msg:term.open", "msg:term.opened", "msg:term.resize", "msg:welcome", "refusal:capability_disabled",
-		"call:front.serve", "frontAccess", "msg:term.open/dial", "call:desktop.status", "call:desktop.guide"}
+		"call:front.serve", "frontAccess", "msg:term.open/dial", "call:desktop.status", "call:desktop.guide", "call:fs.accessGuide"}
 	sort.Strings(want)
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("samples changed: have %v\nchecked %v", names, want)
@@ -406,6 +406,22 @@ func TestProtocolSamplesDecodeIntoTheNodesTypes(t *testing.T) {
 		}
 		decodeStrictly(t, name, m, &envelope{})
 	}
+}
+
+func TestProtocolSamplesFileAccessGuide(t *testing.T) {
+	s := sample(t, "call:fs.accessGuide", nil).(map[string]any)
+	var p obdRequest
+	decodeStrictly(t, "fs.accessGuide params", s["params"], &p)
+	if p.Session == "" || len(s["params"].(map[string]any)) != 1 {
+		t.Fatal("file access guide only accepts a desktop session")
+	}
+	// Check the receipt without opening System Settings on the test host.
+	job := obdJob{Method: "fs.accessGuide", Params: p}
+	result, err := job.result(obdReply{Done: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMatch(t, job.Method, result, s["result"])
 }
 
 func TestProtocolSamplesCalls(t *testing.T) {

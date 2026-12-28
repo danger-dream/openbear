@@ -378,9 +378,13 @@ The node serves its fronts' access on port (0: stops), keeps it across restarts 
 {"params": {"port": 0}, "result": {"port": 0}}
 ```
 
-`fs.accessGuide` is an optional macOS file-browser action. Its only parameter is the
-login `session` from `desktop.userInfo`. An unlocked Mac opens Full Disk Access and
-reveals its own node executable in Finder. `opened: true` is not a permission grant.
+### call:fs.accessGuide
+This optional macOS file-browser action only takes the login `session` from
+`desktop.userInfo`. An unlocked Mac opens Full Disk Access and reveals its own
+node executable in Finder. `opened: true` is not a permission grant.
+```json
+{"params": {"session": "current-login"}, "result": {"opened": true}}
+```
 
 ### call:desktop.guide
 Only on a viewer's explicit desktop open. On an unlocked Mac with missing permissions,

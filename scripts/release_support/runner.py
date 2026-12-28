@@ -54,9 +54,8 @@ def verified_build(result, root=None, identity=None):
         return False
 
 
-# Tests that build the Go node, drive a real Chrome, run the built Go gateway or call
-# ssh-keygen; the matrix images carry none of them, and gateway/bin is a build output
-# outside the exported source. The node's own tests run in the node release's Go container.
+# The available toolchain varies by matrix image. The node's own tests run in
+# its Go container, and gateway/bin is not part of the exported source.
 NODE_TOOLCHAIN_SKIPS = (("tests.test_servers::", "Go toolchain is not available"),
                         ("tests.test_servers_desktop::", "Go toolchain is not available"),
                         ("tests.test_servers_front::", "Go toolchain is not available"),
@@ -88,6 +87,10 @@ def matrix_contract(results):
                 # Real-upstream tests, and real-systemd tests that need PID 1 systemd
                 # (the matrix containers have none; A/B run the unit under systemd).
                 approved = ((name.startswith(("tests.test_live_parrot::", "tests.test_live_read_images::")) and "--run-live" in reason)
+                            or (name == "tests.test_node_browser::test_node_starts_its_own_browser_as_an_unprivileged_account"
+                                and reason == "需 --run-live"
+                                and any(item["id"] == "tests.test_node_browser::test_browser_tool_drives_a_node_browser"
+                                        and item["status"] == "passed" for item in cases))
                             or (name.startswith("tests.test_systemd_watchdog_live::") and "OPENBEAR_SYSTEMD_TEST=1" in reason)
                             or (name.startswith("tests.test_servers_bench_live::") and reason.endswith("set OPENBEAR_BENCH_LIVE=1 to run a real benchmark"))
                             or any(name.startswith(module) and why in reason for module, why in NODE_TOOLCHAIN_SKIPS))
