@@ -66,6 +66,8 @@ func run(args []string) error {
 		return node.RunDesktopWorker(args[1:])
 	case "desktop-user-worker":
 		return node.RunDesktopUserWorker(ctx, args[1:])
+	case "desktop-winlogon-worker":
+		return node.RunDesktopWinlogonWorker(ctx, args[1:])
 	case "browser-engine":
 		// Same length-prefixed stdin/stdout protocol as app/browser/pyworker.
 		return browser.Serve(ctx, os.Stdin, os.Stdout)

@@ -11,7 +11,7 @@ import {clone,message,schedulePayload} from './cronConfig.js';
 import {calendarDraft,repeatOptions,scheduleFor,dateKey,dateSpan,localDay} from './cronCalendar.js';
 const props=defineProps({at:String,endDate:String,folderId:String,anchor:Object});
 const emit=defineEmits(['close','saved','advanced']);
-const editor=createCronEditor(Api);
+const editor=createCronEditor(Api,{withNotifications:false});
 const {draft,loading,loaded,saving,dirty,error,errors,folders,inheritanceLoading,inheritanceError}=editor;
 const dates=ref([dateKey(props.at),props.endDate || dateKey(props.at)]);
 const timeOfDay=ref(new Date(props.at).toTimeString().slice(0,8));
@@ -59,7 +59,7 @@ defineExpose({canLeave});
 </script>
 <template>
   <CronCalendarPopover :anchor="anchor" title="新建定时任务" @close="close">
-    <div ref="form" class="cron-cal-quick-form">
+    <div ref="form" class="cron-cal-quick-form" data-native-draft-guard>
       <el-skeleton v-if="loading" :rows="5" animated />
       <div v-if="error" class="cron-alert" role="alert">{{ error }} <el-button v-if="!loaded" link @click="load">重试</el-button></div>
       <template v-if="loaded && !loading">

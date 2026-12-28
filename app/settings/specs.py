@@ -322,6 +322,11 @@ SPECS: dict[str, SettingSpec] = {
         "contextManagement.defaultStrategy", "默认压缩策略", "用于没有目录覆盖的新会话；不会改变已有会话。主控与所属 Agent 共用会话策略。",
         "str", "compaction", "下一轮生效", choices=(("sliding_window", "滑动窗口"), ("model_summary", "模型摘要")),
     ),
+    "contextManagement.compactOnCacheExpiry": _s(
+        "contextManagement.compactOnCacheExpiry", "缓存过期自动压缩",
+        "主会话距离上次请求超过 1 小时且上下文超过 20 万 token 时，在下次请求前提前压缩。关闭后仍按正常阈值压缩，不影响模型缓存和子 Agent。",
+        "bool", "compaction", "下一轮生效",
+    ),
     "contextManagement.retainTokens": _s(
         "contextManagement.retainTokens", "滑动窗口保留执行记录",
         "压缩后从最新往前保留完整执行记录（工具调用和结果）的估算 token 数，所有模型共用；只算消息，不含系统提示词和工具定义。当前轮的指令、确认和最近两批工具结果始终保留，超出时允许超过此值。仅滑动窗口使用。",
@@ -1063,7 +1068,7 @@ GROUPS: dict[str, tuple[str, list[str]]] = {
     ),
     "compaction": (
         "上下文压缩",
-        ['contextManagement.defaultStrategy', 'agent.compactRatio', 'contextManagement.retainTokens', 'contextManagement.dialogueTokens', 'contextManagement.toolResultArtifactTokens', 'models.compressionModels', 'agent.keepRecentMessages', 'agent.compactMaxTokens', 'agent.compactMaxRetries', 'agent.compactTimeoutS', 'agent.manualCompactMinPercent', 'agent.compactPrompt'],
+        ['contextManagement.defaultStrategy', 'agent.compactRatio', 'contextManagement.compactOnCacheExpiry', 'contextManagement.retainTokens', 'contextManagement.dialogueTokens', 'contextManagement.toolResultArtifactTokens', 'models.compressionModels', 'agent.keepRecentMessages', 'agent.compactMaxTokens', 'agent.compactMaxRetries', 'agent.compactTimeoutS', 'agent.manualCompactMinPercent', 'agent.compactPrompt'],
     ),
     "work_items": (
         "任务",

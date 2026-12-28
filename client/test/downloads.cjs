@@ -18,11 +18,11 @@ app.setPath('appData',root);app.setPath('userData',profile);app.setPath('session
 const store=path.join(profile,'downloads.json');
 const saved=()=>JSON.parse(fs.readFileSync(store,'utf8'));
 const calls=[],counts=[],progress=[],finished=[],meters=[],signals=[],suggestions=[];
-let confirm=0,question,failOpen=false,offline=false;
+let question,failOpen=false,offline=false;
 shell.openPath=async file=>{calls.push(['open',file]);return failOpen?'simulated error':''};
 shell.showItemInFolder=file=>{calls.push(['reveal',file])};
 shell.openExternal=()=>assert.fail('unexpected external launch');
-dialog.showMessageBox=async(win,options)=>{question=options;return {response:confirm}};
+dialog.showMessageBox=async(win,options)=>{question=options;return {response:0}};
 const mb=1024*1024;
 const route='/api/conversations/chat/artifacts/attachment/content';
 const server=http.createServer((req,res)=>{
@@ -89,10 +89,13 @@ async function capture(name,width,height){
   assert.ok(await read(`document.querySelector('main').scrollWidth<=innerWidth&&[...document.querySelectorAll('button')].every(b=>
     !b.offsetWidth||b.offsetWidth>=32&&b.offsetHeight>=32&&b.getBoundingClientRect().right<=innerWidth)`));
   assert.ok(await read(`[...document.querySelectorAll('.filename')].every(el=>el.scrollWidth<=el.clientWidth+1)`));
-  if(name.startsWith('progress-')){
-    const styles=await read(`['.filename','.meta','[data-action=open]','#active .status','main'].map(selector=>{
+  if(name.startsWith('progress-')||name.startsWith('undo-')){
+    const undo=name.startsWith('undo-');
+    const selectors=undo?['#count','#undo','body']:['.filename','.meta','[data-action=open]','#active .status','main'];
+    const styles=await read(`${JSON.stringify(selectors)}.map(selector=>{
       const el=document.querySelector(selector),s=getComputedStyle(el);return [s.fontSize,s.fontWeight,s.lineHeight,s.color,s.backgroundColor]})`);
-    assert.deepEqual(styles.slice(0,3).map(s=>s.slice(0,3)),[['14px','500','22px'],['12px','400','18px'],['13px','500','20px']]);
+    const fonts=[['14px','500','22px'],['12px','400','18px'],['13px','500','20px']];
+    assert.deepEqual(styles.slice(0,undo?2:3).map(s=>s.slice(0,3)),undo?fonts.slice(1):fonts);
     const light=color=>color.match(/\d+/g).reduce((n,v,i)=>n+[.2126,.7152,.0722][i]*(v/255<=.04045?v/3294.6:((v/255+.055)/1.055)**2.4),.05);
     const bg=light(styles.at(-1)[4]);
     for(const style of styles.slice(0,-1))assert.ok(Math.max(light(style[3])/bg,bg/light(style[3]))>=4.5);
@@ -158,6 +161,7 @@ async function run(){
   // Only this fixture chooses a path, after the manager has observed the unmodified item.
   function choose(_event,item,wc){
     assert.equal(item.getSavePath(),'');
+    assert.ok(manager.busy(),'pending Save dialogs are also interrupted by restarting');
     assert.equal(wc===main.webContents,item.getURL().startsWith('blob:'));
     assert.equal(item.getSaveDialogOptions().title,'保存文件');
     assert.equal(manager.progress().completedAt,0,'opening a new Save dialog clears the previous success');
@@ -210,7 +214,10 @@ async function run(){
   for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode:'W',modifiers:[process.platform==='darwin'?'meta':'control']});
   await until(()=>win.isDestroyed());main.focus();await until(()=>main.isFocused());
   manager.open();await until(()=>win.isFocused());
-  assert.deepEqual(win.getBounds(),historyBounds,'reopening download history should restore its own layout');
+  const owner=main.getBounds();
+  const anchored={...historyBounds,x:owner.x+owner.width-historyBounds.width-16,y:owner.y+owner.height-historyBounds.height-16};
+  assert.deepEqual(win.getBounds(),anchored,
+    'download history keeps its own size and opens at the lower right of the workspace');
   win.close();await until(()=>win.isDestroyed());main.focus();await until(()=>main.isFocused());
   const archive='项目资料归档_第十二期_设计源文件与会议录音_2026-12-20.zip';
   const closed=win;
@@ -227,7 +234,7 @@ async function run(){
   await until(()=>read('document.querySelector("progress")?.value===37'));
   assert.equal(manager.count(),1,'reloading history must reconnect to the same transfer');
   assert.equal(await read(`getComputedStyle(document.querySelector('header')).webkitAppRegion`),'drag');
-  assert.deepEqual(win.getBounds(),historyBounds);
+  assert.deepEqual(win.getBounds(),anchored,'reloading history should keep its workspace placement');
   dark=false;manager.publish();await capture('progress-light');
   dark=true;manager.publish();await capture('progress-dark',488,406);
   await capture('narrow-dark',390,390);
@@ -300,14 +307,33 @@ async function run(){
   const cancelled=await stream('取消的下载.txt');await click('[data-action=cancel]');
   await until(()=>manager.count()===0);cancelled.end();
   assert.equal(saved()[0].state,'cancelled');assert.equal(manager.progress().completedAt,0);
-  await stream('未完成的下载.txt');const length=saved().length;
-  await click('#clear');assert.match(question.detail,/不会删除文件/);assert.equal(saved().length,length);
-  confirm=1;await click('#clear');assert.deepEqual(saved(),[]);assert.equal(manager.count(),1);
+  assert.ok(!manager.busy());await until(()=>exists('#feedback[hidden]'));
+  await stream('未完成的下载.txt');const batch=saved();
+  // The preceding signed UI revision has no undo button and still asks.
+  await read(`document.querySelector('#clear').dataset.action='clear'`);
+  await click('#clear');assert.match(question.detail,/不会删除文件/);assert.deepEqual(saved(),batch);
+  question=null;manager.publish();await until(()=>exists('#clear[data-action=clearUndoable]'));
+  await read(`document.querySelector('#clear').click()`);await wait(70);assert.deepEqual(saved(),batch);
+  await click('#clear');assert.deepEqual(saved(),[]);assert.equal(manager.count(),1);assert.ok(manager.busy());
+  assert.equal(question,null);assert.ok(await exists('#undo:not([hidden])'));
   assert.ok(fs.existsSync(file)&&fs.existsSync(binary));
+  await capture('undo-light');dark=true;manager.publish();await capture('undo-dark',390,390);
+  await capture('undo-narrow',340,350);
+  const undoPoint=await read(`(()=>{const r=document.querySelector('#undo').getBoundingClientRect();return {x:Math.floor(r.x+8),y:Math.floor(r.y+8)}})()`);
+  win.webContents.sendInputEvent({type:'mouseMove',...undoPoint});await until(()=>exists('#undo:hover'));
+  await read(`document.querySelector('#undo').click()`);await wait(70);assert.deepEqual(saved(),[]);
+  const newest=await blob('清空之后.txt',60);const nextRecord=saved()[0];assert.equal(nextRecord.file,newest);
+  await click('#undo');assert.deepEqual(saved(),[nextRecord,...batch]);assert.ok(await exists('#undo[hidden]'));
+  await click('#clear');await read(`document.querySelector('#undo').focus()`);
+  for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode:'Space'});
+  await until(()=>exists('#undo[hidden]'));assert.deepEqual(saved(),[nextRecord,...batch]);
+  assert.equal(manager.count(),1);assert.equal(question,null);
+  await click('#clear');assert.deepEqual(saved(),[]);assert.ok(fs.existsSync(newest));
   manager.detach();await until(()=>win.isDestroyed());await until(()=>finished.at(-1)[1]==='cancelled');
   assert.equal(manager.count(),0);assert.equal(progress.at(-1),-1);assert.equal(ses.listenerCount('will-download'),1);
   ses.off('will-download',choose);manager=create();dark=null;nativeTheme.themeSource='dark';manager.open();await until(visible);
   await until(()=>read(`document.documentElement.classList.contains('dark')&&!document.getElementById('empty').hidden`));
+  assert.ok(await exists('#undo[hidden]'),'undo must not cross a closed window or session');
   await capture('empty-dark');nativeTheme.themeSource='light';
   await until(()=>read(`!document.documentElement.classList.contains('dark')`));await capture('empty-light');
   // Swap only the front-end policy. The manager and the open window stay live.
@@ -321,7 +347,9 @@ async function run(){
     assert.equal(suggestions.at(-1),path.join(documents,'original (1).bin'));
     assert.equal(fs.readFileSync(existing,'utf8'),'keep');
     assert.ok(manager.prepareSave(main.webContents,{name:'忽略建议.txt',directory:'downloads'}));
+    await click('#clear');assert.ok(await exists('#undo:not([hidden])'));
     const latest=await blob('第二份.txt',17);
+    assert.ok(await exists('#undo[hidden]'),'newest records must retain their place at the cap');
     assert.equal(suggestions.at(-1),path.join(files,'original.bin'));
     assert.deepEqual(saved().map(row=>row.file),[latest]);assert.ok(fs.existsSync(prior));
     assert.equal(await read(`document.querySelectorAll('#records li').length`),1);

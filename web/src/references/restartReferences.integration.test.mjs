@@ -17,12 +17,13 @@ const original='先读 '+referenceToken({kind:'doc',id:'17',label:'部署文档'
 function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
 const flush=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
 function harness({draft='',confirm=async()=>{},remove=async()=>({deletedRootTurns:['turn']}),load=async()=>{}}={}){
- const calls={deleted:[],saved:[],closed:0,loaded:0,resets:0,errors:[]};
+ const calls={deleted:[],saved:[],closed:0,loaded:0,resets:0,errors:[],forgotten:[]};
  const turn={user:{turnUuid:'turn',content:original,attachments:[]}};
  let operations=[{opId:'survivor',turnUuid:'safe',runRootTurnId:'safe'}, {opId:'deleted',turnUuid:'turn',runRootTurnId:'turn'}];
  const ctx=vm.createContext({componentMounted:true,activeConversationUuid:ref('current'),isLocalConversation:ref(false),deletingTurnUuid:ref(''),running:ref(false),turns:ref([turn]),draft:ref(draft),draftEditRevision:0,lastFrameSeq:ref(1),plainText:x=>x,
   ElMessageBox:{confirm},ElMessage:{warning(){},success(){},error:x=>calls.errors.push(x)},apiError:String,
   Api:{deleteConversationTurnSuffix:async (...args)=>{calls.deleted.push(args);return remove();}},
+  forgetSnapshot:key=>calls.forgotten.push(key),
   closeWs:()=>calls.closed++,resetOperationStore:()=>{calls.resets++;operations=[];},loadRequestGeneration:0,overviewFilesRevision:ref(0),
   orderedOperationsList:()=>operations,replaceOperationSnapshots:next=>{operations=next;},
   projectOperationMessages:next=>next.map(op=>({role:'user',content:op.opId})),
@@ -42,6 +43,8 @@ test('committed deletion clears the removed turn before its fresh HTTP state arr
  try{
   const job=h.run();await flush();
   assert.equal(h.calls.resets,1);
+  assert.deepEqual(h.calls.forgotten,['chat:current']);
+  assert.deepEqual(h.calls.errors,[]);
   assert.equal(h.ctx.overviewFilesRevision.value,1, 'invalidate loaded history at commit, not after the HTTP refresh');
   assert.deepEqual(h.ctx.messages.value.map(m=>m.content),['survivor']);
   assert.deepEqual(h.ctx.chatState.value.operations.map(op=>op.opId),['survivor']);

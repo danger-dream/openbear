@@ -21,6 +21,7 @@ from app.db.maintenance import prune_rows
 from app.html_chunking import split_html_chunks
 from app.lifecycle import wait_for_startup
 from app.logging import get_logger
+from app import notifications
 from app.telegram_ui import send_rich
 from app.web_telegram_replies import bind_message, link_keyboard, reply_keyboard
 from app.work_items import WorkItemsDAO
@@ -45,6 +46,31 @@ def _json_loads(value: Any, default: Any) -> Any:
     except Exception:
         return default
     return parsed
+
+
+def agent_event(event: dict[str, Any]) -> dict[str, Any] | None:
+    kind = event.get('type')
+    nested = event.get("payload") if isinstance(event.get("payload"), dict) else event
+    if kind == "tool_result" and str(event.get("name") or "") in _AGENT_TASK_TOOLS:
+        parsed_result = _json_loads(event.get("result"), {})
+        if isinstance(parsed_result, dict):
+            nested = parsed_result
+    task = nested.get("task") if isinstance(nested.get("task"), dict) else {}
+    tool_name = str(event.get("name") or nested.get("toolName") or "")
+    task_uuid = str(task.get("taskUuid") or nested.get("taskUuid") or event.get("taskUuid") or "").strip()
+    status = str(task.get("status") or nested.get("status") or event.get("status") or "").strip()
+    if (tool_name in _AGENT_TASK_TOOLS or kind == "task_notification") and task_uuid:
+        payload = {
+            "taskUuid": task_uuid,
+            "title": _safe_text(task.get("title") or task.get("displayName") or nested.get("title") or "", 120),
+            "status": status,
+        }
+        if task_uuid.startswith("collab:"):
+            # A conversation-request result always reports status=completed; only its
+            # summary carries the receiver and the real request state.
+            payload.update(source="collab", title=_safe_text(nested.get("summary") or payload["title"], 120))
+        return payload
+    return None
 
 
 def _safe_text(value: Any, limit: int = 160) -> str:
@@ -274,6 +300,8 @@ class WebTaskTelegramNotifier:
         whitelist = {int(value) for value in self.config.telegram.whitelist_ids}
         if owner <= 0 or owner not in whitelist:
             raise ValueError("owner_not_whitelisted")
+        if not await notifications.enabled(self.db.conn, owner, 'tg'):
+            raise ValueError('target_disabled')
         cfg = self.config.web.task_notifications
         events = "、".join(cfg.events) if cfg.events else "未选择事件"
         message = await send_rich(
@@ -316,14 +344,14 @@ class WebTaskTelegramNotifier:
         cfg.enabled, cfg.include_result = True, True
         cfg.events = list(dict.fromkeys([*cfg.events, "task_completed", "task_failed", "task_interrupted"]))
         await self.db.conn.execute(
-            "UPDATE web_tg_notification_runs SET config_json=?, threshold_at=MIN(threshold_at, ?), updated_at=? WHERE root_turn_uuid=? AND status='running'",
+            "UPDATE web_tg_notification_runs SET direct_reply=1, config_json=?, threshold_at=MIN(threshold_at, ?), updated_at=? WHERE root_turn_uuid=? AND status='running'",
             (cfg.model_dump_json(by_alias=True), _now(), _now(), root),
         )
         await self.db.conn.commit()
 
     async def send_notice(
         self, key: str, *, owner_chat_id: int, title: str, text: str, link: tuple[str, str] | None = None,
-        conversation_uuid: str = "", internal_chat_id: int = 0, text_html: bool = False,
+        conversation_uuid: str = "", internal_chat_id: int = 0, text_html: bool = False, conn=None,
     ) -> bool:
         """Queue a notice that is not the result of a task turn.
 
@@ -334,8 +362,10 @@ class WebTaskTelegramNotifier:
         owner = int(owner_chat_id or 0)
         if not key or owner <= 0 or owner not in {int(value) for value in self.config.telegram.whitelist_ids}:
             return False
+        if not await notifications.enabled(conn or self.db.conn, owner, 'tg'):
+            return False
         now = _now()
-        await self.db.conn.execute(
+        await (conn or self.db.conn).execute(
             """
             INSERT OR IGNORE INTO web_tg_notification_runs (
               root_turn_uuid, conversation_uuid, owner_chat_id, internal_chat_id,
@@ -351,7 +381,7 @@ class WebTaskTelegramNotifier:
             payload["html"] = True
         if link:
             payload["link"] = {"path": link[0], "label": link[1]}
-        await self._queue_event(key, "notice", "notice", payload, deliver_after=now)
+        await self._queue_event(key, "notice", "notice", payload, deliver_after=now, conn=conn)
         return True
 
     async def register(self, event: dict[str, Any], *, owner_chat_id: int, internal_chat_id: int, title: str, model: str, config_override: WebTaskNotificationsConfig | None = None) -> None:
@@ -364,6 +394,8 @@ class WebTaskTelegramNotifier:
         whitelist = {int(value) for value in self.config.telegram.whitelist_ids}
         if not root or owner <= 0 or owner not in whitelist:
             return
+        if not direct and not await notifications.enabled(self.db.conn, owner, 'tg'):
+            return
         now = _now()
         event_ts_ms = int(event.get("ts") or 0)
         started_at = event_ts_ms // 1000 if event_ts_ms > 0 else now
@@ -374,8 +406,8 @@ class WebTaskTelegramNotifier:
             INSERT OR IGNORE INTO web_tg_notification_runs (
               root_turn_uuid, conversation_uuid, owner_chat_id, internal_chat_id,
               title, model, status, config_json, result_text, started_at,
-              threshold_at, completed_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, '', ?, ?, 0, ?, ?)
+              threshold_at, completed_at, created_at, updated_at, direct_reply
+            ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, '', ?, ?, 0, ?, ?, ?)
             """,
             (
                 root,
@@ -389,6 +421,7 @@ class WebTaskTelegramNotifier:
                 threshold_at,
                 now,
                 now,
+                int(direct),
             ),
         )
         await self.db.conn.commit()
@@ -445,25 +478,9 @@ class WebTaskTelegramNotifier:
                 )
             return
         if kind in {"tool_progress", "tool_result", "task_notification"}:
-            nested = event.get("payload") if isinstance(event.get("payload"), dict) else event
-            if kind == "tool_result" and str(event.get("name") or "") in _AGENT_TASK_TOOLS:
-                parsed_result = _json_loads(event.get("result"), {})
-                if isinstance(parsed_result, dict):
-                    nested = parsed_result
-            task = nested.get("task") if isinstance(nested.get("task"), dict) else {}
-            tool_name = str(event.get("name") or nested.get("toolName") or "")
-            task_uuid = str(task.get("taskUuid") or nested.get("taskUuid") or event.get("taskUuid") or "").strip()
-            status = str(task.get("status") or nested.get("status") or event.get("status") or "").strip()
-            if (tool_name in _AGENT_TASK_TOOLS or kind == "task_notification") and task_uuid:
-                payload = {
-                    "taskUuid": task_uuid,
-                    "title": _safe_text(task.get("title") or task.get("displayName") or nested.get("title") or "", 120),
-                    "status": status,
-                }
-                if task_uuid.startswith("collab:"):
-                    # A conversation-request result always reports status=completed; only its
-                    # summary carries the receiver and the real request state.
-                    payload.update(source="collab", title=_safe_text(nested.get("summary") or payload["title"], 120))
+            payload = agent_event(event)
+            if payload:
+                task_uuid, status = payload['taskUuid'], payload['status']
                 if status == "running":
                     await self._queue_selected(run, "agent_started", f"agent_started:{task_uuid}", payload)
                 elif status in _AGENT_TERMINAL:
@@ -501,6 +518,11 @@ class WebTaskTelegramNotifier:
         )
         await self.db.conn.commit()
         event_type = {"completed": "task_completed", "failed": "task_failed", "interrupted": "task_interrupted"}[normalized]
+        if not run['direct_reply'] and not root_turn_uuid.startswith('cron-result:'):
+            route = await self.db.conn.execute('SELECT 1 FROM webhook_notification_routes WHERE root_turn_uuid=?', (root_turn_uuid,))
+            if not await route.fetchone() and not await notifications.telegram_allowed(
+                    self.db.conn, run['owner_chat_id'], 'completed' if normalized == 'completed' else 'failed'):
+                return
         result = str(run.get("result_text") or "")
         if normalized == "completed" and config.include_result and result:
             result = await self._with_work_items(run, root_turn_uuid, result)
@@ -537,6 +559,8 @@ class WebTaskTelegramNotifier:
 
     async def _queue_selected(self, run: dict[str, Any], event_type: str, key: str, payload: dict[str, Any]) -> None:
         cfg = self._run_config(run)
+        if event_type == 'agent_finished' and not await notifications.telegram_allowed(self.db.conn, run['owner_chat_id'], 'agent'):
+            return
         if not cfg.enabled or event_type not in cfg.events:
             return
         now = _now()
@@ -548,11 +572,11 @@ class WebTaskTelegramNotifier:
             deliver_after=max(now, int(run.get("threshold_at") or now)),
         )
 
-    async def _queue_event(self, root: str, event_type: str, key: str, payload: dict[str, Any], *, deliver_after: int) -> None:
+    async def _queue_event(self, root: str, event_type: str, key: str, payload: dict[str, Any], *, deliver_after: int, conn=None) -> None:
         if not root:
             return
         now = _now()
-        await self.db.conn.execute(
+        await (conn or self.db.conn).execute(
             """
             INSERT OR IGNORE INTO web_tg_notification_outbox (
               delivery_key, root_turn_uuid, event_type, payload_json, state,
@@ -570,7 +594,8 @@ class WebTaskTelegramNotifier:
                 now,
             ),
         )
-        await self.db.conn.commit()
+        if conn is None:
+            await self.db.conn.commit()
         self._wake.set()
 
     async def _worker_loop(self) -> None:
@@ -690,6 +715,10 @@ class WebTaskTelegramNotifier:
         whitelist = {int(value) for value in self.config.telegram.whitelist_ids}
         if owner <= 0 or owner not in whitelist:
             await self._mark(delivery, "failed", "owner_not_whitelisted")
+            return
+        direct = run['direct_reply'] and delivery.event_type in ('result', 'task_completed', 'task_failed', 'task_interrupted')
+        if not direct and not await notifications.delivery_live(self.db.conn, owner, 'tg', 'tg', delivery.id):
+            await self._mark(delivery, 'cancelled', 'notice_inactive')
             return
         try:
             if delivery.event_type == "result":

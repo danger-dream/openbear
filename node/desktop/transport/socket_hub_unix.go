@@ -4,8 +4,6 @@ package transport
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net"
 	"os"
 	"sync"
@@ -86,7 +84,7 @@ func (h *SocketHub) Close() error {
 
 // Acquire returns a WorkerSession bound to the currently attached desktop agent.
 func (h *SocketHub) Acquire(ctx context.Context) (*WorkerSession, error) {
-	deadline := time.NewTimer(6 * time.Second)
+	deadline := time.NewTimer(2 * time.Second)
 	defer deadline.Stop()
 	for {
 		h.mu.Lock()
@@ -111,7 +109,7 @@ func (h *SocketHub) Acquire(ctx context.Context) (*WorkerSession, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-deadline.C:
-			return nil, fmt.Errorf("未检测到在线的桌面会话助手: %w", errors.New("agent timeout"))
+			return nil, ErrAgentStarting
 		}
 	}
 }

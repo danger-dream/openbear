@@ -2,6 +2,7 @@ package windesk
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -27,6 +28,57 @@ func TestValidate(t *testing.T) {
 	}
 	if decode(t, `{"t":"config","monitor":0,"fps":30,"kbps":4500,"height":1080,"audio":false}`).validConfig() {
 		t.Fatal("missing control field")
+	}
+}
+
+func TestUserClipboardDoesNotInheritViewerTextBudget(t *testing.T) {
+	text := strings.Repeat("画面", maxText)
+	if validText(text) || !validClipboard(text, len(text)) || !validClipboard(text, 0) || validClipboard(text, len(text)-1) || validClipboard("x\x00y", 0) {
+		t.Fatal("unexpected clipboard capacity or invalid text")
+	}
+}
+
+func TestTypeUnicodeTextHandlesNewlinesTabsAndSurrogates(t *testing.T) {
+	var events []nativeInput
+	err := typeUnicodeText("A\n\t汉🐻", func(batch []nativeInput) int {
+		events = append(events, batch...)
+		return len(batch)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A (2) + Enter (2) + Tab (2) + 汉 + 🐻 (2+4 = 6) => 12 events
+	if len(events) != 12 {
+		t.Fatalf("expected 12 events, got %d", len(events))
+	}
+}
+
+func TestSingleShortcutReleasesOnlyPressedKeys(t *testing.T) {
+	codes := []string{"ControlLeft", "ShiftLeft", "KeyS"}
+	for n := 0; n <= 6; n++ {
+		var batches [][]nativeInput
+		err := tapChord(codes, func(b []nativeInput) int {
+			batches = append(batches, b)
+			if len(batches) == 1 {
+				return n
+			}
+			return len(b)
+		})
+		if (n == 6) != (err == nil) || len(batches[0]) != 6 {
+			t.Fatalf("unexpected result after %d events: %v", n, err)
+		}
+		if n > 0 && n < 6 {
+			if len(batches) != 2 || !slices.Equal(batches[1], batches[0][6-min(n, 6-n):]) {
+				t.Fatalf("invalid releases after %d events", n)
+			}
+		}
+		for i, key := range codes {
+			down, _ := keyEvent(key, true)
+			up, _ := keyEvent(key, false)
+			if batches[0][i] != down || batches[0][5-i] != up {
+				t.Fatalf("wrong sequence for %s", key)
+			}
+		}
 	}
 }
 
@@ -78,6 +130,24 @@ func TestNativeInput(t *testing.T) {
 	for i, u := range []uint16{0x6c49, 0x5b57, 0xd83d, 0xdc3b} {
 		if events[2*i] != keyboard(0, u, 4) || events[2*i+1] != keyboard(0, u, 6) {
 			t.Fatal("wrong Unicode flags")
+		}
+	}
+}
+
+func TestTextFailurePreservesEarlierProgress(t *testing.T) {
+	for _, text := range []string{strings.Repeat("a", 129), "ok\n", "ok\t", "\nx", "\t\n"} {
+		for failed, want := range []string{"desktop_input_denied", "desktop_input_incomplete"} {
+			calls := 0
+			err := typeUnicodeText(text, func(events []nativeInput) int {
+				calls++
+				if calls == failed+1 {
+					return 0
+				}
+				return len(events)
+			})
+			if err == nil || err.Error() != want || calls != failed+1 {
+				t.Fatalf("batch %d: got %v after %d calls, want %s", failed, err, calls, want)
+			}
 		}
 	}
 }

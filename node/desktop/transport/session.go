@@ -96,6 +96,7 @@ func (d *displayStream) observe(p []byte, tagged bool) ([]byte, bool) {
 type MediaQueue struct {
 	mu         sync.Mutex
 	paused     atomic.Bool
+	latest     atomic.Bool
 	waitingKey bool
 	Packets    chan []byte
 	Dropped    atomic.Uint64
@@ -141,6 +142,26 @@ func (q *MediaQueue) Offer(p []byte) {
 			return
 		}
 		q.waitingKey, q.lost = false, false
+	}
+	// While the last hop is saturated, never queue another chain behind a
+	// newer keyframe. Only discard packets that have not yet been sealed.
+	if q.latest.Load() && (len(q.Packets) == cap(q.Packets) || len(q.Packets) > 0 && KeyFrame(videoPayload(p))) {
+		for len(q.Packets) > 0 {
+			select {
+			case <-q.Packets:
+				q.Dropped.Add(1)
+			default:
+			}
+		}
+		if !KeyFrame(videoPayload(p)) {
+			q.Dropped.Add(1)
+			q.lost = true
+			select {
+			case q.Request <- struct{}{}:
+			default:
+			}
+			return
+		}
 	}
 	select {
 	case q.Packets <- p:
@@ -237,11 +258,16 @@ func (s *call) session(ws *WorkerSession) {
 			policy[k] = v
 		}
 	}
+	if via == "relay" {
+		policy["relayAck"] = true
+	}
+	policySent := time.Now()
 	if status(policy) != nil {
 		return
 	}
 	in, out := ws.In, ws.Out
 	// Bounded queue (6 frames) tolerates short WAN/QUIC jitter without building stale backlog.
+	window := relayWindow{wake: make(chan struct{}, 1)}
 	q := MediaQueue{Packets: make(chan []byte, 6), Request: make(chan struct{}, 1)}
 	audio := make(chan []byte, 4)
 	var audioDropped atomic.Uint64
@@ -340,6 +366,7 @@ func (s *call) session(ws *WorkerSession) {
 	go func() {
 		defer s.cancel()
 		video, sound := q.Packets, audio
+		relay := first.via == "relay"
 		// Before a switch the relay writer alone owns both queues. After the
 		// switch barrier only the dedicated writer consumes them.
 		split := func(media sendFunc) {
@@ -388,7 +415,13 @@ func (s *call) session(ws *WorkerSession) {
 			return send(p) == nil
 		}
 		for {
+			ready := video
+			if relay && window.full() {
+				ready = nil
+			}
 			select {
+			case <-window.wake:
+				continue
 			case <-s.ctx.Done():
 				return
 			case <-s.replaced:
@@ -403,6 +436,10 @@ func (s *call) session(ws *WorkerSession) {
 				}
 				select {
 				case next := <-change.resume:
+					relay = next.via == "relay"
+					if !relay {
+						q.latest.Store(false)
+					}
 					writer = next.write
 					split(next.media)
 				case <-s.ctx.Done():
@@ -420,9 +457,12 @@ func (s *call) session(ws *WorkerSession) {
 				if send(p) != nil {
 					return
 				}
-			case p := <-video:
+			case p := <-ready:
 				if q.paused.Load() {
 					continue
+				}
+				if relay {
+					window.sent.Add(uint64(len(p)))
 				}
 				if send(p) != nil {
 					return
@@ -442,6 +482,8 @@ func (s *call) session(ws *WorkerSession) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	last := time.Now()
+	var held heldInputs
+	defer held.clear()
 	lastIDR := time.Time{}
 	var active, desired Config
 	var budget FrameBudget
@@ -455,22 +497,46 @@ func (s *call) session(ws *WorkerSession) {
 	write := func(p []byte) bool { _, err := in.Write(append(p, '\n')); return err == nil }
 	defer func() { write([]byte(`{"t":"release"}`)) }()
 	// Closing the worker on cancellation also releases held inputs, even if a write is blocked.
+	var retryIDR <-chan time.Time
 	askIDR := func() {
-		if !q.paused.Load() && time.Since(lastIDR) > 350*time.Millisecond {
-			lastIDR = time.Now()
-			write([]byte(`{"t":"idr"}`))
+		if q.paused.Load() || finishing.Load() {
+			return
+		}
+		if wait := 350*time.Millisecond - time.Since(lastIDR); wait > 0 {
+			// Don't wait for the next stats tick if the last ACK has
+			// already arrived and there's no decodable frame left.
+			if retryIDR == nil {
+				retryIDR = time.After(wait)
+			}
+			return
+		}
+		retryIDR = nil
+		lastIDR = time.Now()
+		write([]byte(`{"t":"idr"}`))
+	}
+	recoverVideo := func() {
+		if (via != "relay" || !window.full()) && q.needsKey() {
+			askIDR()
 		}
 	}
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
+		case <-held.timeout:
+			held.clear()
+			if !write([]byte(`{"t":"release"}`)) {
+				return
+			}
 		case <-onlyPrimary:
 			// The worker moved to the only remaining screen. Congestion and
 			// recovery must not replay an unplugged monitor from either copy.
 			active.Monitor, desired.Monitor = 0, 0
+		case <-retryIDR:
+			retryIDR = nil
+			recoverVideo()
 		case <-q.Request:
-			if !finishing.Load() && !q.paused.Load() {
+			if via != "relay" || !window.full() {
 				askIDR()
 			}
 		case <-tick.C:
@@ -480,9 +546,7 @@ func (s *call) session(ws *WorkerSession) {
 			}
 			// A replacement keyframe may itself have overflowed the queue while
 			// requests were throttled. Retry even if the desktop is now idle.
-			if !finishing.Load() && q.needsKey() {
-				askIDR()
-			}
+			recoverVideo()
 			fps, idrs := frames.Swap(0), keys.Swap(0)
 			kbps := sent.Swap(0) * 8 / 1000
 			lines = metrics(time.Since(started), via, fps, kbps, rtt, true)
@@ -492,7 +556,7 @@ func (s *call) session(ws *WorkerSession) {
 					return
 				}
 			}
-			if !q.paused.Load() && budget.Observe(active, fps, idrs) {
+			if !q.paused.Load() && !held.active() && budget.Observe(active, fps, idrs) {
 				active.FPS = budget.Ceiling
 				if !write(JSONBytes(active)) {
 					return
@@ -501,21 +565,29 @@ func (s *call) session(ws *WorkerSession) {
 				good, bad = 0, 0
 			}
 			d := q.Dropped.Load()
-			if !q.paused.Load() {
+			if !q.paused.Load() && desired.FPS > 0 && !finishing.Load() {
 				bad, good = observeNetwork(bad, good, d-prevDrop, fps)
-				if desired.FPS > 0 && time.Since(lastChange) >= 3*time.Second && (bad >= 3 || good >= 4) {
-					newCfg := adaptNetwork(active, desired, budget.Ceiling, bad >= 3)
+				next := active
+				if via == "relay" && window.limit.Load() != 0 {
+					next.Kbps = window.target(active.Kbps, d-prevDrop, cap(q.Packets))
+				}
+				if next == active && time.Since(lastChange) >= 3*time.Second && (bad >= 3 || good >= 4) {
+					next = adaptNetwork(active, desired, budget.Ceiling, bad >= 3, held.active())
 					bad, good = 0, 0
-					if newCfg != active {
-						lastChange = time.Now()
-						active = newCfg
-						if !write(JSONBytes(active)) {
-							return
-						}
+				}
+				if next != active {
+					bad, good = 0, 0
+					lastChange = time.Now()
+					active = next
+					if !write(JSONBytes(active)) {
+						return
 					}
 				}
 			}
 			prevDrop = d
+			if via == "relay" && window.limit.Load() != 0 {
+				window.resize(active.Kbps, rtt)
+			}
 			p := append([]byte{3}, JSONBytes(Envelope{
 				"t": "stats", "rtt": max(0, rtt), "fps": fps, "kbps": kbps,
 				"dropped": d, "targetFps": active.FPS, "targetKbps": active.Kbps,
@@ -534,17 +606,19 @@ func (s *call) session(ws *WorkerSession) {
 				s.stop("a packet from the viewer did not open")
 				return
 			}
-			last = time.Now()
 			var msg struct {
 				T, Text, Code, Action string
 				Queue, SessionID      int
 				Time, Rtt             int64
+				Received              *uint64
 				Paused                *bool
 				DisplayIDs            bool
 			}
 			if len(p) > 130<<10 || json.Unmarshal(p, &msg) != nil || len(msg.Text) > 65536 || len(msg.Code) > 48 {
 				continue
 			}
+			last = time.Now()
+			held.refresh()
 			if finishing.Load() {
 				if msg.T == "stopped" {
 					select {
@@ -565,6 +639,7 @@ func (s *call) session(ws *WorkerSession) {
 					return
 				}
 				last = time.Now()
+				held.refresh()
 				if next != via {
 					via = next
 					pongSent, rtt, bad, good = false, -1, 0, 0
@@ -593,12 +668,26 @@ func (s *call) session(ws *WorkerSession) {
 				bad, good = 0, 0
 				prevDrop = q.Dropped.Load()
 				lastChange = time.Now()
+				held.clear()
 				if !write(JSONBytes(Envelope{"t": "pause", "paused": *msg.Paused})) {
 					return
 				}
 				if !*msg.Paused {
 					lastIDR = time.Time{}
 					askIDR()
+				}
+				continue
+			case "relayAck":
+				if via == "relay" && msg.Received != nil {
+					// The initial ACK precedes the first config, so its round trip
+					// excludes video queued on the last hop.
+					sample := rtt
+					if *msg.Received == 0 && window.limit.Load() == 0 {
+						sample = max(1, time.Since(policySent).Milliseconds())
+					}
+					window.acknowledge(*msg.Received, active.Kbps, sample)
+					q.latest.Store(window.limit.Load() != 0)
+					recoverVideo()
 				}
 				continue
 			case "feedback":
@@ -617,20 +706,29 @@ func (s *call) session(ws *WorkerSession) {
 				}
 				c.Limit(s.control)
 				c.Metrics = lines
-				if active.Control && !c.Control {
+				if active.Control && (!c.Control || c.Monitor != desired.Monitor) {
+					held.clear()
 					write([]byte(`{"t":"release"}`))
 				}
-				if c.FPS != desired.FPS || c.Kbps != desired.Kbps || c.Monitor != desired.Monitor || c.Height != desired.Height {
+				keepRate := c.FPS == desired.FPS && c.Kbps == desired.Kbps && c.Monitor == desired.Monitor && c.Height == desired.Height
+				if !keepRate {
 					budget = FrameBudget{Ceiling: c.FPS}
 				}
 				desired = c
+				if keepRate {
+					c.FPS, c.Kbps = active.FPS, active.Kbps
+				}
 				c.FPS = min(c.FPS, budget.Ceiling)
 				active = c
+				if via == "relay" && window.limit.Load() != 0 {
+					window.resize(c.Kbps, rtt)
+				}
 				lastChange = time.Now()
 				prevDrop = q.Dropped.Load()
 				bad, good = 0, 0
 				p = JSONBytes(c)
 			case "release":
+				held.clear()
 				p = []byte(`{"t":"release"}`)
 			case "idr":
 				askIDR()
@@ -674,6 +772,7 @@ func (s *call) session(ws *WorkerSession) {
 				if json.Unmarshal(p, &obj) != nil || obj["t"] != msg.T {
 					continue
 				}
+				held.observe(msg.T, msg.Code, obj)
 				p = JSONBytes(obj)
 			default:
 				continue

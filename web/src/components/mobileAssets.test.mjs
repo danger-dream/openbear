@@ -34,6 +34,10 @@ test('document search reuses in-flight reads, retries only failures and rejects 
   search.index();assert.equal(pending.length,3);assert.equal(pending[2].id,2);
   rows.value=[{id:3}];await nextTick();pending[3].resolve({item:{id:3,content:'乙'}});await settle();pending[2].resolve({item:{id:2,content:'过期'}});await settle();
   assert.equal(search.bodies.value.size,1);assert.equal(search.bodies.value.get(3),'乙');assert.equal(search.failed.value,false);
+  runtime.discard();assert.equal(search.bodies.value.get(3),'乙');
+  query.value='';await nextTick();runtime.discard();assert.equal(search.bodies.value.size,0);
+  query.value='丙';await nextTick();query.value='';await nextTick();runtime.discard();
+  pending[4].resolve({item:{id:3,content:'丙'}});await settle();assert.equal(search.bodies.value.size,0);
 });
 
 test('credential searches never inspect values and preserve usage and never-used semantics',()=>{

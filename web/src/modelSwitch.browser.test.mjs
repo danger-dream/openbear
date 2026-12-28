@@ -29,6 +29,9 @@ test('model menu fits desktop, phone and dark phone', {skip:!chromium,timeout:18
     await page.route('**/api/**',async route=>{
       const req=route.request();
       const {status,json}=backend.handle({path:new URL(req.url()).pathname,method:req.method(),body:req.postDataJSON()});
+      if(new URL(req.url()).pathname==='/api/rath/options'){
+        json.models.push({...json.models[0],key:'Parrot备用/gpt',provider:'Parrot备用',contextWindow:800000,rolloverTriggerTokens:500000});
+      }
       await route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
     });
     await page.routeWebSocket('**/api/**',backend.socket);
@@ -57,6 +60,16 @@ test('model menu fits desktop, phone and dark phone', {skip:!chromium,timeout:18
     await option.waitFor();
     await page.waitForFunction(()=>document.getAnimations().every(a=>a.playState!=='running'));
     if(width<761){
+      const channels=page.locator('.rcm-stacked-ch-pills');
+      assert.deepEqual(await channels.locator('button').allTextContents(),['source','Parrot备用']);
+      assert.ok(await channels.evaluate(el=>{
+        const r=el.getBoundingClientRect(),stats=el.parentElement.querySelector('.rcm-context').getBoundingClientRect();
+        return stats.top>=r.bottom&&el.scrollWidth<=el.clientWidth&&[...el.children].every(btn=>{
+          const box=btn.getBoundingClientRect();
+          return box.left>=r.left&&box.right<=r.right&&box.bottom<=r.bottom&&box.height>=32;
+        });
+      }),'both channels fit above the context statistics without scrolling');
+      assert.match(await page.locator('.rcm-context').textContent(),/上下文 128K.*已用.*压缩阈值 89\.6K/);
       const input=page.locator('.rcm-stacked-search input');
       await input.fill('claude');
       await page.setViewportSize({width,height:345});

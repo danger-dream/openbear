@@ -27,7 +27,6 @@ defineEmits(['toggle']);
 .ov-heading { display: flex; align-items: center; gap: 2px; margin-inline: -5px; }
 h3 { flex: 1; min-width: 0; margin: 0; }
 .ov-fold { display: flex; align-items: center; width: 100%; min-height: 32px; padding: 0 5px; gap: 7px; border-radius: 7px; white-space: nowrap; font-size: var(--ob-size-body); line-height: var(--ob-line-body); font-weight: var(--ob-weight-title); color: var(--ob-text-strong); }
-.ov-fold:hover { background: var(--ob-hover); }
 small { color: var(--ob-text-muted); font-size: var(--ob-size-caption); font-weight: var(--ob-weight-regular); font-variant-numeric: tabular-nums; }
 .ov-chevron { color: var(--ob-text-muted); margin-left: -4px; transition: transform var(--ob-feedback); }
 .is-folded .ov-chevron { transform: rotate(-90deg); }

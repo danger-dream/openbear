@@ -213,10 +213,13 @@ function bringToFront() {
 	if (!panelZ.value || panelZ.value <= top) panelZ.value = nextZIndex();
 }
 
+let tasksGeneration = 0;
 async function loadTasks() {
+	const generation = ++tasksGeneration;
 	tasksLoading.value = true;
 	try {
 		const data = await Api.assistantConversations();
+		if (generation !== tasksGeneration) return;
 		tasks.value = data?.items || [];
 		tasksComplete.value = tasks.value.length < 40;
 		for (const item of tasks.value) if (item.assistantScope) scopeOfConversation.set(item.conversationUuid, item.assistantScope);
@@ -225,7 +228,7 @@ async function loadTasks() {
 			conversationUuid.value = localId(scope.value.key);
 		}
 	} catch { /* The list is a convenience; the panel keeps working without it. */ }
-	finally { tasksLoading.value = false; }
+	finally { if (generation === tasksGeneration) tasksLoading.value = false; }
 }
 
 function remember(key, uuid) {
@@ -574,14 +577,16 @@ watch(() => props.page, () => { if (open.value) void nextTick(() => refreshSumma
 // The list keeps up with runs starting and finishing while it can be seen.
 let tasksTimer = 0;
 watch(() => referenceCatalog.treeStatus, () => {
-	if (!open.value) return;
+	if (!open.value || document.hidden) return;
 	window.clearTimeout(tasksTimer);
 	tasksTimer = window.setTimeout(() => void loadTasks(), 600);
 });
-watch(open, (value) => {
+function syncSummaryTimer() {
 	window.clearInterval(summaryTimer);
-	if (value) summaryTimer = window.setInterval(refreshSummary, 1200);
-});
+	window.clearTimeout(tasksTimer);
+	if (open.value && !document.hidden) summaryTimer = window.setInterval(refreshSummary, 1200);
+}
+watch(open, syncSummaryTimer);
 
 onMounted(() => {
 	media = window.matchMedia?.("(max-width: 760px)") || null;
@@ -591,6 +596,7 @@ onMounted(() => {
 	window.addEventListener("storage", onStorage);
 	window.addEventListener("focusout", keepFocus, true);
 	window.addEventListener("openbear:open-assistant", onOpenRequest);
+	document.addEventListener('visibilitychange', syncSummaryTimer);
 	stopSelection = trackSelection();
 });
 onBeforeUnmount(() => {
@@ -600,6 +606,8 @@ onBeforeUnmount(() => {
 	window.removeEventListener("resize", onResize);
 	window.removeEventListener("storage", onStorage);
 	window.removeEventListener("focusout", keepFocus, true);
+	tasksGeneration++;
+	document.removeEventListener('visibilitychange', syncSummaryTimer);
 	window.removeEventListener("openbear:open-assistant", onOpenRequest);
 	stopSelection?.();
 	stopWatchingDrawers?.();

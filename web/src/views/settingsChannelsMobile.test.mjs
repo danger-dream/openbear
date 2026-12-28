@@ -240,7 +240,7 @@ test('compiled native section picker exposes every settings section and uses exi
   const hints = view.nodes.filter(n => n.props?.popperClass === 'settings-icon-tip');
   assert.deepEqual(hints.map(n => n.props.content), [...r.run('sections').map(item => item.hint), '重启 OpenBear']);
   assert.ok(hints.every(n => n.props.showAfter === 170));
-  assert.deepEqual(options.map(n => n.props.value), ['channels', 'templates', 'agents', 'system-settings', 'sessions', 'logs', 'client', 'install-app']);
+  assert.deepEqual(options.map(n => n.props.value), ['channels', 'templates', 'agents', 'system-settings', 'notification-management', 'sessions', 'logs', 'client', 'install-app']);
   assert.ok(view.html.includes('安装应用 (PWA)'));
   for (const option of options) {
     select.props.onChange({target: {value: option.props.value}}); await Vue.nextTick();

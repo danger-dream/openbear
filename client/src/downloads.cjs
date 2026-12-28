@@ -6,7 +6,7 @@ const {pathToFileURL}=require('node:url');
 const surface=require('./surface.cjs');
 const {windowOptions,bindFrame}=require('./frame.cjs');
 const {bindInput}=require('./window-actions.cjs');
-const {auxiliaryLayout,showWindow}=require('./main-layout.cjs');
+const {auxiliaryLayout,showWindow,popupRegion}=require('./main-layout.cjs');
 const maxRecords=1000,suggestionLifetime=5000;
 function historyLimit(){
   const limit=surface.rules('downloads')?.historyLimit;
@@ -72,18 +72,21 @@ function record({state,file,name,size,time}){
   return {id:randomUUID(),name:plainName(name),file,state,size:Number.isSafeInteger(size)&&size>0?size:0,time};
 }
 
-function downloadsWindow({windowFor,settings,prefs,dark,main,changed,moved}){
-  const storage=path.join(app.getPath('userData'),'downloads.json');
+function downloadsWindow({windowFor,settings,prefs,dark,main,changed,moved,partition,name}){
+  const legacy=!partition||prefs.state.downloadsOwner===partition;
+  const storage=path.join(app.getPath('userData'),legacy?'downloads.json':`downloads-${partition.slice('persist:'.length)}.json`);
   const tasks=new Map(),requested=new Map(),suggestions=new Map();
   let meter={received:0,total:0,completedAt:0},completedAt=0;
-  let history=[],warning='',session,window,windowURL,count=0;
+  let history=[],cleared=[],warning='',session,window,windowURL,count=0;
   try{
     // The active surface may arrive after startup. Apply its retention policy
     // to each snapshot and write, not destructively at bootstrap.
     history=JSON.parse(fs.readFileSync(storage,'utf8')).slice(0,maxRecords).filter(Boolean).map(record).filter(Boolean);
   }catch(e){if(e.code!=='ENOENT')warning='read'}
   function save(){
-    history=history.slice(0,historyLimit());
+    const limit=historyLimit();
+    history=history.slice(0,limit);
+    cleared=cleared.slice(0,limit-history.length);
     // Never persist DownloadItem, its source, request headers or session information.
     const data=history.map(({name,file,state,size,time})=>({name,file,state,size,time}));
     const temp=storage+'.'+randomUUID();
@@ -112,7 +115,7 @@ function downloadsWindow({windowFor,settings,prefs,dark,main,changed,moved}){
     else if(advanced||terminal)(moved||changed)();
     if(!windowURL||!window||window.isDestroyed()||window.webContents.getURL()!==windowURL)return;
     const records=full?history.slice(0,historyLimit()).map(entry=>({...entry,openable:!!canOpen(entry)})):undefined;
-    window.webContents.send('obd:downloads-state',{active,count,records,warning,dark:dark()});
+    window.webContents.send('obd:downloads-state',{active,count,records,cleared:cleared.length,warning,dark:dark(),workspace:name?.()});
   }
   function release(task){
     tasks.delete(task.id);
@@ -227,6 +230,15 @@ function downloadsWindow({windowFor,settings,prefs,dark,main,changed,moved}){
   const trusted=win=>window===win&&!win.isDestroyed()&&win.isFocused();
   async function act(win,action,id){
     if(action==='cancel')return tasks.get(id)?.item.cancel();
+    // Keep one undo batch in this window only. Later downloads always take
+    // precedence, including when they fill the history limit before undo.
+    if(action==='clearUndoable'&&history.length){
+      cleared=history;history=[];save();publish();return;
+    }
+    if(action==='undoClear'&&cleared.length){
+      history.push(...cleared);cleared=[];save();publish();return;
+    }
+    // Older signed pages cannot offer undo; keep their confirmation.
     if(action==='clear'&&history.length){
       const batch=new Set(history);
       const {title,message,detail,buttons}=surface.rules('downloads').clear;
@@ -265,10 +277,10 @@ function downloadsWindow({windowFor,settings,prefs,dark,main,changed,moved}){
       if(windowURL)show();
       return;
     }
-    const area=screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    const {area}=popupRegion(screen,main());
     const options=windowOptions('downloads',area);
     const page=surface.file('downloads.html'),url=pathToFileURL(page).href;
-    const bindLayout=auxiliaryLayout('downloads',options,screen,prefs);
+    const bindLayout=auxiliaryLayout('downloads',options,screen,prefs,'',main);
     const win=window=windowFor(options,'downloads-preload.cjs',{partition:'obd-downloads'},true);
     bindLayout(win);
     const wc=win.webContents;
@@ -286,10 +298,13 @@ function downloadsWindow({windowFor,settings,prefs,dark,main,changed,moved}){
       try{error=await act(win,action,id)}catch{error='failed'}
       if(error&&!win.isDestroyed())wc.send('obd:downloads-error',error);
     });
-    win.once('closed',()=>{window=null;windowURL=null});
+    win.once('closed',()=>{window=null;windowURL=null;cleared=[]});
     wc.on('did-finish-load',()=>{if(window===win&&wc.getURL()===url){windowURL=url;publish();show()}});
     void win.loadFile(page).catch(()=>{if(!win.isDestroyed())win.destroy()});
   }
-  return {attach,detach,development,prepareSave,open,count:()=>count,progress:()=>meter,publish};
+  return {attach,detach,development,prepareSave,open,count:()=>count,progress:()=>meter,publish,
+    // A pending Save dialog has no visible progress row yet but is interrupted too.
+    visible:()=>!!window&&!window.isDestroyed()&&window.isVisible(),
+    busy:()=>tasks.size>0||requested.size>0};
 }
 module.exports={downloadsWindow};

@@ -12,9 +12,16 @@ self.addEventListener('message', event => {
   if (event.data?.type !== 'openbear:push-boundary' || !event.source?.url || new URL(event.source.url).origin !== self.location.origin) return;
   event.waitUntil(boundaryState({gateway: event.data.gateway === true, instanceId: String(event.data.instanceId || '')}));
 });
+// Keep the login allowlist intact. The signed-in SPA resolves the opaque
+// journal ID; a push payload never supplies a URL or an interaction to run.
+function noticeId(tag) {
+  return typeof tag === 'string' && /^ob-notice:[a-zA-Z0-9_-]{1,128}$/.test(tag) ? tag.slice(10) : '';
+}
 function notificationUrl(data) {
   const id = typeof data?.conversationUuid === "string" ? data.conversationUuid : "";
-  return id ? `/chat?id=${encodeURIComponent(id)}` : "/settings?section=system-settings&domain=notifications";
+  const notice = noticeId(data.tag);
+  const base = id ? `/chat?id=${encodeURIComponent(id)}` : notice ? '/settings?section=notification-management' : '/settings?section=system-settings&domain=notifications';
+  return notice ? `${base}&noticeId=${notice}` : base;
 }
 
 self.addEventListener("push", event => {
@@ -44,7 +51,12 @@ self.addEventListener("notificationclick", event => {
     let target = new URL("/chat", self.location.origin).href;
     try {
       const candidate = new URL(event.notification.data?.url || "/chat", self.location.origin);
-      if (candidate.origin === self.location.origin && !candidate.username && !candidate.password && ["/chat", "/settings", "/login"].includes(candidate.pathname)) target = candidate.href;
+      if (candidate.origin === self.location.origin && !candidate.username && !candidate.password && ["/chat", "/settings", "/login"].includes(candidate.pathname)) {
+        // Also upgrade an alert displayed by the previous worker before activation.
+        const notice = noticeId(event.notification.tag);
+        if (notice && candidate.pathname !== '/login') candidate.searchParams.set('noticeId', notice);
+        target = candidate.href;
+      }
     } catch { /* A malformed old notification still opens a safe app page. */ }
     const boundary = await boundaryState().catch(() => ({gateway: true}));
     if (boundary.gateway || event.notification.data?.gateway) {

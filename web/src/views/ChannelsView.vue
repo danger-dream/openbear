@@ -2106,7 +2106,7 @@ function hasDesktopEdits() {
   return (modelDialog.value || providerDialog.value) && desktopDraft && desktopDraft !== draftText();
 }
 function guardDesktopUnload(event) {
-  if (hasDesktopEdits()) event.preventDefault();
+  if (props.desktopSettings ? hasDesktopEdits() : !event.isTrusted && (providerDialog.value || modelDialog.value || modelSaving.value || providerSaving.value)) event.preventDefault();
 }
 async function closeDesktopDialog(done) {
   if (desktopSaving.value) return;
@@ -2245,8 +2245,8 @@ if (props.desktopSettings) {
   });
 }
 onMounted(() => {
+  window.addEventListener('beforeunload', guardDesktopUnload);
   if (props.desktopSettings) {
-    window.addEventListener('beforeunload', guardDesktopUnload);
     void loadList();
     return;
   }
@@ -2257,7 +2257,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   disposed = true;
-  if (props.desktopSettings) window.removeEventListener('beforeunload', guardDesktopUnload);
+  window.removeEventListener('beforeunload', guardDesktopUnload);
   ++desktopRead;
   invalidateProviderFetch();
   window.removeEventListener('resize', scheduleModelSearchViewport);

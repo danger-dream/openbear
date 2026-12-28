@@ -16,7 +16,7 @@ BUSINESS_ROOTS = frozenset({
     "conversations", "conversation-tree", "conversation-folders", "prompt-tools",
     "prompt-template", "events", "reference-catalog", "references", "reference-history",
     "audit-logs", "statistics", "mcp", "settings", "models-dev", "channels", "memory",
-    "rath", "skills", "webhooks", "cron", "inner-apps", "push", "notes", "kb-notes",
+    "rath", "skills", "webhooks", "cron", "inner-apps", "push", "notifications", "notes", "kb-notes",
 })
 
 

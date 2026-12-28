@@ -19,6 +19,7 @@ button:enabled:active { background:var(--ob-border) }
 button:focus-visible { outline:2px solid var(--ob-blue); outline-offset:1px }
 button:disabled { color:var(--ob-text-disabled); cursor:default }
 header { height:var(--obd-bar); padding-left:var(--inset); display:flex; align-items:center; flex:none; gap:9px; background:var(--ob-header); border-bottom:1px solid var(--ob-border); -webkit-app-region:drag }
+header h1 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:calc(100% - var(--obd-controls) - 68px) }
 header img { border-radius:50%; background:var(--ob-apricot-tint) }
 .obd-mac header { padding-left:82px }
 .obd-mac header img,#obd-controls::before { display:none }
@@ -62,7 +63,8 @@ progress:indeterminate::-webkit-progress-bar { background:linear-gradient(var(--
 [data-action=remove] svg { width:var(--ob-icon-inline); height:var(--ob-icon-inline) }
 footer { border-top:1px solid var(--ob-border); flex:none; display:flex; align-items:center; gap:7px; padding:5px calc(var(--inset) - 6px) 5px var(--inset); color:var(--ob-text-subtle); font-size:var(--ob-size-caption); line-height:var(--ob-line-caption) }
 footer svg { width:var(--ob-icon-inline); height:var(--ob-icon-inline) }
-#clear { margin-left:auto }
+#count { margin-right:auto }
+[data-action=undoClear] { color:var(--ob-blue) }
 #empty { height:100%; display:flex; align-items:center; justify-content:center; flex-direction:column; color:var(--ob-text-subtle); text-align:center }
 #empty svg { width:36px; height:36px; margin:0 0 12px; stroke-width:1.4; color:var(--ob-text-muted) }
 #empty p { margin:4px 0 0; font-size:var(--ob-size-control) }

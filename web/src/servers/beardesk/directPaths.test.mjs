@@ -481,8 +481,8 @@ test('a late TURN candidate is sent and a slow answer still leaves time for conn
   assert.deepEqual(promoted, ['rtc']);
 });
 
-test('an answered TURN exchange distinguishes a missing local allocation and gets one quick retry before backoff', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('an answered TURN exchange distinguishes a missing local allocation and backs off between retries', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const offers = [];
   replace(t, 'RTCPeerConnection', class {
     constructor() { this.iceGatheringState = 'complete'; this.localDescription = { sdp: 'v=0' }; }
@@ -510,9 +510,12 @@ test('an answered TURN exchange distinguishes a missing local allocation and get
   paths.signal({ t: 'answer', sdp: 'v=0', attempt: 2 });
   t.mock.timers.tick(15000);
   await flush();
-  t.mock.timers.tick(20000);
+  t.mock.timers.tick(3499);
   await flush();
   assert.equal(offers.length, 2);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(offers, [1, 2, 3]);
 });
 
 test('trickle sends the offer without waiting, queues early candidates and keeps media fragments separate', async t => {
@@ -551,4 +554,33 @@ test('trickle sends the offer without waiting, queues early candidates and keeps
   channels.desk.onmessage({ data: Uint8Array.of(1, 2) });
   channels.media.onmessage({ data: Uint8Array.of(1, 3) });
   assert.deepEqual(received, [[[2], false], [[1, 3], true]]);
+});
+
+test('a dropped RTC route tries again one second into relay, with no duplicate exchange', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const offers = [];
+  replace(t, 'RTCPeerConnection', class {
+    constructor() { this.iceGatheringState = 'complete'; this.localDescription = { sdp: 'v=0' }; }
+    createDataChannel() { return {}; }
+    async createOffer() { return { type: 'offer', sdp: 'v=0' }; }
+    async setLocalDescription() {}
+    close() {}
+  });
+  const { paths, ctl } = fixture(t, status('granted'), assert.fail, { lan: [], mesh: undefined, rtc: true },
+    { sock: { send: s => offers.push(JSON.parse(s).attempt) } });
+  assert.equal(await paths.start(500, new Set(['rtc'])), null);
+  paths.upgrade(assert.fail);
+  const advance = async (ms, expected) => {
+    t.mock.timers.tick(ms);
+    await flush();
+    assert.deepEqual(offers, expected);
+  };
+  await advance(999, []);
+  await advance(1, [1]);
+  paths.signal({ t: 'skip', attempt: 1 });
+  await flush();
+  await advance(5199, [1]);
+  await advance(1, [1, 2]);
+  ctl.abort();
+  await advance(60000, [1, 2]);
 });

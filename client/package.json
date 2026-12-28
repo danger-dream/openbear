@@ -4,7 +4,7 @@
   "desktopName": "openbear-desktop.desktop",
   "description": "OpenBear 桌面客户端",
   "author": "OpenBear <desktop@openbear.invalid>",
-  "version": "0.1.1-dev.1",
+  "version": "0.1.1-dev.9",
   "private": true,
   "main": "src/main.cjs",
   "scripts": {

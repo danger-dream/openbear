@@ -8,6 +8,7 @@ import logging
 
 from app.lifecycle import wait_for_startup
 from app.webhooks import routing
+from app.webhooks.notifications import stage_result
 from app.webhooks.contracts import dumps
 from app.webhooks.receipts import receipt
 from app.webhooks.repository import insert, many, one, uid
@@ -48,6 +49,8 @@ class Worker:
             await conn.execute("UPDATE webhook_stage_jobs SET state='pending',row_version=row_version+1 WHERE state='running' AND job_id IN (SELECT job_id FROM webhook_stage_attempts WHERE state='reserved' AND started_at_ms IS NULL)")
             await conn.execute("UPDATE webhook_stage_attempts SET state='cancelled',finished_at_ms=?,error_class='interrupted_before_start',side_effect_state='none' WHERE state='reserved' AND started_at_ms IS NULL",(s.clock(),))
             await conn.execute("UPDATE webhook_stage_attempts SET state='unknown',finished_at_ms=?,error_class='process_interrupted',side_effect_state='unknown' WHERE state='running'",(s.clock(),))
+            for interrupted in await many(conn, "SELECT * FROM webhook_stage_jobs WHERE state='running'"):
+                await stage_result(s, conn, interrupted)
             await conn.execute("UPDATE webhook_stage_jobs SET state='unknown',row_version=row_version+1 WHERE state='running'")
             await conn.execute("UPDATE webhook_events SET route_state='hold',review_required=1,terminal_reason='unknown_script_effect' WHERE event_id IN (SELECT event_id FROM webhook_stage_jobs WHERE state='unknown')")
             await conn.execute("UPDATE webhook_assignments SET recovery_state='needs_control',row_version=row_version+1 WHERE state!='finalized'")
@@ -138,6 +141,7 @@ class Worker:
                 data=await routing.material(s,conn,event)
                 if data is None:
                     await conn.execute("UPDATE webhook_stage_jobs SET state='held',row_version=row_version+1 WHERE job_id=?",(job['job_id'],))
+                    await stage_result(s, conn, job)
                     return False
             if job['stage']=='post' and config.processing.result_schema is not None:
                 from app.webhooks.templates import check_result
@@ -149,6 +153,7 @@ class Worker:
                         check_result(config.processing.result_schema,value)
                 except WebhookError:
                     await conn.execute("UPDATE webhook_stage_jobs SET state='held',row_version=row_version+1 WHERE job_id=?",(job['job_id'],))
+                    await stage_result(s, conn, job)
                     await conn.execute("UPDATE webhook_events SET review_required=1,terminal_reason='invalid_structured_result' WHERE event_id IN (SELECT event_id FROM webhook_assignment_events WHERE assignment_id=?)",(job['assignment_id'],))
                     return False
             limit=getattr(config.limits,job['stage']+'_concurrency')
@@ -236,6 +241,9 @@ class Worker:
                         await conn.execute("UPDATE webhook_events SET route_state='eligible',pre_completed_at_ms=? WHERE event_id=? AND terminal_at_ms IS NULL",(now,job['event_id']))
                     else:
                         await conn.execute("UPDATE webhook_events SET route_state=CASE WHEN terminal_at_ms IS NULL THEN 'hold' ELSE route_state END,review_required=1,terminal_reason=COALESCE(terminal_reason,?) WHERE event_id=?",(error,job['event_id']))
+                        await stage_result(s, conn, current)
+                elif job['stage'] == 'post' and state == 'unknown':
+                    await stage_result(s, conn, current)
             else:
                 from app.webhooks.telemetry import enqueue_script
                 await enqueue_script(s,conn,job,attempt,output)
@@ -250,6 +258,8 @@ class Worker:
                     event=await one(conn,'SELECT * FROM webhook_events WHERE event_id=?',(job['event_id'],))
                     if output['decision']=='skip_model':
                         outcome='completed' if output['outcome']=='handled' else 'skipped'
+                        if outcome == 'completed':
+                            await stage_result(s, conn, current, failed=False)
                         await receipt(s,conn,job['event_id'],source='script',request_key='script:'+attempt,outcome=outcome,attempt=attempt,result=output.get('result'),reason=output.get('reason'))
                         await conn.execute("UPDATE webhook_events SET route_state='terminal',terminal_at_ms=COALESCE(terminal_at_ms,?),pre_completed_at_ms=?,terminal_reason=COALESCE(terminal_reason,?) WHERE event_id=?",(now,now,outcome,job['event_id']))
                     else:

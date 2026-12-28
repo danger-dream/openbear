@@ -1,4 +1,5 @@
 import {computed, reactive, ref} from 'vue';
+import {createNotificationOverride} from '../../notifications/override.js';
 import {clone, draftOf, message, schedulePayload, scheduleErrors, validateDraft, parseTokenBudget} from './cronConfig.js';
 
 // Retry the same user intent with the same requestId, including a lost response.
@@ -24,11 +25,13 @@ export function createQuery(fetcher) {
   function clear() { generation++;data.value=null;error.value='';loading.value=false; }
   return {data,loading,error,load,clear,dispose:clear};
 }
-export function createCronEditor(api, {requestId} = {}) {
+export function createCronEditor(api, {requestId, withNotifications = true} = {}) {
   const draft = reactive(draftOf(null)), job = ref(null), loaded = ref(false), loading = ref(false), saving = ref(false);
   const environment = ref({}), models = ref([]), folder = ref({}), folders = ref([]), inheritanceLoading = ref(false), inheritanceError = ref('');
   const errors = ref([]), error = ref(''), conflict = ref(null), baseline = ref('');
-  const dirty = computed(() => loaded.value && JSON.stringify(draft) !== baseline.value);
+  const notifications = createNotificationOverride(api, 'cron');
+  const configDirty = computed(() => JSON.stringify(draft) !== baseline.value);
+  const dirty = computed(() => loaded.value && (configDirty.value || notifications.dirty.value));
   const intents = createIntents(requestId); let generation = 0, folderGeneration = 0, disposed = false;
   const preview = createQuery(schedule => api.cronPreview({schedule: schedulePayload(schedule),count:5}));
   function adopt(value, folderId = '') {
@@ -45,6 +48,7 @@ export function createCronEditor(api, {requestId} = {}) {
   async function load(id = '', folderId = '', initial = null) {
     if (saving.value) return false;
     const current = ++generation; loading.value=true;loaded.value=false;error.value='';
+    if (withNotifications && api.notificationSettings) void notifications.load(id);
     try {
       const [detail, env, opts, dirs] = await Promise.all([id ? api.cronJob(id) : null,api.cronEnvironment(),api.rathOptions(),api.cronFolders()]);
       if (disposed || current !== generation) return false;
@@ -79,12 +83,20 @@ export function createCronEditor(api, {requestId} = {}) {
     const body=intents.body('save',{name:draft.name.trim(),description:draft.description,enabled:draft.enabled,config,...(id ? {expectedRevision:job.value.revision} : {folderId:draft.folderId})});
     saving.value=true;error.value='';
     try {
-      if (confirm && !await confirm({id,config:clone(config)})) return false;
-      if (disposed || current !== generation) return false;
-      const data = id ? await api.updateCronJob(id,body) : await api.createCronJob(body);
-      if (disposed || current !== generation) return false;
-      const later=JSON.stringify(draft) !== submitted ? clone(draft) : null;
-      adopt(data.job);if (later) Object.assign(draft,later);return true;
+      if (!id || configDirty.value || !notifications.dirty.value) {
+        if (confirm && !await confirm({id,config:clone(config)})) return false;
+        if (disposed || current !== generation) return false;
+        const data = id ? await api.updateCronJob(id,body) : await api.createCronJob(body);
+        if (disposed || current !== generation) return false;
+        const later=JSON.stringify(draft) !== submitted ? clone(draft) : null;
+        adopt(data.job);if (later) Object.assign(draft,later);
+      }
+      // A retry after a routing failure must not create a second job/revision.
+      if (notifications.dirty.value) {
+        try { await notifications.commit(job.value.id); }
+        catch (exception) { error.value=`定时任务已保存，但接收目标未能保存：${message(exception)}。请重新保存。`;return false; }
+      }
+      return !disposed && current === generation;
     } catch (exception) {
       if (!disposed && current === generation) { error.value=message(exception);if (exception?.response?.status === 409) conflict.value=exception.response.data; }
       return false;
@@ -102,8 +114,8 @@ export function createCronEditor(api, {requestId} = {}) {
     } catch (exception) { if (!disposed && current === generation) error.value=message(exception);return false; }
     finally { if (!disposed && current === generation) saving.value=false; }
   }
-  function dispose() { disposed=true;generation++;folderGeneration++;preview.dispose(); }
-  return {draft,job,loaded,loading,saving,environment,models,folder,folders,inheritanceLoading,inheritanceError,errors,error,conflict,dirty,preview,load,loadInheritance,validateField,save,prepareMerge,previewNext,dispose};
+  function dispose() { disposed=true;generation++;folderGeneration++;preview.dispose();notifications.dispose(); }
+  return {draft,job,notifications,loaded,loading,saving,environment,models,folder,folders,inheritanceLoading,inheritanceError,errors,error,conflict,dirty,preview,load,loadInheritance,validateField,save,prepareMerge,previewNext,dispose};
 }
 export function createCronActions(api, {requestId} = {}) {
   const busy=ref(false), error=ref(''), preparation=ref(null), intents=createIntents(requestId);let disposed=false;

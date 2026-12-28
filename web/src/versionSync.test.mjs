@@ -58,6 +58,18 @@ test('no concurrent probes or late version requests after timeout, backgrounding
   const last = browser.tick(); stop(); assert.equal(signal.aborted, true); resolve(); await last;
   assert.equal(checks, 0); assert.equal(browser.expire, null);
 });
+test('legacy marker fallback is throttled; a missing or malformed snapshot never clears a change', async () => {
+  const browser = browserFixture(); let checks = 0;
+  browser.fetch = async () => ({ok:false,status:404});
+  const stop = watchFrontendBuild(()=>'old',()=>assert.fail(),browser,()=>checks++);
+  await browser.tick(); await browser.tick();
+  assert.equal(checks,1);
+  assert.equal(frontendMismatch({ok:false,version:current.version},current),null);
+  assert.equal(frontendMismatch({phase:'idle'},current),null);
+  assert.equal(frontendMismatch({version:'0.1.1'},current),'version:0.1.1');
+  stop();
+});
+
 test("build handshake detects same-version frontend rebuilds in any tab", () => {
   for (const requiresRestart of [true, false]) {
     for (const lastResult of [null, {status: "success", requiresRestart, acked: true}]) {

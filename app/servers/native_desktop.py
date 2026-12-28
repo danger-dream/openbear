@@ -19,6 +19,7 @@ from app.instances.contracts import InstanceError
 from app.servers.desktop import _StreamSink, now_ms
 from app.servers.hub import TUNNEL_FEATURE, handshake_source
 from app.servers.mesh_config import is_lan
+from app.servers.node_removal import registration
 from app.webhooks.repository import one
 
 LOCAL_ENDPOINT = '127.0.0.1:19489'
@@ -31,6 +32,7 @@ REVALIDATE_SECONDS = 3
 SRFLX = re.compile(r'a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ srflx(?: |$)', re.IGNORECASE)
 MESSAGES = {
     'not_ready': '原生桌面尚未就绪，请检查桌面状态后重新连接。',
+    'recovering': '设备或桌面助手暂未就绪，请稍后重试。',
     'denied': '原生桌面会话启动失败，请检查系统权限或重试。',
     'busy': '这台设备已有活动的远程桌面会话，请结束原会话后再试。',
     'expired': '登录或设备权限已失效，连接已断开。',
@@ -207,7 +209,7 @@ async def _bridge(ws, terminal, sink, mesh, authorized, lan=(), stun=(), known=(
                 continue
             msg = _signal(data)
             if msg['t'] == 'error':
-                return 'busy' if msg.get('code') == 'busy' else 'denied'
+                return msg['code'] if msg.get('code') in ('busy', 'recovering') else 'denied'
             if msg['t'] == 'pong':
                 continue
             if not paired:
@@ -324,9 +326,14 @@ async def native_ws(request, host, service, owner, owner_of):
         session = await host.session_from_request(request)
         if not session or session.chat_id != owner or owner_of(request) != owner:
             return False
-        if node is not service.hub.sessions.get(sid) or not available(node) or not service.servers_enabled():
+        if not service.servers_enabled():
             return False
-        return bool(await one(service.db.conn, 'SELECT 1 FROM server_nodes WHERE owner=? AND server_id=?', (owner, sid)))
+        row = await one(service.db.conn, 'SELECT public_key,enrolled_ms FROM server_nodes WHERE owner=? AND server_id=?', (owner, sid))
+        if not row or node.registration != registration(row):
+            return False
+        if node is not service.hub.sessions.get(sid):
+            raise ConnectionError('desktop_node_disconnected')
+        return available(node)
 
     async def run():
         nonlocal terminal, log_id, reserved
@@ -336,8 +343,17 @@ async def native_ws(request, host, service, owner, owner_of):
         msg = _signal(first.data)
         if msg['t'] != 'open' or type(msg.get('control')) is not bool:
             return 'invalid'
-        if sid in service.auto_dispatch or not available(node) or node.desktop_changing or (node.desktop_status or {}).get('state') in ('installing', 'updating', 'uninstalling'):
+        if not service.servers_enabled():
+            return 'expired'
+        if not node:
+            return 'recovering'
+        state = (node.desktop_status or {}).get('state')
+        if not node.greeted:
+            return 'recovering'
+        if not available(node) or state == 'uninstalling':
             return 'not_ready'
+        if sid in service.auto_dispatch or node.desktop_changing or state in ('installing', 'updating'):
+            return 'recovering'
         node.desktop_users += 1
         reserved = True
         if not await authorized():
@@ -371,7 +387,11 @@ async def native_ws(request, host, service, owner, owner_of):
         await _send(terminal, 1, json.dumps(request_data).encode())
         await ws.send_json({'t': 'waiting'})
         known = (_public(source), _node_addresses(service, sid, node))
-        return await _bridge(ws, terminal, sink, mesh, authorized, lan, stun, known, turn)
+        node.desktop_shares += 1
+        try:
+            return await _bridge(ws, terminal, sink, mesh, authorized, lan, stun, known, turn)
+        finally:
+            node.desktop_shares -= 1
 
     try:
         reason = await run()
@@ -390,7 +410,10 @@ async def native_ws(request, host, service, owner, owner_of):
                 with contextlib.suppress(ConnectionError, RuntimeError, TimeoutError):
                     async with asyncio.timeout(2):
                         if reason in MESSAGES:
-                            await ws.send_json({'t': 'error', 'code': reason, 'message': MESSAGES[reason]})
+                            error = {'t': 'error', 'code': reason, 'message': MESSAGES[reason]}
+                            if reason == 'not_ready' and node and (not available(node) or (node.desktop_status or {}).get('state') == 'uninstalling'):
+                                error['retryable'] = False
+                            await ws.send_json(error)
                         await ws.close()
             if log_id is not None:
                 async with service.db.write_transaction(label='server-desktop-close') as conn:

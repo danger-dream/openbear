@@ -14,13 +14,13 @@ function sourceBetween(source, startText, endText) {
 }
 
 test("App channel count uses config-only settings and preserves fallback text", async () => {
-  const block = sourceBetween(appSource, "async function refreshChannelStats()", "const memoryType",);
+  const block = sourceBetween(appSource, "let channelStatsGeneration", "const memoryType",);
   assert.match(block, /Api\.settings\(\)/);
   assert.doesNotMatch(block, /Api\.channels\(\)/);
 
   async function renderWith(response) {
     const context = {
-      channelStatsText: { value: "系统就绪" },
+      channelStatsText: { value: "系统就绪" }, versionDisposed:false,
       applyFeatureSettings: () => {}, featureSettingsUnavailable: () => {},
       Api: { settings: async () => {
         if (response instanceof Error) throw response;
@@ -35,6 +35,16 @@ test("App channel count uses config-only settings and preserves fallback text", 
   assert.equal(await renderWith({ providerCount: 3 }), "3 渠道就绪");
   assert.equal(await renderWith({ providerCount: 0 }), "系统就绪");
   assert.equal(await renderWith(new Error("offline")), "系统就绪");
+
+  const requests = [], applied = [];
+  const refresh = vm.runInNewContext(`${block}; refreshChannelStats`, {
+    versionDisposed:false, channelStatsText:{}, applyFeatureSettings:data=>applied.push(data),
+    Api:{settings:()=>new Promise(resolve=>requests.push(resolve))},
+  });
+  const first = refresh(), resumed = refresh();
+  requests[1]({values:'new'}); await resumed;
+  requests[0]({values:'stale'}); await first;
+  assert.deepEqual(applied,['new']);
 });
 
 test("ChannelsView reuses full list rows for first detail and channel switches", async () => {

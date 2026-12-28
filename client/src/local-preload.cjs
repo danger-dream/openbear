@@ -7,13 +7,13 @@ if(process.isMainFrame&&location.protocol==='file:'){
     });
   }else if(location.pathname.endsWith('/login.html')){
     if(process.platform==='win32')window.addEventListener('DOMContentLoaded',()=>document.documentElement.classList.add('obd-win'),{once:true});
-    ipcRenderer.on('obd:controls',(_,{quit})=>{
+    ipcRenderer.on('obd:controls',(_,{quit,closeWindow})=>{
       const close=document.querySelector('.controls [data-action=close]');
-      if(close){close.title=quit?'退出客户端':'关闭到托盘';close.setAttribute('aria-label',close.title)}
+      if(close){close.title=closeWindow?'关闭窗口':quit?'退出客户端':'关闭到托盘';close.setAttribute('aria-label',close.title)}
     });
     contextBridge.exposeInMainWorld('desktop',{
       render,platform:process.platform,
-      login:(method,address)=>ipcRenderer.invoke('login',method,address),
+      login:(method,address,options)=>ipcRenderer.invoke('login',method,address,options),
       action:name=>{if(name==='min'||name==='close')ipcRenderer.send('window',name)},
     });
   }

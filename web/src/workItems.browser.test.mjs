@@ -146,7 +146,14 @@ test('a running task without children shows as being worked on', {skip:!chromium
     if(json!==undefined)return route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
     return route.fulfill({status,headers,body});
   });
-  await page.routeWebSocket('**/api/**',base.socket);
+  let timeline, connected;
+  const ready=new Promise(resolve=>{connected=resolve;});
+  await page.routeWebSocket('**/api/**',ws=>{
+    if(new URL(ws.url()).pathname!==`/api/conversations/${uuid}/ws`)return base.socket(ws);
+    timeline=ws;
+    connected();
+    ws.onMessage(message=>{if(JSON.parse(message).type==='ping')ws.send(JSON.stringify({type:'pong'}));});
+  });
   await page.goto(`${fixture.base}/chat?id=${uuid}`);
   const dock=page.locator('.wi-dock');
   await dock.waitFor({state:'visible',timeout:30000});
@@ -156,6 +163,19 @@ test('a running task without children shows as being worked on', {skip:!chromium
   await dock.locator('.wi-dock-row.is-current',{hasText:'#4'}).waitFor();
   await capture(page,'work-items-running-dock.png');
   await page.locator('.session-overview .task-row', {hasText:lone.title}).waitFor();
+  // Miss the ephemeral change event with the same conversation and running state.
+  const step=title=>dock.locator('.wi-dock-main b',{hasText:title}).waitFor({timeout:7000});
+  await ready;
+  lone.title='核对断线期间的任务';
+  await timeline.close({code:1013});
+  await step(lone.title);
+  lone.title='回到前台后复核';
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await step(lone.title);
+  lone.title='处理任务进度回放';
+  timeline.send(JSON.stringify({type:'frame',frame:{opId:'tool:task',opType:'tool',frameSeq:1,turnId:'turn-files',
+    displaySeq:70,revision:1,action:'end',payload:{toolName:'WorkItem',arguments:'{"action":"update"}',status:'completed'}}}));
+  await step(lone.title);
   await page.getByRole('button', {name:'收起会话概览'}).click();
   await page.locator('.work-items-entry').click();
   await page.locator('.work-items-drawer .wi-card .wi-now',{hasText:'正在做'}).waitFor();

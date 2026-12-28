@@ -130,3 +130,14 @@ try {
   queue.clear();
 } finally { surface.rules=read; }
 console.log('浮窗去重、焦点、托盘、跨显示器重排、更新提醒、点击归属及前端规则切换测试通过');
+
+// Moving the workspace must not move an automatic notification inside it.
+const monitor={id:1,workArea:{x:0,y:0,width:1920,height:1080}};
+screen.getDisplayMatching=()=>monitor;
+const main={getBounds:()=>({x:150,y:80,width:800,height:600}),isVisible:()=>true,isDestroyed:()=>false};
+const automatic=new Notices({BrowserWindow:TestWindow,screen},()=>{},{},()=>main);
+automatic.test();
+assert.deepEqual(automatic.queue[0].win.bounds,{x:924,y:620,width:342,height:82});
+automatic.settings.display='window';automatic.arrange();
+assert.deepEqual(automatic.queue[0].win.bounds,{x:1564,y:980,width:342,height:82});
+automatic.clear();

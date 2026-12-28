@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -37,8 +38,11 @@ var domKeyToX11 = func() map[string]byte {
 		{96, []string{"NumpadEnter", "ControlRight", "NumpadDivide", "PrintScreen", "AltRight"}},
 		{102, []string{"Home", "ArrowUp", "PageUp", "ArrowLeft", "ArrowRight", "End", "ArrowDown", "PageDown", "Insert", "Delete"}},
 		{113, []string{"AudioVolumeMute", "AudioVolumeDown", "AudioVolumeUp"}},
+		{117, []string{"NumpadEqual"}},
 		{119, []string{"Pause"}},
 		{125, []string{"MetaLeft", "MetaRight", "ContextMenu"}},
+		{163, []string{"MediaTrackNext", "MediaPlayPause", "MediaTrackPrevious", "MediaStop"}},
+		{183, []string{"F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"}},
 	}
 	for _, r := range rows {
 		for i, name := range r.names {
@@ -89,6 +93,9 @@ type x11Session struct {
 	atomTargets xproto.Atom
 	atomProp    xproto.Atom
 	clipRespCh  chan string
+	clipLimit   int
+	atomIncr    xproto.Atom
+	clipParts   []byte
 	stopEvents  chan struct{}
 	stopSharing chan struct{}
 }
@@ -119,6 +126,10 @@ func canReadScreen() bool {
 }
 
 func openX11(display string) (*x11Session, error) {
+	return openX11WithLimit(display, maxText)
+}
+
+func openX11WithLimit(display string, clipboardLimit int) (*x11Session, error) {
 	var conn *xgb.Conn
 	var err error
 	if display != "" {
@@ -138,6 +149,7 @@ func openX11(display string) (*x11Session, error) {
 		heldKeys:    map[byte]bool{},
 		heldButtons: map[byte]bool{},
 		clipRespCh:  make(chan string, 1),
+		clipLimit:   clipboardLimit,
 		stopEvents:  make(chan struct{}),
 		stopSharing: make(chan struct{}, 1),
 	}
@@ -167,11 +179,11 @@ func openX11(display string) (*x11Session, error) {
 
 // OpenUserX11 is only for the short-lived, unprivileged desktop user worker.
 // In particular it never probes other displays, containers or authority files.
-func OpenUserX11(display string) (*x11Session, error) {
+func OpenUserX11(display string, clipboardLimit int) (*x11Session, error) {
 	if display == "" || os.Geteuid() == 0 {
 		return nil, errors.New("desktop_permission_denied")
 	}
-	return openX11(display)
+	return openX11WithLimit(display, clipboardLimit)
 }
 
 func (s *x11Session) userScreen() x11Monitor {
@@ -198,25 +210,45 @@ func (s *x11Session) Still() ([]byte, int, int, error) {
 	return r.Data, mon.Width, mon.Height, nil
 }
 
+func HasUserKey(code string) bool { return domKeyToX11[code] != 0 }
+
+func (s *x11Session) tapChord(chord string) (err error) {
+	codes := strings.Split(chord, "+")
+	for _, code := range codes {
+		if !HasUserKey(code) {
+			return errors.New("desktop_input_denied")
+		}
+	}
+	for _, code := range codes {
+		detail := domKeyToX11[code]
+		if xtest.FakeInputChecked(s.conn, xproto.KeyPress, detail, 0, s.root, 0, 0, 0).Check() != nil {
+			return errors.New("desktop_input_denied")
+		}
+		defer func() {
+			if xtest.FakeInputChecked(s.conn, xproto.KeyRelease, detail, 0, s.root, 0, 0, 0).Check() != nil {
+				err = errors.New("desktop_input_incomplete")
+			}
+		}()
+	}
+	return nil
+}
+
 // Unlike the continuous stream, a single request must report XTEST errors.
 func (s *x11Session) Tap(code string, x, y float64) error {
 	if !s.hasXTest {
 		return errors.New("desktop_xtest_unavailable")
 	}
-	press, release, detail := byte(xproto.KeyPress), byte(xproto.KeyRelease), domKeyToX11[code]
-	if code == "" {
-		mon := s.userScreen()
-		px := int16(mon.X + int(math.Round(x*float64(mon.Width-1))))
-		py := int16(mon.Y + int(math.Round(y*float64(mon.Height-1))))
-		if xtest.FakeInputChecked(s.conn, xproto.MotionNotify, 0, 0, s.root, px, py, 0).Check() != nil {
-			return errors.New("desktop_input_denied")
-		}
-		press, release, detail = xproto.ButtonPress, xproto.ButtonRelease, 1
+	if code != "" {
+		return s.tapChord(code)
 	}
-	if detail == 0 || xtest.FakeInputChecked(s.conn, press, detail, 0, s.root, 0, 0, 0).Check() != nil {
+	mon := s.userScreen()
+	px := int16(mon.X + int(math.Round(x*float64(mon.Width-1))))
+	py := int16(mon.Y + int(math.Round(y*float64(mon.Height-1))))
+	if xtest.FakeInputChecked(s.conn, xproto.MotionNotify, 0, 0, s.root, px, py, 0).Check() != nil ||
+		xtest.FakeInputChecked(s.conn, xproto.ButtonPress, 1, 0, s.root, 0, 0, 0).Check() != nil {
 		return errors.New("desktop_input_denied")
 	}
-	if xtest.FakeInputChecked(s.conn, release, detail, 0, s.root, 0, 0, 0).Check() != nil {
+	if xtest.FakeInputChecked(s.conn, xproto.ButtonRelease, 1, 0, s.root, 0, 0, 0).Check() != nil {
 		return errors.New("desktop_input_incomplete")
 	}
 	return nil
@@ -236,6 +268,7 @@ func (s *x11Session) initClipboard() {
 	s.atomString = s.internAtom("STRING")
 	s.atomTargets = s.internAtom("TARGETS")
 	s.atomProp = s.internAtom("BEARDESK_CLIP")
+	s.atomIncr = s.internAtom("INCR")
 
 	wid, err := xproto.NewWindowId(s.conn)
 	if err != nil {
@@ -276,7 +309,14 @@ func (s *x11Session) eventLoop() {
 		case xproto.SelectionRequestEvent:
 			s.handleSelectionRequest(e)
 		case xproto.SelectionNotifyEvent:
-			s.handleSelectionNotify(e)
+			if e.Requestor == s.clipWin && e.Selection == s.atomClip {
+				s.clipParts = nil
+				s.receiveClipboard(e.Property)
+			}
+		case xproto.PropertyNotifyEvent:
+			if s.clipParts != nil && e.Window == s.clipWin && e.Atom == s.atomProp && e.State == xproto.PropertyNewValue {
+				s.receiveClipboard(e.Atom)
+			}
 		}
 	}
 }
@@ -314,21 +354,50 @@ func (s *x11Session) handleSelectionRequest(e xproto.SelectionRequestEvent) {
 	_ = xproto.SendEventChecked(s.conn, false, e.Requestor, 0, string(notify.Bytes())).Check()
 }
 
-func (s *x11Session) handleSelectionNotify(e xproto.SelectionNotifyEvent) {
-	if e.Property == 0 {
-		select {
-		case s.clipRespCh <- "":
-		default:
-		}
+// Deleting the property acknowledges each INCR chunk. A UTF-8 character can
+// straddle chunks, so validate the completed selection, not the pieces.
+func (s *x11Session) receiveClipboard(property xproto.Atom) {
+	if property == 0 || property != s.atomProp {
+		s.finishClipboard(nil)
 		return
 	}
-	r, err := xproto.GetProperty(s.conn, true, s.clipWin, e.Property, xproto.GetPropertyTypeAny, 0, maxText/4+16).Reply()
-	val := ""
-	if err == nil && r != nil && utf8.Valid(r.Value) {
-		val = string(r.Value)
+	unlimited := s.clipLimit <= 0
+	longLen := uint32(0x1fffffff)
+	remaining := 0
+	if !unlimited {
+		remaining = s.clipLimit - len(s.clipParts)
+		if remaining < 0 {
+			s.finishClipboard(nil)
+			return
+		}
+		longLen = uint32(remaining/4 + 1)
+	}
+	r, err := xproto.GetProperty(s.conn, true, s.clipWin, property, xproto.GetPropertyTypeAny, 0, longLen).Reply()
+	switch {
+	case err != nil || r == nil:
+		s.finishClipboard(nil)
+	case r.Type == s.atomIncr && r.Format == 32 && s.clipParts == nil:
+		s.clipParts = []byte{}
+	case !unlimited && (r.BytesAfter != 0 || len(r.Value) > remaining):
+		s.finishClipboard(nil)
+	case r.Format != 8 || r.Type != s.atomUTF8 && r.Type != s.atomString:
+		s.finishClipboard(nil)
+	case s.clipParts == nil:
+		s.finishClipboard(r.Value)
+	case len(r.Value) == 0:
+		s.finishClipboard(s.clipParts)
+	default:
+		s.clipParts = append(s.clipParts, r.Value...)
+	}
+}
+
+func (s *x11Session) finishClipboard(data []byte) {
+	s.clipParts = nil
+	if !utf8.Valid(data) {
+		data = nil
 	}
 	select {
-	case s.clipRespCh <- val:
+	case s.clipRespCh <- string(data):
 	default:
 	}
 }
@@ -364,11 +433,11 @@ func (s *x11Session) GetClipboard(ctx context.Context) (string, error) {
 	}
 	select {
 	case txt := <-s.clipRespCh:
-		if len(txt) > maxText {
-			return "", errors.New("剪贴板文本超过 64 KiB")
+		if txt == "" {
+			return "", errors.New("无法读取剪贴板文本或内容超过传输上限")
 		}
 		return txt, nil
-	case <-time.After(1500 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		return "", errors.New("读取 X11 剪贴板超时或剪贴板无文本")
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -565,7 +634,18 @@ func runeToKeysym(r rune) xproto.Keysym {
 	return xproto.Keysym(0x01000000 | uint32(r))
 }
 
+const keyMappingDelay = 8 * time.Millisecond
+
+var (
+	ErrInputIncomplete = errors.New("desktop_input_incomplete")
+	ErrTextTooLong     = errors.New("desktop_text_too_long")
+)
+
 func (s *x11Session) TypeText(text string) error {
+	return s.TypeTextContext(context.Background(), text)
+}
+
+func (s *x11Session) TypeTextContext(ctx context.Context, text string) error {
 	if !s.hasXTest {
 		return errors.New("XTEST 扩展不可用")
 	}
@@ -574,19 +654,48 @@ func (s *x11Session) TypeText(text string) error {
 	}
 	s.inMu.Lock()
 	defer s.inMu.Unlock()
-
-	// Map each rune temporarily onto a spare keycode, press/release, then restore cleanly.
 	kc := s.spareKeys[0]
+	setKey := func(ks xproto.Keysym) error {
+		return xproto.ChangeKeyboardMappingChecked(s.conn, 1, xproto.Keycode(kc), 2, []xproto.Keysym{ks, ks}).Check()
+	}
+	post := func(event byte) error {
+		return xtest.FakeInputChecked(s.conn, event, kc, 0, s.root, 0, 0, 0).Check()
+	}
+	return typeMappedText(ctx, text, setKey, post)
+}
+
+func typeMappedText(ctx context.Context, text string, setKey func(xproto.Keysym) error, post func(byte) error) (err error) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if deadline, ok := ctx.Deadline(); ok && time.Duration(utf8.RuneCountInString(text))*keyMappingDelay >= time.Until(deadline) {
+		return ErrTextTooLong
+	}
+	mapped, started := false, false
+	defer func() {
+		if mapped && setKey(0) != nil || started && err != nil {
+			err = ErrInputIncomplete
+		}
+	}()
 	for _, r := range text {
-		ks := runeToKeysym(r)
-		if err := xproto.ChangeKeyboardMappingChecked(s.conn, 1, xproto.Keycode(kc), 1, []xproto.Keysym{ks}).Check(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_ = xtest.FakeInputChecked(s.conn, xproto.KeyPress, kc, 0, s.root, 0, 0, 0).Check()
-		_ = xtest.FakeInputChecked(s.conn, xproto.KeyRelease, kc, 0, s.root, 0, 0, 0).Check()
-		time.Sleep(8 * time.Millisecond)
+		if err := setKey(runeToKeysym(r)); err != nil {
+			return err
+		}
+		mapped = true
+		if err := post(xproto.KeyPress); err != nil {
+			return err
+		}
+		started = true
+		if err := post(xproto.KeyRelease); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(keyMappingDelay):
+		}
 	}
-	_ = xproto.ChangeKeyboardMappingChecked(s.conn, 1, xproto.Keycode(kc), 1, []xproto.Keysym{0}).Check()
 	return nil
 }
 

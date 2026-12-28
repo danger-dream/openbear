@@ -9,8 +9,8 @@ const ROUTES = ['lan', 'mesh', 'rtc'];
 const DIAL_TIMEOUT = 5000;
 const RTC_TIMEOUT = 8000;
 const RTC_ANSWER_TIMEOUT = 12000;
-const RETRY_MS = 60000;
-const LOCAL_RETRIES = [1000, 4000, 12000, 40000];
+const RTC_RETRIES = [1000, 1500, 3500, 7000, 12000];
+const LOCAL_RETRIES = [500, 1250, 3000, 6000, 10000];
 const hasRelay = sdp => / typ relay\b/i.test(sdp);
 
 const unbase = s => Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), ch => ch.charCodeAt(0));
@@ -198,6 +198,7 @@ async function rtcPath(stun, turn, sock, receive, fail, signal, attempt, split, 
     });
   }
   if (signal.aborted) throw new Error('cancel');
+  attempt.offered();
   attempt.local = trickle ? offer.sdp : peer.localDescription.sdp;
   sock.send(JSON.stringify({ t: 'offer', sdp: attempt.local, attempt: attempt.id,
     ...(trickle && { trickle: true }), ...(split && { split: true }) }));
@@ -322,6 +323,7 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
   const state = {};
   let permission;
   let attempt;
+  let lastOffer = -Infinity;
   let seq = 0;
   let promote;
   let pending = null;
@@ -381,7 +383,7 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
 
   async function call() {
     const channel = candidate('rtc', receive, lost, signal);
-    const current = attempt = { id: ++seq, route(name) {
+    const current = attempt = { id: ++seq, offered() { lastOffer = Date.now(); }, route(name) {
       if (current.id !== seq || relay === name || signal.aborted) return;
       relay = name;
       set('rtc', state.rtc.state, state.rtc.reason);
@@ -468,9 +470,11 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
     if (paused.has(via) || globalThis.document?.hidden) return;
     if (timers.has(via)) clearTimeout(timers.get(via));
     const count = failures.get(via) || 0;
-    // The node declines a second offer within five seconds of the first.
-    const retry = via === 'rtc' ? (turn.length && count === 1 ? 5500 : RETRY_MS) : LOCAL_RETRIES[count - 1] ?? 1000;
-    const wait = immediateDelay ?? retry;
+    // A fresh relay after a path loss has not sent any offer. For repeat
+    // offers on this same session only, respect the node's five-second gate.
+    const retry = via === 'rtc' ? RTC_RETRIES[Math.min(count, RTC_RETRIES.length - 1)] : LOCAL_RETRIES[Math.max(0, count - 1)];
+    const floor = via === 'rtc' ? Math.min(5200, 5200 - (Date.now() - lastOffer)) : 0;
+    const wait = Math.max(immediateDelay ?? retry, floor);
     timers.set(via, setTimeout(() => {
       timers.delete(via);
       if (!settled && promote && !signal.aborted && state[via]?.state !== 'ok') tryRoute(via, true, offer);
@@ -514,6 +518,7 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
       globalThis.addEventListener?.('online', wake);
       globalThis.document?.addEventListener?.('visibilitychange', visible);
       connection?.addEventListener?.('change', changed);
+      if (routes.every(via => skip.has(via))) return null;
       const found = {};
       let deadline;
       const pick = resolve => {

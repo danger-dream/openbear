@@ -14,40 +14,64 @@ const {desktopWindow}=require('./desktop-window.cjs');
 const {createNavigation,workspacePage}=require('./navigation.cjs');
 const {htmlPreviews}=require('./html-preview.cjs');
 const {downloadsWindow}=require('./downloads.cjs');
-const {isControllerPage,partitionFor}=require('./policy.cjs');
+const {isControllerPage,partitionFor,controllerOrigin}=require('./policy.cjs');
 const {accountPartition,resumePartition,openAccount,clearAccount}=require('./accounts.cjs');
 const {preferences,startup,backgroundLaunch,validPreference}=require('./preferences.cjs');
 const {settingsWindow}=require('./settings-window.cjs');
 const {status:settingsStatus,themes}=require('./settings-host.cjs');
 const {shortcuts,descriptor}=require('./shortcuts.cjs');
-const {mainLayout,auxiliaryLayout,showWindow}=require('./main-layout.cjs');
+const {mainLayout,auxiliaryLayout,showWindow,popupRegion}=require('./main-layout.cjs');
 const updates=require('./updates.cjs');
 const ui=file=>path.join(__dirname,'../ui',file);
 const icon=path.join(__dirname,'../.generated/icon.png');
 const authUrl=pathToFileURL(ui('login.html')).href;
-let settings,hotkeys,layout,downloads,previews,installOnExit,healthy=false;
-let hostStatus,expireSettings;
-function workspaceEvent(name,value){
-  if(connection&&main&&!main.isDestroyed()&&!closing&&!leaving)main.webContents.send('obd:workspace-settings',name,value);
-}
-let main, auth, resuming, connection, prefs, tray, desktopMenu, alerts, navigation, closing=false, pairing=false, leaving=false, checking=false, relaunch;
-const children=new Set(), viewers=new Set(),remotes=new Set();
+const {profile,scopedPreferences}=require('./workspaces.cjs');
+const {noticeCenter}=require('./notice-center.cjs');
+const {cacheManager}=require('./workspace-cache.cjs');
+const rooms=new Map(),attempts=new Map(),owners=new WeakMap(),retries=new Map();
+let auth,authOwner,resuming,loginOptions,active,primary,localSettings,cache,center,prefs,hotkeys,tray,desktopMenu,alerts;
+let closing=false,pairing=false,checking=false,healthy=false,installOnExit,relaunch,source,loginOrigin='';
 const viewerUrl=pathToFileURL(ui('viewer.html')).href;
+const current=()=>auth?.isVisible()?auth:active?.main||auth;
+const itemFor=origin=>prefs.state.workspaces.find(row=>row.origin===origin);
+const owns=(event,win)=>win&&!win.isDestroyed()&&event.sender===win.webContents&&event.senderFrame===win.webContents.mainFrame;
+const local=event=>owns(event,auth)&&event.senderFrame.url===authUrl;
+const live=r=>!!r&&rooms.get(r.origin)===r&&!r.leaving&&!closing;
+const all=fn=>{for(const r of rooms.values())if(!r.leaving)fn(r)};
+function controller(event){
+  const win=BrowserWindow.fromWebContents(event.sender),r=owners.get(win);
+  if(live(r)&&!r.expired&&owns(event,win)&&(win===r.main||r.children.has(win))&&isControllerPage(event.senderFrame.url,r.origin))return r;
+}
+function warn(message,win=current()){
+  const options={type:'warning',title:'OpenBear Desktop',message,buttons:['知道了']};
+  return win&&!win.isDestroyed()?dialog.showMessageBox(win,options):dialog.showMessageBox(options);
+}
+function publish(){
+  if(closing)return;
+  refreshMenu();localSettings?.publish();
+  all(r=>{r.settings.publish();sendControls(r)});
+}
+function workspaceEvent(r,name,value){
+  if(live(r)&&r.main&&!r.main.isDestroyed())r.main.webContents.send('obd:workspace-settings',name,value);
+}
 function loginSession(partition){
   const ses=session.fromPartition(partition);
   ses.setUserAgent(ses.getUserAgent().replace(/ OpenBearDesktop\/[\w.-]+/g,'')+' OpenBearDesktop/'+updates.version);
+  const owner=()=>Array.from(rooms.values()).find(r=>r.session===ses&&!r.expired&&!r.leaving);
   const desktopFullscreen=(wc,permission,details)=>{
+    const connection=owner();
     if(permission!=='fullscreen'||!connection||!wc||!details.isMainFrame)return false;
     const win=BrowserWindow.fromWebContents(wc);
-    if(!children.has(win)||win.webContents!==wc)return false;
+    if(!connection.children.has(win)||win.webContents!==wc)return false;
     const url=new URL(wc.getURL());
     return url.origin===connection.origin&&url.pathname==='/servers'&&url.searchParams.has('desktop');
   };
   ses.setPermissionRequestHandler((wc,permission,allow,details)=>{
     if(permission!=='clipboard-sanitized-write')return allow(desktopFullscreen(wc,permission,details));
     const win=wc&&!wc.isDestroyed()&&BrowserWindow.fromWebContents(wc);
-    const trusted=()=>connection?.session===ses&&!leaving&&!closing&&details.isMainFrame&&
-      (settings?.hasFocus(wc)||win&&!win.isDestroyed()&&win.isFocused()&&win.webContents===wc&&(win===main||children.has(win)))&&
+    const connection=owner();
+    const trusted=()=>connection&&owner()===connection&&!closing&&details.isMainFrame&&
+      (connection.settings.hasFocus(wc)||win&&!win.isDestroyed()&&win.isFocused()&&win.webContents===wc&&(win===connection.main||connection.children.has(win)))&&
       workspacePage(details.requestingUrl,connection.origin)&&workspacePage(wc.getURL(),connection.origin);
     if(!trusted())return allow(false);
     // The page cannot supply its own activation flag. Keep read/check permissions
@@ -59,28 +83,8 @@ function loginSession(partition){
   return ses;
 }
 const login=new Login(loginSession,origin=>resumePartition(prefs.state.accounts,origin));
-const current=()=>auth||main;
-function openMenu(win){
-  const target=win||current();
-  if(target&&!target.isDestroyed())desktopMenu.popup({window:target});
-}
-const owns=(event,win)=>win && !win.isDestroyed() && event.sender===win.webContents && event.senderFrame===win.webContents.mainFrame;
-const local=event=>owns(event,auth)&&event.senderFrame.url===authUrl;
-function controllerWindow(event){
-  if(!connection)return;
-  const win=BrowserWindow.fromWebContents(event.sender);
-  if((win===main||children.has(win))&&owns(event,win)&&isControllerPage(event.senderFrame.url,connection.origin))return win;
-}
-function eventWindow(event){
-  if(local(event))return auth;
-  const win=BrowserWindow.fromWebContents(event.sender);
-  if(viewers.has(win)&&owns(event,win)&&event.senderFrame.url===viewerUrl)return win;
-  return controllerWindow(event);
-}
-const error=message=>dialog.showMessageBox(current(),{type:'warning',title:'OpenBear Desktop',message,buttons:['知道了']});
-function show(){
-  const win=current();
-  if(!win)return;
+function reveal(win){
+  if(!win||win.isDestroyed())return;
   if(win.isMinimized())win.restore();
   if (!win.isMaximized()&&!win.isFullScreen()&&!screen.getAllDisplays().some(({workArea:b})=>{
     const a=win.getBounds();return a.x+80<b.x+b.width && a.x+a.width>b.x+80 && a.y>=b.y && a.y+32<b.y+b.height;
@@ -96,6 +100,7 @@ function windowFor(options,preload,extra={},child=false){
   if(!child)win.on('close',event=>{
     if(closing)return;
     event.preventDefault();
+    if(auth===win&&rooms.size){setImmediate(()=>{if(auth===win)cancelAuth()});return}
     // Quit only after this cancelled close has unwound; otherwise Electron cancels quit too.
     if(prefs.state.closeMode==='quit')setImmediate(()=>{if(!closing)app.quit()});
     else win.hide();
@@ -104,47 +109,19 @@ function windowFor(options,preload,extra={},child=false){
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   return win;
 }
-async function external(raw){
+async function external(main,raw,clicked=false){
   let url;
   try {url=new URL(raw)}catch{return}
   if (!['https:','http:'].includes(url.protocol)||url.username||url.password||!main)return;
-  const answer=await dialog.showMessageBox(main,{type:'question',message:'在系统浏览器中打开链接？',detail:url.href.slice(0,400),buttons:['取消','打开'],defaultId:0,cancelId:0});
-  if(answer.response===1)await shell.openExternal(url.href);
-}
-function signIn(message='',resume=false,background=false,origin=prefs.state.origin){
-  if(closing)return;
-  hostStatus=null;expireSettings=null;settings.reset();
-  if(connection){updates.disconnect();downloads.detach()}
-  navigation?.clear();navigation=null;alerts.clear();login.cancel();connection=null;surface.reset();
-  alerts.dark=electron.nativeTheme.shouldUseDarkColors;
-  settings.publish();
-  if(auth){
-    if(main){main.destroy();main=null}
-    auth.webContents.send('obd:render',{origin,message});
-    refreshMenu();
-    if(auth.isVisible()||resuming===auth)show();return;
+  // Window-open/navigation callbacks cannot attest a real click. Keep the
+  // existing prompt for those and for links with parameters or local targets.
+  const plain=clicked===true&&url.protocol==='https:'&&!url.port&&!url.search&&!url.hash&&
+    /\.[a-z]{2,}$/.test(url.hostname)&&!/(?:\.localhost|\.local|\.internal|\.lan|\.home\.arpa)$/.test(url.hostname);
+  if(!plain){
+    const answer=await dialog.showMessageBox(main,{type:'question',message:'在系统浏览器中打开链接？',detail:url.href.slice(0,400),buttons:['取消','打开'],defaultId:0,cancelId:0});
+    if(answer.response!==1)return;
   }
-  const options=windowOptions('login',screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea);
-  const bindLayout=auxiliaryLayout('login',options,screen,prefs);
-  const win=auth=windowFor(options,'local-preload.cjs');
-  bindLayout(win);
-  bindInput(win,win.webContents,settings);
-  win.webContents.on('will-navigate',e=>e.preventDefault());
-  win.webContents.once('did-finish-load',()=>{
-    win.webContents.send('obd:render',{origin:prefs.state.origin,message,resume:resume&&!!prefs.state.origin});
-    sendControls();
-    if(!healthy){updates.healthy();healthy=true}
-    if(win!==auth||background)return;
-    if(!resume||!prefs.state.origin){show();return}
-    // A quick session resume should reveal only the restored workspace, not a centered sign-in flash.
-    resuming=win;
-    const timer=setTimeout(()=>{if(resuming===win&&auth===win&&!closing)show()},1200);
-    function finish(){clearTimeout(timer);if(resuming===win)resuming=null}
-    win.once('show',finish);win.once('closed',finish);
-  });
-  main?.destroy();main=null;
-  void win.loadFile(ui('login.html'));
-  refreshMenu();
+  await shell.openExternal(url.href);
 }
 async function queryDevice(conn,saved){
   try{
@@ -159,23 +136,23 @@ async function queryDevice(conn,saved){
     if(e.status===404&&e.code==='server_not_found')return null;
   }
 }
-async function verifyDevice(conn,accounts){
+async function verifyDevice(conn,accounts,valid,interactive){
   const saved=prefs.state.device;
-  if(!saved||prefs.state.origin!==conn.origin)return {device:null};
+  if(!saved||prefs.state.deviceOrigin!==conn.origin)return {device:null};
   const base=partitionFor(conn.origin),old=prefs.state.accounts[base]?.last;
   const changed=old&&old!==accounts[base].last;
   // Never submit an unverified server ID: it may now refer to a replacement
   // node. Don't create a workspace with an implicit controller fallback either.
   let retried=false;
-  while(auth&&login.serial===conn.serial&&!leaving&&!closing){
+  while(valid()){
     const result=changed||!saved.enrolledAtMs?null:await queryDevice(conn,saved);
     if(result)return {device:result};
     if(result===undefined&&!retried){
       retried=true;await new Promise(resolve=>setTimeout(resolve,1500));continue;
     }
-    if(!auth||login.serial!==conn.serial||leaving||closing)return;
+    if(!valid()||!interactive||!auth)return;
     const invalid=result===null;
-    if(resuming===auth)show();
+    if(resuming===auth)reveal(auth);
     if(!auth.isVisible())return;
     const answer=await dialog.showMessageBox(auth,{type:'warning',
       message:invalid?'关联电脑或账号已改变':'暂时无法核对关联电脑',
@@ -186,37 +163,191 @@ async function verifyDevice(conn,accounts){
     if(answer.response!==2)return;
   }
 }
-function sendDevice(){
-  const d=connection?.device;
-  for(const win of [main,...children])if(win&&!win.isDestroyed())win.webContents.send('obd:device',d?{serverId:d.serverId,name:d.name,enrolledAtMs:d.enrolledAtMs}:null);
+function cancelAuth(){
+  login.cancel();loginOptions=null;loginOrigin='';
+  const win=auth;auth=null;authOwner=null;resuming=null;
+  if(win&&!win.isDestroyed())win.destroy();
 }
-async function pair(){
-  if(pairing||leaving||checking||!main||!connection||connection.deferred)return;
-  const conn=connection;
-  pairing=true;refreshMenu();
-  try {
-    const {response}=await dialog.showMessageBox(main,{type:'question',title:'OpenBear Desktop',message:'将这台电脑关联到主控？',
-      detail:`${conn.origin}\n\n将核对已有节点。没有节点时会安装 OpenBear 系统服务，允许该主控管理整台电脑，包括文件、命令、浏览器和桌面。服务独立运行，退出或卸载客户端不会停止它。不会自动改变组网。`,
-      buttons:['暂不关联','授权并关联'],defaultId:0,cancelId:0});
-    if(response!==1||connection!==conn)return;
-    const binary=app.isPackaged?path.join(process.resourcesPath,'node',process.platform==='win32'?'openbear-node.exe':'openbear-node'):
-      path.join(__dirname,'../../node/bin',`openbear-node-${process.platform==='win32'?'windows':process.platform}-${process.arch==='x64'?'amd64':process.arch}${process.platform==='win32'?'.exe':''}`);
-    const result=await require('../pair/index.cjs').pair({origin:conn.origin,request:conn.request,binary,resources:app.isPackaged?process.resourcesPath:path.join(__dirname,'..'),parent:main});
-    if(connection!==conn)return;
-    const {item}=await conn.request('/api/servers/'+encodeURIComponent(result.serverId));
-    if(connection!==conn)return;
-    if(!item?.node?.enrolledAtMs || item.node.joinPending)throw new Error('请先在服务器页面确认这台电脑的节点归属，再重新关联。');
-    conn.device={serverId:result.serverId,name:item.name,enrolledAtMs:item.node.enrolledAtMs};
-    prefs.save({device:conn.device});sendDevice();updates.connect(conn);
-    await dialog.showMessageBox(main,{message:'已关联到「'+item.name+'」',detail:result.reused?'已复用原节点，组网配置未变。':'已登记为标准节点，可在服务器页面查看连接状态。',buttons:['知道了']});
-  } catch(e){if(connection===conn)await error(e.code==='feature_disabled'?'主控尚未开启主机功能。':e.message||'无法关联这台电脑')}
-  finally {pairing=false;refreshMenu()}
+function signIn(message='',resume=false,background=false,origin='',owner=active){
+  if(closing)return;
+  if(auth&&login.pending&&origin!==loginOrigin){reveal(auth);return}
+  login.cancel();loginOptions=null;loginOrigin=origin;
+  authOwner=rooms.get(origin)?.main||owner?.main;
+  const data={origin,message,resume:resume&&!!origin,first:!prefs.state.workspaces.length,profile:itemFor(origin),
+    source:!!origin&&origin===prefs.state.updateOrigin,canChangeSource:updates.canChangeSource()};
+  if(auth){auth.webContents.send('obd:render',data);sendControls();if(!background)reveal(auth);return}
+  const area=popupRegion(screen,authOwner).display.workArea;
+  const options=windowOptions('login',area);
+  options.height=Math.min(area.height,Math.max(600,options.height));
+  const bindLayout=auxiliaryLayout('login',options,screen,prefs,'',()=>authOwner);
+  const win=auth=windowFor(options,'local-preload.cjs');
+  bindLayout(win);bindInput(win,win.webContents,localSettings);
+  win.webContents.on('will-navigate',e=>e.preventDefault());
+  win.webContents.once('did-finish-load',()=>{
+    if(auth!==win)return;
+    win.webContents.send('obd:render',data);sendControls();
+    if(!healthy){updates.healthy();healthy=true}
+    if(background)return;
+    if(!data.resume){reveal(win);return}
+    resuming=win;
+    const timer=setTimeout(()=>{if(resuming===win&&auth===win&&!closing)reveal(win)},1200);
+    const finish=()=>{clearTimeout(timer);if(resuming===win)resuming=null};
+    win.once('show',finish);win.once('closed',finish);
+  });
+  void win.loadFile(ui('login.html'));refreshMenu();
+}
+const pendingOpens=new Map();
+function focusRoom(r){
+  if(!live(r)||active===r)return;
+  active=r;
+  if(prefs.state.origin!==r.origin)try{prefs.save({origin:r.origin})}catch{}
+  publish();
+}
+function show(){
+  if(auth&&!active)return reveal(auth);
+  if(active)return void activate(active.origin);
+  if(prefs.state.origin)return void activate(prefs.state.origin);
+  signIn();
+}
+function resumeRoom(r){
+  clearTimeout(r.idle);
+  if(!live(r)||r.expired)return;
+  if(r.suspended){r.session.disableNetworkEmulation();r.suspended=false;workspaceEvent(r,'reconnect')}
+  center.attach(r);
+  if(r.origin===prefs.state.updateOrigin&&r!==source)syncSource();
+}
+function scheduleBackground(r){
+  clearTimeout(r.idle);
+  if(!live(r)||r.keepAlive||r.expired||r.suspended)return;
+  r.idle=setTimeout(()=>{
+    if(!live(r)||r.keepAlive||r.main?.isVisible()||r.expired||r.suspended)return;
+    if(r.children.size||r.viewers.size||r.settings.visible()||r.downloads.busy()||r.downloads.visible()||
+      r===source&&!updates.canChangeSource())return scheduleBackground(r);
+    center.detach(r.origin);r.suspended=true;
+    if(r===source)syncSource();
+    r.session.enableNetworkEmulation({offline:true});publish();
+  },1500);
+}
+function selectRoom(r){
+  if(!live(r)||r.expired||!r.ready)return;
+  resumeRoom(r);
+  if(!r.detached&&primary!==r){
+    const from=primary?.main,to=r.main;
+    primary=r;
+    if(from&&!from.isDestroyed()&&!from.isFullScreen()){
+      const maximized=from.isMaximized();
+      if(!maximized){if(to.isMaximized())to.unmaximize();to.setBounds(from.getNormalBounds())}
+      if(maximized&&!to.isMaximized())to.maximize();
+    }
+    reveal(to);if(from&&!from.isDestroyed())from.hide();
+  }else reveal(r.main);
+  focusRoom(r);
+  const pending=pendingOpens.get(r.origin);
+  if(!pending)return;
+  pendingOpens.delete(r.origin);
+  if(pending.account!==r.chatId)return;
+  const {conversationUuid,interactionId,path:route}=pending.item;
+  if(conversationUuid){
+    const wc=r.main.webContents;
+    wc.send('obd:open',{conversationUuid,interactionId});
+    pending.opened=new Promise(resolve=>{
+      const atTarget=()=>{
+        if(!live(r)||wc.isDestroyed()||r.expired)return false;
+        const url=URL.parse(wc.getURL());
+        return url?.origin===r.origin&&url.pathname==='/chat'&&url.searchParams.get('id')===conversationUuid;
+      };
+      function finish(){clearTimeout(timer);wc.off('did-navigate-in-page',navigate);resolve(atTarget())}
+      function navigate(){if(atTarget())finish()}
+      const timer=setTimeout(finish,4000);
+      wc.on('did-navigate-in-page',navigate);navigate();
+    });
+  }
+  else if(pending.item.type==='update')r.settings.open('controller-version');
+  else if(route==='/settings?section=notification-management'||pending.item.type==='test')r.settings.open('notification-management');
+  else if(typeof route==='string'&&/^\/(?:cron|webhooks|instances|servers|ddns|settings)(?:\?|$)/.test(route)){
+    pending.opened=r.navigation.create(r.main,{id:'notification',route,reuse:false});
+  }
+}
+function syncSource(){
+  const next=rooms.get(prefs.state.updateOrigin);
+  const target=live(next)&&!next.expired&&!next.suspended?next:null;
+  if(source===target)return;
+  if(source)updates.disconnect();
+  source=target;
+  surface.reset();
+  if(!source)return;
+  const runtime=globalThis.__obdRuntime;
+  if(runtime?.trust){
+    surface.connect({directory:app.getPath('userData'),account:partitionFor(source.origin,source.chatId),
+      trust:()=>({keys:runtime.trust.keys,dev:!!runtime.state?.dev})});
+    if(source.surfaceId)void surface.refresh(source.surfaceId,source.session,source.origin);
+  }
+  updates.connect(source);
+}
+function expire(r){
+  if(!live(r)||r.expired)return;
+  r.expired=true;center.detach(r.origin);syncSource();
+  if(r.status)r.status={...r.status,state:'expired'};
+  publish();
+  if(r===active&&r.main?.isVisible()&&!auth)signIn('登录已失效，请重新登录。',false,false,r.origin);
+}
+function release(r){
+  r.leaving=true;clearTimeout(r.idle);
+  rooms.delete(r.origin);center.detach(r.origin);
+  if(r.suspended)r.session.disableNetworkEmulation();
+  if(r===source)syncSource();
+  if(active===r)active=null;
+  if(primary===r)primary=null;
+  r.settings.destroy();r.downloads.detach();r.previews.clear();
+  r.navigation?.clear();r.main?.destroy();
+}
+async function activate(origin){
+  if(!itemFor(origin)||closing||leaving.has(origin))return;
+  const existing=rooms.get(origin);
+  if(existing?.expired){signIn('登录已失效，请重新登录。',false,false,origin);return}
+  if(existing){existing.requested=true;if(existing.ready)selectRoom(existing);else await mount(existing);return}
+  if(auth&&origin===loginOrigin){reveal(auth);return}
+  if(!await restore(origin,true)&&!closing&&itemFor(origin))signIn('',false,false,origin);
+}
+function retryConnection(origin,delay){
+  const row=itemFor(origin);
+  if(!row?.keepAlive||!row.autoConnect||rooms.has(origin)||closing||leaving.has(origin)||loginOrigin===origin)return;
+  const timer=setTimeout(()=>{
+    retries.delete(origin);
+    const next=itemFor(origin);
+    if(next?.autoConnect&&next.keepAlive&&!rooms.has(origin)&&origin!==loginOrigin&&!closing&&!leaving.has(origin))
+      void restore(origin,false,Math.min(delay*2,30000));
+  },delay);
+  timer.unref();retries.set(origin,timer);
+}
+function restore(origin,requested=false,delay=2000){
+  clearTimeout(retries.get(origin));retries.delete(origin);
+  const pending=attempts.get(origin);
+  if(pending){pending.requested||=requested;return pending.result}
+  const attempt={requested};attempts.set(origin,attempt);
+  const access=new Login(loginSession,address=>resumePartition(prefs.state.accounts,address));
+  const valid=()=>!closing&&attempts.get(origin)===attempt&&!!itemFor(origin)&&!rooms.has(origin);
+  attempt.result=(async()=>{
+    try{
+      const {connected:conn}=await access.start(origin,false);
+      if(!conn||!valid())return false;
+      return await connect(conn,itemFor(origin),valid,()=>attempt.requested,false);
+    }catch(e){
+      if(valid()&&!attempt.requested&&(!e.status||e.status>=500))retryConnection(origin,delay);
+      return false;
+    }
+    finally{if(attempts.get(origin)===attempt)attempts.delete(origin);refreshMenu()}
+  })();
+  return attempt.result;
 }
 function workspaceWindow(conn,kind,raw,spec){
+  const {prefs,children,viewers,settings,remotes}=conn;
   const child=kind!=='main',viewer=kind==='file'||kind==='guest';
-  const display=screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const main=()=>conn.main;
+  const region=child&&popupRegion(screen,main());
+  const display=region?.display||screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const area=display.workArea;
-  const options=windowOptions(kind,area);
+  const options=windowOptions(kind,child&&kind!=='desktop'?region.area:area);
   if(spec){
     Object.assign(options,spec.options);
     for(const [axis,length,minimum,limit] of [['x','width','minWidth',240],['y','height','minHeight',160]]){
@@ -225,7 +356,7 @@ function workspaceWindow(conn,kind,raw,spec){
       if(options[axis]!=null)options[axis]=Math.min(area[axis]+area[length]-options[length],Math.max(area[axis],options[axis]));
     }
   }
-  const fit=kind==='desktop'?desktopWindow(raw,options,display,prefs,screen):null;
+  const fit=kind==='desktop'?desktopWindow(raw,options,display,prefs,screen,main):null;
   const args=child?['--obd-child']:[];
   if(viewer){
     args.push('--obd-viewer');
@@ -234,23 +365,38 @@ function workspaceWindow(conn,kind,raw,spec){
     if(kind==='desktop')args.push('--obd-desktop');
   }
   const key=spec?'@'+spec.id:kind==='page'?new URL(raw).pathname:'';
-  const bindLayout=!child?mainLayout(options,display,screen,prefs):fit||spec?.remember===false?null:auxiliaryLayout(kind,options,screen,prefs,key);
-  const win=windowFor(options,'bridge.cjs',{session:viewer?session.defaultSession:conn.session,additionalArguments:args},child);
+  const bindLayout=!child?mainLayout(options,display,screen,prefs):fit?null:
+    auxiliaryLayout(kind,options,screen,prefs,key,main,spec?.remember!==false);
+  const win=windowFor(options,'bridge.cjs',{session:viewer?session.defaultSession:conn.session,additionalArguments:args,backgroundThrottling:!child},child);
+  owners.set(win,conn);
   if(child){
     const group=viewer?viewers:children;
-    group.add(win);win.once('closed',()=>group.delete(win));
+    group.add(win);win.once('closed',()=>{group.delete(win);scheduleBackground(conn)});
     bindLayout?.(win);
-  }else layout=bindLayout(win);
+  }else{
+    conn.layout=bindLayout(win);
+    win.on('focus',()=>focusRoom(conn));
+    win.on('hide',()=>scheduleBackground(conn));
+    win.on('show',()=>resumeRoom(conn));
+    win.webContents.on('before-input-event',(event,key)=>{
+      if(key.type!=='keyDown'||key.isComposing||!key.alt||key.shift||key.control||key.meta||!/^Digit[1-9]$/.test(key.code))return;
+      const row=prefs.state.workspaces[Number(key.code.at(-1))-1];
+      if(!row||Object.values(prefs.state.keys).includes('Alt+'+key.code.at(-1)))return;
+      event.preventDefault();if(!key.isAutoRepeat)void activate(row.origin);
+    });
+  }
   bindFrame(win,kind==='desktop',viewer);
   const wc=win.webContents;
-  if(spec?.options.title)win.on('page-title-updated',event=>event.preventDefault());
+  win.on('page-title-updated',(event,title)=>{
+    event.preventDefault();win.setTitle(conn.name+' · '+(spec?.options.title||title||'OpenBear'));
+  });
   // A committed quit has already checked every editor, not just this one.
   if(!viewer)wc.on('will-prevent-unload',event=>{if(closing)event.preventDefault()});
   if(fit){
     const report=fit(win,screen);
     const target=new URL(raw);
     wc.ipc.on('obd:desktop-size',(event,data)=>{
-      if(connection!==conn||!owns(event,win)||leaving)return;
+      if(!live(conn)||!owns(event,win))return;
       const page=new URL(event.senderFrame.url);
       if(page.origin===conn.origin&&page.pathname==='/servers'&&page.searchParams.get('desktop')===target.searchParams.get('desktop'))report(data);
     });
@@ -267,10 +413,10 @@ function workspaceWindow(conn,kind,raw,spec){
   let documentId=0;
   wc.on('did-start-navigation',event=>{if(event.isMainFrame&&!event.isSameDocument)documentId++});
   wc.on('dom-ready',async()=>{
-    if(connection!==conn||win.isDestroyed())return;
+    if(!live(conn)||win.isDestroyed())return;
     const document=documentId;
-    const active=()=>document===documentId&&connection===conn&&!win.isDestroyed()&&!wc.isDestroyed();
-    const sheets=kind==='desktop'?['frame.css','child.css']:['frame.css'];
+    const active=()=>document===documentId&&live(conn)&&!win.isDestroyed()&&!wc.isDestroyed();
+    const sheets=kind==='desktop'?['frame.css','child.css']:viewer?['frame.css']:['frame.css','conversation-rows.css'];
     const style=()=>sheets.map(surface.text).join('\n');
     const inject=code=>wc.executeJavaScriptInIsolatedWorld(1001,[{code}]).catch(()=>null);
     const install=css=>wc.insertCSS(css,{cssOrigin:'author'}).catch(()=>null);
@@ -279,8 +425,11 @@ function workspaceWindow(conn,kind,raw,spec){
     const prior=install(css);
     void inject(script);
     if(child||!workspacePage(wc.getURL(),conn.origin))return;
+    void inject(surface.text('workspace-switch.js'));
     const id=await inject(`document.querySelector('meta[name="openbear-desktop"]')?.content`);
-    if(!active()||!id||!await surface.refresh(id,conn.session,conn.origin)||!active())return;
+    if(!active())return;
+    conn.surfaceId=id;
+    if(conn!==source||!id||!await surface.refresh(id,conn.session,conn.origin)||!active())return;
     const next=surface.text('chrome.js');
     if(next!==script)void inject(next);
     if(style()!==css){
@@ -296,85 +445,121 @@ function workspaceWindow(conn,kind,raw,spec){
   }
   return win;
 }
-async function connected(conn){
-  const accounts=await openAccount(conn,prefs.state.accounts,loginSession);
-  if(login.serial!==conn.serial||!auth||leaving)return;
-  const verified=await verifyDevice(conn,accounts);
-  if(login.serial!==conn.serial||!auth||leaving||closing)return;
-  if(!verified){signIn('关联尚未核对，请重新连接。');return}
-  const {device,deferred}=verified;
-  const offer=prefs.state.origin!==conn.origin||!prefs.state.origin;
-  try{prefs.save({origin:conn.origin,device:deferred?prefs.state.device:device,accounts})}
-  catch{signIn('无法保存本机设置，请检查存储权限后重试。',false,false,conn.origin);return}
-  conn.device=device;conn.deferred=deferred;connection=conn;
-  const runtime=globalThis.__obdRuntime;
-  if(runtime?.trust)surface.connect({directory:app.getPath('userData'),account:partitionFor(conn.origin,conn.chatId),
-    trust:()=>({keys:runtime.trust.keys,dev:!!runtime.state?.dev})});
-  const win=main=workspaceWindow(conn,'main');
+async function mount(r){
+  if(!live(r)||r.loading||r.ready||r.expired)return;
+  resumeRoom(r);
+  r.loading=true;
+  const win=r.main=workspaceWindow(r,'main');
   const wc=win.webContents;
-  navigation=createNavigation({electron,origin:conn.origin,external,isQuitting:()=>closing,
-    isActive:()=>main===win&&connection===conn&&!leaving&&!closing,
-    openPage:(url,kind,spec)=>workspaceWindow(conn,kind,url,spec),openViewer:kind=>workspaceWindow(conn,kind)});
-  downloads.attach(conn.session);
-  navigation.attach(win);
-  win.once('closed',previews.clear);
-  async function expired(message){
-    if(win!==main||leaving||closing||checking)return;
-    checking=true;
-    try{if((auth||await canLeave())&&win===main)signIn(message)}
-    finally{checking=false}
-  }
-  expireSettings=()=>void expired('登录已失效，请重新登录。');
+  r.navigation=createNavigation({electron,origin:r.origin,external:(...args)=>external(win,...args),isQuitting:()=>closing,
+    isActive:()=>live(r)&&!r.expired&&r.main===win,
+    openPage:(url,kind,spec)=>workspaceWindow(r,kind,url,spec),openViewer:kind=>workspaceWindow(r,kind)});
+  r.navigation.attach(win);
+  win.once('closed',r.previews.clear);
+  const expired=()=>{if(r.main===win)expire(r)};
   wc.on('will-navigate',event=>{
     const url=new URL(event.url);
-    if(url.origin!==conn.origin||url.pathname!=='/login')return;
-    event.preventDefault();void expired('登录已失效，请重新登录。');
+    if(url.origin!==r.origin||url.pathname!=='/login')return;
+    event.preventDefault();expired();
   });
-  wc.on('did-navigate',(_,url)=>{
-    if(new URL(url).pathname==='/login')void expired('登录已失效，请重新登录。');
-  });
-  wc.on('did-fail-load',(_,code,_text,_url,top)=>{if(top&&code!==-3)void expired('加载主控失败，请检查网络后重试。')});
-  const loginWindow=auth;
+  wc.on('did-navigate',(_,url)=>{if(new URL(url).pathname==='/login')expired()});
   const painted=new Promise(resolve=>{
     const ipc=wc.ipc;
-    let timer;
-    function finish(){
-      clearTimeout(timer);ipc.off('obd:painted',ready);win.off('closed',finish);resolve();
-    }
+    const timer=setTimeout(finish,4500);
+    function finish(){clearTimeout(timer);ipc.off('obd:painted',ready);win.off('closed',finish);resolve()}
     function ready(event){if(owns(event,win))finish()}
     ipc.on('obd:painted',ready);win.once('closed',finish);
-    // A slow or older controller must still expose its own error and retry view.
-    timer=setTimeout(finish,4500);
   });
-  try {await win.loadURL(conn.origin+'/');await painted}catch{if(win===main)signIn('主控页面未能打开。');return}
-  if(win!==main||auth!==loginWindow)return;
-  const visible=resuming===auth||auth.isVisible()&&!auth.isMinimized();
-  auth=null;refreshMenu();
-  if(visible)show();
-  loginWindow.destroy();
-  updates.connect(conn);
-  if(offer&&!device){
-    if(visible)void pair();
-    else win.once('show',()=>{if(win===main)void pair()});
+  try{
+    await win.loadURL(r.origin+'/');await painted;
+  }catch{
+    if(!live(r)||win!==r.main)return;
+    win.destroy();r.main=null;r.loading=false;
+    if(r.requested){
+      const answer=await dialog.showMessageBox({type:'warning',message:`「${r.name}」加载失败`,
+        detail:'未切换工作区。请检查主控连接后重试。',buttons:['稍后再试','重新打开'],cancelId:0});
+      if(answer.response===1)void mount(r);
+    }
+    return;
   }
+  if(!live(r)||r.main!==win)return;
+  r.loading=false;r.ready=true;
+  if(r.expired){if(r.requested)signIn('登录已失效，请重新登录。',false,false,r.origin);return}
+  if(r.requested)selectRoom(r);
+  else scheduleBackground(r);
+  publish();
 }
-// Electron closes windows one at a time. Ask every editor *before* closing
-// the first one, or cancelling a later window would lose all earlier edits.
-async function canLeave(){
+function createSettings(r){
+  const settings=settingsWindow({windowFor,prefs:r?.prefs||prefs,updates,hotkeys,main:()=>r?.main||active?.main,
+    apply:(name,value)=>applySetting(r,name,value),workspaces:()=>snapshot(r),dark:()=>r?alerts.dark:null,
+    interruption,external:(...args)=>external(r?.main,...args),checkEditor,quitting:()=>closing||r?.leaving,
+    controller:()=>({connection:r,updateSource:r===source,status:r?.status,theme:prefs.state.appearance||r?.status?.theme||'auto'}),
+    reconnect:()=>workspaceEvent(r,'reconnect'),logout:clicked=>void disconnect(r.origin,false,clicked),expired:()=>expire(r),
+    sessionChanged:kind=>{if(['settings','models','version'].includes(kind))workspaceEvent(r,kind)}});
+  settings.downloadsShortcut=downloadsShortcut;
+  settings.openDownloads=()=>r?.downloads.open();
+  settings.downloadDevelopment=(...args)=>r===source&&r.downloads.development(...args);
+  return settings;
+}
+async function connect(conn,options,valid,requested,interactive){
+  const {origin}=conn,base=partitionFor(origin);
+  const accounts=await openAccount(conn,prefs.state.accounts,loginSession);
+  if(!valid())return false;
+  const verified=await verifyDevice(conn,accounts,valid,interactive);
+  if(!valid()||!verified)return false;
+  const state=prefs.state,first=!state.workspaces.length;
+  const row=profile(origin,interactive?options:itemFor(origin),state.workspaces);
+  const workspaces=itemFor(origin)?state.workspaces.map(x=>x.origin===origin?row:x):[...state.workspaces,row];
+  const own=state.deviceOrigin===origin;
+  const updateOrigin=first||options.source&&updates.canChangeSource()?origin:state.updateOrigin;
+  if(updateOrigin!==state.updateOrigin&&!source)updates.disconnect();
+  // Concurrent resumes may have verified other accounts since openAccount took its snapshot.
+  prefs.save({workspaces,updateOrigin,accounts:{...state.accounts,[base]:accounts[base]},
+    ...(own&&!verified.deferred?{device:verified.device,deviceOrigin:verified.device?origin:''}:{}),
+    ...(requested()||first?{origin}:{})});
+  const r=Object.assign(conn,row,verified,{main:null,requested:requested(),prefs:scopedPreferences(prefs,origin),
+    children:new Set(),viewers:new Set(),remotes:new Set()});
+  r.settings=createSettings(r);
+  r.previews=htmlPreviews(electron,(win,wc)=>bindInput(win,wc,r.settings),r.prefs,()=>r.main);
+  r.downloads=downloadsWindow({windowFor,settings:r.settings,prefs:r.prefs,partition:accountPartition(state.accounts,origin),
+    name:()=>r.name,main:()=>r.main,dark:()=>alerts.dark,moved:()=>{if(live(r))sendTransfers(r)},
+    changed:()=>{if(live(r)){sendTransfers(r);refreshMenu()}}});
+  rooms.set(origin,r);r.downloads.attach(r.session);
+  syncSource();center.attach(r);publish();
+  if(interactive)cancelAuth();
+  if(!active&&interactive&&!r.requested)active=r;
+  if(r.requested||r===source||interactive)await mount(r);
+  else if(!r.keepAlive)scheduleBackground(r);
+  else void r.request('/api/system/version').then(info=>{
+    if(live(r)&&typeof info.version==='string'){r.backgroundVersion=info.version.slice(0,80);publish()}
+  }).catch(()=>{});
+  return true;
+}
+function interruption(room){
+  const list=room?[room]:[...rooms.values()],effects=[];
+  const remotes=list.reduce((n,r)=>n+r.remotes.size,0);
+  if(remotes)effects.push(`关闭 ${remotes} 个远程桌面窗口`);
+  if(list.some(r=>r.downloads.busy()))effects.push('中断文件传输');
+  if((!room||room===source)&&updates.snapshot().state==='downloading')effects.push('中断更新下载');
+  return effects.join('，并');
+}
+async function canLeave(r,checkDrafts=false){
   const checked=new Set();
   for(;;){
-    const win=[main,...children].find(w=>w&&!w.isDestroyed()&&!checked.has(w));
-    if(!win)return settings?.canLeave()??true;
+    const win=[r.main,...r.children].find(w=>w&&!w.isDestroyed()&&!checked.has(w));
+    if(!win)return r.settings.canLeave();
     checked.add(win);
-    if(!await checkEditor(win,win.webContents))return false;
+    if(!await checkEditor(win,win.webContents,checkDrafts))return false;
   }
 }
-async function checkEditor(win,wc){
+async function checkEditor(win,wc,checkDrafts=false){
   if(wc.isDestroyed()||!wc.getURL()||wc.isCrashed())return true;
   let clean=false,timer;
   try{
+    const code=`window.dispatchEvent(new Event('beforeunload',{cancelable:true}))`+
+      (checkDrafts?' && !window.nativeFrame.mayHaveDraft()':'');
     clean=await Promise.race([
-      wc.executeJavaScriptInIsolatedWorld(1001,[{code:`window.dispatchEvent(new Event('beforeunload',{cancelable:true}))`}]),
+      wc.executeJavaScriptInIsolatedWorld(1001,[{code}]),
       new Promise(resolve=>{timer=setTimeout(()=>resolve(false),4000)}),
     ]);
   }catch{}finally{clearTimeout(timer)}
@@ -387,68 +572,131 @@ async function checkEditor(win,wc){
   return answer.response===1;
 }
 async function quit(options){
-  if(checking||closing||leaving)return;
+  if(checking||closing||pairing||[...rooms.values()].some(r=>r.leaving))return;
   checking=true;
   try{
-    if(!await canLeave())return;
+    const checked=new Set();
+    for(;;){
+      const room=[...rooms.values()].find(r=>!checked.has(r));
+      if(!room)break;
+      if(!await canLeave(room,true))return;
+      checked.add(room);
+    }
     try{installOnExit=await updates.prepareQuit(!!options)}
-    catch{await error('未能准备更新安装，已保留当前版本。请重新检查更新，或再次退出。');return}
-    layout?.settle();
+    catch{await warn('未能准备更新安装，已保留当前版本。请重新检查更新，或再次退出。');return}
+    all(r=>r.layout?.settle());
     closing=true;relaunch=options;
     app.quit();
   }finally{checking=false}
 }
-async function disconnect(forget){
-  if(pairing||checking||leaving||closing)return;
-  const conn=connection,origin=prefs.state.origin;
-  if(!origin||!conn&&!forget)return;
+const leaving=new Set();
+async function disconnect(origin,forget,clicked=false){
+  const r=rooms.get(origin),row=itemFor(origin);
+  if(!row||pairing||checking||closing||leaving.has(origin))return;
+  if(forget&&origin===prefs.state.updateOrigin&&!updates.canChangeSource())return warn('请先完成当前更新，再移除更新来源。');
+  if(forget&&origin===prefs.state.updateOrigin&&prefs.state.workspaces.length>1)return warn('请先在「关于与更新」为客户端选择另一个更新来源。');
   checking=true;
   try{
-    const data=forget?'默认保留此账号的本机资料。若选择清除，文字草稿和未发送附件都无法恢复。':
-      '已保存的草稿和未发送附件将保留在本机，只有原账号重新登录后才能访问。';
-    const answer=await dialog.showMessageBox(current(),{message:forget?'解除本客户端与主控的关联？':'退出当前登录？',
-      detail:`${origin}\n\n${data}仅存于内存的内容会丢失。节点和组网将继续运行。`,
-      ...(forget?{checkboxLabel:'同时清除此账号在该主控的本机资料',checkboxChecked:false}:{}),
-      buttons:['取消',forget?'解除绑定':'退出登录'],cancelId:0,defaultId:0});
-    if(answer.response!==1||conn!==connection||!await canLeave()||conn!==connection||pairing)return;
-    const base=partitionFor(origin),accounts=prefs.state.accounts;
-    const ses=conn?.session||session.fromPartition(accountPartition(accounts,origin));
-    // Commit a no-resume fence before changing windows, including offline logout.
-    try{prefs.save({accounts:{...accounts,[base]:{...accounts[base],signedOut:true}},...(forget?{origin:'',device:null}:{})})}
-    catch{await error('无法保存本机设置，未退出登录。请检查存储权限。');return}
-    leaving=true;
-    settings.reset();hostStatus=null;
-    login.cancel();
-    downloads.detach();updates.disconnect();
-    navigation?.clear();navigation=null;main?.destroy();main=null;connection=null;alerts.clear();
+    const risk=r?interruption(r):'',direct=clicked&&!forget&&!risk;
+    let erase=false;
+    if(!direct){
+      const data=forget?'默认保留此账号的本机资料。若选择清除，文字草稿和未发送附件都无法恢复。':
+        '已保存的草稿和未发送附件将保留在本机，只有原账号重新登录后才能访问。';
+      const options={message:forget?'解除本客户端与主控的关联？':'退出当前登录？',
+        detail:`${row.name} · ${origin}\n\n${risk?'此操作会'+risk+'。':''}${data}仅存于内存的内容会丢失。节点和组网将继续运行。`,
+        ...(forget?{checkboxLabel:'同时清除此账号在该主控的本机资料',checkboxChecked:false}:{}),
+        buttons:['取消',forget?'解除绑定':'退出登录'],cancelId:0,defaultId:0};
+      const parent=BrowserWindow.getFocusedWindow()||current();
+      const answer=await (parent?dialog.showMessageBox(parent,options):dialog.showMessageBox(options));
+      if(answer.response!==1)return;
+      erase=forget&&answer.checkboxChecked;
+    }
+    if(r&&(!await canLeave(r,true)||!live(r))||rooms.get(origin)!==r||pairing)return;
+    const state=prefs.state,base=partitionFor(origin),accounts=state.accounts;
+    const ses=r?.session||session.fromPartition(accountPartition(accounts,origin));
+    const workspaces=forget?state.workspaces.filter(row=>row.origin!==origin):state.workspaces;
+    const next=[...rooms.values()].find(x=>x!==r&&live(x)&&!x.expired);
+    const wasCurrent=active===r||!active;
+    if(forget&&origin===state.updateOrigin&&!updates.canChangeSource())return;
+    if(origin===state.updateOrigin&&!source)updates.disconnect();
+    prefs.save({accounts:{...accounts,[base]:{...accounts[base],signedOut:true}},workspaces,
+      ...(state.origin===origin?{origin:next?.origin||workspaces[0]?.origin||''}:{}),
+      ...(forget&&state.updateOrigin===origin?{updateOrigin:''}:{}),
+      ...(forget&&state.deviceOrigin===origin?{deviceOrigin:'',device:null}:{})});
+    clearTimeout(retries.get(origin));retries.delete(origin);
+    leaving.add(origin);attempts.delete(origin);pendingOpens.delete(origin);
+    if(auth&&loginOrigin===origin)cancelAuth();
+    if(r)release(r);
+    if(forget&&workspaces.length===1&&next?.detached){
+      next.detached=false;
+      if(next.ready)primary=next;
+    }
+    if(next&&wasCurrent)void activate(next.origin);
+    publish();
     let revoked=true;
-    if(conn)try{await conn.request('/api/auth/logout',{method:'POST',body:'{}'})}catch(e){revoked=e.status===401}
-    await clearAccount(ses,forget&&answer.checkboxChecked);
-    const alreadyOpen=!!auth;
-    signIn(revoked?'':'本地已退出，主控未确认注销，请在登录设备页核对。');
-    if(alreadyOpen)show();
-  }catch{if(leaving)signIn('未能完成清理，请检查本地存储。')}
-  finally{checking=false;leaving=false;refreshMenu()}
+    if(r)try{await r.request('/api/auth/logout',{method:'POST',body:'{}'})}catch(e){revoked=e.status===401}
+    await clearAccount(ses,erase);
+    const message=revoked?'':'本地已退出，主控未确认注销，请在登录设备页核对。';
+    if(!next&&wasCurrent&&!auth)signIn(message,false,false,forget?'':origin);
+    else if(message)await warn(row.name+' · '+message);
+  }catch{await warn('未能完成退出，请检查本地存储和登录设备。')}
+  finally{leaving.delete(origin);checking=false;publish()}
 }
 const downloadsShortcut=()=>menus.downloadsShortcut(prefs.state.keys);
-function sendTransfers(){
-  if(main&&!main.isDestroyed())main.webContents.send('obd:transfers',{count:downloads.count(),...downloads.progress()});
+function sendTransfers(r){
+  if(r.main&&!r.main.isDestroyed())r.main.webContents.send('obd:transfers',{count:r.downloads.count(),...r.downloads.progress()});
 }
-function sendControls(){
+function sendControls(r){
   const data={downloadsShortcut:!!downloadsShortcut(),quit:prefs.state.closeMode==='quit',newChat:descriptor(prefs.state.keys.newChat)};
-  for(const win of [auth,main])if(win&&!win.isDestroyed()){
-    win.webContents.send('obd:controls',data);
-    if(win===main)win.webContents.send('obd:close-mode',data.quit);
-  }
+  const win=r?.main||(!r&&auth);
+  if(!win||win.isDestroyed())return;
+  if(!r)data.closeWindow=rooms.size>0;
+  win.webContents.send('obd:controls',data);
+  if(!r)return;
+  win.webContents.send('obd:close-mode',data.quit);
+  const list=prefs.state.workspaces;
+  win.webContents.send('obd:workspaces',{name:r.name,legacy:!!r.legacy,detached:!!r.detached,unread:list.reduce((n,x)=>n+center.unread(x.origin),0),
+    items:list.map(({origin,name,icon},id)=>{
+      const host=rooms.get(origin);
+      return {id,name,icon,current:origin===r.origin,unread:center.unread(origin),online:online(origin),
+        detached:!!host?.detached,version:host?.status?.version||host?.backgroundVersion||''};
+    })});
 }
-function sendNotices(){
-  for(const win of [main,...children])if(win&&!win.isDestroyed())win.webContents.send('obd:notifications',prefs.state.notices);
+function sendConnection(r){
+  const d=r.device;
+  for(const win of [r.main,...r.children])if(win&&!win.isDestroyed()){
+    win.webContents.send('obd:device',d?{serverId:d.serverId,name:d.name,enrolledAtMs:d.enrolledAtMs}:null);
+    win.webContents.send('obd:notifications',prefs.state.notices);
+  }
 }
 function setNotices(enabled){
   prefs.save({notices:enabled});
   if(!enabled)alerts.clear();
-  sendNotices();refreshMenu();settings.publish();
+  all(sendConnection);center.refresh();publish();
   return enabled;
+}
+async function pair(conn){
+  if(!live(conn)||pairing||checking||!conn.main||conn.deferred||conn.device||conn.expired)return;
+  if(prefs.state.deviceOrigin&&prefs.state.deviceOrigin!==conn.origin)return warn('这台电脑已经关联到其他主控。');
+  const main=conn.main;
+  pairing=true;refreshMenu();
+  try {
+    const {response}=await dialog.showMessageBox(main,{type:'question',title:'OpenBear Desktop',message:'将这台电脑关联到主控？',
+      detail:`${conn.origin}\n\n将核对已有节点。没有节点时会安装 OpenBear 系统服务，允许该主控管理整台电脑，包括文件、命令、浏览器和桌面。服务独立运行，退出或卸载客户端不会停止它。不会自动改变组网。`,
+      buttons:['暂不关联','授权并关联'],defaultId:0,cancelId:0});
+    if(response!==1||!live(conn))return;
+    const binary=app.isPackaged?path.join(process.resourcesPath,'node',process.platform==='win32'?'openbear-node.exe':'openbear-node'):
+      path.join(__dirname,'../../node/bin',`openbear-node-${process.platform==='win32'?'windows':process.platform}-${process.arch==='x64'?'amd64':process.arch}${process.platform==='win32'?'.exe':''}`);
+    const result=await require('../pair/index.cjs').pair({origin:conn.origin,request:conn.request,binary,resources:app.isPackaged?process.resourcesPath:path.join(__dirname,'..'),parent:main});
+    if(!live(conn))return;
+    const {item}=await conn.request('/api/servers/'+encodeURIComponent(result.serverId));
+    if(!live(conn))return;
+    if(!item?.node?.enrolledAtMs || item.node.joinPending)throw new Error('请先在服务器页面确认这台电脑的节点归属，再重新关联。');
+    conn.device={serverId:result.serverId,name:item.name,enrolledAtMs:item.node.enrolledAtMs};
+    prefs.save({device:conn.device,deviceOrigin:conn.origin});sendConnection(conn);if(conn===source)updates.connect(conn);
+    await dialog.showMessageBox(main,{message:'已关联到「'+item.name+'」',detail:result.reused?'已复用原节点，组网配置未变。':'已登记为标准节点，可在服务器页面查看连接状态。',buttons:['知道了']});
+  } catch(e){if(live(conn))await warn(e.code==='feature_disabled'?'主控尚未开启主机功能。':e.message||'无法关联这台电脑')}
+  finally {pairing=false;publish()}
 }
 function setStartup(name,value){
   const prev=prefs.state.start;
@@ -460,14 +708,16 @@ function setStartup(name,value){
     if(name==='start'){startup(app,prev);prefs.refreshStartup()}
     throw e;
   }
-  refreshMenu();settings.publish();
+  publish();
   if(name==='start'&&prefs.state.start!==value)throw Error();
 }
-function applySetting(name,value){
+function applySetting(r,name,value){
+  if(name==='workspace')return workspaceAction(value,r);
+  const main=r?.main,layout=r?.layout;
   if(name==='appearance'&&themes.has(value)){
     prefs.save({appearance:value});
-    workspaceEvent('theme',value);
-    settings.publish();
+    all(room=>workspaceEvent(room,'theme',value));
+    publish();
     return;
   }
   if(name==='resetWindow'){
@@ -484,12 +734,13 @@ function applySetting(name,value){
   if(name==='notices'){setNotices(value);return}
   if(name==='start'||name==='background'){setStartup(name,value);return}
   prefs.save({[name]:value});
-  if(name==='closeMode')sendControls();
+  if(name==='closeMode')all(sendControls);
   if(name==='rememberMain'&&main&&value)layout.remember();
   if(name==='display'||name==='position')alerts.arrange();
+  publish();
 }
 function sendClientUpdate(win,{state,pending,target,skipped,received,total,packageUpdate,canInstall,verifying,paused}){
-  if(!win||win.isDestroyed()||remotes.has(win))return;
+  if(!win||win.isDestroyed()||owners.get(win)?.remotes.has(win))return;
   win.webContents.send('obd:client-update',{
     state:pending?'pending':skipped?'skipped':state,target:pending||target||'',
     received,total,packageUpdate,canInstall,verifying,...paused?{paused:true}:{},
@@ -517,157 +768,266 @@ async function openExtension(){
       }finally{fs.rmSync(temp,{recursive:true,force:true})}
     }
     if(await shell.openPath(directory))throw Error();
-  }catch{await error('无法打开浏览器扩展目录，请检查本机存储权限和安装文件。')}
+  }catch{await warn('无法打开浏览器扩展目录，请检查本机存储权限和安装文件。')}
 }
+function online(origin){
+  const r=rooms.get(origin);
+  return live(r)&&!r.expired&&!r.suspended&&!(!r.main&&r.feedOffline)&&!['offline','expired','restarting','retrying'].includes(r.status?.state);
+}
+function snapshot(room){
+  return {current:room?.origin||'',source:prefs.state.updateOrigin,deviceOrigin:prefs.state.deviceOrigin,
+    canChangeSource:updates.canChangeSource(),publicBytes:cache.publicBytes(),items:prefs.state.workspaces.map(row=>{
+      const r=rooms.get(row.origin);
+      return {...row,online:online(row.origin),expired:!!r?.expired,detached:!!r?.detached,unread:center.unread(row.origin),
+        legacy:!!r?.legacy,version:r?.status?.version||r?.backgroundVersion||'',latest:r?.status?.latest||'',cacheBytes:cache.bytes(row.origin)};
+    })};
+}
+async function workspaceAction(value,owner){
+  const {origin,action}=value||{};
+  if(closing||checking||leaving.has(origin))return {error:'操作尚未完成，请稍后再试。'};
+  if(action==='add'){signIn('',false,false,'',owner);return}
+  if(action==='cacheSizes'){void cache.measure();return}
+  const row=itemFor(origin),r=rooms.get(origin);
+  if(!row&&!(action==='clearCache'&&origin===''))return {error:'主控不存在。'};
+  switch(action){
+    case 'activate':await activate(origin);return;
+    case 'logout':case 'remove':await disconnect(origin,action==='remove');return;
+    case 'clearCache':await cache.clear(origin);return {message:'已清理普通缓存，草稿和未发送附件已保留。'};
+    case 'edit':{
+      let next;
+      try{next=profile(origin,value,prefs.state.workspaces)}catch(e){return {error:e.message}}
+      prefs.save({workspaces:prefs.state.workspaces.map(x=>x===row?next:x)});
+      if(r){
+        for(const win of [r.main,...r.children,...r.viewers])if(win&&!win.isDestroyed()){
+          const title=win.getTitle();win.setTitle(next.name+' · '+(title.startsWith(r.name+' · ')?title.slice(r.name.length+3):title));
+        }
+        Object.assign(r,next);r.downloads.publish();
+        if(next.keepAlive)resumeRoom(r);else scheduleBackground(r);
+        center.refresh();
+      }
+      break;
+    }
+    case 'source':
+      if(!updates.canChangeSource())return {error:'请先完成当前客户端更新。'};
+      if(origin===prefs.state.updateOrigin)return;
+      if(!source)updates.disconnect();
+      prefs.save({updateOrigin:origin});syncSource();
+      if(!r&&row.autoConnect)void restore(origin);
+      if(source&&!source.main)void mount(source);
+      break;
+    case 'merge':case 'split':{
+      if(prefs.state.workspaces.length<2)return;
+      if(!live(r)||r.expired)return {error:'请先连接主控。'};
+      r.detached=action==='split';
+      if(r.detached&&primary===r){
+        primary=null;
+        const other=[...rooms.values()].find(x=>x!==r&&!x.detached&&!x.expired&&x.ready);
+        if(other)selectRoom(other);
+      }
+      await activate(origin);break;
+    }
+    case 'pair':case 'version':{
+      if(!r||r.expired){await activate(origin);return}
+      if(!r.ready||r.suspended){resumeRoom(r);await mount(r)}
+      if(!r.ready)return {error:'正在连接主控，请稍后再试。'};
+      if(action==='pair')await pair(r);else r.settings.open('controller-version');
+      break;
+    }
+    default:return {error:'操作不可用。'};
+  }
+  publish();return {};
+}
+const settingsFor=()=>[...rooms.values()].find(r=>r.settings.focused())?.settings||active?.settings||localSettings;
+const about=()=>settingsFor().open(surface.rules('settings').updateSection);
 let lastUpdateLabel='';
-const about=()=>settings.open(surface.rules('settings').updateSection);
 function refreshMenu(){
-  const update=updates.snapshot();
-  const state={mac,downloads:downloads.count(),downloadsShortcut:downloadsShortcut(),settingsShortcut:settings.shortcut(),
-    version:updates.version,update,device:connection?.device,deferred:!!connection?.deferred,connected:!!connection,
-    pairing,notices:prefs.state.notices,packaged:app.isPackaged,start:prefs.state.start,bound:!!prefs.state.origin};
-  const actions={show,downloads:downloads.open,settings:()=>settings.open(),about,pair,extension:openExtension,
-    logout:()=>disconnect(false),forget:()=>disconnect(true),quit:()=>app.quit(),
-    notices:enabled=>{try{setNotices(enabled)}catch{refreshMenu();void error('无法保存桌面通知设置。')}},
-    start:enabled=>{try{setStartup('start',enabled)}catch{void error('无法修改开机启动设置。');refreshMenu()}}};
-  const {menu,application}=menus.buildMenus({state,actions});
-  lastUpdateLabel=menus.updateLabel(update);
-  desktopMenu=menu;
-  tray?.setContextMenu(menu);
-  Menu.setApplicationMenu(application);
+  if(!prefs||!localSettings||closing)return;
+  const update=updates.snapshot(),r=active,settings=r?.settings||localSettings,origin=r?.origin||prefs.state.origin;
+  const state={mac,downloads:r?.downloads.count()||0,downloadsShortcut:downloadsShortcut(),settingsShortcut:settings.shortcut(),
+    version:updates.version,update,device:r?.device,deferred:!!r?.deferred,connected:!!r&&!r.expired,
+    canPair:!prefs.state.deviceOrigin||prefs.state.deviceOrigin===origin,pairing,notices:prefs.state.notices,packaged:app.isPackaged,
+    start:prefs.state.start,bound:!!origin};
+  const actions={show,downloads:()=>r?r.downloads.open():show(),settings:()=>settings.open(),about,pair:()=>pair(r),extension:openExtension,
+    logout:()=>disconnect(origin,false,true),forget:()=>disconnect(origin,true),quit:()=>app.quit(),
+    notices:enabled=>{try{setNotices(enabled)}catch{refreshMenu();void warn('无法保存桌面通知设置。')}},
+    start:enabled=>{try{setStartup('start',enabled)}catch{void warn('无法修改开机启动设置。');refreshMenu()}}};
+  let total=0;
+  const workspaces=prefs.state.workspaces.map(row=>{
+    const count=center.unread(row.origin);total+=count;
+    const detail=online(row.origin)?count?`${count} 条未读`:rooms.get(row.origin)?.detached?'独立窗口':'在线':rooms.get(row.origin)?.expired?'登录失效':'未连接';
+    return {label:`${row.name.replaceAll('&','&&')}　${detail}`,type:'checkbox',checked:row.origin===origin,click:()=>void activate(row.origin)};
+  });
+  workspaces.push({type:'separator'},{label:'添加主控…',click:()=>signIn()},
+    {label:'管理主控…',click:()=>settings.open('workspaces')},
+    {label:'通知中心'+(total?` · ${total}`:''),click:()=>center.show(origin)},{type:'separator'});
+  const {menu,application}=menus.buildMenus({state,actions,workspaces});
+  lastUpdateLabel=menus.updateLabel(update);desktopMenu=menu;
+  tray?.setToolTip('OpenBear Desktop'+(total?` · ${total} 条未读`:'')+(hotkeys.warning?' · '+hotkeys.warning:''));
+  tray?.setContextMenu(menu);Menu.setApplicationMenu(application);
+}
+async function handleLogin(e,action,address,options){
+  if(!local(e)||closing||checking)return {error:'请重新打开登录页'};
+  if(action==='cancel'){login.cancel();loginOptions=null;return {}}
+  if(!['start','resume','poll'].includes(action))return {error:'无法连接主控。'};
+  if(action!=='poll'){
+    try{
+      const origin=controllerOrigin(address),previous=rooms.get(origin);
+      clearTimeout(retries.get(origin));retries.delete(origin);
+      if(leaving.has(origin)||attempts.has(origin))return {error:'该主控正在连接或退出，请稍后再试。'};
+      if(previous&&!previous.expired){cancelAuth();void activate(origin);return {connected:true}}
+      const row=profile(origin,options||itemFor(origin),prefs.state.workspaces);
+      if(previous){
+        if(!await canLeave(previous,true)||!local(e)||!live(previous))return {error:'请先保存原工作区的编辑。'};
+        release(previous);
+      }
+      loginOrigin=origin;loginOptions={...row,source:options?.source===true};
+    }catch(e){return {error:e.message}}
+  }
+  const attempt=action==='poll'?login.poll():login.start(loginOrigin,action==='start');
+  const serial=login.serial,valid=()=>local(e)&&login.serial===serial&&!closing&&!leaving.has(loginOrigin);
+  try{
+    const result=await attempt;
+    if(!valid())return {};
+    if(result.connected){
+      const requested=()=>resuming===auth||auth.isVisible()&&!auth.isMinimized();
+      const origin=loginOrigin;
+      void connect(result.connected,loginOptions,valid,requested,true).then(ok=>{
+        if(!ok&&valid())signIn('关联尚未核对，请重新连接。',false,false,origin);
+      }).catch(err=>{
+        if(valid())signIn(err.status===401?'登录已失效，请重新登录。':'无法保存或载入客户端，请核对账号和本机存储后重试。',false,false,origin);
+      });
+      return {connected:true};
+    }
+    if(auth===resuming)reveal(auth);
+    return result;
+  }catch(err){
+    if(!valid())return {};
+    login.cancel();if(auth===resuming)reveal(auth);return {error:err.message};
+  }
 }
 function register(){
-  function activeWorkspace(event){
-    if(leaving||closing||!connection)return;
-    const win=controllerWindow(event);
-    if(win?.isFocused()&&!remotes.has(win)&&workspacePage(event.senderFrame.url,connection.origin))return win;
+  function activeWorkspace(e){
+    const r=controller(e),win=BrowserWindow.fromWebContents(e.sender);
+    return r&&win.isFocused()&&!r.remotes.has(win)&&workspacePage(e.senderFrame.url,r.origin)?r:null;
   }
-  ipcMain.handle('obd:create-window',(event,spec)=>{
-    const win=activeWorkspace(event);
-    return win&&navigation?navigation.create(win,spec):false;
+  ipcMain.handle('obd:create-window',(e,spec)=>{
+    const r=activeWorkspace(e);
+    return r?r.navigation.create(BrowserWindow.fromWebContents(e.sender),spec):false;
   });
-  ipcMain.on('obd:save-hint',(event,request)=>{
-    if(activeWorkspace(event))downloads.prepareSave(event.sender,request);
-  });
-  ipcMain.handle('login',async(e,action,address)=>{
-    if(!local(e)||leaving)return {error:'请重新打开登录页'};
-    if(action==='cancel'){login.cancel();return {}}
-    const attempt=action==='poll'?login.poll():login.start(address,action==='start');
-    const serial=login.serial;
-    try{
-      const result=await attempt;
-      if(serial!==login.serial)return {};
-      if(result.connected){
-        if(!local(e))return {};
-        void connected(result.connected).catch(err=>{
-          if(serial===login.serial)signIn(err.status===401?'登录已失效，请重新登录。':'无法载入客户端，请核对账号和本机存储后重试。',false,false,result.connected.origin);
-        });
-        return {connected:true};
-      }
-      if(local(e)&&auth===resuming)show();
-      return result;
-    } catch(err){
-      if(serial!==login.serial)return {};
-      login.cancel();if(local(e)&&auth===resuming)show();return {error:err.message};
+  ipcMain.on('obd:save-hint',(e,request)=>activeWorkspace(e)?.downloads.prepareSave(e.sender,request));
+  ipcMain.handle('login',handleLogin);
+  ipcMain.on('window',(e,action)=>{
+    const win=BrowserWindow.fromWebContents(e.sender),owner=owners.get(win),r=controller(e);
+    if(!r&&!local(e)&&!(owner&&owns(e,win)&&(owner.expired||owner.viewers.has(win)&&e.senderFrame.url===viewerUrl)))return;
+    if(action==='close')win.close();
+    else if(action==='min')win.minimize();
+    else if(action==='max'&&win!==auth)win.isMaximized()?win.unmaximize():win.maximize();
+    else if(r&&win.isFocused()&&!r.remotes.has(win)){
+      if(action==='client-update')r.settings.open(surface.rules('settings').updateSection);
+      else if(action==='settings')r.settings.open();
+      else if(action==='downloads')r.downloads.open();
+      else if(action==='menu'){focusRoom(r);desktopMenu.popup({window:win})}
     }
   });
-  ipcMain.on('window',(e,action)=>{
-    const win=eventWindow(e);
-    if(!win)return;
-    if(action==='client-update'&&win.isFocused()&&controllerWindow(e)===win&&!remotes.has(win))about();
-    else if(action==='settings'&&win.isFocused()&&controllerWindow(e)===win&&!remotes.has(win))settings.open();
-    else if(action==='downloads'&&win.isFocused()&&controllerWindow(e)===win&&!remotes.has(win))downloads.open();
-    else if(action==='menu'&&win.isFocused()&&controllerWindow(e)===win)openMenu(win);
-    else if(action==='close')win.close();
-    else if(action==='min')win.minimize();
-    else if(action==='max' && win!==auth)win.isMaximized()?win.unmaximize():win.maximize();
+  ipcMain.on('obd:workspace-action',(e,action,id)=>{
+    const r=activeWorkspace(e);
+    if(!r||!owns(e,r.main))return;
+    if(action==='center')center.show(r.origin);
+    if(action==='manage')r.settings.open('workspaces');
+    if(action==='switch')desktopMenu.popup({window:r.main});
+    if(action==='add')signIn('',false,false,'',r);
+    if(action==='version')r.settings.open(surface.rules('settings').updateSection);
+    const target=Number.isInteger(id)?prefs.state.workspaces[id]?.origin:r.origin;
+    if(!target)return;
+    if(action==='split'||action==='merge')void workspaceAction({action,origin:target});
+    if(action==='activate'&&Number.isInteger(id))void activate(target);
   });
   ipcMain.on('obd:settings-status',(e,data)=>{
-    if(!main||controllerWindow(e)!==main||leaving||closing)return;
-    const next=settingsStatus(data);
-    if(!next)return;
-    if(!hostStatus&&prefs.state.appearance)workspaceEvent('theme',prefs.state.appearance);
-    hostStatus={...next,theme:themes.has(data.theme)?data.theme:'auto'};
-    settings.publish();
+    const r=controller(e);
+    if(!r||!owns(e,r.main))return;
+    const next=settingsStatus(data);if(!next)return;
+    if(!r.status&&prefs.state.appearance)workspaceEvent(r,'theme',prefs.state.appearance);
+    const changed=r.status?.state!==next.state||r.status?.version!==next.version||r.status?.latest!==next.latest;
+    r.status={...next,theme:themes.has(data.theme)?data.theme:'auto'};
+    if(next.state==='expired')expire(r);
+    else if(changed)publish();else r.settings.publish();
   });
-  ipcMain.on('obd:settings-open',(e,section,setting)=>{
-    const win=controllerWindow(e);
-    if(!win?.isFocused()||remotes.has(win)||leaving||closing)return;
-    settings.open(section,setting);
-  });
+  ipcMain.on('obd:settings-open',(e,section,setting)=>activeWorkspace(e)?.settings.open(section,setting));
   ipcMain.on('obd:appearance',(e,value)=>{
-    if(!main||controllerWindow(e)!==main||!main.isFocused()||!themes.has(value))return;
-    try{applySetting('appearance',value)}catch{void error('无法保存外观设置。')}
+    const r=activeWorkspace(e);if(!r||!owns(e,r.main)||!themes.has(value))return;
+    try{applySetting(r,'appearance',value)}catch{void warn('无法保存外观设置。')}
   });
   ipcMain.on('theme',(e,dark)=>{
-    if(controllerWindow(e)===main&&main&&alerts.dark!==(dark===true)){alerts.dark=dark===true;settings.publish();downloads.publish()}
+    const r=controller(e);if(!r||!owns(e,r.main))return;
+    if(alerts.dark!==(dark===true)){
+      alerts.dark=dark===true;all(x=>{x.settings.publish();x.downloads.publish()});
+    }
   });
   ipcMain.on('ready',e=>{
-    const win=controllerWindow(e);
-    if(!win)return;
-    sendDevice();sendNotices();sendControls();sendTransfers();sendClientUpdate(win,updates.snapshot());
+    const r=controller(e);if(!r)return;
+    sendConnection(r);sendControls(r);sendTransfers(r);sendClientUpdate(BrowserWindow.fromWebContents(e.sender),updates.snapshot());
   });
-  ipcMain.on('activity',(e,item)=>{if(controllerWindow(e)===main&&main)alerts.push(item,prefs.state.notices,main)});
+  ipcMain.on('activity',(e,item)=>{
+    const r=controller(e);if(r&&!r.suspended&&owns(e,r.main))center.activity(r.origin,item);
+  });
   ipcMain.on('notice',(e,action)=>alerts.action(e.sender,action));
-  ipcMain.handle('notifications', (e,enabled)=>{
-    const win=controllerWindow(e);
-    if(!win?.isFocused()||typeof enabled!=='boolean'||leaving)return null;
-    return setNotices(enabled);
-  });
-  ipcMain.handle('obd:html-preview',(e,name,source)=>{
-    const win=controllerWindow(e);
-    if(!win?.isFocused()||remotes.has(win)||leaving||closing)return false;
-    return previews.open(win,name,source);
+  ipcMain.handle('notifications',(e,enabled)=>activeWorkspace(e)&&typeof enabled==='boolean'?setNotices(enabled):null);
+  ipcMain.handle('obd:html-preview',(e,name,content)=>{
+    const r=activeWorkspace(e);
+    return r?r.previews.open(BrowserWindow.fromWebContents(e.sender),name,content):false;
   });
   ipcMain.handle('directory',async e=>{
-    const win=controllerWindow(e);
-    if(!win?.isFocused()||!connection.device)return null;
-    const {filePaths,canceled}=await dialog.showOpenDialog(win,{title:surface.rules('navigation').directoryTitle,properties:['openDirectory']});
-    return !canceled&&controllerWindow(e)===win?filePaths[0]:null;
+    const r=activeWorkspace(e);
+    if(!r?.device)return null;
+    const {filePaths,canceled}=await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender),{
+      title:surface.rules('navigation').directoryTitle,properties:['openDirectory']});
+    return !canceled&&controller(e)===r?filePaths[0]:null;
   });
 }
 function boot(){
   prefs=preferences(app);
-  alerts=new Notices(electron,data=>{if(main){show();main.webContents.send('obd:open',data)}},prefs.state,()=>main);
+  alerts=new Notices(electron,()=>{},prefs.state,()=>active?.main);
   alerts.dark=electron.nativeTheme.shouldUseDarkColors;
-  electron.nativeTheme.on('updated',()=>{if(!connection)alerts.dark=electron.nativeTheme.shouldUseDarkColors});
+  electron.nativeTheme.on('updated',()=>{if(!active)alerts.dark=electron.nativeTheme.shouldUseDarkColors});
   hotkeys=shortcuts(globalShortcut,prefs,{
-    toggle:()=>{if(current()?.isFocused())current().hide();else show()},settings:()=>settings.open(),downloads:()=>downloads.open(),about,
-  },()=>{
-    tray.setToolTip(hotkeys.warning?'OpenBear Desktop · '+hotkeys.warning:'OpenBear Desktop');
-    sendControls();refreshMenu();settings.publish();
-  });
-  previews=htmlPreviews(electron,(win,wc)=>bindInput(win,wc,settings),prefs);
-  settings=settingsWindow({windowFor,prefs,updates,hotkeys,apply:applySetting,
-    dark:()=>connection?alerts.dark:null,remoteCount:()=>remotes.size,external,checkEditor,quitting:()=>closing,
-    controller:()=>({connection,status:hostStatus,theme:prefs.state.appearance||hostStatus?.theme||'auto'}),
-    reconnect:()=>workspaceEvent('reconnect'),logout:()=>void disconnect(false),expired:()=>expireSettings?.(),
-    sessionChanged:kind=>{if(['settings','models','version'].includes(kind))workspaceEvent(kind)}});
-  downloads=downloadsWindow({windowFor,settings,prefs,main:()=>main,dark:()=>connection?alerts.dark:null,
-    moved:()=>{if(!closing)sendTransfers()},
-    changed:()=>{if(!closing){sendTransfers();refreshMenu()}}});
-  settings.downloadsShortcut=downloadsShortcut;
-  settings.openDownloads=downloads.open;
-  settings.downloadDevelopment=downloads.development;
-  register();
-  app.on('browser-window-focus',()=>{if(prefs.refreshStartup()){refreshMenu();settings.publish()}});
+    toggle:()=>{if(current()?.isFocused())current().hide();else show()},settings:()=>settingsFor().open(),
+    downloads:()=>active?.downloads.open(),about,
+  },()=>{sendControls();publish()});
+  center=noticeCenter({electron,alerts,prefs,windowFor,changed:publish,active:()=>active?.origin,
+    capability:(r,mode,offline)=>{
+      if(!live(r))return;
+      r.legacy=mode==='legacy';r.feedOffline=offline;
+      if(r.legacy&&!r.main&&r.keepAlive)void mount(r);
+      publish();
+    },
+    expired:origin=>expire(rooms.get(origin)),open:async(origin,item)=>{
+      const r=rooms.get(origin);if(!live(r))return false;
+      const request={account:r.chatId,item};
+      pendingOpens.set(origin,request);await activate(origin);
+      return live(r)&&r.ready&&!r.expired&&!pendingOpens.has(origin)&&(request.opened??true);
+    }});
+  cache=cacheManager({app,session,rooms,prefs,changed:publish});
+  localSettings=createSettings(null);register();
+  app.on('browser-window-focus',()=>{if(prefs.refreshStartup())publish()});
   const trayIcon=nativeImage.createFromPath(icon).resize({width:mac?17:20,height:mac?17:20});
   tray=new Tray(trayIcon);
-  tray.setToolTip('OpenBear Desktop');
   updates.subscribe(data=>{
     if(closing)return;
     surface.channelChanged();
     if(menus.updateLabel(data)!==lastUpdateLabel)refreshMenu();
-    if(!connection||data.state==='offline')return;
-    for(const win of [main,...children])sendClientUpdate(win,data);
-    alerts.update(data,about);
+    all(r=>{for(const win of [r.main,...r.children])sendClientUpdate(win,data)});
+    if(source&&data.state!=='offline')alerts.update(data,about);
   });
-  if(process.platform!=='darwin')tray.on('click',show);
+  if(!mac)tray.on('click',show);
   surface.onChange(()=>{
-    if(!closing){hotkeys.sync();refreshMenu();sendControls();settings.publish();downloads.publish()}
+    if(!closing){hotkeys.sync();publish();all(r=>r.downloads.publish())}
   });
   hotkeys.sync();
-  signIn('',true,backgroundLaunch(app,prefs.state));
+  const list=prefs.state.workspaces,background=backgroundLaunch(app,prefs.state);
+  const reconnect=x=>x.autoConnect&&resumePartition(prefs.state.accounts,x.origin);
+  const first=list.find(x=>x.origin===prefs.state.origin&&reconnect(x))||list.find(reconnect);
+  signIn('',!!first,background,first?.origin||prefs.state.origin);
+  for(const row of list)if(row!==first&&reconnect(row)&&row.keepAlive)void restore(row.origin);
 }
 app.setName('OpenBear Desktop');
 app.setAppUserModelId('de.openbear.desktop');
@@ -683,7 +1043,9 @@ else {
     void quit();
   });
   app.on('will-quit',()=>{
-    downloads?.detach();hotkeys?.close();navigation?.clear();alerts?.clear();surface.close();
+    for(const timer of retries.values())clearTimeout(timer);
+    center?.close();hotkeys?.close();alerts?.clear();surface.close();
+    for(const r of rooms.values()){clearTimeout(r.idle);r.downloads.detach();r.navigation?.clear()}
     if(installOnExit){
       try{installOnExit()}catch{dialog.showErrorBox('OpenBear Desktop','无法启动安装，请重新打开客户端检查更新。')}
     }else if(relaunch)app.relaunch(relaunch);

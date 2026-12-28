@@ -36,6 +36,7 @@ async def test_summary_candidate_multiselect_roundtrip_order_fallback_and_invali
     ("agent.compactTimeoutS", 120), ("agent.manualCompactMinPercent", 40),
     ("agent.compactPrompt", "Existing={existing}\nHistory={history}"),
     ("contextManagement.defaultStrategy", "model_summary"),
+    ("contextManagement.compactOnCacheExpiry", False),
     ("contextManagement.retainTokens", 60000),
     ("contextManagement.dialogueTokens", 0),
     ("contextManagement.toolResultArtifactTokens", 0),

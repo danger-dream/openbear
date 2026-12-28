@@ -69,3 +69,18 @@ func TestObdUserLinuxServiceEnvNotInherited(t *testing.T) {
 		}
 	}
 }
+
+func TestObdLinuxLaunchReportsFailure(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("DISPLAY", "")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	for _, target := range []string{"OpenBear-Nonexistent-Application-91827", t.TempDir(), "file:///nonexistent-openbear-fixture"} {
+		op := obdOperation{Op: "open_app", App: target}
+		if target != "OpenBear-Nonexistent-Application-91827" {
+			op.Args = []string{"--unsupported"}
+		}
+		if err := obdLaunchLinux(t.Context(), op); err == nil {
+			t.Errorf("unexpected launch success for %s", target)
+		}
+	}
+}

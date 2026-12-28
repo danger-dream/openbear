@@ -155,23 +155,47 @@ func obdFolders(_ context.Context, u *obdUser) error {
 	return obdXDGDirs(u, io.LimitReader(file, 64<<10))
 }
 
-func obdLinuxConsent(ctx context.Context, message string) error {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	for _, argv := range [][]string{
-		{"/usr/bin/zenity", "--question", "--default-cancel", "--no-markup", "--title=OpenBear", "--text=" + message},
-		{"/usr/bin/kdialog", "--title", "OpenBear", "--warningyesno", message, "--defaultno"},
-		{"/usr/bin/xmessage", "-center", "-title", "OpenBear", "-buttons", "Deny:1,Allow once:0", "-default", "Deny", message},
-	} {
-		if _, err := exec.LookPath(argv[0]); err != nil {
-			continue
-		}
-		if exec.CommandContext(ctx, argv[0], argv[1:]...).Run() != nil {
-			return obdDeclined
-		}
-		return nil
+func obdKeySupported(code string) bool { return linuxdesk.HasUserKey(code) }
+
+var obdUnsupportedArgs = errors.New("desktop_app_args_unsupported")
+
+func obdLaunchLinux(ctx context.Context, op obdOperation) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	return errors.New("desktop_consent_dialog_missing")
+	target := op.App
+	openDocument := func() error {
+		if len(op.Args) != 0 {
+			return obdUnsupportedArgs
+		}
+		// Starting xdg-open alone says nothing about whether it found a handler.
+		return exec.CommandContext(ctx, "/usr/bin/xdg-open", target).Run()
+	}
+	if strings.Contains(target, "://") {
+		return openDocument()
+	}
+	if filepath.IsAbs(target) {
+		st, err := os.Stat(target)
+		if err != nil {
+			return err
+		}
+		if st.IsDir() || st.Mode()&0o111 == 0 {
+			return openDocument()
+		}
+	}
+	if resolved, err := exec.LookPath(target); err == nil {
+		cmd := exec.Command(resolved, op.Args...)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Process.Release()
+	}
+	if err := exec.CommandContext(ctx, "/usr/bin/gtk-launch", append([]string{"--", target}, op.Args...)...).Run(); err == nil {
+		return nil
+	} else if ctx.Err() != nil || len(op.Args) != 0 {
+		return err
+	}
+	return openDocument()
 }
 
 func obdInteract(ctx context.Context, u obdUser, op obdOperation) (obdReply, error) {
@@ -179,38 +203,40 @@ func obdInteract(ctx context.Context, u obdUser, op obdOperation) (obdReply, err
 	if u.Kind != "x11" || !obdLocalDisplay.MatchString(display) {
 		return obdReply{}, errors.New("desktop_x11_unavailable")
 	}
-	// Establish that the login is authorized to use this display before
-	// attributing a failed confirmation to the person at the keyboard.
-	x, err := linuxdesk.OpenUserX11(display)
+	x, err := linuxdesk.OpenUserX11(display, 0)
 	if err != nil {
 		return obdReply{}, errors.New("desktop_x11_permission_denied")
 	}
 	defer x.Close()
-	if err := obdLinuxConsent(ctx, "允许 OpenBear 执行以下操作吗？\n"+op.prompt()); err != nil {
-		return obdReply{}, err
-	}
-	current, err := obdLogin(ctx)
-	if err != nil || current.Session != u.Session || current.display != display || current.Kind != "x11" {
-		return obdReply{}, obdChanged
-	}
-	if current.Locked {
-		return obdReply{}, obdLocked
-	}
 	if op.Op == "open_app" {
-		if err := exec.CommandContext(ctx, "/usr/bin/gtk-launch", op.App).Run(); err != nil {
+		if err := obdLaunchLinux(ctx, op); err != nil {
+			if errors.Is(err, obdUnsupportedArgs) {
+				return obdReply{}, err
+			}
+			if ctx.Err() != nil {
+				return obdReply{}, obdLost
+			}
 			return obdReply{}, errors.New("desktop_app_launch_failed")
 		}
 		return obdReply{}, nil
 	}
 	if op.Op == "clipboard_write" {
 		// X11 needs an owner to continue serving the selection after this
-		// worker exits. xclip handles that lifetime until ownership changes.
-		cmd := exec.CommandContext(ctx, "/usr/bin/xclip", "-selection", "clipboard", "-in")
-		cmd.Stdin = strings.NewReader(op.Text)
-		if err := cmd.Run(); err != nil {
-			return obdReply{}, errors.New("desktop_xclip_unavailable")
+		// worker exits. Prefer xclip, falling back to xsel.
+		for _, argv := range [][]string{
+			{"/usr/bin/xclip", "-selection", "clipboard", "-in"},
+			{"/usr/bin/xsel", "--clipboard", "--input"},
+		} {
+			if _, err := exec.LookPath(argv[0]); err != nil {
+				continue
+			}
+			cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+			cmd.Stdin = strings.NewReader(op.Text)
+			if err := cmd.Run(); err == nil {
+				return obdReply{}, nil
+			}
 		}
-		return obdReply{}, nil
+		return obdReply{}, errors.New("desktop_xclip_unavailable")
 	}
 	switch op.Op {
 	case "screenshot":
@@ -226,6 +252,16 @@ func obdInteract(ctx context.Context, u obdUser, op obdOperation) (obdReply, err
 		}
 		return obdReply{Text: text}, nil
 	case "key":
+		if op.Text != "" {
+			// Finish cleanup before the service's 45s worker deadline.
+			input, cancel := context.WithTimeout(ctx, 40*time.Second)
+			defer cancel()
+			err := x.TypeTextContext(input, op.Text)
+			if err != nil && !errors.Is(err, linuxdesk.ErrInputIncomplete) && !errors.Is(err, linuxdesk.ErrTextTooLong) {
+				err = errors.New("desktop_input_denied")
+			}
+			return obdReply{}, err
+		}
 		return obdReply{}, x.Tap(op.Key, 0, 0)
 	case "click":
 		return obdReply{}, x.Tap("", *op.X, *op.Y)

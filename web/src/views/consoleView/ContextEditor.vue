@@ -15,6 +15,13 @@ const selected = ref('system'), tab = ref('structured'), search = ref(''), check
 const onlyErrors = ref(false), lastCheckedId = ref(''), moreDeleteOpen = ref(false), moreDeleteWrap = ref(null), impactExpanded = ref(false);
 const IMPACT_PREVIEW_LIMIT = 10;
 const dialog = ref(null), deleteMode = ref('paired'), thinkingScope = ref('suffix'), importInput = ref(null);
+const structuredEditor = ref(null);
+let initialEntity = '';
+function entitySignature(draft) {
+  try { return JSON.stringify(entityValue(draft)); }
+  catch { return JSON.stringify([draft.data, draft.text, draft.raw]); }
+}
+watch(entityEditor, draft => { initialEntity = draft ? entitySignature(draft) : ''; }, {flush: 'sync'});
 const cache = new Map(); let generation = 0, disposed = false;
 const editorShell = ref(null), compactViewport = ref(false), compactPanel = ref('document');
 // Observe the actual space left by the mobile shell, not CSS media-query
@@ -165,10 +172,11 @@ function editorState(result, draft = null) {
   assertDocument(baseline); assertDocument(working);
   const sourceModel = result.targetModel || result.models?.[0]?.model || '';
   const snapshotToken = draft?.snapshotToken || result.snapshotToken;
-  return {baseline, working, snapshotToken, revision: result.draft?.revision ?? draft?.revision ?? 0,
+  const initial = {baseline, working, snapshotToken, revision: result.draft?.revision ?? draft?.revision ?? 0,
     mode: draft?.mode === 'raw' ? 'raw' : 'compatible', targetModel: draft?.targetModel || sourceModel, sourceModel,
     models: result.models || [], epoch: 0, savedEpoch: 0, preview: null, previewEpoch: -1, undo: [], redo: [],
     latestSource: snapshotToken !== result.snapshotToken ? result : null};
+  return {...initial, saved: savedState(initial)};
 }
 function showCached(key) {
   state.value = cache.get(key) || null; error.value = ''; notice.value = ''; pending.value = ''; dialog.value = null; entityEditor.value = null;
@@ -214,7 +222,21 @@ watch(opened, value => emit('open-change', value), {flush: 'sync'});
 onBeforeUnmount(() => { disposed = true; generation++; emit('open-change', false); });
 function open() { if (!uuid.value) return; if (props.busy) { notice.value = '运行中无法编辑上下文'; return; } opened.value = true; if (!loading.value) load(); }
 function close() { if (!applyPendingRaw()) return; opened.value = false; dialog.value = null; entityEditor.value = null; moreDeleteOpen.value = false; }
-defineExpose({open, close});
+// Document edits always replace working. Keep the last acknowledged version so
+// undoing back to a saved draft is clean even though the epoch has advanced.
+function savedState({baseline, working, mode, targetModel}) { return {baseline, working, mode, targetModel}; }
+function hasUnstoredDraft() {
+  if (pending.value === 'save' || savingContext.value || structuredEditor.value?.dirty) return true;
+  if (opened.value && tab.value === 'raw' && rawDirty.value) return true;
+  if (entityEditor.value && entitySignature(entityEditor.value) !== initialEntity) return true;
+  for (const s of cache.values()) {
+    if (s.epoch === s.savedEpoch) continue;
+    if (s.mode !== s.saved.mode || s.targetModel !== s.saved.targetModel || s.baseline !== s.saved.baseline ||
+        JSON.stringify(s.working) !== JSON.stringify(s.saved.working)) return true;
+  }
+  return false;
+}
+defineExpose({open, close, hasUnstoredDraft});
 function change(next) {
   if (savingContext.value) throw Error('上下文保存中，暂不能继续改动');
   assertDocument(next);
@@ -303,10 +325,10 @@ async function saveDraft() {
     if (stamp !== generation || uuid.value !== key) {
       // Only update the originating conversation's optimistic revision, never the currently visible conversation.
       const old = cache.get(key);
-      if (old?.revision === s.revision && old?.snapshotToken === s.snapshotToken) cache.set(key, {...old, revision: result.draft.revision, savedEpoch: s.epoch});
+      if (old?.revision === s.revision && old?.snapshotToken === s.snapshotToken) cache.set(key, {...old, revision: result.draft.revision, savedEpoch: s.epoch, saved: savedState(s)});
       return;
     }
-    setState({...state.value, revision: result.draft.revision, savedEpoch: s.epoch});
+    setState({...state.value, revision: result.draft.revision, savedEpoch: s.epoch, saved: savedState(s)});
     notice.value = state.value.epoch === s.epoch ? '服务器草稿已保存' : '请求期间有新的编辑；新修改尚未保存';
   } catch (e) { if (stamp === generation && uuid.value === key) error.value = failure(e); }
   finally { if (stamp === generation) pending.value = ''; }
@@ -521,7 +543,7 @@ function saveEntity() {
             <template v-if="tab === 'structured'">
               <template v-if="selected === 'system'">
                 <div class="ce-toolbar"><span>系统正文</span><small>离开编辑区自动应用到编辑稿 · 不写全局模板</small></div>
-                <div class="ce-editor-fill"><CodeEditor :key="`${uuid}-system`" :model-value="doc.system" language="markdown" label="系统提示词正文" :identity="{scope: uuid, id: 'system', field: 'system'}" @change="commitText" /></div>
+                <div class="ce-editor-fill"><CodeEditor ref="structuredEditor" :key="`${uuid}-system`" :model-value="doc.system" language="markdown" label="系统提示词正文" :identity="{scope: uuid, id: 'system', field: 'system'}" @change="commitText" /></div>
               </template>
               <template v-else-if="selected === 'tools'">
                 <div class="ce-toolbar ce-tools-toolbar"><input v-model="toolSearch" type="search" aria-label="筛选工具定义" placeholder="筛选工具名称或说明…"><button type="button" @click="addTool"><Plus class="ob-action-icon" aria-hidden="true"/> 添加工具</button></div>
@@ -556,7 +578,7 @@ function saveEntity() {
                 <template v-else>
                   <section v-if="entry.message.content != null" class="ce-body-section">
                     <div class="ce-toolbar"><strong>{{ entry.message.role === 'tool' ? '工具结果' : '消息正文' }}</strong><small v-if="typeof entry.message.content === 'string'">{{ entry.message.content.length.toLocaleString() }} 字符 · 离开编辑区自动应用</small><button v-else type="button" @click="openEntity('field',-1,'content')">编辑内容块</button></div>
-                    <div class="ce-body-editor"><CodeEditor :key="`${uuid}-${selected}-content`" :model-value="display(entry.message.content)" :language="typeof entry.message.content !== 'string' ? 'json' : entry.message.role === 'tool' ? contentLanguage(entry.message.content) : 'markdown'" :readonly="typeof entry.message.content !== 'string'" label="消息正文" :identity="{scope: uuid, id: selected, field: 'content'}" @change="commitText" /></div>
+                    <div class="ce-body-editor"><CodeEditor ref="structuredEditor" :key="`${uuid}-${selected}-content`" :model-value="display(entry.message.content)" :language="typeof entry.message.content !== 'string' ? 'json' : entry.message.role === 'tool' ? contentLanguage(entry.message.content) : 'markdown'" :readonly="typeof entry.message.content !== 'string'" label="消息正文" :identity="{scope: uuid, id: selected, field: 'content'}" @change="commitText" /></div>
                   </section>
                   <div v-else class="ce-empty-body"><span>此消息没有文本正文</span><button type="button" @click="revealBody"><Plus class="ob-action-icon" aria-hidden="true"/> 添加正文</button></div>
                 </template>
@@ -596,7 +618,7 @@ function saveEntity() {
     <el-dialog :model-value="!!entityEditor" class="ce-dialog ce-edit-dialog ce-surface mobile-viewport-dialog" width="min(880px, calc(100vw - 32px))" top="16px" :title="entityEditor?.kind === 'tool' ? (entityEditor.index < 0 ? '添加工具定义' : `编辑工具 · ${entityEditor.data.name || '未命名'}`) : entityEditor?.kind === 'call' ? '编辑工具调用' : `编辑 ${entityEditor?.field || ''}`" append-to-body destroy-on-close :close-on-click-modal="false" @update:model-value="value => { if (!value) entityEditor = null; }">
       <template v-if="entityEditor">
         <nav v-if="entityEditor.kind !== 'field'" class="ce-tabs"><button type="button" :class="{active: entityEditor.view === 'fields'}" @click="entityView('fields')">字段编辑</button><button type="button" :class="{active: entityEditor.view === 'raw'}" @click="entityView('raw')">完整 JSON</button></nav>
-        <div class="ce-dialog-content">
+        <div class="ce-dialog-content" data-native-draft-guard>
           <template v-if="entityEditor.view === 'fields' && entityEditor.kind !== 'field'">
             <div class="ce-message-meta"><label class="ce-grow">{{ entityEditor.kind === 'tool' ? '工具名称' : '调用工具' }}<input v-model="entityEditor.data.name" autofocus></label><label v-if="entityEditor.kind === 'call'" class="ce-grow">调用 ID<input v-model="entityEditor.data.id"></label></div>
             <label v-if="entityEditor.kind === 'tool'">说明<textarea v-model="entityEditor.data.description" rows="3" placeholder="工具用途及使用说明"></textarea></label>

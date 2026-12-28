@@ -2,24 +2,25 @@ package node
 
 // These are separate RPCs, not a flag on exec: an older node must never
 // ignore a flag and run a user's command as the service account. The service
-// selects the active login, then runs ONE worker in that user's context. Only
-// that worker may read user files, open applications or interact with the UI.
+// selects the active login, then runs ONE worker in that user's context.
 import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -29,11 +30,11 @@ var (
 	obdDenied     = errors.New("desktop_permission_denied")
 	obdChanged    = errors.New("desktop_session_changed")
 	obdLocked     = errors.New("desktop_session_locked")
-	obdDeclined   = errors.New("desktop_consent_denied")
 	obdBadRequest = errors.New("invalid_params")
 	obdLost       = errors.New("desktop_worker_lost")
-	obdAppName    = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,95}$`)
 )
+
+const obdClipboardPageBytes = 4 << 20
 
 type obdUser struct {
 	Username  string `json:"username"`
@@ -46,41 +47,206 @@ type obdUser struct {
 }
 
 type obdOperation struct {
-	Op   string   `json:"op"`
-	App  string   `json:"app,omitempty"`
-	Text string   `json:"text,omitempty"`
-	Key  string   `json:"key,omitempty"`
-	X    *float64 `json:"x,omitempty"`
-	Y    *float64 `json:"y,omitempty"`
+	Op         string   `json:"op"`
+	App        string   `json:"app,omitempty"`
+	Args       []string `json:"args,omitempty"`
+	Text       string   `json:"text,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	X          *float64 `json:"x,omitempty"`
+	Y          *float64 `json:"y,omitempty"`
+	Offset     int      `json:"offset,omitempty"`
+	MaxBytes   int      `json:"maxBytes,omitempty"`
+	ChunkID    string   `json:"chunkId,omitempty"`
+	ChunkIndex int      `json:"chunkIndex,omitempty"`
+	EOF        *bool    `json:"eof,omitempty"`
 }
 
-// One complete press only. No hooks, arbitrary key sequences, held state,
-// secure attention sequences, lock screen access or recording.
-func (op obdOperation) prompt() string {
-	switch op.Op {
-	case "screenshot":
-		return "截取主屏幕一次并发送到 OpenBear 会话（可能含私人信息）"
-	case "clipboard_read":
-		return "读取剪贴板文本并发送到 OpenBear 会话（可能含私人信息）"
-	case "clipboard_write":
-		if op.Text != "" && len(op.Text) <= 4096 && !strings.ContainsRune(op.Text, 0) {
-			return fmt.Sprintf("替换剪贴板文本（%d 字节）", len(op.Text))
-		}
-	case "open_app":
-		if obdAppName.MatchString(op.App) && strings.TrimSpace(op.App) == op.App && !strings.Contains(op.App, "..") {
-			return "打开应用：" + op.App
-		}
-	case "click":
-		if op.X != nil && op.Y != nil && *op.X >= 0 && *op.X <= 1 && *op.Y >= 0 && *op.Y <= 1 {
-			return fmt.Sprintf("在主屏幕左起 %.2f%%、上起 %.2f%% 处单击鼠标左键", *op.X*100, *op.Y*100)
-		}
-	case "key":
-		switch op.Key {
-		case "Enter", "Escape", "Space", "Tab", "Backspace", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown":
-			return "向前台窗口发送一次按键：" + op.Key
+func (op obdOperation) validApp() bool {
+	if op.App == "" || strings.TrimSpace(op.App) != op.App || strings.ContainsAny(op.App, "\x00\r\n") {
+		return false
+	}
+	for _, arg := range op.Args {
+		if strings.ContainsRune(arg, 0) {
+			return false
 		}
 	}
-	return ""
+	return true
+}
+
+// A single chord: modifiers followed by one physical key (or a standalone modifier).
+func obdValidChord(key string) bool {
+	if key == "" || len(key) > 80 {
+		return false
+	}
+	parts := strings.Split(key, "+")
+	seen := make(map[string]bool)
+	for i, code := range parts {
+		if !obdKeySupported(code) {
+			return false
+		}
+		family := strings.TrimSuffix(strings.TrimSuffix(code, "Left"), "Right")
+		switch family {
+		case "Control", "Shift", "Alt", "Meta":
+			if seen[family] {
+				return false
+			}
+			seen[family] = true
+		default:
+			return i == len(parts)-1
+		}
+	}
+	return true
+}
+
+func (op obdOperation) valid() bool {
+	if op.Op != "open_app" && (op.App != "" || op.Args != nil) {
+		return false
+	}
+	if op.Op != "clipboard_write" && (op.ChunkID != "" || op.ChunkIndex != 0 || op.EOF != nil) {
+		return false
+	}
+	if op.Op != "clipboard_read" && (op.Offset != 0 || op.MaxBytes != 0) {
+		return false
+	}
+	switch op.Op {
+	case "screenshot":
+		return op.Text == "" && op.Key == "" && op.X == nil && op.Y == nil
+	case "clipboard_read":
+		return op.Text == "" && op.Key == "" && op.X == nil && op.Y == nil && op.Offset >= 0 && op.MaxBytes >= 0
+	case "clipboard_write":
+		if op.Key != "" || op.X != nil || op.Y != nil {
+			return false
+		}
+		if op.ChunkID != "" && (len(op.ChunkID) > 64 || op.ChunkIndex < 0 || op.EOF == nil) {
+			return false
+		}
+		return op.Text != "" && utf8.ValidString(op.Text) && !strings.ContainsRune(op.Text, 0)
+	case "open_app":
+		return op.Text == "" && op.Key == "" && op.X == nil && op.Y == nil && op.validApp()
+	case "click":
+		return op.Text == "" && op.Key == "" && op.X != nil && op.Y != nil && *op.X >= 0 && *op.X <= 1 && *op.Y >= 0 && *op.Y <= 1
+	case "key":
+		if op.X != nil || op.Y != nil {
+			return false
+		}
+		if op.Key != "" && op.Text != "" {
+			return false
+		}
+		if op.Key != "" {
+			return obdValidChord(op.Key)
+		}
+		return op.Text != "" && utf8.ValidString(op.Text) && !strings.ContainsRune(op.Text, 0)
+	}
+	return false
+}
+
+type obdChunkEntry struct {
+	nextIndex int
+	buf       strings.Builder
+	expiry    *time.Timer
+}
+
+var (
+	obdChunkMu sync.Mutex
+	obdChunks  = map[string]*obdChunkEntry{}
+)
+
+func obdDiscardClipboard(key string) {
+	if entry := obdChunks[key]; entry != nil {
+		if entry.expiry != nil {
+			entry.expiry.Stop()
+		}
+		delete(obdChunks, key)
+	}
+}
+
+func obdAssembleClipboardChunk(session string, op *obdOperation) (bool, error) {
+	return obdClipboardChunk(session, op, 2*time.Minute)
+}
+
+func obdClipboardChunk(session string, op *obdOperation, ttl time.Duration) (bool, error) {
+	obdChunkMu.Lock()
+	defer obdChunkMu.Unlock()
+	key := session + "\x00" + op.ChunkID
+	if op.Op == "clipboard_abort" {
+		obdDiscardClipboard(key)
+		return false, nil
+	}
+	entry := obdChunks[key]
+	if op.ChunkIndex == 0 {
+		obdDiscardClipboard(key)
+		entry = &obdChunkEntry{}
+		obdChunks[key] = entry
+	} else if entry == nil || entry.nextIndex != op.ChunkIndex {
+		obdDiscardClipboard(key)
+		return false, obdBadRequest
+	}
+	entry.buf.WriteString(op.Text)
+	entry.nextIndex++
+	if op.EOF != nil && *op.EOF {
+		op.Text = entry.buf.String()
+		obdDiscardClipboard(key)
+		op.ChunkID = ""
+		op.ChunkIndex = 0
+		op.EOF = nil
+		return true, nil
+	}
+	if entry.expiry != nil {
+		entry.expiry.Stop()
+	}
+	// A callback already waiting on the mutex must not evict a newer chunk.
+	index := entry.nextIndex
+	entry.expiry = time.AfterFunc(ttl, func() {
+		obdChunkMu.Lock()
+		defer obdChunkMu.Unlock()
+		if obdChunks[key] == entry && entry.nextIndex == index {
+			delete(obdChunks, key)
+		}
+	})
+	return false, nil
+}
+
+func obdClipboardVersion(session, full string) string {
+	h := sha256.New()
+	io.WriteString(h, session)
+	h.Write([]byte{0})
+	io.WriteString(h, full)
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+func obdSliceClipboard(full string, offset, maxBytes int) (text string, total, next int, eof bool, err error) {
+	total = len(full)
+	if offset < 0 || offset > total || (offset < total && !utf8.RuneStart(full[offset])) {
+		return "", 0, 0, false, errors.New("invalid_offset")
+	}
+	limit := maxBytes
+	if limit <= 0 || limit > obdClipboardPageBytes {
+		limit = obdClipboardPageBytes
+	}
+	end := min(total, offset+limit)
+	for end > offset && end < total && !utf8.RuneStart(full[end]) {
+		end--
+	}
+	// Ensure JSON-escaped slice fits comfortably inside a single node RPC frame.
+	for end > offset {
+		slice := full[offset:end]
+		if encoded, e := json.Marshal(slice); e == nil && len(encoded)+1024 < maxMessage {
+			eof = end == total
+			if !eof {
+				next = end
+			}
+			return slice, total, next, eof, nil
+		}
+		step := max(1, (end-offset)/2)
+		end = offset + step
+		for end > offset && end < total && !utf8.RuneStart(full[end]) {
+			end--
+		}
+	}
+	if offset == total {
+		return "", total, 0, true, nil
+	}
+	return "", 0, 0, false, errors.New("desktop_result_too_large")
 }
 
 type obdRequest struct {
@@ -100,21 +266,35 @@ type obdJob struct {
 }
 
 type obdReply struct {
-	Error    string           `json:"error,omitempty"`
-	User     *obdUser         `json:"user,omitempty"`
-	Exec     *ExecResult      `json:"exec,omitempty"`
-	Image    []byte           `json:"image,omitempty"`
-	Text     string           `json:"text,omitempty"`
-	Done     bool             `json:"done,omitempty"`
-	Prepared *obdCorePrepared `json:"prepared,omitempty"`
+	Error            string           `json:"error,omitempty"`
+	User             *obdUser         `json:"user,omitempty"`
+	Exec             *ExecResult      `json:"exec,omitempty"`
+	Image            []byte           `json:"image,omitempty"`
+	Text             string           `json:"text,omitempty"`
+	Offset           int              `json:"offset,omitempty"`
+	TotalBytes       int              `json:"totalBytes,omitempty"`
+	ClipboardVersion string           `json:"clipboardVersion,omitempty"`
+	NextOffset       int              `json:"nextOffset,omitempty"`
+	EOF              *bool            `json:"eof,omitempty"`
+	Done             bool             `json:"done,omitempty"`
+	Prepared         *obdCorePrepared `json:"prepared,omitempty"`
+}
+
+const obdSwitchedToDefault = "desktop_switched_to_default"
+
+// A lost receipt is not evidence that the worker skipped the action.
+func (r obdReply) skippedForDesktopChange(err error) bool {
+	return err == nil && !r.Done && r.Error == obdSwitchedToDefault
 }
 
 func desktopUserCall(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	var p obdRequest
 	var core *obdCoreInbox
 	// The signed inbox is not an exec or interaction request, even partially.
-	if method != "desktop.clientCore" && (len(raw) > 1<<20 || json.Unmarshal(raw, &p) != nil) {
-		return nil, obdBadRequest
+	if method != "desktop.clientCore" {
+		if len(raw) > maxMessage || json.Unmarshal(raw, &p) != nil || len(raw) > 1<<20 && !p.clipboardWrite(method) {
+			return nil, obdBadRequest
+		}
 	}
 	seconds := 10
 	switch method {
@@ -140,10 +320,15 @@ func desktopUserCall(ctx context.Context, method string, raw json.RawMessage) (a
 		}
 		seconds += p.Timeout
 	case "desktop.interact":
-		if p.Session == "" || p.prompt() == "" || p.Command != "" || p.Env != nil {
+		if p.Op == "clipboard_abort" && p.Session != "" && p.ChunkID != "" && len(p.ChunkID) <= 64 && p.Text == "" && p.Command == "" && p.Env == nil {
+			// Cleanup must still work if the original user has logged out.
+			_, err := obdAssembleClipboardChunk(p.Session, &p.obdOperation)
+			return obdReply{Done: err == nil}, err
+		}
+		if p.Session == "" || !p.valid() || p.Command != "" || p.Env != nil {
 			return nil, obdBadRequest
 		}
-		seconds = 75 // includes the local consent dialog
+		seconds = 45
 	default:
 		return nil, obdBadRequest
 	}
@@ -159,11 +344,17 @@ func desktopUserCall(ctx context.Context, method string, raw json.RawMessage) (a
 		return nil, err
 	}
 	if method == "desktop.interact" {
-		if s.Locked {
-			return nil, obdLocked
-		}
 		if s.Kind == "wayland" {
 			return nil, errors.New("desktop_wayland_unsupported")
+		}
+		if job.Params.Op == "clipboard_write" && job.Params.ChunkID != "" {
+			ready, err := obdAssembleClipboardChunk(job.Params.Session, &job.Params.obdOperation)
+			if err != nil {
+				return nil, err
+			}
+			if !ready {
+				return obdReply{Done: true}, nil
+			}
 		}
 	}
 	reply, err := s.run(ctx, job)
@@ -229,12 +420,30 @@ func (j obdJob) result(reply obdReply) (any, error) {
 	return nil, obdLost
 }
 
-// The larger private pipe payload is only for the base64-encoded signed core.
+func (p obdRequest) clipboardWrite(method string) bool {
+	return method == "desktop.interact" && p.Op == "clipboard_write"
+}
+
+func writeOBDJob(out io.Writer, j obdJob) error {
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(j)
+}
+
 func readOBDJob(in io.Reader) (obdJob, error) {
 	var j obdJob
-	d := json.NewDecoder(io.LimitReader(in, obdCoreRPCMax))
-	if d.Decode(&j) != nil || j.Method != "desktop.clientCore" && d.InputOffset() > 2<<20 {
+	d := json.NewDecoder(in)
+	if d.Decode(&j) != nil {
 		return obdJob{}, obdBadRequest
+	}
+	if !j.Params.clipboardWrite(j.Method) {
+		limit := 2 << 20
+		if j.Method == "desktop.clientCore" {
+			limit = obdCoreRPCMax
+		}
+		if d.InputOffset() > int64(limit) {
+			return obdJob{}, obdBadRequest
+		}
 	}
 	return j, nil
 }
@@ -287,15 +496,35 @@ func (j obdJob) perform(ctx context.Context) (obdReply, error) {
 		result, err := obdExec(ctx, raw)
 		return obdReply{Exec: &result}, err
 	case "desktop.interact":
-		if p.prompt() == "" {
+		if !p.valid() {
 			return obdReply{}, obdBadRequest
 		}
 		answer, err := obdInteract(ctx, j.User, p.obdOperation)
-		if len(answer.Image) > 9<<20 || len(answer.Text) > 4096 {
+		if err != nil {
+			return obdReply{}, err
+		}
+		if len(answer.Image) > 9<<20 {
 			return obdReply{}, errors.New("desktop_result_too_large")
 		}
-		answer.Done = err == nil
-		return answer, err
+		if p.Op == "clipboard_read" {
+			if answer.Text == "" || !utf8.ValidString(answer.Text) || strings.ContainsRune(answer.Text, 0) {
+				return obdReply{}, errors.New("desktop_clipboard_unavailable")
+			}
+			slice, total, next, eof, sliceErr := obdSliceClipboard(answer.Text, p.Offset, p.MaxBytes)
+			if sliceErr != nil {
+				return obdReply{}, sliceErr
+			}
+			if p.Offset > 0 || p.MaxBytes > 0 || !eof {
+				answer.ClipboardVersion = obdClipboardVersion(p.Session, answer.Text)
+				answer.Offset = p.Offset
+				answer.TotalBytes = total
+				answer.NextOffset = next
+				answer.EOF = &eof
+			}
+			answer.Text = slice
+		}
+		answer.Done = true
+		return answer, nil
 	}
 	return obdReply{}, obdBadRequest
 }

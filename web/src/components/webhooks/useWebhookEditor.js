@@ -1,4 +1,5 @@
 import {computed, reactive, ref} from 'vue';
+import {createNotificationOverride} from '../../notifications/override.js';
 import {clone, configErrors, defaultConfig, mergeConfig, serializableDraft, submittedConfig} from './webhookConfig.js';
 
 // The key component reads credentials separately; editor drafts and snapshots never hold them.
@@ -8,12 +9,15 @@ export function createWebhookEditor(api, {requestId = () => crypto.randomUUID(),
   const error = ref(''), conflict = ref(null), errors = ref([]);
   const scope = ref({}), baseline = ref(''), loaded = ref(false);
   let generation = 0, abort = null, write = null, disposed = false;
-  const dirty = computed(() => loaded.value && serializableDraft(draft) !== baseline.value);
+  const notifications = createNotificationOverride(api, 'webhook');
+  const configDirty = computed(() => serializableDraft(draft) !== baseline.value);
+  const dirty = computed(() => loaded.value && (configDirty.value || notifications.dirty.value));
   const message = exception => exception?.response?.data?.message || exception?.response?.data?.error || exception?.message || '请求失败，请重试';
   function adopt(value) {
     // Explicit projection avoids a credential accidentally becoming a reactive ordinary field.
     const {key: _key, credentialKey: _credentialKey, ...visible} = value || {};
     if (visible.credential) { const {key: _secret, ...summary} = visible.credential; visible.credential = summary; }
+    if ((!loaded.value || !value) && api.notificationSettings) void notifications.load(value?.id);
     endpoint.value = value ? visible : null;
     draft.name = value?.name || defaultName(); draft.description = value?.description || ''; draft.enabled = Boolean(value?.enabled);
     draft.config = mergeConfig(defaultConfig(scope.value), value?.config || {});
@@ -52,15 +56,21 @@ export function createWebhookEditor(api, {requestId = () => crypto.randomUUID(),
     payload.requestId = write.requestId;
     saving.value = true; error.value = ''; conflict.value = null;
     try {
-      if (confirm && !await confirm({id,config:clone(payload.config)})) return false;
-      if (disposed || current !== generation) return false;
-      const data = id ? await api.updateWebhook(id, payload) : await api.createWebhook(payload);
-      if (data.ok === false) throw new Error(data.message || data.error || '保存失败');
-      if (disposed || current !== generation) return false;
-      const laterDraft = serializableDraft(draft) !== submittedDraft ? clone(draft) : null;
-      adopt(data.endpoint);
-      if (laterDraft) Object.assign(draft, laterDraft);
-      return true;
+      if (!id || configDirty.value || enabled !== draft.enabled || !notifications.dirty.value) {
+        if (confirm && !await confirm({id,config:clone(payload.config)})) return false;
+        if (disposed || current !== generation) return false;
+        const data = id ? await api.updateWebhook(id, payload) : await api.createWebhook(payload);
+        if (data.ok === false) throw new Error(data.message || data.error || '保存失败');
+        if (disposed || current !== generation) return false;
+        const laterDraft = serializableDraft(draft) !== submittedDraft ? clone(draft) : null;
+        adopt(data.endpoint);
+        if (laterDraft) Object.assign(draft, laterDraft);
+      }
+      if (notifications.dirty.value) {
+        try { await notifications.commit(endpoint.value.id); }
+        catch (exception) { error.value = `触发器已保存，但接收目标未能保存：${message(exception)}。请重新保存。`; return false; }
+      }
+      return !disposed && current === generation;
     } catch (exception) {
       if (disposed || current !== generation) return false;
       error.value = message(exception);
@@ -105,8 +115,8 @@ export function createWebhookEditor(api, {requestId = () => crypto.randomUUID(),
     } catch (exception) { error.value = message(exception); return false; }
     finally { saving.value = false; }
   }
-  function discard() { if (baseline.value) Object.assign(draft, clone(JSON.parse(baseline.value))); errors.value = []; conflict.value = null; }
-  function dispose() { disposed = true; generation++; abort?.abort(); }
-  return {draft, endpoint, scope, environment, loading, loaded, saving, dirty, error, errors, conflict,
+  function discard() { notifications.discard(); if (baseline.value) Object.assign(draft, clone(JSON.parse(baseline.value))); errors.value = []; conflict.value = null; }
+  function dispose() { disposed = true; generation++; abort?.abort(); notifications.dispose(); }
+  return {draft, endpoint, notifications, scope, environment, loading, loaded, saving, dirty, error, errors, conflict,
     load, save, prepareMerge, control, discard, dispose, adopt, message};
 }

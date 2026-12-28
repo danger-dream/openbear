@@ -69,7 +69,7 @@ onBeforeUnmount(() => {
   flush(); document.removeEventListener('pointerdown', outside, true);
   subscription?.(); fontSubscription?.(); contentSubscription?.dispose(); blurSubscription?.dispose(); editor?.dispose(); model?.dispose();
 });
-defineExpose({flush});
+defineExpose({flush, dirty});
 </script>
 <template>
   <div class="ce-code-editor">

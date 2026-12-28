@@ -96,10 +96,12 @@ server.listen(0,'127.0.0.1',async()=>{
   const manual=[Math.min(880,area.width-60),Math.min(596,area.height-60)];
   a.emit('will-resize');a.setSize(...manual);await sleep(260);a.emit('resized');
   a.setPosition(area.x+38,area.y+42);await sleep(130);
-  const accepted=a.getSize(),position=a.getPosition();await close(a);
+  const accepted=a.getSize();await close(a);
   await close(await visit('srv-delta','shrink'));
   const restored=await visit('srv-papa','restored',accepted);
-  assert.deepEqual(restored.getPosition(),position);await close(restored);
+  const parent=main.getBounds();
+  assert.deepEqual(restored.getPosition(),[parent.x+Math.floor((parent.width-accepted[0])/2),parent.y+Math.floor((parent.height-accepted[1])/2)]);
+  await close(restored);
   const follow=value=>main.webContents.executeJavaScript(`localStorage.setItem('openbear.obd.display.native.srv-papa',JSON.stringify({followWindow:${value}}))`);
   await follow(true);
   const following=await visit('srv-papa','follow',accepted,true);

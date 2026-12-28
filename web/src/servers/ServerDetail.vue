@@ -316,6 +316,10 @@ async function checkSsh() {
     ElMessage[result.item.status === 'unreachable' ? 'warning' : 'success'](result.item.status === 'unreachable' ? '连接失败' : '连接正常');
   });
 }
+function browserVisibility() {
+  if (document.hidden) clearTimeout(browserTimer);
+  else if (props.active) void loadBrowser();
+}
 async function loadBrowser() {
   const request = ++browserRequest;
   clearTimeout(browserTimer);
@@ -327,7 +331,7 @@ async function loadBrowser() {
     browser.value = result;
   } catch { if (!alive || s.value.id !== id || request !== browserRequest) return; browser.value = null; }
   // Follow startup/update progress and detect an externally closed ready browser.
-  if (alive && props.active && (['ready', 'installing', 'starting'].includes(browser.value?.state) || ['downloading', 'restarting'].includes(browser.value?.update?.state))) browserTimer = setTimeout(loadBrowser, 3000);
+  if (alive && props.active && !document.hidden && (['ready', 'installing', 'starting'].includes(browser.value?.state) || ['downloading', 'restarting'].includes(browser.value?.update?.state))) browserTimer = setTimeout(loadBrowser, 3000);
 }
 function openBrowser() {
   browserForm.mode = browser.value?.endpoint ? 'endpoint' : browser.value?.download ? 'download' : 'launch';
@@ -452,7 +456,11 @@ watch(mark, el => {
 });
 onBeforeUnmount(() => scrolling?.removeEventListener('scroll', onScroll));
 // A tab restored behind the one in front reads when it comes to the front (the watches above).
-onMounted(() => { if (props.active) { void loadRecent(); void loadDetail(); void loadBrowser(); } });
+onMounted(() => {
+  document.addEventListener('visibilitychange', browserVisibility);
+  if (props.active) { void loadRecent(); void loadDetail(); void loadBrowser(); }
+});
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', browserVisibility));
 onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeout(installTimer); clearTimeout(browserTimer); });
 </script>
 <template>

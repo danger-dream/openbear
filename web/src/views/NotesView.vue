@@ -1,5 +1,6 @@
 <script setup>
 import {shortcut} from '../desktopClient.js';
+import {useReloadBlocker} from '../workspaceReload.js';
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -901,6 +902,7 @@ function flushAllSaves() {
   }
 }
 
+useReloadBlocker(() => Object.keys(savingStates).some(hasUnsavedChanges) && '笔记尚未保存，请先检查保存状态。');
 function onBeforeUnload(event) {
   if (!Object.keys(savingStates).some(hasUnsavedChanges)) return;
   flushAllSaves();
@@ -974,7 +976,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="kb-notes-page" aria-label="笔记">
+  <section class="kb-notes-page" data-native-draft-guard aria-label="笔记">
     <!-- Mobile Header when in Tree list mode -->
     <AdminPageHeader
       v-if="isPhone && !mobileEditing"

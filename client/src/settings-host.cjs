@@ -57,7 +57,7 @@ function settingsHost(win,settings,{controller,external,expired,sessionChanged,l
     if(!view&&state.status.state==='online'&&hostState!=='error')create(state.connection);
     if(ready)view.webContents.send('obd:panel-route',{section:selected?.section||'',setting:selected?.setting||'',serial,
       online:state.status.state==='online',theme:state.theme,version:state.status,
-      developmentDownloads:selected?.section==='client'&&!!developmentKey?.()});
+      developmentDownloads:selected?.section==='client'&&state.updateSource!==false&&!!developmentKey?.()});
     place();
   }
   function select(data){
@@ -115,7 +115,7 @@ function settingsHost(win,settings,{controller,external,expired,sessionChanged,l
       send('index',index);
     });
     // New catalog entries grant navigation only. Privileged operations stay bound to their original roles.
-    const activeKey=e=>trusted(e)&&selected?.section==='client'&&controller().status?.state==='online'&&developmentKey?.();
+    const activeKey=e=>trusted(e)&&controller().updateSource!==false&&selected?.section==='client'&&controller().status?.state==='online'&&developmentKey?.();
     const headers=key=>({'X-OpenBear-Development-Key':key});
     let catalog,lookup=0;
     wc.ipc.handle('obd:development-files',async e=>{
@@ -141,11 +141,11 @@ function settingsHost(win,settings,{controller,external,expired,sessionChanged,l
       // Only a name from the checked catalog crosses the bridge, never a URL or a local path.
       const filename=coreFiles.includes(name)?name:`OBd-${catalog.runtimeVersion}-${name}`;
       return settings.downloadDevelopment(wc,`${origin}/api/client/development/${sha}/${name}`,headers(key),filename,
-        ()=>current()&&developmentKey()===key);
+        ()=>current()&&controller().updateSource!==false&&developmentKey()===key);
     });
     wc.ipc.on('obd:panel-toggle',e=>{if(trusted(e)&&win.isFocused()&&panel.getVisible())send('toggle')});
-    wc.ipc.on('obd:panel-logout',e=>{
-      if(trusted(e)&&selected?.section==='sessions'&&shown===serial&&panel.getVisible()&&win.isFocused()&&wc.isFocused())logout();
+    wc.ipc.on('obd:panel-logout',(e,clicked)=>{
+      if(trusted(e)&&selected?.section==='sessions'&&shown===serial&&panel.getVisible()&&win.isFocused()&&wc.isFocused())logout(clicked===true);
     });
     wc.ipc.on('obd:panel-return',e=>{if(trusted(e))settings.open(surface.rules('settings').updateSection)});
     wc.ipc.on('obd:panel-expired',e=>{if(trusted(e))expired()});

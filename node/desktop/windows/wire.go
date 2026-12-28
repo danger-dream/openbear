@@ -60,8 +60,10 @@ func (m message) validPoint() bool {
 	return m.X != nil && m.Y != nil && *m.X >= 0 && *m.X <= 1 && *m.Y >= 0 && *m.Y <= 1
 }
 
-func validText(s string) bool {
-	return len(s) <= maxText && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
+func validText(s string) bool { return validClipboard(s, maxText) }
+
+func validClipboard(s string, limit int) bool {
+	return (limit <= 0 || len(s) <= limit) && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
 }
 
 // A missing button, down, position, or text must never turn into a click at

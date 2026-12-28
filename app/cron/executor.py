@@ -260,7 +260,7 @@ async def execute(s, row):
         if backoff:
             error = '\n'.join(v for v in (error, f'没有执行任何操作，{backoff} 秒后自动重试') if v)
         await patch(s, run_id, status=status, phase='finished', outcome=outcome, error=error, final_text=final_text,
-                    finished_at_ms=s.clock(), notification_state='suppressed' if backoff else 'pending' if conversation else 'unavailable')
+                    finished_at_ms=s.clock(), notification_state='suppressed' if backoff else 'pending')
         if conversation:
             await s.host._touch_web_conversation(conversation['conversation_uuid'], status='idle' if status in ('completed', 'cancelled') else 'error',
                 current_status='定时任务完成' if status == 'completed' else '定时任务：'+status, last_error=error)
@@ -268,10 +268,10 @@ async def execute(s, row):
             if not s.host._web_stop_markers.get(conversation['conversation_uuid']):
                 await live.publish({'type': 'done' if status == 'completed' else 'stopped' if status in ('cancelled', 'interrupted') else 'error',
                     'turnUuid': root, 'runUuid': root, 'source': 'cron', 'error': error or status})
-            from app.cron.notifications import deliver
-            await deliver(s, await one(s.db.conn, 'SELECT * FROM cron_runs WHERE run_id=?', (run_id,)))
-            if hasattr(s.host, '_schedule_conversation_retention'):
-                s.host._schedule_conversation_retention()
+        from app.cron.notifications import deliver
+        await deliver(s, await one(s.db.conn, 'SELECT * FROM cron_runs WHERE run_id=?', (run_id,)))
+        if conversation and hasattr(s.host, '_schedule_conversation_retention'):
+            s.host._schedule_conversation_retention()
 
     cleanup = asyncio.create_task(finalize(), name='cron-finalize:' + run_id)
     deadline = None

@@ -224,10 +224,23 @@ async def test_native_desktop_login_consent_relay_and_revocation(env, node_binar
         monkeypatch.setattr(desktop, 'LOCAL_ENDPOINT', f'127.0.0.1:{port}')
         monkeypatch.setattr(desktop, 'REVALIDATE_SECONDS', 0.2)
         node = e.servers.hub.sessions[sid]
+        with monkeypatch.context() as pending:
+            pending.delitem(e.servers.hub.sessions, sid)
+            async with e.app.ws_connect(route, headers=headers) as ws:
+                await ws.send_json({'t': 'open', 'control': True})
+                assert (await ws.receive_json(timeout=4))['code'] == 'recovering'
+        with monkeypatch.context() as changing:
+            changing.setattr(node, 'desktop_changing', True)
+            changing.setattr(node, 'desktop_status', {'state': 'uninstalling'})
+            async with e.app.ws_connect(route, headers=headers) as ws:
+                await ws.send_json({'t': 'open', 'control': True})
+                error = await ws.receive_json(timeout=4)
+                assert error['code'] == 'not_ready' and error['retryable'] is False
         node.caps['exec'] = False
         async with e.app.ws_connect(route, headers=headers) as ws:
             await ws.send_json({'t': 'open', 'control': True})
-            assert (await ws.receive_json(timeout=4))['code'] == 'not_ready'
+            error = await ws.receive_json(timeout=4)
+            assert error['code'] == 'not_ready' and error['retryable'] is False
         assert received.empty()
         node.caps['exec'] = True
         async with e.app.ws_connect(route + '?port=1', headers=headers) as ws:
@@ -244,12 +257,14 @@ async def test_native_desktop_login_consent_relay_and_revocation(env, node_binar
             opened = (await received.get())[1]
             assert opened['control'] is False and opened['stun'] == [], 'a front asks no STUN server; the browser still does'
             assert await ws.receive_bytes(timeout=5) == large
+            assert node.desktop_shares == node.desktop_users == 1
             await ws.send_bytes(b'c' * 75000)
             assert await asyncio.wait_for(received.get(), 4) == (2, b'c' * 75000)
             await e.server.revoke_session(e.cookies['openbear_web_session'])
             assert (await ws.receive_json(timeout=5))['code'] == 'expired'
         await asyncio.wait_for(closed.wait(), 5)
         assert not node.terminals
+        assert not node.desktop_shares
 
 
 async def test_desktop_packages_only_ship_available_targets_to_owner(env, monkeypatch, tmp_path):
@@ -448,3 +463,17 @@ def test_trickle_rejects_unsafe_candidates_and_preserves_proxy_filter():
     stream = desktop._Candidates(desktop._public('93.184.216.10'))
     assert not stream.take({'candidate': 'candidate:' + PROXY})
     assert stream.take({'candidate': ''}) == ['candidate:' + PROXY, '']
+
+
+@pytest.mark.parametrize('code,want', [('recovering', 'recovering'), ('denied', 'denied'), ('busy', 'busy'), ('unexpected', 'denied')])
+async def test_desktop_startup_recovery_is_explicit(code, want):
+    sink = desktop._StreamSink()
+    data = json.dumps({'t': 'error', 'code': code}).encode()
+    await sink.send_bytes(desktop.HEADER.pack(1, len(data)) + data)
+
+    class Waiting:
+        async def __aiter__(self):
+            await asyncio.Future()
+            yield None
+
+    assert await asyncio.wait_for(desktop._bridge(Waiting(), None, sink, '', None), 1) == want

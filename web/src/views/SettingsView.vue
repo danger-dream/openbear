@@ -589,7 +589,12 @@ async function testTaskNotification() {
   }
 }
 
+function guardSettingsEdit(event) {
+  if (!event.isTrusted && (editorOpen.value || dirtyCount.value || Object.values(saving).some(Boolean))) event.preventDefault();
+}
+onBeforeUnmount(() => window.removeEventListener('beforeunload', guardSettingsEdit));
 onMounted(() => {
+  if (!props?.desktopSettings) window.addEventListener('beforeunload', guardSettingsEdit);
   watch(savedNotice, (notice, _, onCleanup) => {
     if (!notice) return;
     const timer = window.setTimeout(() => { savedNotice.value = null; }, 1800);

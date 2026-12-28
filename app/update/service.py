@@ -16,6 +16,7 @@ import httpx
 from app import installed_version, versioning
 from app.config import config_path
 from app.logging import get_logger
+from app.notifications import service_notice, telegram_allowed
 from app.telegram_ui import send_rich
 from app.update.loader import load_updater, updater_script_path
 
@@ -495,7 +496,12 @@ class UpdateService:
             return
         for chat_id in ids:
             try:
-                await send_rich(self.bot, chat_id, text)
+                host = getattr(self.svc, 'web_admin', None)
+                if host is not None and host.config.web.enabled:
+                    await service_notice(host, chat_id, 'update:' + str(uuid.uuid4()), 'update', title='OpenBear 更新', text=text)
+                elif host is None or await telegram_allowed(host.db.conn, chat_id, 'update'):
+                    # A TG-only installation does not start the Web outbox workers.
+                    await send_rich(self.bot, chat_id, text)
             except Exception:
                 log.exception("发送更新通知失败", 会话=chat_id)
 

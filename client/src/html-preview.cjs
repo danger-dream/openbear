@@ -1,6 +1,6 @@
 'use strict';
 const {createHash,randomUUID}=require('node:crypto');
-const {auxiliaryLayout,showWindow}=require('./main-layout.cjs');
+const {auxiliaryLayout,showWindow,popupRegion}=require('./main-layout.cjs');
 const {windowOptions,windowRule}=require('./frame.cjs');
 
 const policy=["sandbox allow-scripts","default-src 'none'","script-src 'unsafe-inline'","style-src 'unsafe-inline'",
@@ -8,7 +8,7 @@ const policy=["sandbox allow-scripts","default-src 'none'","script-src 'unsafe-i
   "object-src 'none'", "base-uri 'none'", "form-action 'none'"].join('; ');
 const block=e=>e.preventDefault();
 
-function htmlPreviews({BrowserWindow,session,screen},bind,prefs){
+function htmlPreviews({BrowserWindow,session,screen},bind,prefs,main){
   const windows=new Map();
   async function open(opener,name,source){
     if(typeof source!=='string'||!source||source.length>16*1024*1024||typeof name!=='string'||name.length>512)return false;
@@ -31,11 +31,12 @@ function htmlPreviews({BrowserWindow,session,screen},bind,prefs){
       'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':policy,'Referrer-Policy':'no-referrer',
       'X-DNS-Prefetch-Control':'off','Cache-Control':'no-store',
     }}):new Response(null,{status:403}));
-    const {workArea}=screen.getDisplayMatching(opener.getBounds());
+    const owner=main||(()=>opener);
+    const {area:workArea}=popupRegion(screen,owner());
     const options={...windowOptions('html',workArea),title:title+preview.suffix,autoHideMenuBar:true,show:false,
       webPreferences:{session:isolated,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,
         navigateOnDragDrop:false,webviewTag:false,disableDialogs:true}};
-    const bindLayout=auxiliaryLayout('html',options,screen,prefs);
+    const bindLayout=auxiliaryLayout('html',options,screen,prefs,'',owner);
     const win=new BrowserWindow(options);
     bindLayout(win);
     windows.set(key,win);

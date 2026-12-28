@@ -52,7 +52,7 @@ function harness(t, {phone=true, storedView='recent', blockedStorage=false}={}) 
     defineLazyView:()=>({}),defineProps:()=>props,defineEmits:()=>(...args)=>events.push(args),defineExpose(){},
     onMounted:fn=>mounted.push(fn),onBeforeUnmount:fn=>unmounted.push(fn),Api:api,apiError:String,ElMessage:{error:value=>assert.fail(String(value))},
     window:{matchMedia:()=>({matches:phone}),localStorage:{getItem:key=>{if(blockedStorage)throw Error('blocked');return stored.get(key);},setItem:(key,value)=>{if(blockedStorage)throw Error('blocked');stored.set(key,value);}},addEventListener(){},removeEventListener(){},setInterval:fn=>{intervals.set(1,fn);return 1;},clearInterval:id=>intervals.delete(id)},
-    document:{querySelector:selector=>selector.startsWith('[data-tree-id=')?{scrollIntoView:()=>scrolled.push(selector)}:null},CSS:{escape:s=>s},setTimeout:()=>1,clearTimeout(){},
+    document:Object.assign(new EventTarget(),{hidden:false,querySelector:selector=>selector.startsWith('[data-tree-id=')?{scrollIntoView:()=>scrolled.push(selector)}:null}),CSS:{escape:s=>s},setTimeout:()=>1,clearTimeout(){},
   });
   scope.run(()=>vm.runInContext(descriptor.scriptSetup.content.replace(/^import[\s\S]*?;\n/gm,'')+`
     globalThis.s={selecting,isSelected,selectableRow,toggleSelected,clickConversation,sidebarView,isDirectoryView,sidebarScroll,sidebarScrollKey,switchSidebarView,sidebarTabKeydown,showRecentActivity,revealInFolders,revealDraft,locatingConversation,

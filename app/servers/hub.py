@@ -342,6 +342,7 @@ class Session:
         self.desktop_status = None
         self.desktop_lan = ()
         self.desktop_users = 0
+        self.desktop_shares = 0
         self.desktop_changing = False
         self.forwarded = False
         self.inbound = Rate(INBOUND_BYTES_PER_S, INBOUND_BYTES_BURST)

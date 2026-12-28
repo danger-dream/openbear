@@ -4,6 +4,7 @@ import { X } from '@lucide/vue';
 import { ElMessage } from 'element-plus';
 import { MOBILE_VIEWPORT_QUERY } from '../../mobileViewport.js';
 import { MeshApi } from './meshApi.js';
+import {useReloadBlocker} from '../../workspaceReload.js';
 import { act, applyBlocked, folds, install, mesh, refresh, reloadDraft, save, unsaved } from './meshStore.js';
 import { isRelay, MESH_ITEMS, MESH_OPEN_NODE, nameOf, uid } from './meshHelpers.js';
 import { addLink, planLink } from './meshGraph.js';
@@ -43,6 +44,7 @@ provide('meshActive', computed(() => props.active));
 provide(MESH_OPEN_NODE, id => openMachine(id));
 provide(MESH_ITEMS, computed(() => props.items));
 
+useReloadBlocker(() => (mesh.saving || mesh.rejected || unsaved()) && '组网配置还没有保存，请先检查草稿。');
 const data = computed(() => mesh.data);
 const work = computed(() => mesh.work);
 // A save or an action that failed for something other than the settings (act's "N 处设置需要修改": MeshChanges lists those).

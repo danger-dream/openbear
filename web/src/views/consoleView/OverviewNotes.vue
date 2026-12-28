@@ -218,7 +218,8 @@ function insertText(note) {
 .note-scope { max-width: 104px; }
 .note-scope span, .note-option { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-option { flex: 1; max-width: 15em; margin-right: 8px; font-size: var(--ob-size-control); }
-.note-scope:hover, .note-source:hover, .note-preview:hover { background: var(--ob-hover); color: var(--ob-text-strong); }
+.note-scope:hover, .note-source:hover { background: var(--ob-hover); color: var(--ob-text-strong); }
+.note-preview:hover { color: var(--ob-text-strong); }
 .note-row { display: flex; align-items: center; gap: 2px; }
 .note-preview {
   position: relative;

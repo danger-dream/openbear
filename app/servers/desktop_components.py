@@ -25,9 +25,14 @@ def target(session):
     return name if not info.get('openwrt') and name in install.DESKTOP_PACKAGES else None
 
 
-def in_use(session):
+def in_use(session, *, allow_share=False):
     status = session.desktop_status or {}
-    return (session.desktop_users or session.desktop_changing or status.get('busy') or status.get('state') in PENDING)
+    if session.desktop_changing or status.get('state') in PENDING:
+        return True
+    # Only an authenticated, live owner share explains a busy desktop.
+    if allow_share and session.desktop_users and session.desktop_users == session.desktop_shares:
+        return False
+    return bool(session.desktop_users or status.get('busy'))
 
 
 def needs_update(status, pkg):

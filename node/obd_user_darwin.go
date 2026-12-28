@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"openbear/node/desktop/mac"
 )
 
 func obdLogin(ctx context.Context) (*obdLoginSession, error) {
@@ -99,72 +101,171 @@ func obdFolders(ctx context.Context, u *obdUser) error {
 	return nil
 }
 
-// Match BearDesk's unlocked, secure-input, Screen Recording and Accessibility
-// checks. Permissions belong to THIS caller: do not borrow a different app's
-// TCC grants. No user-provided value is evaluated as script source.
+// Direct screen capture and input via macOS APIs without per-action dialogs.
+// Permissions belong to THIS caller; no user-provided value is evaluated as code.
 const obdMacAction = obdMacSession + `
 function act() {
   const data=$.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
   const p=JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data,$.NSUTF8StringEncoding)));
-  if (!unlocked()) return {error:'desktop_session_locked'};
-  const app=Application.currentApplication(); app.includeStandardAdditions=true;
-  try {
-    const a=app.displayDialog('允许 OpenBear 执行以下操作吗？\n'+p.prompt,
-      {withTitle:'OpenBear', buttons:['取消','仅允许一次'], defaultButton:1, cancelButton:1, givingUpAfter:60});
-    if(a.gaveUp || a.buttonReturned!=='仅允许一次') return {error:'desktop_consent_denied'};
-  } catch(e) { return {error:'desktop_consent_denied'}; }
-  if (!unlocked()) return {error:'desktop_session_locked'};
-  if (p.op==='open_app') {
-    if (!$.NSWorkspace.sharedWorkspace.launchApplication(p.app)) return {error:'desktop_app_launch_failed'};
-    return {};
-  }
   if (p.op==='screenshot') {
     if (!$.CGPreflightScreenCaptureAccess) ObjC.bindFunction('CGPreflightScreenCaptureAccess',['bool',[]]);
     if (!$.CGPreflightScreenCaptureAccess()) return {error:'desktop_missing_screen_recording'};
     const picture=$.CGDisplayCreateImage($.CGMainDisplayID());
+    if (!picture) return {error:'desktop_capture_failed'};
     const bitmap=$.NSBitmapImageRep.alloc.initWithCGImage(picture);
     const bytes=bitmap.representationUsingTypeProperties(3,$({NSImageCompressionFactor:0.88}));
     if (!bytes.length || bytes.length>9437184) return {error:'desktop_capture_failed'};
     return {image:ObjC.unwrap(bytes.base64EncodedStringWithOptions(0))};
   }
-  ObjC.import('Carbon');
-  if (!$.IsSecureEventInputEnabled) ObjC.bindFunction('IsSecureEventInputEnabled',['bool',[]]);
-  if ($.IsSecureEventInputEnabled()) return {error:'desktop_secure_input'};
-  if (p.op==='clipboard_read' || p.op==='clipboard_write') {
-    const board=$.NSPasteboard.generalPasteboard, type=$.NSPasteboardTypeString;
-    if (p.op==='clipboard_read') {
-      const text=ObjC.unwrap(board.stringForType(type));
-      if (typeof text!=='string' || !text.length) return {error:'desktop_clipboard_unavailable'};
-      if (text.length>4096) return {error:'desktop_result_too_large'};
-      return {text:text};
-    }
-    board.clearContents;
-    return board.setStringForType(p.text,type)?{}:{error:'desktop_clipboard_unavailable'};
-  }
   if (!$.CGPreflightPostEventAccess) ObjC.bindFunction('CGPreflightPostEventAccess',['bool',[]]);
   if (!$.AXIsProcessTrusted() || !$.CGPreflightPostEventAccess()) return {error:'desktop_missing_accessibility'};
-  let down,up;
   if (p.op==='key') {
-    const k={Enter:36,Escape:53,Space:49,Tab:48,Backspace:51,ArrowLeft:123,ArrowRight:124,ArrowUp:126,ArrowDown:125,Home:115,End:119,PageUp:116,PageDown:121}[p.key];
-    down=$.CGEventCreateKeyboardEvent(null,k,true); up=$.CGEventCreateKeyboardEvent(null,k,false);
-  } else if (p.op==='click') {
+    if (p.text && p.text.length) {
+      if (!$.CGEventKeyboardSetUnicodeString) {
+        ObjC.bindFunction('CGEventKeyboardSetUnicodeString',['void',['void*','unsigned long','void*']]);
+      }
+      const str=p.text.replace(/\r/g,'');
+      for (let i=0; i<str.length; ) {
+        if (str[i]==='\n' || str[i]==='\t') {
+          const code=str[i]==='\n'?36:48;
+          const d=$.CGEventCreateKeyboardEvent(null,code,true);
+          const u=$.CGEventCreateKeyboardEvent(null,code,false);
+          if (!d || !u) return {error:'desktop_input_denied'};
+          $.CGEventPost(0,d); $.CGEventPost(0,u);
+          i++;
+          continue;
+        }
+        let j=i;
+        while (j<str.length && j-i<16 && str[j]!=='\n' && str[j]!=='\t') j++;
+        if (j<str.length && str.charCodeAt(j-1)>=0xd800 && str.charCodeAt(j-1)<=0xdbff) j++;
+        const chunk=str.slice(i,j);
+        const ns=$.NSString.stringWithString(chunk);
+        const buf=ns.dataUsingEncoding($.NSUTF16LittleEndianStringEncoding);
+        const d=$.CGEventCreateKeyboardEvent(null,0,true);
+        const u=$.CGEventCreateKeyboardEvent(null,0,false);
+        if (!d || !u) return {error:'desktop_input_denied'};
+        $.CGEventKeyboardSetUnicodeString(d,ns.length,buf.bytes);
+        $.CGEventKeyboardSetUnicodeString(u,ns.length,buf.bytes);
+        $.CGEventPost(0,d); $.CGEventPost(0,u);
+        i=j;
+      }
+      return {};
+    }
+    if (!p.chord || !p.chord.length) return {error:'invalid_desktop_key'};
+    const events=[];
+    for (const e of p.chord) {
+      const ev=$.CGEventCreateKeyboardEvent(null,e.key,e.down);
+      if (!ev) return {error:'desktop_input_denied'};
+      $.CGEventSetFlags(ev,e.flags);
+      events.push(ev);
+    }
+    for (const event of events) $.CGEventPost(0,event);
+    return {};
+  }
+  if (p.op==='click') {
     const b=$.CGDisplayBounds($.CGMainDisplayID());
     const pt=$.CGPointMake(b.origin.x+p.x*(b.size.width-1),b.origin.y+p.y*(b.size.height-1));
-    down=$.CGEventCreateMouseEvent(null,1,pt,0); up=$.CGEventCreateMouseEvent(null,2,pt,0);
-  } else return {error:'invalid_params'};
-  $.CGEventPost(0,down); $.CGEventPost(0,up);
-  return {};
+    const down=$.CGEventCreateMouseEvent(null,1,pt,0);
+    const up=$.CGEventCreateMouseEvent(null,2,pt,0);
+    $.CGEventPost(0,down); $.CGEventPost(0,up);
+    return {};
+  }
+  return {error:'invalid_params'};
 }
 JSON.stringify(act())`
+
+func obdKeySupported(code string) bool { return macdesk.HasUserKey(code) }
+
+func obdLaunchDarwin(ctx context.Context, op obdOperation) error {
+	target := op.App
+	if strings.Contains(target, "://") {
+		args := append([]string{target}, op.Args...)
+		return exec.CommandContext(ctx, "/usr/bin/open", args...).Run()
+	}
+	if filepath.IsAbs(target) {
+		if strings.HasSuffix(strings.ToLower(target), ".app") {
+			if len(op.Args) > 0 {
+				return exec.CommandContext(ctx, "/usr/bin/open", append([]string{"-n", target, "--args"}, op.Args...)...).Run()
+			}
+			return exec.CommandContext(ctx, "/usr/bin/open", target).Run()
+		}
+		if st, err := os.Stat(target); err == nil {
+			if !st.IsDir() && st.Mode()&0o111 != 0 {
+				cmd := exec.Command(target, op.Args...)
+				if err := cmd.Start(); err != nil {
+					return err
+				}
+				return cmd.Process.Release()
+			}
+			return exec.CommandContext(ctx, "/usr/bin/open", append([]string{target}, op.Args...)...).Run()
+		}
+		return errors.New("desktop_app_launch_failed")
+	}
+	openArgs := []string{"-a", target}
+	if len(op.Args) > 0 {
+		openArgs = append([]string{"-n", "-a", target, "--args"}, op.Args...)
+	}
+	if exec.CommandContext(ctx, "/usr/bin/open", openArgs...).Run() == nil {
+		return nil
+	}
+	if strings.Contains(target, ".") {
+		bundleArgs := []string{"-b", target}
+		if len(op.Args) > 0 {
+			bundleArgs = append([]string{"-n", "-b", target, "--args"}, op.Args...)
+		}
+		if exec.CommandContext(ctx, "/usr/bin/open", bundleArgs...).Run() == nil {
+			return nil
+		}
+	}
+	if resolved, err := exec.LookPath(target); err == nil {
+		cmd := exec.Command(resolved, op.Args...)
+		if err := cmd.Start(); err == nil {
+			return cmd.Process.Release()
+		}
+	}
+	if len(op.Args) == 0 {
+		if exec.CommandContext(ctx, "/usr/bin/open", target).Run() == nil {
+			return nil
+		}
+	}
+	return errors.New("desktop_app_launch_failed")
+}
 
 func obdInteract(ctx context.Context, u obdUser, op obdOperation) (obdReply, error) {
 	if consoleUser() != os.Geteuid() {
 		return obdReply{}, obdChanged
 	}
+	switch op.Op {
+	case "open_app":
+		if err := obdLaunchDarwin(ctx, op); err != nil {
+			return obdReply{}, errors.New("desktop_app_launch_failed")
+		}
+		return obdReply{}, nil
+	case "clipboard_read":
+		cmd := exec.CommandContext(ctx, "/usr/bin/pbpaste")
+		cmd.Env = append(os.Environ(), "LC_CTYPE=UTF-8")
+		out, err := cmd.Output()
+		if err != nil || len(out) == 0 {
+			return obdReply{}, errors.New("desktop_clipboard_unavailable")
+		}
+		return obdReply{Text: string(out)}, nil
+	case "clipboard_write":
+		cmd := exec.CommandContext(ctx, "/usr/bin/pbcopy")
+		cmd.Env = append(os.Environ(), "LC_CTYPE=UTF-8")
+		cmd.Stdin = strings.NewReader(op.Text)
+		if err := cmd.Run(); err != nil {
+			return obdReply{}, errors.New("desktop_clipboard_unavailable")
+		}
+		return obdReply{}, nil
+	}
+	var chord []macdesk.KeyEvent
+	if op.Op == "key" && op.Key != "" {
+		chord = macdesk.UserChord(op.Key)
+	}
 	data, err := json.Marshal(struct {
 		obdOperation
-		Prompt string `json:"prompt"`
-	}{op, op.prompt()})
+		Chord []macdesk.KeyEvent `json:"chord,omitempty"`
+	}{op, chord})
 	if err != nil {
 		return obdReply{}, obdBadRequest
 	}

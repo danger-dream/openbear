@@ -7,7 +7,7 @@ import time
 
 _TABLES = {
     "user_interactions", "web_task_notifications", "web_tg_notification_outbox",
-    "web_tg_notification_runs", "web_push_deliveries", "web_push_runs",
+    "web_tg_notification_runs", "web_push_deliveries", "web_push_runs", "notification_events",
 }
 
 

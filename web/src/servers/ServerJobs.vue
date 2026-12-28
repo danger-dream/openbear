@@ -14,7 +14,7 @@ const props = defineProps({serverId: {type: String, required: true}, active: Boo
 const CHUNK = 64 * 1024;
 const jobs = ref(null), error = ref(''), stopping = ref(''), phone = ref(false);
 const viewing = ref(''), log = ref(null), logError = ref(''), loadingEarlier = ref(false), logBox = ref(null);
-let alive = true, timer, logTimer, media, reads = 0, failures = 0;
+let alive = true, timer, logTimer, media, reads = 0, loads = 0, failures = 0;
 
 const STATES = {running: '运行中', exited: '已结束', stopped: '已停止', interrupted: '已中断'};
 const job = computed(() => log.value?.job || jobs.value?.find(j => j.id === viewing.value) || null);
@@ -35,15 +35,20 @@ const facts = computed(() => {
 
 async function load() {
   clearTimeout(timer);
-  try { jobs.value = ok(await Api.serverJobs(props.serverId)).jobs; error.value = ''; }
-  catch (e) { error.value = safeError(e); }
-  if (alive && props.active) timer = setTimeout(load, running.value ? 5000 : 30000);
+  if (document.hidden || !alive) return;
+  const generation = ++loads;
+  try {
+    const data = ok(await Api.serverJobs(props.serverId));
+    if (generation !== loads || !alive) return;
+    jobs.value = data.jobs; error.value = '';
+  } catch (e) { if (generation === loads && alive) error.value = safeError(e); }
+  if (generation === loads && alive && props.active && !document.hidden) timer = setTimeout(load, running.value ? 5000 : 30000);
 }
 // The newest output, then whatever the job writes after it while the panel is open.
 async function follow() {
   clearTimeout(logTimer);
   const id = viewing.value, read = ++reads;
-  if (!id || !alive) return;
+  if (!id || !alive || document.hidden) return;
   try {
     const current = log.value;
     const params = current ? {offset: current.next, limit: CHUNK * 4} : {limit: CHUNK};
@@ -97,16 +102,23 @@ async function stop(j) {
 }
 function syncPhone() { phone.value = media.matches; }
 
+function syncVisibility() {
+  if (document.hidden) { loads++; reads++; clearTimeout(timer); clearTimeout(logTimer); return; }
+  if (props.active) void load();
+  if (viewing.value) void follow();
+}
 watch(() => [props.serverId, props.active], ([serverId], [previousId]) => {
-  if (serverId !== previousId) close();
+  if (serverId !== previousId) { loads++; close(); }
   if (props.active) void load(); else clearTimeout(timer);
 });
 onMounted(() => {
+  document.addEventListener('visibilitychange', syncVisibility);
   media = window.matchMedia(MOBILE_VIEWPORT_QUERY);
   syncPhone();
   media.addEventListener('change', syncPhone);
   if (props.active) void load();
 });
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', syncVisibility));
 onBeforeUnmount(() => { alive = false; clearTimeout(timer); clearTimeout(logTimer); media?.removeEventListener('change', syncPhone); });
 </script>
 <template>

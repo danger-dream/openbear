@@ -7,9 +7,9 @@ export const FRONTEND_BUILD = {
 
 // The asset can change during installation. Use it only to request an
 // authoritative version snapshot, never to prompt or reload on its own.
-export function watchFrontendBuild(knownId, checkVersion, browser = window) {
+export function watchFrontendBuild(knownId, checkVersion, browser = window, onMissing) {
   const url = assetUrl('assets/build-id.txt', browser);
-  let pending;
+  let pending, legacyRetry = 0;
   async function check() {
     if (browser.document.visibilityState !== 'visible' || pending) return;
     const controller = new AbortController();
@@ -17,10 +17,18 @@ export function watchFrontendBuild(knownId, checkVersion, browser = window) {
     const timeout = browser.setTimeout(() => controller.abort(), 4000);
     try {
       const response = await browser.fetch(url, {cache: 'no-store', redirect: 'error', signal: controller.signal});
-      if (!response.ok) return;
-      const id = (await response.text()).trim();
-      if (!controller.signal.aborted && browser.document.visibilityState === 'visible'
-          && /^[a-f0-9]{16}$/.test(id) && id !== knownId()) await checkVersion();
+      if (!response.ok && response.status !== 404) return;
+      const id = response.ok ? (await response.text()).trim() : '';
+      if (controller.signal.aborted || browser.document.visibilityState !== 'visible') return;
+      if (/^[a-f0-9]{16}$/.test(id)) {
+        legacyRetry = 0;
+        if (id !== knownId()) await checkVersion();
+      } else if (onMissing && Date.now() >= legacyRetry) {
+        // Downgrading to a build without a marker must not strand a tab
+        // whose event channel otherwise stays healthy.
+        legacyRetry = Date.now() + 30000;
+        await onMissing();
+      }
     } catch { /* Offline or an older server without the marker. Retry on the next tick. */ }
     finally {
       browser.clearTimeout(timeout);
@@ -37,9 +45,10 @@ export function watchFrontendBuild(knownId, checkVersion, browser = window) {
 // A non-ready snapshot may show disk files before the paired update is committed.
 // Result acknowledgement and which tab started the update are deliberately irrelevant.
 export function frontendMismatch(snapshot, current = FRONTEND_BUILD) {
-  if (!snapshot || !["idle", "done", "checking"].includes(snapshot.phase || "idle")) return null;
+  if (!snapshot || snapshot.ok === false || !["idle", "done", "checking"].includes(snapshot.phase || "idle")) return null;
   const buildId = String(snapshot.frontend?.buildId || "");
   if (buildId && current.buildId) return buildId !== current.buildId ? buildId : "";
   const version = String(snapshot.version || "");
-  return version && current.version && version !== current.version ? `version:${version}` : "";
+  if (!version || !current.version) return null;
+  return version !== current.version ? `version:${version}` : "";
 }

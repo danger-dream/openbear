@@ -9,7 +9,7 @@ export const referenceCatalog = shallowReactive({items:[],ready:false,connected:
 const records = new Map();
 let searchIndex = new Fuse([], {includeScore:true,threshold:0.32,ignoreLocation:true,keys:[{name:'normalized',weight:0.6},{name:'pinyin',weight:0.2},{name:'initials',weight:0.12},{name:'pathText',weight:0.08}]});
 let socket = null, timer = null, heartbeat = null, stopped = true, retry = 0, lastMessageAt = 0;
-let networkDown = false, pingAt = 0;
+let networkDown = false, pingAt = 0, deferIndex = false;
 const FOREGROUND_RETRY = 3000;
 let overviewSubscription = null, overviewSerial = 0;
 let scopeSync = null, scopeSyncTimer = null;
@@ -285,6 +285,14 @@ function connect() {
       return;
     }
     if(packet.type==='patch' && scopeSync) return;
+    if (deferIndex && document.hidden && packet.type === 'patch') {
+      // Keep the global channel for restart/auth and legacy activity receipts.
+      // No need to reindex every streaming revision: resume() requests a full
+      // current scope before accepting more patches.
+      referenceCatalog.stale = true;
+      if (packet.treeStatus) referenceCatalog.treeStatus = applyActivityReadVersions(packet.treeStatus, referenceCatalog.activityReadVersions);
+      return;
+    }
     if(!applyCatalogPacket(packet))sendScope();
   };
   current.onerror=()=>{};
@@ -313,8 +321,9 @@ function checkHeartbeat() {
   }
 }
 onSessionEnd(() => stopReferenceCatalog({clear:true}));
-export function startReferenceCatalog() {
+export function startReferenceCatalog({deferHiddenIndex = false} = {}) {
   if(!stopped || typeof window==='undefined')return;
+  deferIndex = deferHiddenIndex;
   stopped=false;retry=0;networkDown=window.navigator?.onLine === false;
   referenceCatalog.connection=networkDown?'offline':'connecting';
   if (!networkDown) connect();

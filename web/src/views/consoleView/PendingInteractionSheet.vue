@@ -22,7 +22,7 @@ import {
 	TextCursorInput,
 	X,
 } from "@lucide/vue";
-import InteractionArt from "./InteractionArt.vue";
+import {useReloadBlocker} from '../../workspaceReload.js';
 import RestartImpact from "./RestartImpact.vue";
 import {interactionHeading, remainingTime} from "./interactionHeading.js";
 import InteractionMarkdown from "./InteractionMarkdown.vue";
@@ -80,6 +80,16 @@ const questionnaireDrafts = reactive({});
 const localErrors = reactive({});
 const questionnaireErrors = reactive({});
 const uiStates = reactive({});
+useReloadBlocker(() => {
+	for (const item of props.items) {
+		const id = item.confirmationId;
+		if (isSubmitting(item)) return '交互回答正在提交，请等待提交结果。';
+		const changed = interactionDrafts[id] && JSON.stringify(interactionDrafts[id]) !== JSON.stringify(createInteractionDraft(item));
+		const answered = Object.values(questionnaireDrafts[id]?.answers || {}).some(answer => answer.text || answer.selectedValues.length);
+		if (changed || answered || uiStates[id]?.overallText) return '还有未提交的交互回答，请先提交或清空回答。';
+	}
+	return '';
+});
 
 // Desktop drag-resize height (px, null means CSS default).
 const desktopMaxHeight = ref(null);
@@ -324,7 +334,7 @@ function onDocumentKeydown(event) {
 onMounted(() => {
 	nowMs.value = Date.now();
 	clockTimer = window.setInterval(() => {
-		nowMs.value = Date.now();
+		if (!document.hidden) nowMs.value = Date.now();
 	}, 1000);
 	document.addEventListener("keydown", onDocumentKeydown);
 });
@@ -867,10 +877,8 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 				        @pointermove="isPhoneSheet ? onPhoneDragMove($event) : undefined"
 				        @pointerup="isPhoneSheet ? onPhoneDragEnd($event) : undefined"
 				        @pointercancel="isPhoneSheet ? onPhoneDragCancel() : undefined">
-					<span class="pi-kind">
-						<component :is="kindIcon" :size="17" aria-hidden="true"/>
-						{{ kindLabelOf(activeItem) }}
-					</span>
+					<span class="pi-badge" aria-hidden="true"><component :is="kindIcon" :size="20"/></span>
+					<span class="pi-kind">{{ kindLabelOf(activeItem) }}</span>
 					<span v-if="expiryText(activeItem)" class="pi-timer" :class="{'is-expired': isExpired(activeItem)}"
 					      :title="expiryText(activeItem)" :aria-label="expiryText(activeItem)">
 						<Clock3 :size="14" aria-hidden="true"/>
@@ -890,13 +898,8 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 							<ChevronDown :size="16" aria-hidden="true"/>
 						</button>
 					</div>
-					<div class="pi-heading">
-						<div class="pi-copy">
-							<h3 class="pi-title" :title="humanTitle">{{ humanTitle }}</h3>
-							<p v-if="heading.subtitle" class="pi-subtitle">{{ heading.subtitle }}</p>
-						</div>
-						<InteractionArt v-if="action !== 'group_proposal'" class="pi-art" :restart="!!heading.restart"/>
-					</div>
+					<h3 class="pi-title" :title="humanTitle">{{ humanTitle }}</h3>
+					<p v-if="heading.subtitle" class="pi-subtitle">{{ heading.subtitle }}</p>
 				</header>
 
 				<div v-if="isExpired(activeItem)" class="pi-expired-bar" role="status">
@@ -1263,7 +1266,7 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	align-items: center;
 	justify-content: center;
 	height: 14px;
-	background: var(--pi-banner);
+	background: var(--pi-wash);
 	cursor: ns-resize;
 	touch-action: none;
 	user-select: none;
@@ -1333,49 +1336,57 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 .pi-head {
 	flex: none;
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto auto;
+	grid-template-columns: auto minmax(0, 1fr) auto auto;
 	align-items: center;
 	column-gap: 6px;
-	padding: 0 14px 16px 22px;
+	padding: 2px 14px 12px 22px;
 	border-bottom: 1px solid var(--pi-line);
 	color: var(--pi-accent);
-	background: var(--pi-banner);
+	background: var(--pi-wash);
 	touch-action: none;
 }
-.pi-kind, .pi-head-right, .pi-queue-nav, .pi-pages, .pi-timer {
+.pi-badge {
+	grid-area: 1 / 1 / span 2;
+	display: grid;
+	place-items: center;
+	width: 40px;
+	aspect-ratio: 1;
+	margin-right: 6px;
+	border: 1px solid var(--pi-line);
+	border-radius: 11px;
+	background: var(--ob-surface);
+}
+.pi-head .pi-kind {
+	font-size: var(--ob-size-caption);
+	font-weight: var(--ob-weight-title);
+	line-height: var(--ob-line-caption);
+}
+.pi-head-right, .pi-queue-nav, .pi-pages, .pi-timer {
 	display: flex;
 	align-items: center;
 }
-.pi-kind { gap: 7px; font-size: 12px; font-weight: 600; }
-.pi-kind svg { flex: none; }
-.pi-head-right { grid-column: 3; gap: 4px; color: var(--ob-text-subtle); }
-.pi-heading {
-	grid-column: 1 / -1;
-	display: flex;
-	position: relative;
-	align-items: center;
-	margin-top: 4px;
-	min-height: 52px;
-}
-.pi-copy { flex: 1; min-width: 0; padding-right: 9px; }
-.pi-art {
-	width: 152px;
-	margin: -24px 45px -16px 0;
-	pointer-events: none;
-}
+.pi-head-right { grid-column: 4; gap: 4px; color: var(--ob-text-subtle); }
+.pi-sheet:not(.is-low) .pi-head :is(.pi-kind, .pi-timer, .pi-head-right) { margin-top: -8px; }
 .pi-title {
-	margin: 0;
+	grid-column: 2 / -1;
+	margin: 1px 0 0;
 	max-height: 4.3em;
 	overflow-y: auto;
 	overflow-wrap: anywhere;
 	text-wrap: balance;
-	font-size: 21px;
-	font-weight: 600;
-	letter-spacing: -.024em;
+	font-size: var(--ob-size-title);
+	font-weight: var(--ob-weight-title);
 	line-height: 1.4;
 	color: var(--ob-text-strong);
 }
-.pi-subtitle { margin: 5px 0 0; font-size: 13px; line-height: 1.55; color: var(--ob-text); text-wrap: pretty; }
+.pi-subtitle {
+	grid-column: 2 / -1;
+	margin: 2px 0 0;
+	font-size: var(--ob-size-control);
+	line-height: var(--ob-line-control);
+	color: var(--ob-text-subtle);
+	text-wrap: pretty;
+}
 .pi-timer, .pi-progress, .pi-queue-idx, .pi-pages {
 	font-size: 12px;
 	font-variant-numeric: tabular-nums;
@@ -1464,7 +1475,6 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 }
 .pi-body:is(.is-step, .is-form) :is(.pi-note-editor, .pi-micro, .pi-submit-error, .pi-inline-error) { flex: none; }
 .pi-sheet.is-desktop[data-kind="questionnaire"]:not(.is-compact) .pi-head { padding-bottom: 9px; }
-.pi-sheet.is-desktop[data-kind="questionnaire"]:not(.is-compact) .pi-art { width: 119px; margin-block: -15px -8px; }
 .pi-sheet.is-desktop .pi-body.is-step { padding-block: 8px 11px; }
 .pi-sheet.is-desktop .pi-q-block .pi-opt { padding-block: 7px; min-height: 36px; }
 .pi-sheet.is-desktop .pi-q-block .pi-opt + .pi-opt { margin-top: 5px; }
@@ -1713,16 +1723,15 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 
 .pi-sheet[data-kind="confirm"] .pi-foot-right .is-secondary { min-width: 107px; }
 .pi-sheet[data-kind="confirm"] .pi-foot-right .pi-btn:last-child { min-width: 158px; }
-.pi-sheet.is-compact .pi-art { display: none; }
+.pi-sheet.is-compact .pi-badge { width: 34px; }
 .pi-sheet.is-compact .pi-title { font-size: 16px; }
-.pi-sheet.is-compact .pi-heading { min-height: 0; }
 .pi-sheet.is-compact .pi-head { padding-bottom: 10px; }
 
 /* A short, manually resized panel still needs a readable action and reply. */
-.pi-sheet.is-low .pi-art { display: none; }
+.pi-sheet.is-low .pi-badge { width: 28px; border-radius: 8px; }
+.pi-sheet.is-low .pi-badge svg { width: 16px; height: 16px; }
 .pi-sheet.is-low { --pi-stat-gap: 6px; --pi-stat-pad: 6px; }
 .pi-sheet.is-low .pi-head { padding-block: 0 6px; }
-.pi-sheet.is-low .pi-heading { min-height: 0; margin-top: 0; }
 .pi-sheet.is-low .pi-title { font-size: 16px; max-height: 2.8em; }
 .pi-sheet.is-low .pi-subtitle { margin-top: 1px; }
 .pi-sheet.is-low .pi-body { padding-block: 7px; }
@@ -1731,21 +1740,19 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 .pi-sheet.is-low textarea { min-height: 32px; max-height: 54px; }
 .pi-sheet.is-low .pi-overall-box { margin-bottom: 6px; }
 @container pi-sheet (min-width: 540px) {
-	.pi-sheet.is-low .pi-head { grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 12px; }
-	.pi-sheet.is-low .pi-heading, .pi-sheet.is-low .pi-copy { display: contents; }
-	.pi-sheet.is-low .pi-title { grid-area: 1 / 2; }
-	.pi-sheet.is-low .pi-subtitle { grid-column: 1 / -1; }
-	.pi-sheet.is-low .pi-timer { grid-column: 3; }
-	.pi-sheet.is-low .pi-head-right { grid-column: 4; }
+	.pi-sheet.is-low .pi-head { grid-template-columns: auto auto minmax(0, 1fr) auto auto; }
+	.pi-sheet.is-low .pi-head-right { grid-column: 5; }
+	.pi-sheet.is-low .pi-badge { grid-row: 1; }
+	.pi-sheet.is-low .pi-title { grid-area: 1 / 3; margin: 0 6px; }
+	.pi-sheet.is-low .pi-timer { grid-column: 4; }
 }
 
 /* ---------- Phone and narrow desktop panels ---------- */
 @container pi-sheet (max-width: 540px) {
-	.pi-head { padding: 0 7px 14px 15px; column-gap: 4px; }
-	.pi-title { font-size: 17.5px; }
-	.pi-heading { margin-top: 3px; }
-	.pi-subtitle { font-size: var(--ob-size-control); }
-	.pi-art { width: 92px; margin: -5px 0 -8px; }
+	.pi-head { padding: 0 7px 10px 14px; column-gap: 4px; }
+	.pi-badge { width: 36px; margin-right: 5px; border-radius: 10px; }
+	.pi-title { font-size: var(--ob-size-section); }
+	.pi-title, .pi-subtitle { padding-right: 7px; }
 	.pi-timer { font-size: var(--ob-size-caption); padding: 2px 6px; }
 	.pi-head.has-queue .pi-timer svg { display: none; }
 	.pi-step-bar {
@@ -1793,13 +1800,12 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	}
 }
 @container pi-sheet (max-width: 355px) {
-	.pi-mode-btn svg, .pi-proposal-btn svg, .pi-sheet .pi-feedback svg, .pi-art { display: none; }
+	.pi-mode-btn svg, .pi-proposal-btn svg, .pi-sheet .pi-feedback svg { display: none; }
 	.pi-sheet[data-kind="confirm"] .pi-foot-right .is-secondary { min-width: 90px; }
 	.pi-sheet[data-kind="confirm"] .pi-foot-right .pi-btn:last-child { min-width: 120px; }
 	.pi-foot-right .pi-btn { padding-inline: 7px; font-size: 12px; }
-	.pi-head.has-queue .pi-kind { font-size: var(--ob-size-caption); gap: 4px; }
+	.pi-head.has-queue .pi-badge { width: 30px; margin-right: 2px; }
 	.pi-foot { padding-inline: 10px; }
-	.pi-heading { min-height: 0; }
 }
 @media (max-width: 760px), (hover: none) and (pointer: coarse) {
 	.pi-note-editor textarea,
@@ -1831,11 +1837,10 @@ html[data-openbear-keyboard] .pi-sheet.is-phone {
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-foot {
 	padding-bottom: 8px;
 }
-html[data-openbear-keyboard] .pi-sheet.is-phone .pi-art { display: none; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-badge { width: 32px; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-subtitle { margin-top: 2px; font-size: 12px; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-body:is(.is-form, .is-step) { padding-block: 8px; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-note-editor textarea { max-height: 82px; }
-html[data-openbear-keyboard] .pi-sheet.is-phone .pi-heading { min-height: 0; margin-top: 0; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-title { font-size: 15px; max-height: 2.8em; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-head { padding-bottom: 8px; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-overall-box textarea { max-height: 58px; }

@@ -1,5 +1,5 @@
 const {createHash}=require('node:crypto');
-const {fitBounds,placeBounds,fractional,savedDisplay,memoryEnabled,windowFields}=require('./main-layout.cjs');
+const {fitBounds,placeBounds,fractional,savedDisplay,memoryEnabled,windowFields,popupRegion,popupBounds,bindPopup}=require('./main-layout.cjs');
 const {windowRule,windowPosition}=require('./frame.cjs');
 
 const desktopRule=()=>windowRule('desktop');
@@ -29,12 +29,13 @@ function fitDesktop(display,source,chrome,minimum,manual,layout,rule=desktopRule
   return {width,height,...windowPosition(area,{width,height},rule.position)};
 }
 
-function desktopWindow(raw,options,fallback,prefs,screens){
+function desktopWindow(raw,options,fallback,prefs,screens,main){
   const opening=desktopRule(),field=windowFields(raw);
   const requested=keyFor(field,opening,field(opening.remote.protocolField)||opening.remote.defaultProtocol);
   const saved=(key,rule)=>memoryEnabled(prefs,rule)?prefs.state.desktopSizes?.[key]:undefined;
   const previous=saved(requested,opening);
-  const display=savedDisplay(screens,previous?.layout,opening)||fallback;
+  let region=main&&popupRegion(screens,main());
+  const display=region?.display||savedDisplay(screens,previous?.layout,opening)||fallback;
   const minimum={width:Math.min(display.workArea.width,options.minWidth),height:Math.min(display.workArea.height,options.minHeight)};
   options.minWidth=minimum.width;options.minHeight=minimum.height;
   if(opening.restore.size&&opening.remote.fit!=='none'&&size(previous?.source,opening.remote)&&
@@ -43,12 +44,13 @@ function desktopWindow(raw,options,fallback,prefs,screens){
   }else if(previous?.layout){
     Object.assign(options,fitBounds(previous.layout,display,options,opening));
   }else Object.assign(options,windowPosition(display.workArea,options,opening.position));
+  if(region)Object.assign(options,popupBounds(region,options,'desktop'));
   return (win,screen)=>{
     if(fractional(display)){
       const {x,y,width,height}=options;
       placeBounds(win,{x,y,width,height},display);
     }
-    let key=requested,layout=previous?.layout,source,chrome,manual,automatic=win.getBounds();
+    let key=requested,layout=region?null:previous?.layout,source,chrome,manual,automatic=win.getBounds();
     let last=automatic,userSized=false,following=false,dirty=false,timer,lastDisplay,applying=false;
     const special=()=>win.isMaximized()||win.isMinimized()||win.isFullScreen()||win.isKiosk()||win.snapped;
     function save(){
@@ -75,6 +77,10 @@ function desktopWindow(raw,options,fallback,prefs,screens){
         last=automatic=win.getBounds();
       }finally{applying=false}
     }
+    if(region)bindPopup(win,screen,main,region,next=>{
+      region=next;layout=null;
+      apply(popupBounds(region,win.getBounds(),'desktop'),region.display);
+    });
     function position(){
       if(applying||win.isDestroyed()||special())return;
       const bounds=win.getBounds();
@@ -82,7 +88,11 @@ function desktopWindow(raw,options,fallback,prefs,screens){
       if(bounds.x===last.x&&bounds.y===last.y&&sameSize(bounds,last))return;
       const monitor=screen.getDisplayMatching(bounds);
       last=bounds;
-      layout={bounds,area:monitor.workArea,displayId:monitor.id};queueSave();
+      // Mapping a native window can emit several moves before it settles on the requested anchor.
+      const anchor=region&&popupBounds(region,bounds,'desktop');
+      layout=anchor&&Math.abs(anchor.x-bounds.x)<=1&&Math.abs(anchor.y-bounds.y)<=1?
+        null:{bounds,area:monitor.workArea,displayId:monitor.id};
+      queueSave();
     }
     function remember(){
       position();
@@ -106,7 +116,7 @@ function desktopWindow(raw,options,fallback,prefs,screens){
       if(switched){
         save();
         userSized=false;manual=undefined;
-        key=next;source=chrome=null;layout=saved(key,rule)?.layout;
+        key=next;source=chrome=null;layout=region?null:saved(key,rule)?.layout;
       }
       following=data.follow===true;
       if(special()||policy.fit==='none'||following&&!policy.fitWhileFollowing)return;
@@ -132,7 +142,9 @@ function desktopWindow(raw,options,fallback,prefs,screens){
       if(!policy.manualPriority){userSized=false;manual=undefined}
       queueSave();
       if(userSized)return;
-      const target=fitDesktop(monitor,source,chrome,minimum,manual,layout,rule);
+      let target=fitDesktop(monitor,source,chrome,minimum,manual,layout,rule);
+      // The first video frame may replace the provisional size. Keep it on the owner until the user moves it.
+      if(region&&!layout&&monitor.id===region.display.id)target=popupBounds(region,target,'desktop');
       if(sameSize(bounds,target)&&!(switched&&layout))return;
       apply(target,monitor);
     };

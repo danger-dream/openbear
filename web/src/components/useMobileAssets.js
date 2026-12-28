@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { Api, apiError } from '../api';
 import { useAdminPhone } from '../adminViewport.js';
+import {useWorkspaceRefresh} from '../workspaceCache.js';
 
 // Both layouts share the same selection; only an open phone sheet may retain its detail.
 export function useAssetDetail(kind, items, editing, scope = items) {
@@ -17,7 +18,7 @@ export function useAssetDetail(kind, items, editing, scope = items) {
     detail.value = null;
     loading.value = false;
     error.value = '';
-    if (editing.value || !item || (phone.value && !open.value)) return;
+    if (editing.value || !item || item.previewOnly || (phone.value && !open.value)) return;
     loading.value = true;
     try {
       const result = await Api[{ mem: 'entry', doc: 'doc', secret: 'secret' }[kind]](item.id);
@@ -53,7 +54,7 @@ export function useDocumentBodies(items, query) {
     failed.value = false;
     pending.value = true;
     const next = new Map(bodies.value);
-    const queue = items.value.filter(row => !next.has(row.id));
+    const queue = items.value.filter(row => !row.previewOnly && !next.has(row.id));
     let cursor = 0;
     async function worker() {
       while (cursor < queue.length && run === revision) {
@@ -68,7 +69,15 @@ export function useDocumentBodies(items, query) {
     await Promise.all(Array.from({length: Math.min(queue.length, 4)}, worker));
     if (run === revision) { bodies.value = next; pending.value = false; }
   }
-  watch(items, () => { revision++; started = false; pending.value = false; failed.value = false; bodies.value = new Map(); });
+  function clearIndex() {
+    revision++; started = false; pending.value = false; failed.value = false; bodies.value = new Map();
+  }
+  watch(items, clearIndex);
+  useWorkspaceRefresh(null, () => {
+    // An active search owns its results. Drop derived text for closed searches,
+    // and invalidate any pending workers so they cannot repopulate the map.
+    if (!query.value) clearIndex();
+  });
   watch([items, query], () => { if (!started && query.value && items.value.length) index(); });
   onBeforeUnmount(() => { revision++; });
   return { bodies, pending, failed, index };

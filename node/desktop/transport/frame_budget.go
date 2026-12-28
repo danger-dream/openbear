@@ -31,13 +31,19 @@ func observeNetwork(bad, good int, lost, delivered uint64) (int, int) {
 	return max(0, bad-1), good + 1
 }
 
-func adaptNetwork(active, desired Config, ceiling int, congested bool) Config {
+func adaptNetwork(active, desired Config, ceiling int, congested, held bool) Config {
 	if congested {
+		// Keep the capture stream live on the first reductions. Cut FPS only
+		// under sustained pressure, never in the middle of a drag or chord.
+		if !held && active.Kbps <= max(700, desired.Kbps/2) {
+			active.FPS = max(min(15, desired.FPS), active.FPS*3/4)
+		}
 		active.Kbps = max(min(700, desired.Kbps), active.Kbps*2/3)
-		active.FPS = max(min(15, desired.FPS), active.FPS*3/4)
 	} else {
 		active.Kbps = min(desired.Kbps, active.Kbps*5/4)
-		active.FPS = min(ceiling, active.FPS+8)
+		if !held && active.Kbps >= desired.Kbps/2 {
+			active.FPS = min(ceiling, active.FPS+8)
+		}
 	}
 	return active
 }

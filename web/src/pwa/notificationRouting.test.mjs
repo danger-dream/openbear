@@ -6,7 +6,8 @@ import * as Vue from 'vue';
 import {renderToString} from 'vue/server-renderer';
 import {parse} from '@vue/compiler-sfc';
 import {parse as parseJs} from '@babel/parser';
-import {installPushNavigation} from './pushClient.js';
+import {installPushNavigation, pushNotice} from './pushClient.js';
+import {loginSuccessTarget, loginUrlForLocation} from '../loginRedirect.js';
 
 const target = '/settings?section=system-settings&domain=notifications';
 const origin = 'https://bear.test';
@@ -113,6 +114,35 @@ test('cancelled SPA navigation does not reveal notification settings or replace 
   await messages.get('message')({data: {type: 'openbear:notification-open', url: target}});
   assert.equal(navigated, false);
   assert.equal(win.location.pathname, '/cron');
+  stop();
+});
+
+test('a business push survives login as an opaque journal ID, never as a supplied path or action', async () => {
+  for (const [conversationUuid, route] of [['a&b', '/chat?id=a%26b'], ['', '/settings?section=notification-management']]) {
+    const w = worker();
+    await w.event('push', {data:{json:() => ({tag:'ob-notice:event-1', conversationUuid, path:'https://example.org', interactionId:'untrusted'})}});
+    await w.event('notificationclick', {notification:{...w.notices[0].options, close(){}}});
+    const target = `${route}&noticeId=event-1`;
+    assert.deepEqual(w.opened, [origin + target]);
+    const login = loginUrlForLocation(new URL(w.opened[0]));
+    assert.equal(loginSuccessTarget(new URL(login,origin)), target);
+    assert.deepEqual(pushNotice(browser(target).win), {id:'event-1',conversationUuid});
+  }
+});
+
+test('a displayed pre-upgrade notification is resolved by tag without replacing the active draft', async () => {
+  const {win, messages} = browser('/chat?id=draft');
+  const visits = [];
+  let handled;
+  const send = data => messages.get('message')({data});
+  const stop = installPushNavigation(win, url => visits.push(url), notice => visits.push(notice));
+  const w = worker({url:win.location.href, async focus(){},postMessage(data){handled = send(data);}});
+  await w.event('notificationclick',{notification:{tag:'ob-notice:old-2',data:{url:'/chat?id=background'},close(){}}});
+  await handled;
+  await send({type:'openbear:notification-open',url:'https://evil.test/chat?noticeId=invalid'});
+  assert.deepEqual(visits, [{id:'old-2',conversationUuid:'background'}]);
+  assert.deepEqual(w.opened, []);
+  assert.equal(win.location.search, '?id=draft');
   stop();
 });
 

@@ -4,12 +4,15 @@ import { ArrowUpRight, Check, ChevronDown, CircleAlert, CircleCheck, CircleDolla
 import { ElMessage } from "element-plus";
 import { Api, apiError } from "../api";
 import { useAdminPhone } from "../adminViewport.js";
+import {useWorkspaceRefresh, workspaceSnapshot} from '../workspaceCache.js';
+import {statisticsSnapshot} from '../workspacePreviews.js';
 
 const props = defineProps({ navigationObscured: { type: Boolean, default: false } });
 
 const phone = useAdminPhone();
-const rangeDays = ref(30);
-const folderUuid = ref("");
+const filters = workspaceSnapshot('statistics:filters')?.preview;
+const rangeDays = ref(filters?.days || 30);
+const folderUuid = ref(filters?.folderUuid || '');
 const comparePrevious = ref(true);
 const trendMetric = ref("tokens");
 const hiddenTrendSeries = ref([]);
@@ -27,6 +30,7 @@ const heatSelectionHour = ref(0);
 const selectedReadout = ref({ chart: "", metric: "", index: -1 });
 let readoutPress = null;
 const data = ref(null);
+let showingSnapshot = false;
 const loading = ref(true);
 const refreshing = ref(false);
 const error = ref("");
@@ -76,12 +80,24 @@ const PLAYWRIGHT_LABELS = {
 
 async function loadStatistics() {
   const sequence = ++requestSequence;
-  if (!data.value) loading.value = true;
+  const params = {days: rangeDays.value, ...(folderUuid.value ? {folderUuid: folderUuid.value} : {})};
+  const snapshot = workspaceSnapshot(`statistics:${JSON.stringify(params)}`);
+  const filterSnapshot = workspaceSnapshot('statistics:filters');
+  if (!data.value && snapshot?.preview) {
+    showingSnapshot = true;
+    data.value = snapshot.preview;
+    initializeModels();
+  }
+  loading.value = !data.value;
   refreshing.value = Boolean(data.value);
   error.value = "";
   try {
-    const payload = await Api.statistics({ days: rangeDays.value, ...(folderUuid.value ? { folderUuid: folderUuid.value } : {}) });
+    const payload = await Api.statistics(params);
     if (sequence !== requestSequence) return;
+    if (payload?.ok === false) throw new Error('统计数据暂时无法读取');
+    snapshot?.save(statisticsSnapshot(payload));
+    filterSnapshot?.save(params);
+    showingSnapshot = false;
     data.value = payload;
     initializeModels();
   } catch (reason) {
@@ -101,6 +117,7 @@ function initializeModels() {
   selectedModels.value = retained.length ? retained : (data.value?.models || []).slice(0, 3).map((item) => item.model);
 }
 function changeFilter() {
+  showingSnapshot = false;
   data.value = null;
   clearChartReadout();
   loadStatistics();
@@ -583,7 +600,15 @@ function updateHeatHover(event, weekday, hour, count) {
 }
 
 onMounted(() => { loadStatistics(); document.addEventListener("click", dismissChartReadout, true); });
+onBeforeUnmount(() => { requestSequence++; });
 onBeforeUnmount(() => { document.removeEventListener("click", dismissChartReadout, true); });
+useWorkspaceRefresh(loadStatistics, () => {
+  if (!showingSnapshot) return;
+  showingSnapshot = false;
+  data.value = null;
+  loading.value = refreshing.value;
+  refreshing.value = false;
+});
 watch(() => props.navigationObscured, async () => { await nextTick(); });
 watch(trendMetric, () => { hiddenTrendSeries.value = []; trendHoverIndex.value = -1; });
 watch([data, trendMetric, hiddenTrendSeries, selectedModels, selectedMetrics], clearChartReadout);
@@ -596,6 +621,7 @@ watch([data, trendMetric, hiddenTrendSeries, selectedModels, selectedMetrics], c
         <div class="title-line">
           <h1>数据统计</h1>
           <span v-if="refreshing" class="refreshing-chip"><i></i>更新中</span>
+          <span v-else-if="error && data" class="refreshing-chip" role="status">更新失败，显示上次数据</span>
         </div>
         <p>掌握会话成本、请求质量与 Agent 工作效率</p>
       </div>

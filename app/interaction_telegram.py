@@ -23,6 +23,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app.lifecycle import wait_for_startup
 from app.logging import get_logger
+from app import notifications
 from app.telegram_ui import edit_rich, send_rich
 
 log = get_logger("interaction_telegram")
@@ -222,7 +223,7 @@ class InteractionTelegram:
                 return
             if event == "created" and _pending(item):
                 enabled, _allow_reply = self._settings()
-                if enabled and owner in self._whitelist():
+                if enabled and owner in self._whitelist() and await notifications.telegram_allowed(self.db.conn, owner, 'waiting'):
                     await self._queue(
                         interaction_id,
                         owner,
@@ -397,6 +398,7 @@ class InteractionTelegram:
                     not enabled
                     or delivery.owner_chat_id not in self._whitelist()
                     or not _pending(item)
+                    or not await notifications.delivery_live(self.db.conn, delivery.owner_chat_id, 'tg', 'interaction', delivery.id)
                 ):
                     await self._mark(delivery, "cancelled", "interaction_not_deliverable")
                     return

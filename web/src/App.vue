@@ -7,9 +7,11 @@ import {createAttachmentDraftStorage} from "./views/consoleView/attachmentDraftS
 import {forgetExtensionDraft} from "./views/consoleView/extensionDrafts.js";
 import { defineLazyView } from "./lazyView.js";
 import { installMobileViewport } from "./mobileViewport.js";
-import {installPushNavigation, installPushPresence} from "./pwa/pushClient.js";
+import {installPushNavigation, installPushPresence, pushNotice} from "./pwa/pushClient.js";
 import { isInstalledMobile } from './pwa/install.js';
 import NotificationOnboarding from "./pwa/NotificationOnboarding.vue";
+import NotificationCenter from './notifications/NotificationCenter.vue';
+import {noticeDestination} from './notifications/inbox.js';
 import {clientUpdateLabel, desktopProfile, transferProgress, watchDesktopDownloads} from './desktopClient.js';
 import {native} from './native/index.js';
 import TransferProgress from './components/TransferProgress.vue';
@@ -30,6 +32,7 @@ import PendingConversations from "./components/PendingConversations.vue";
 import ConversationPropertiesDialog from "./components/ConversationPropertiesDialog.vue";
 import MobileSidebarResources from "./components/MobileSidebarResources.vue";
 import "./components/sidebarResources.css";
+import "../desktop/ui/conversation-rows.css";
 import {activityInteractionTarget, pendingConversationRows} from "./conversationActivity.js";
 import ConsoleMarkdown from "./views/consoleView/ConsoleMarkdown.vue";
 import draggable from "vuedraggable";
@@ -50,6 +53,11 @@ import { dragAutoScrollOptions } from "./utils/dragScroll";
 import {documentTitle as browserDocumentTitle} from "./pageTitle.js";
 import {confirmControllerUpdate} from "./controllerUpdate.js";
 import { FRONTEND_BUILD, frontendMismatch, watchFrontendBuild } from "./versionSync.js";
+import FrontendRefreshBanner from './components/FrontendRefreshBanner.vue';
+import {discardWorkspaceCache, forgetSnapshot, startWorkspaceCache, useWorkspaceRefresh, verifyWorkspace} from './workspaceCache.js';
+import {reloadBlockReason, reloadReadiness} from './workspaceReload.js';
+import {clearServerDirectory} from './references/servers.js';
+import {clearMarkdownCache} from './views/consoleView/markdown.js';
 import { getThemeState, setThemeMode, subscribeTheme } from "./theme.js";
 import ReferencePicker from "./references/ReferencePicker.vue";
 import SidebarDesktopNav from "./components/SidebarDesktopNav.vue";
@@ -256,16 +264,17 @@ watch(active, (value) => {
   document.documentElement.toggleAttribute('data-openbear-console', value === 'console');
 }, {immediate: true});
 const channelStatsText = ref("系统就绪");
+let channelStatsGeneration = 0;
 async function refreshChannelStats() {
+  const generation = ++channelStatsGeneration;
   try {
     const data = await Api.settings();
+    if (generation !== channelStatsGeneration || versionDisposed) return;
     applyFeatureSettings(data?.values);
     const count = Number(data?.providerCount || 0);
-    if (count > 0) {
-      channelStatsText.value = `${count} 渠道就绪`;
-    }
+    channelStatsText.value = count > 0 ? `${count} 渠道就绪` : '系统就绪';
   } catch {
-    featureSettingsUnavailable();
+    if (generation === channelStatsGeneration && !versionDisposed) featureSettingsUnavailable();
   }
 }
 const memoryType = ref("identity");
@@ -343,10 +352,14 @@ const isLoginPath = window.location.pathname === "/login";
 const VERSION_POLL_MS = 30000;
 let versionPollTimer = null;
 let stopBuildWatch = null;
-let versionRequestInFlight = false;
+let versionRequestInFlight = null;
 let refreshPromptOpen = false;
 let lastPromptedFrontend = "";
+let versionDisposed = false, versionVisit = 0;
 const frontendRefreshRequired = ref(false);
+const frontendResourceFailed = ref(false), refreshChecking = ref(false);
+const stopWorkspaceCache = desktopClient && !isLoginPath ? startWorkspaceCache() : null;
+useWorkspaceRefresh(refreshChannelStats, () => { clearServerDirectory(); clearMarkdownCache(); });
 const releaseNotes = computed(() => {
   const raw = String(versionInfo.value?.latest?.body || "");
   return raw.replace(/^生效方式预告：[^\n]*\n*/u, "").trim();
@@ -593,14 +606,20 @@ watch(railHintContent, (el, _, onCleanup) => {
     window.removeEventListener('blur', clearSidebarHint);
   });
 });
+async function navigateNotice(target) {
+  if (!target) return false;
+  if (target.update) { closeSidebar(); openControllerVersion(); return true; }
+  if (target.path) return navigateToUrl(target.path);
+  await openConversation(target);
+  await nextTick();
+  if (active.value !== 'console' || activeConversationUuid.value !== target.conversationUuid) return false;
+  if (target.interactionId) consoleViewRef.value?.focusPendingInteraction(target);
+  return true;
+}
 const newChatShortcut = shallowRef(null);
 if (desktopClient && !isLoginPath) {
   if (desktopNotifications) watch(treeActivityStatus, desktopActivity(host.notifications.post, () => active.value === 'console' ? activeConversationUuid.value : ''));
-  const openDesktopNotice = detail => {
-    const {conversationUuid, interactionId} = detail || {};
-    if (interactionId) void openPendingConversation({row:{conversationUuid}, interactionId});
-    else if (conversationUuid) void openConversation({conversationUuid});
-  };
+  const openDesktopNotice = detail => void navigateNotice(noticeDestination(detail));
   const stopMessages = host.panel.onMessage?.(({name, value}) => {
     if (name === 'theme' && themeMode.value !== value) setThemeMode(value);
     else if (name === 'reconnect') reconnectReferenceCatalog();
@@ -1226,6 +1245,7 @@ async function toggleArchiveConversation(row) {
 }
 
 function discardConversationDraft(conversationUuid) {
+  if (!String(conversationUuid).startsWith('local:') && desktopClient) forgetSnapshot(`chat:${conversationUuid}`);
   if (consoleViewRef.value?.discardConversationDraft) {
     consoleViewRef.value.discardConversationDraft(conversationUuid);
     return;
@@ -1411,46 +1431,77 @@ function resultBanner(result) {
 }
 
 async function requestFrontendRefresh() {
-  if (isLoginPath || refreshPromptOpen) return;
+  if (isLoginPath || refreshPromptOpen || document.hidden || versionDisposed || showingDesktop.value) return;
   refreshPromptOpen = true;
+  const target = lastPromptedFrontend, href = window.location.href, visit = versionVisit;
+  const current = () => !versionDisposed && !document.hidden && !showingDesktop.value && visit === versionVisit
+    && href === window.location.href && target === lastPromptedFrontend && frontendRefreshRequired.value;
+  const blocked = async () => {
+    const reason = reloadBlockReason();
+    if (!reason) return false;
+    await ElMessageBox.alert(reason, '暂时不能重新载入', {customClass:'workspace-refresh-confirm', confirmButtonText:'返回编辑', closeOnClickModal:false});
+    return true;
+  };
   try {
+    await nextTick();
+    if (!current() || await blocked()) return;
     await ElMessageBox.confirm(
-      desktopClient ? "主控已更新，请重新载入工作区。聊天文字草稿保存在本机，请先保存未提交的附件、回答和设置。" :
-      "服务已更新，请刷新以载入配套前端。聊天文字草稿沿用浏览器本地保存；未提交的附件、交互答案和设置请先保存或复制。不会自动刷新当前页面。",
-      "前端版本已变化",
-      { confirmButtonText: "已处理未提交内容，刷新", cancelButtonText: "保留当前编辑", type: "info", closeOnClickModal: false },
+      desktopClient ? '只会重新载入当前工作区。已保存的聊天草稿和附件会保留，请先处理其他未提交的内容。' :
+        '已保存的聊天草稿和附件会保留。请先保存其他未提交的内容，再刷新当前页面。',
+      frontendResourceFailed.value ? '重新载入页面资源？' : '主控页面版本已变化',
+      {customClass:'workspace-refresh-confirm', confirmButtonText:desktopClient ? '重新载入' : '刷新页面', cancelButtonText:'保留当前编辑', closeOnClickModal:false},
     );
-    await nextTick(); // Flush the existing console draft watcher before navigation.
-    window.location.reload();
-  } catch { /* Keep mounted views and their unsubmitted input intact. */ }
-  finally { refreshPromptOpen = false; }
+    if (!current()) return;
+    refreshChecking.value = true;
+    if (desktopClient && !await verifyWorkspace()) {
+      if (current()) ElMessage.warning('无法确认当前登录，请恢复连接后重试。');
+      return;
+    }
+    if (!current()) return;
+    const issue = await reloadReadiness(target, frontendResourceFailed.value);
+    if (!current()) return;
+    if (issue) { ElMessage.warning(issue); void loadVersionInfo(); return; }
+    // The user may keep editing while the network checks run.
+    await nextTick();
+    if (!await blocked() && current()) window.location.reload();
+  } catch { /* Dismissing the prompt leaves every editor in place. */ }
+  finally { refreshChecking.value = false; refreshPromptOpen = false; }
 }
 
 function observeFrontendVersion(data) {
   const mismatch = frontendMismatch(data);
   if (mismatch === null) return;
-  frontendRefreshRequired.value = Boolean(mismatch);
-  if (!mismatch) lastPromptedFrontend = "";
-  else if (mismatch !== lastPromptedFrontend) {
-    lastPromptedFrontend = mismatch;
-    void requestFrontendRefresh();
-  }
+  frontendRefreshRequired.value = Boolean(mismatch || frontendResourceFailed.value);
+  if (mismatch === lastPromptedFrontend) return;
+  lastPromptedFrontend = mismatch;
+  if (desktopClient) discardWorkspaceCache();
+  // Don't steal keyboard focus from a retained workspace, even on show().
+  if (mismatch && !desktopClient) void requestFrontendRefresh();
 }
 
 function checkVersionOnResume() {
-  if (!isLoginPath && document.visibilityState === "visible") void loadVersionInfo();
+  if (isLoginPath || versionDisposed) return;
+  if (document.hidden) {
+    versionVisit++;
+    versionRequestInFlight = null;
+    window.clearTimeout(versionPollTimer);
+    return;
+  }
+  void loadVersionInfo().finally(scheduleVersionPoll);
 }
 
 function handlePreloadError(event) {
   if (isLoginPath) return;
   event.preventDefault();
-  frontendRefreshRequired.value = true;
-  void requestFrontendRefresh();
+  // An equal version does not repair a rejected dynamic import in this realm.
+  if (frontendResourceFailed.value) return;
+  frontendResourceFailed.value = frontendRefreshRequired.value = true;
+  if (!desktopClient) void requestFrontendRefresh();
 }
 
 let lastNotifiedVersionResult = "";
 async function applyVersionInfo(data) {
-  if (!data || isLoginPath) return;
+  if (!data || isLoginPath || versionDisposed || document.hidden) return;
   versionInfo.value = {...(versionInfo.value || {}), ...data};
   appVersion.value = data.version || "";
   observeFrontendVersion(data);
@@ -1477,19 +1528,26 @@ async function applyVersionInfo(data) {
   }
 }
 watch(() => referenceCatalog.version, data => { if (data) void applyVersionInfo(data); });
+watch(() => referenceCatalog.connection, state => {
+  if (!stopWorkspaceCache || state !== 'expired') return;
+  discardWorkspaceCache();
+  if (!document.hidden) void verifyWorkspace();
+});
 watch(() => [referenceCatalog.connected, referenceCatalog.ready], scheduleVersionPoll);
 async function loadVersionInfo() {
-  if (isLoginPath || versionRequestInFlight) return;
-  versionRequestInFlight = true;
-  try { await applyVersionInfo(await Api.systemVersion()); }
-  catch { if (!appVersion.value) appVersion.value = ""; }
-  finally { versionRequestInFlight = false; }
+  if (isLoginPath || versionRequestInFlight || document.hidden || versionDisposed) return;
+  const request = versionRequestInFlight = {}, pushed = referenceCatalog.version;
+  try {
+    const snapshot = await Api.systemVersion();
+    if (versionRequestInFlight === request && referenceCatalog.version === pushed) await applyVersionInfo(snapshot);
+  } catch { /* A transient disconnect never clears a pending version change. */ }
+  finally { if (versionRequestInFlight === request) versionRequestInFlight = null; }
 }
 
 function scheduleVersionPoll() {
   if (isLoginPath) return;
   if (versionPollTimer) window.clearTimeout(versionPollTimer);
-  if (referenceCatalog.connected && referenceCatalog.ready) return;
+  if (document.hidden || versionDisposed || (referenceCatalog.connected && referenceCatalog.ready)) return;
   const delay = versionUpdating.value ? 2000 : VERSION_POLL_MS;
   versionPollTimer = window.setTimeout(() => {
     void loadVersionInfo().finally(scheduleVersionPoll);
@@ -1532,6 +1590,8 @@ async function startSystemUpdate() {
   }
 }
 
+const notificationCenter = ref(null);
+const initialPush = !isLoginPath && !desktopClient ? pushNotice(window) : null;
 applyRouteFromLocation({ replaceUnknown: true });
 if (isLocalConversation(activeConversationUuid.value)) {
   setConversationsIfChanged([localConversation(draftFolderId.value)]);
@@ -1551,7 +1611,7 @@ onMounted(() => {
     if (['managed', 'gateway'].includes(mode) && CONTROLLER_PAGES.includes(active.value)) { active.value = 'console'; syncRoute({replace: true}); }
   });
   if (!isLoginPath && !desktopNotifications) {
-    stopPushNavigation = installPushNavigation(window, navigateToUrl);
+    stopPushNavigation = installPushNavigation(window, navigateToUrl, desktopClient ? null : notice => notificationCenter.value?.openPush(notice));
     pushPresence = installPushPresence(window, () => active.value === 'console' ? activeConversationUuid.value : '');
   }
   if (!isLoginPath) stopMobileViewport = installMobileViewport({
@@ -1572,14 +1632,15 @@ onMounted(() => {
   window.addEventListener("resize", closeConversationMenu);
   window.addEventListener("keydown", handleConversationMenuKeydown);
   if (!isLoginPath) {
-    startReferenceCatalog();
+    startReferenceCatalog({deferHiddenIndex:desktopClient});
     if (FRONTEND_BUILD.buildId) {
-      stopBuildWatch = watchFrontendBuild(() => lastPromptedFrontend || FRONTEND_BUILD.buildId, loadVersionInfo);
+      stopBuildWatch = watchFrontendBuild(() => lastPromptedFrontend || FRONTEND_BUILD.buildId, loadVersionInfo, window, loadVersionInfo);
     }
     void loadVersionInfo().finally(scheduleVersionPoll);
     void refreshChannelStats();
     window.addEventListener("focus", checkVersionOnResume);
     window.addEventListener("pageshow", checkVersionOnResume);
+    window.addEventListener("online", checkVersionOnResume);
     document.addEventListener("visibilitychange", checkVersionOnResume);
     window.addEventListener("vite:preloadError", handlePreloadError);
   }
@@ -1609,9 +1670,12 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleConversationMenuKeydown);
   if (conversationsRefreshTimer) window.clearTimeout(conversationsRefreshTimer);
   if (versionPollTimer) window.clearTimeout(versionPollTimer);
+  versionDisposed = true;
   stopBuildWatch?.();
+  stopWorkspaceCache?.();
   window.removeEventListener("focus", checkVersionOnResume);
   window.removeEventListener("pageshow", checkVersionOnResume);
+  window.removeEventListener("online", checkVersionOnResume);
   document.removeEventListener("visibilitychange", checkVersionOnResume);
   window.removeEventListener("vite:preloadError", handlePreloadError);
 });
@@ -1673,6 +1737,7 @@ onBeforeUnmount(() => {
           :title="`待处理会话 · ${pendingConversations.length}`" :aria-label="`查看待处理会话，共 ${pendingConversations.length} 个`"
           @click="pendingConversationsOpen = true"><CircleAlert :size="16" /></button>
         <div class="rail-controls">
+          <NotificationCenter v-if="!desktopClient" ref="notificationCenter" :initial-push="initialPush" :navigate="navigateNotice" :activity="treeActivityStatus" @open="clearSidebarHint(); closeReferenceShelf(); closeSidebar()" />
           <button v-if="openDownloads" type="button" class="theme-entry rail-downloads" data-rail-hint="downloads"
             :aria-expanded="sidebarHint?.kind === 'downloads'" aria-haspopup="dialog"
             :class="{'has-progress': downloadRail.count}" aria-label="下载记录" :aria-description="downloadRail.description" @click="openDownloads()">
@@ -2031,14 +2096,10 @@ onBeforeUnmount(() => {
       </div>
     </Teleport>
 
-    <main class="app-main flex-1 min-w-0 flex flex-col bg-macbg text-mactext" :class="{'has-mobile-pending': pendingConversations.length > 0}">
+    <main class="app-main flex-1 min-w-0 flex flex-col bg-macbg text-mactext" :class="{'has-mobile-pending': pendingConversations.length > 0 || frontendRefreshRequired}">
       <PendingConversations v-model:open="pendingConversationsOpen" :items="pendingConversations" :active-conversation-uuid="activeConversationUuid" @open-conversation="openPendingConversation" />
-      <el-alert v-if="frontendRefreshRequired" type="info" :closable="false" show-icon class="shrink-0" data-testid="frontend-refresh-required">
-        <template #title>
-          页面版本已过期，请先处理未提交内容，再刷新以免接口不兼容。
-          <el-button link type="primary" @click="requestFrontendRefresh">刷新页面</el-button>
-        </template>
-      </el-alert>
+      <FrontendRefreshBanner v-if="frontendRefreshRequired" :failed="frontendResourceFailed" :desktop="desktopClient"
+        :busy="refreshChecking" @refresh="requestFrontendRefresh" />
       <!-- Enclose every page: a KeepAlive inside one v-if branch would itself unmount, with its cache, on a visit to a conversation. -->
       <KeepAlive :include="['ServersPage']">
       <ConsoleView
@@ -3114,6 +3175,10 @@ onBeforeUnmount(() => {
     box-sizing: border-box;
     min-height: calc(38px + env(safe-area-inset-top, 0px));
     padding: calc(5px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) 5px max(14px, env(safe-area-inset-left, 0px));
+  }
+  .workspace-refresh-confirm .el-message-box__btns .el-button { min-height: 40px; }
+  .app-shell:is(.is-console, .is-settings, .is-admin) .app-main > .frontend-refresh:first-child {
+    padding-top: calc(3px + env(safe-area-inset-top, 0px));
   }
   .app-shell.is-console .app-main.has-mobile-pending .console-page {
     --console-header-height: 60px;

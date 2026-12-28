@@ -2,17 +2,20 @@
   "initialSection": "general",
   "updateSection": "about",
   "local": [
+    {"id":"workspaces", "title":"主控管理", "icon":"layers", "terms":"添加主控 登录 切换 名称 标识 自动连接 后台在线 更新来源 本机节点 关联 退出 移除"},
     {"id":"general", "title":"通用", "icon":"sliders", "terms":"开机启动 后台运行 托盘 窗口大小 布局 上次位置"},
     {"id":"appearance", "title":"外观", "icon":"contrast", "terms":"主题 浅色 深色 跟随系统 配色"},
     {"id":"notifications", "title":"通知", "icon":"bell", "terms":"桌面提醒 任务完成 失败 确认 停留时间 显示屏幕 位置"},
     {"id":"shortcuts", "title":"快捷键", "icon":"keyboard", "terms":"键盘 组合键 呼出 唤起 新会话"},
-    {"id":"about", "title":"关于与更新", "icon":"info", "terms":"版本 开发通道 恢复 更新说明 自动下载 升级 回退"}
+    {"id":"cache", "title":"存储与缓存", "icon":"drive", "terms":"清理 空间 公共界面 页面资源"},
+    {"id":"about", "title":"关于与更新", "icon":"info", "terms":"版本 开发通道 恢复 更新说明 自动下载 升级 回退 更新来源"}
   ],
   "controller": [
     {"id":"channels", "view":"ChannelsView", "title":"渠道设置", "icon":"network", "terms":"模型 费用 接口 Key API 计价 元数据"},
     {"id":"templates", "view":"TemplateView", "title":"提示词模板", "icon":"scroll", "terms":"系统提示词 人设 模板 渲染"},
     {"id":"agents", "view":"RathAgentsView", "title":"Agent 预设", "icon":"bot", "terms":"协作 子任务 代理 工具权限"},
     {"id":"system-settings", "view":"SettingsView", "title":"系统设置", "icon":"controls", "terms":"主控 设置 扩展 重启 运行", "indexed":true},
+    {"id":"notification-management", "view":"NotificationSettingsView", "title":"通知管理", "icon":"bell", "terms":"Telegram 浏览器 桌面 接收目标 设备 规则 推送 投递记录 重试"},
     {"id":"sessions", "view":"SessionsView", "title":"登录设备", "icon":"laptop", "terms":"退出 登录 撤销 会话"},
     {"id":"logs", "view":"LogsView", "title":"系统日志", "icon":"list", "terms":"审计 记录 渲染"},
     {"id":"client", "view":"ClientDownloadsView", "title":"客户端下载", "icon":"download", "terms":"安装包 ASAR 核心 校验 Mac Linux Windows", "pageTitle":true},

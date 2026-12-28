@@ -6,6 +6,7 @@ import {ref, nextTick} from 'vue';
 import {runGuardedConversationStateRefresh} from './terminalStateRefresh.js';
 import {createConversationStateRequests} from './conversationStateRequests.js';
 import {createOperationFrameBuffer} from './operationFrameBuffer.js';
+import {forgetSnapshot, workspaceSnapshot} from '../../workspaceCache.js';
 
 // Run the component's actual loader and unlock handler, not a parallel model of
 // the scroll policy. Only HTTP and rendered scroll/anchor operations are seams.
@@ -26,6 +27,7 @@ function harness() {
   const noop = () => {};
   const context = vm.createContext({
     ref, nextTick, props, runGuardedConversationStateRefresh, createConversationStateRequests, createOperationFrameBuffer,
+    forgetSnapshot, workspaceSnapshot, preview:ref(null),
     autoScrollLocked: ref(true), runConfigSaves: {appliedVersion: 0},
     modelOptions: ref([{}]), localModel: ref('test'),
     Api: {conversationState: (uuid) => {const item = {uuid, ...deferred()}; calls.push(item); return item.promise;}},
@@ -154,6 +156,12 @@ test('preserve refresh after completed initialization does not force bottom even
   const first=h.load('bottom'); h.resolve(0); await first;
   const refresh=h.load('preserve'); h.resolve(1); await refresh;
   assert.deepEqual(h.scrolls, ['bottom']);
+});
+
+test('a state reply for another conversation cannot replace the current preview or attach a socket', async () => {
+  const h = harness(); h.context.preview.value = ['old'];
+  const entry = h.load('bottom'); h.calls[0].resolve({conversationUuid:'B'}); await entry;
+  assert.deepEqual(h.applied, []); assert.equal(h.context.preview.value, null); assert.equal(h.errors.length, 1);
 });
 
 test('failed entry request retains pending bottom intent for a successful recovery without locking user reading', async () => {

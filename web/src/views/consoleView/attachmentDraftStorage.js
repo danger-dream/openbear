@@ -142,12 +142,15 @@ export function createAttachmentDraftStorage({
 	// if storage later becomes unreadable.
 	const persistedIds = new Set();
 	const memoryOnlyIds = new Set();
+	const savedFiles = new Map();
 	function recordIds(record) {
 		return [...(Array.isArray(record?.items) ? record.items : []),
 			...(Array.isArray(record?.skipped) ? record.skipped : [])].map(item => String(item.id));
 	}
 	function rememberStored(record) {
 		for (const id of recordIds(record)) { persistedIds.add(id); memoryOnlyIds.delete(id); }
+		// Metadata for a skipped file is durable, but the file itself isn't.
+		if (record?.key) savedFiles.set(record.key, new Set((record.items || []).filter(item => item.file).map(item => item.id)));
 	}
 	// Queue whole operations, not individual driver requests. A read-modify-write,
 	// move or prune must finish before a later save can change its snapshot.
@@ -180,10 +183,12 @@ export function createAttachmentDraftStorage({
 	}
 	return {
 		available: Boolean(driver),
+		canRestore(key, id) { return savedFiles.get(key)?.has(id) === true; },
 		load(key) {
 			return enqueue(async () => {
 				const record = await driver.get(String(key || ""));
-				rememberStored(record);
+				if (record) rememberStored(record);
+				else savedFiles.delete(key);
 				return readAttachmentDraftRecord(record);
 			}, empty);
 		},
@@ -201,7 +206,10 @@ export function createAttachmentDraftStorage({
 			}, undefined);
 		},
 		remove(key) {
-			return enqueue(() => driver.delete(String(key || "")), undefined);
+			return enqueue(async () => {
+				await driver.delete(String(key || ""));
+				savedFiles.delete(key);
+			}, undefined);
 		},
 		removeItems(key, ids) {
 			const drop = idSet(ids);
@@ -218,16 +226,18 @@ export function createAttachmentDraftStorage({
 					if ([...drop].every(id => memoryOnlyIds.has(id))) return true;
 					throw error;
 				}
+				if (!record) { savedFiles.delete(storageKey); return true; }
 				rememberStored(record);
-				if (!record) return true;
 				const items = (record.items || []).filter((item) => !drop.has(String(item.id)));
 				const skipped = (record.skipped || []).filter((item) => !drop.has(String(item.id)));
 				if (items.length === (record.items || []).length && skipped.length === (record.skipped || []).length) return true;
 				if (!items.length && !skipped.length) {
 					await driver.delete(storageKey);
+					savedFiles.delete(storageKey);
 					return true;
 				}
 				await driver.put({...record, items, skipped, updatedAt: now()});
+				rememberStored({...record, items, skipped});
 				return true;
 			}, false);
 		},
@@ -243,11 +253,14 @@ export function createAttachmentDraftStorage({
 				rememberStored(target);
 				const targetIds = new Set([...(target?.items || []), ...(target?.skipped || [])].map(item => item.id));
 				// Preserve anything already selected under the new conversation id.
-				await driver.put({...record, key: toKey, updatedAt: now(),
+				const merged = {...record, key: toKey, updatedAt: now(),
 					items: [...(record.items || []).filter(item => !targetIds.has(item.id)), ...(target?.items || [])],
 					skipped: [...(record.skipped || []).filter(item => !targetIds.has(item.id)), ...(target?.skipped || [])],
-				});
+				};
+				await driver.put(merged);
+				rememberStored(merged);
 				await driver.delete(fromKey);
+				savedFiles.delete(fromKey);
 			}, undefined);
 		},
 		// Drafts are never explicitly discarded when a conversation disappears from
@@ -258,6 +271,7 @@ export function createAttachmentDraftStorage({
 				for (const record of (await driver.list()) || []) {
 					if (Number(record?.updatedAt || 0) >= cutoff) continue;
 					await driver.delete(String(record.key || ""));
+					savedFiles.delete(record.key);
 				}
 			}, undefined);
 		},

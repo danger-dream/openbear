@@ -65,7 +65,7 @@ const all = computed(() => !!shown.value.length && selectedRows.value.length ===
 const hasFilter = computed(() => !!(query.value || tab.value !== 'all' || activeFilters.value.length));
 const itemDetails = r => kind === 'mem' ? {ref: r.ref || ''} : kind === 'secret' ? {tags: splitList(r.tags), lastUsedAt: r.last_used_at || 0} : {name: r.name};
 usePageSubject(() => {
-  if (editing.value) return [];
+  if (editing.value || selected.value?.previewOnly) return [];
   const rows = mode.value === 'select' ? selectedRows.value : (selected.value && (!phone.value || open.value) ? [selected.value] : []);
   return rows.slice(0, 10).map(r => ({kind, id: r.id, label: assetTitle(r), role: mode.value === 'select' ? '已选中' : '正在查看', details: itemDetails(r)}));
 });
@@ -191,7 +191,7 @@ function move(group, position, by) {
 </script>
 
 <template>
-  <div class="asset-library">
+  <div class="asset-library" data-native-draft-guard>
     <section class="al-library" :inert="editing || (phone && open)">
       <AdminPageHeader :title="`${title}  ${shown.length}`" inline-actions @mobile-header-ready="emit('mobile-header-ready', $event)">
         <template #mobile-navigation><slot name="mobile-navigation" /></template>
@@ -283,6 +283,7 @@ function move(group, position, by) {
         <button v-for="action in (archived ? ['restore','enabled','delete'] : ['archived','enabled','off','delete'])" :key="action" type="button" class="al-btn" :class="{'al-danger': action === 'delete'}"
           :disabled="busy || !selectedRows.length" @click="change(action, true)">{{ {restore:'恢复', archived:'归档', enabled:'启用', off:'停用', delete:'删除'}[action] }}</button>
       </div>
+      <div v-else-if="items[0]?.previewOnly" class="al-hint" role="status">上次查看 · 正在更新…</div>
       <AssetMenu v-else-if="kind === 'mem' && !archived" label="记忆用量" button-class="al-usage" placement="top-start">
         <template #toggle><Pin />始终携带 {{ always.length }} 条 · 每轮约 {{ tokens(always) }} Tokens</template>
         <template #default><div class="al-hint">已启用 {{ enabled.length }} 条，共约 {{ tokens(enabled) }} Tokens。<br />其中 {{ always.length }} 条始终携带，正文每轮约 {{ tokens(always) }} Tokens。</div></template>

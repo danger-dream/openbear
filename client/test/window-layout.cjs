@@ -49,17 +49,36 @@ function checkFirstFrame(win,name,target){
       `${name}: ${k} was ${target[k]}, now ${bounds[k]}`);
   }
 }
+let owner;
+function aligned(name,{width,height},area=owner.getBounds()){
+  const x=['downloads','notifications'].includes(name)?area.x+area.width-width-16:area.x+Math.floor((area.width-width)/2);
+  const y=['downloads','notifications'].includes(name)?area.y+area.height-height-16:area.y+Math.floor((area.height-height)/2);
+  return {x,y,width,height};
+}
+function layouts(){
+  const data=JSON.parse(fs.readFileSync(path.join(profile,'desktop.json')));
+  return {...data.windowLayouts,...Object.values(data.workspaceLayouts||{})[0]};
+}
 async function check(win,name,x,y,width,height){
   await pause(110);
   const area=screen.getDisplayMatching(win.getBounds()).workArea;
+  const start=win.getBounds();
+  if(name!=='main'){
+    const anchor=name==='login'?area:owner.getBounds();
+    const target=aligned(name,cold?expected[name]:start,anchor);
+    if(name==='desktop'){
+      if(first.has(win))assert.deepEqual(first.get(win),aligned(name,first.get(win)),'remote first paint');
+      assert.deepEqual(start,target,'center after first video frame');
+    }else checkFirstFrame(win,name,target);
+  }
+  log(name+' opened '+JSON.stringify(start));
   if(!cold){
     if(width)win.setBounds({x:area.x+x,y:area.y+y,width,height});
-    else if(name==='login')win.setBounds({x:area.x+x,y:area.y+y,width:430,height:454});
     else win.setPosition(area.x+x,area.y+y);
     await pause(110);
     expected[name]=win.getBounds();
     assert.ok(Math.abs(expected[name].x-area.x-x)<=1&&Math.abs(expected[name].y-area.y-y)<=1,name+' did not move');
-  }else checkFirstFrame(win,name,expected[name]);
+  }else if(name==='main')checkFirstFrame(win,name,expected[name]);
   log(name+' '+JSON.stringify(win.getBounds()));
   if(name==='settings'||name==='downloads'){
     const image=await win.webContents.capturePage();
@@ -72,7 +91,6 @@ async function refreshedLayout(tray,previous){
   if(process.env.OBD_TEST_CORE&&!fs.existsSync(file))return; // The N-1 core has no surface contract.
   const surface=require(file),read=surface.rules;
   const next=structuredClone(read('windows'));
-  const layouts=()=>JSON.parse(fs.readFileSync(path.join(profile,'desktop.json'))).windowLayouts;
   const open=async()=>{
     tray('客户端设置');
     const win=await until(()=>find('/settings.html'));
@@ -80,7 +98,7 @@ async function refreshedLayout(tray,previous){
     return win;
   };
   const area=screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const initial={x:area.x+43,y:area.y+60,width:644,height:460};
+  const initial=aligned('settings',{width:644,height:460});
   Object.assign(next.windows.settings,{width:initial.width,height:initial.height,memoryKey:'settings-v2',
     position:{x:0,y:0,offsetX:43,offsetY:60}});
   try{
@@ -92,7 +110,7 @@ async function refreshedLayout(tray,previous){
     const moved=win.getBounds();await close(win);
     assert.deepEqual(layouts().settings,previous.settings);
     assert.ok(layouts()['settings-v2']);
-    const reopened=await open();checkFirstFrame(reopened,'new memory key',moved);await close(reopened);
+    const reopened=await open();checkFirstFrame(reopened,'new memory key',aligned('settings',moved));await close(reopened);
     const remembered=layouts()['settings-v2'];
     next.windows.settings.memory=null;
     const fresh=await open();checkFirstFrame(fresh,'memory disabled',initial);
@@ -110,9 +128,15 @@ async function run(){
   await js(login,`document.querySelector('#origin').value=${JSON.stringify(origin)};document.querySelector('.main').click()`);
   const main=await until(()=>find(origin+'/'));
   await until(()=>login.isDestroyed());
-  await check(main,'main',55,83,822,532);
+  owner=main;await check(main,'main',94,102,1100,824);
   const open=async url=>js(main,`window.open(${JSON.stringify(url)});void 0`);
   const tray=label=>menu.items.find(i=>i.label.startsWith(label)).click();
+  tray('添加主控');
+  const add=await until(()=>find('/login.html'));
+  checkFirstFrame(add,'add',aligned('add',add.getBounds()));await close(add);
+  tray('通知中心');
+  const center=await until(()=>find('/notifications.html'));
+  await check(center,'notifications',162,85,480,490);await close(center);
   tray('客户端设置');
   const settings=await until(()=>find('/settings.html'));
   await check(settings,'settings',80,58,718,525);await close(settings);
@@ -123,6 +147,12 @@ async function run(){
     await check(win,name,x,y,652+x,422+y);await close(win);
   }
   main.focus();await pause(130);
+  if(main.isFocused()){
+    assert.ok(await js(main,`obd.createWindow({route:'/docs',id:'testPage',width:624,height:477,remember:false})`));
+    const page=await until(()=>find(origin+'/docs'));
+    checkFirstFrame(page,'custom page',aligned('custom',{width:624,height:477}));await close(page);
+    main.focus();await pause(100);
+  }
   if(main.isFocused())assert.ok(await js(main,`obd.previewHtml('private.html','<button>试算</button>')`));
   else{
     // A locked Mac cannot focus the opener. Exercise only the isolated preview in that case.
@@ -149,8 +179,8 @@ async function run(){
   const history=await until(()=>find('/downloads.html'));
   tray('下载记录');assert.equal(find('/downloads.html'),history);
   await check(history,'downloads',108,146,508,372);await close(history);
-  const {windowLayouts}=JSON.parse(fs.readFileSync(path.join(profile,'desktop.json')));
-  assert.deepEqual(Object.keys(windowLayouts).sort(),['login','settings','page:/servers','page:/notes','html','file','guest','downloads'].sort());
+  const windowLayouts=layouts();
+  assert.deepEqual(Object.keys(windowLayouts).sort(),['login','notifications','settings','page:/servers','page:/notes','html','file','guest','downloads'].sort());
   assert.ok(!JSON.stringify(windowLayouts).includes('private'));
   if(!cold)fs.writeFileSync(checkpoint,JSON.stringify(expected));
   else await refreshedLayout(tray,windowLayouts);

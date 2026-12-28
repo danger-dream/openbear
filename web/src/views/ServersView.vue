@@ -19,6 +19,8 @@ import ServerSettings from '../servers/ServerSettings.vue';
 import DdnsSheet from '../ddns/DdnsSheet.vue';
 import BgpSection from '../servers/detail/BgpSection.vue';
 import { loadRates, storedRates } from '../servers/fxRates.js';
+import {useReloadBlocker} from '../workspaceReload.js';
+import {useWorkspaceRefresh} from '../workspaceCache.js';
 import { ensureFlagFont, flag, platformOf, safeError, setServerZone } from '../servers/serverHelpers.js';
 import { openDesktop } from '../servers/desktopPage.js';
 import { ddnsRequest } from '../ddns/ddnsLink.js';
@@ -50,7 +52,13 @@ const spark = ref({}), batchTargets = ref([]), filesFor = ref(''), phone = ref(f
 const pings = ref({});
 // The page is on screen (KeepAlive puts it away while another one is shown).
 const visible = ref(true);
-let alive = true, pingGen = 0, livePoll, listPoll, pingPoll, clock, media;
+let alive = true, pingGen = 0, listGen = 0, liveGen = 0, livePoll, listPoll, pingPoll, clock, media;
+useReloadBlocker(() => {
+  if (terminalCount.value) return '服务器终端仍然打开，重新载入会断开连接。请先关闭终端。';
+  if (dialog.value || filesFor.value) return '请先完成服务器上的编辑或文件操作，再重新载入。';
+  return '';
+});
+useWorkspaceRefresh(null, () => { spark.value = {}; pings.value = {}; pingGen++; });
 
 function restore() {
   try {
@@ -74,10 +82,11 @@ const sshServer = computed(() => {
 });
 
 async function load(silent = false) {
+  const generation = ++listGen;
   if (!silent) loading.value = true;
   try {
     const data = ok(await Api.servers());
-    if (!alive) return;
+    if (!alive || generation !== listGen) return;
     const lives = new Map(items.value.map(i => [i.id, i.live]));
     items.value = (data.items || []).map(i => ({...i, live: i.live || lives.get(i.id) || null}));
     settings.value = data.settings;
@@ -86,12 +95,15 @@ async function load(silent = false) {
     error.value = '';
     tabs.value = tabs.value.filter(itemOf);
     if (!['probe', 'terminal', 'mesh', 'ddns', 'bench'].includes(active.value) && !tabs.value.includes(active.value)) active.value = 'probe';
-  } catch (e) { if (alive) error.value = safeError(e); }
-  finally { if (alive) loading.value = false; }
+  } catch (e) { if (alive && generation === listGen) error.value = safeError(e); }
+  finally { if (alive && generation === listGen) loading.value = false; }
 }
 async function refreshLive() {
+  if (!alive || !visible.value || document.hidden) return;
+  const generation = ++liveGen;
   try {
     const data = ok(await Api.serversLive());
+    if (!alive || !visible.value || generation !== liveGen || document.hidden) return;
     for (const item of items.value) {
       const value = data.items[item.id] || null;
       if (item.node) {
@@ -209,8 +221,11 @@ function openBatch(ids = []) { batchTargets.value = ids; dialog.value = 'batch';
 function openFiles(id) { filesFor.value = id; }
 function syncPhone() { phone.value = media.matches; }
 function syncVisibility() {
-  if (document.hidden || !visible.value) return;
+  if (document.hidden) { liveGen++; pingGen++; stopPolls(); return; }
+  if (!visible.value) return;
   now.value = Date.now();
+  startPolls();
+  if (!dialog.value) void load(true).then(refreshLive);
   if (active.value === 'probe') void refreshPings();
 }
 
@@ -226,6 +241,7 @@ onMounted(() => {
 });
 function startPolls() {
   stopPolls();
+  if (document.hidden) return;
   livePoll = setInterval(() => { if (!document.hidden) void refreshLive(); }, 3000);
   listPoll = setInterval(() => { if (!document.hidden && !dialog.value) void load(true); }, 30000);
   pingPoll = setInterval(() => { if (!document.hidden && active.value === 'probe') void refreshPings(); }, 60000);

@@ -1,6 +1,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const shortcuts=require('./shortcuts.cjs');
+const {workspacePreferences}=require('./workspaces.cjs');
 const surface=require('./surface.cjs');
 const launchFlag='--obd-autostart';
 // The UI supplies defaults and choices, not the set of desktop.json fields it may read or change.
@@ -23,7 +24,8 @@ function preferences(app){
   try { config=JSON.parse(fs.readFileSync(file,'utf8'))||{}; } catch {}
   const rules=surface.rules('preferences');
   const state={...localPreferences(config,rules),appearance:themes.has(config.appearance)?config.appearance:rules.defaults.appearance,
-    origin:config.origin||'',device:config.device||null,accounts:config.accounts||{},desktopSizes:config.desktopSizes||{},
+    ...workspacePreferences(config),device:config.device||null,accounts:config.accounts||{},desktopSizes:config.desktopSizes||{},
+    workspaceSizes:config.workspaceSizes||{},workspaceLayouts:config.workspaceLayouts||{},
     layout:config.layout||null,windowLayouts:config.windowLayouts||{},keys:shortcuts.validKeys(config.keys)?config.keys:{...shortcuts.defaults}};
   let startHint='';
   function refreshStartup(){

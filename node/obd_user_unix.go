@@ -73,9 +73,9 @@ func (s *obdLoginSession) run(ctx context.Context, j obdJob) (obdReply, error) {
 		return obdReply{}, obdDenied
 	}
 	var answer obdReply
-	err = json.NewEncoder(in).Encode(j)
+	err = writeOBDJob(in, j)
 	if err == nil {
-		err = json.NewDecoder(io.LimitReader(out, 14<<20)).Decode(&answer)
+		err = json.NewDecoder(io.LimitReader(out, maxMessage)).Decode(&answer)
 	}
 	if err != nil {
 		in.Close()
@@ -95,6 +95,10 @@ func RunDesktopUserWorker(ctx context.Context, args []string) error {
 		return obdDenied
 	}
 	return obdServe(ctx, os.Stdin, os.Stdout)
+}
+
+func RunDesktopWinlogonWorker(_ context.Context, _ []string) error {
+	return obdDenied
 }
 
 func obdOwnLogin(u obdUser) bool {

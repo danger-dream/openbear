@@ -142,10 +142,10 @@ function createNavigation({electron,origin,openPage,openViewer,external,isActive
     });
   }
 
-  function route(win,u){
+  function route(win,u,clicked=false){
     if(!u||!owns(win)||!page(webUrl(win.webContents.getURL())))return;
     if(u.origin!==origin){
-      if(publicLink(u))void external(u.href);
+      if(publicLink(u))void external(u.href,clicked);
     } else if(page(u))open(win,u,desktopKey(u)?'desktop':'page');
     else if(files.some(pattern=>pattern.test(u.pathname)))open(win,u,'file');
     else if(u.pathname==='/inner-app-share')open(win,u,'guest');
@@ -153,6 +153,11 @@ function createNavigation({electron,origin,openPage,openViewer,external,isActive
 
   function guard(win,key){
     const wc=win.webContents;
+    if(!key)wc.ipc.on('obd:external-click',(e,raw)=>{
+      if(!owns(win)||e.sender!==wc||e.senderFrame!==wc.mainFrame||e.senderFrame.url!==wc.getURL()||!win.isFocused()||!wc.isFocused())return;
+      const u=webUrl(raw);
+      if(u?.protocol==='https:'&&u.origin!==origin)route(win,u,true);
+    });
     wc.setWindowOpenHandler(({url,postBody})=>{
       // Never inherit renderer-supplied window options or window.opener.
       if(!postBody)route(win,webUrl(url));

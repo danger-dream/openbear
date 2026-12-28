@@ -384,6 +384,7 @@ class ContextManagementConfig(BaseModel):
         return value
 
     default_strategy: Literal["sliding_window", "model_summary"] = Field(default="sliding_window", alias="defaultStrategy")
+    compact_on_cache_expiry: bool = Field(default=True, alias="compactOnCacheExpiry")
     retain_tokens: int = Field(default=40_000, alias="retainTokens", ge=20_000, le=200_000)
     dialogue_tokens: int = Field(default=10_000, alias="dialogueTokens", ge=0, le=100_000)
     # Only actual compression externalizes ordinary tool bodies; 0 disables it.

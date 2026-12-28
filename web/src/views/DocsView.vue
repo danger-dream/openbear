@@ -3,6 +3,8 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Api, apiError } from "../api";
 import AssetLibrary from "../components/AssetLibrary.vue";
+import {useWorkspaceRefresh, workspaceSnapshot} from '../workspaceCache.js';
+import {assetHeaders} from '../workspacePreviews.js';
 import { usePageSubject } from "../assistant/pageRegistry.js";
 import { useResourceChanges } from "../assistant/resourceChanges.js";
 
@@ -23,8 +25,10 @@ function splitList(s) {
   return String(s || "").split(/[,，\n]/).map((x) => x.trim()).filter(Boolean);
 }
 function joinList(arr) { return (arr || []).map((x) => String(x).trim()).filter(Boolean).join(", "); }
-async function load() {
+async function load(preview = false) {
   const generation = ++loadGeneration, archived = showArchived.value;
+  const snapshot = workspaceSnapshot(`docs:${archived}`);
+  if (preview) docs.value = snapshot?.preview || [];
   const current = () => alive && generation === loadGeneration && archived === showArchived.value;
   loading.value = true;
   loadError.value = "";
@@ -32,6 +36,7 @@ async function load() {
     const data = await Api.docs(archived);
     if (!current()) return false;
     docs.value = data.items || [];
+    snapshot?.save(assetHeaders(docs.value));
     return true;
   } catch (error) {
     if (!current()) return false;
@@ -42,8 +47,11 @@ async function load() {
   finally { if (current()) loading.value = false; }
 }
 async function refresh() { if (!await load()) return; ElMessage.success("已刷新"); }
-onMounted(load);
-watch(showArchived, load);
+onMounted(() => load(true));
+watch(showArchived, () => load(true));
+useWorkspaceRefresh(() => { if (!dialogOpen.value && !saving.value) void load(); }, () => {
+  if (docs.value[0]?.previewOnly) docs.value = [];
+});
 
 usePageSubject(() => {
   if (dialogOpen.value && editing.value) {

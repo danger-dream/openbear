@@ -18,6 +18,7 @@ const SETTINGS_SECTION_TITLES = Object.freeze({
   templates: "提示词模板",
   agents: "Agent Presets",
   "system-settings": "系统设置",
+  "notification-management": "通知管理",
   sessions: "登录设备",
   logs: "系统日志",
   client: "客户端",

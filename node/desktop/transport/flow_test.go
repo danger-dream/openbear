@@ -2,11 +2,13 @@ package transport
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -23,13 +25,25 @@ func TestNetworkRecoveryAndPause(t *testing.T) {
 	if bad != 3 || good != 0 {
 		t.Fatal("ignored sustained load")
 	}
-	reduced := adaptNetwork(active, active, 60, true)
-	if reduced.FPS != 45 || reduced.Kbps != 10666 {
+	reduced := adaptNetwork(active, active, 60, true, false)
+	if reduced.FPS != 60 || reduced.Kbps != 10666 {
 		t.Fatal(reduced)
 	}
-	for range 2 {
-		reduced = adaptNetwork(reduced, active, 52, false)
+	reduced = adaptNetwork(reduced, active, 60, true, false)
+	if held := adaptNetwork(reduced, active, 60, true, true); held.FPS != 60 || held.Kbps >= reduced.Kbps {
+		t.Fatal("changed capture rate mid-drag", held)
 	}
+	reduced = adaptNetwork(reduced, active, 60, true, false)
+	if reduced.FPS != 45 {
+		t.Fatal("sustained congestion never cut fps", reduced)
+	}
+	for range 6 {
+		reduced = adaptNetwork(reduced, active, 52, false, true)
+	}
+	if reduced.FPS != 45 {
+		t.Fatal("restarted capture on recovery mid-drag")
+	}
+	reduced = adaptNetwork(reduced, active, 52, false, false)
 	if reduced.Kbps != 16000 || reduced.FPS != 52 {
 		t.Fatal("ceiling", reduced)
 	}
@@ -339,6 +353,7 @@ func TestRetryLostReplacementFrame(t *testing.T) {
 		frame(0x41)
 	}
 	wait(requests, "missing initial request")
+	firstRequest := time.Now()
 	frame(0x65)
 	frame(0x41) // ensure the second overflow is processed before unblocking the writer
 	close(resume)
@@ -346,8 +361,182 @@ func TestRetryLostReplacementFrame(t *testing.T) {
 		wait(sent, "queue did not drain")
 	}
 	wait(requests, "no retry after the replacement keyframe was dropped")
+	if delay := time.Since(firstRequest); delay < 300*time.Millisecond || delay > 800*time.Millisecond {
+		t.Fatalf("expected retry at the end of the keyframe cooldown, got %v", delay)
+	}
 	frame(0x65)
 	frame(0x41)
 	wait(sent, "replacement")
 	wait(sent, "delta")
+}
+
+func TestRelayCreditAndFreshKey(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	box := func(dir string) *Box { return Derive("sample", "nonce", dir) }
+	s := &call{ctx: ctx, cancel: cancel, rx: box("in"), tx: box("out"), in: make(chan packet, 8)}
+	s.route.Store("")
+	worker, other := net.Pipe()
+	defer worker.Close()
+	defer other.Close()
+	other.SetDeadline(time.Now().Add(4 * time.Second))
+	go s.session(&WorkerSession{In: worker, Out: worker})
+	out := make(chan []byte, 32)
+	tx, rx := box("in"), box("out")
+	send := func(p string) {
+		s.accept(packet{via: "relay", body: tx.Seal([]byte(p)), write: func(b []byte) error {
+			select {
+			case out <- b:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}})
+	}
+	read := func() []byte {
+		t.Helper()
+		select {
+		case data := <-out:
+			p, err := rx.Open(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
+		case <-time.After(time.Second):
+			t.Fatal("relay stalled")
+			return nil
+		}
+	}
+	send("start")
+	policy := read()
+	if !bytes.Contains(policy, []byte(`"relayAck":true`)) {
+		t.Fatal("missing flow control capability")
+	}
+	send(`{"t":"relayAck","received":0}`)
+	send(`{"t":"config","kbps":4500,"fps":30,"height":1080}`)
+	scan := bufio.NewScanner(other)
+	if !scan.Scan() || !strings.Contains(scan.Text(), "config") {
+		t.Fatal("missing config")
+	}
+	go io.Copy(io.Discard, other)
+	frame := func(n int, nal, id byte) {
+		raw := make([]byte, n)
+		copy(raw, []byte{0, 0, 1, nal, id})
+		if _, err := other.Write(append(binary.BigEndian.AppendUint32([]byte{1}, uint32(n)), raw...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frame(300000, 0x65, 1)
+	if len(read()) != 300001 {
+		t.Fatal("oversized first keyframe blocked")
+	}
+	for i := 0; i < 8; i++ {
+		frame(12, 0x41, byte(i+2))
+	}
+	frame(12, 0x65, 10)
+	frame(12, 0x41, 11)
+	send(`{"t":"relayAck","received":9999999}`)
+	send(`{"t":"ping","time":12}`)
+	if p := read(); p[0] != 3 || !bytes.Contains(p, []byte("pong")) {
+		t.Fatalf("stale frame or blocked control: %d", p[0])
+	}
+	send(`{"t":"relayAck","received":300001}`)
+	for _, id := range []byte{10, 11} {
+		if p := read(); len(p) != 13 || p[5] != id {
+			t.Fatalf("wanted fresh frame %d, got %v", id, p)
+		}
+	}
+}
+
+func TestHeldInputsSurviveFeedbackButExpireWithoutViewer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	box := func(dir string) *Box { return Derive("sample", "nonce", dir) }
+	s := &call{ctx: ctx, cancel: cancel, control: true, rx: box("in"), tx: box("out"), in: make(chan packet, 16)}
+	s.route.Store("")
+	worker, other := net.Pipe()
+	defer worker.Close()
+	defer other.Close()
+	other.SetReadDeadline(time.Now().Add(11 * time.Second))
+	go s.session(&WorkerSession{In: worker, Out: worker})
+	tx := box("in")
+	send := func(p string) {
+		s.accept(packet{via: "relay", body: tx.Seal([]byte(p)), write: func([]byte) error { return nil }})
+	}
+	send("start")
+	send(`{"t":"config","monitor":0,"control":true,"fps":30,"kbps":4500,"height":1080}`)
+	send(`{"t":"key","code":"ControlLeft","down":true}`)
+	send(`{"t":"button","button":0,"down":true,"x":0.4,"y":0.5}`)
+	for range 5 {
+		send(`{"t":"feedback","queue":5}`)
+	}
+	scan := bufio.NewScanner(other)
+	var ping time.Time
+	adapted := false
+	for scan.Scan() {
+		var m Config
+		if json.Unmarshal(scan.Bytes(), &m) != nil {
+			t.Fatal(scan.Text())
+		}
+		switch m.T {
+		case "config":
+			if m.FPS != 30 {
+				t.Fatal("changed FPS while dragging", m)
+			}
+			if m.Kbps < 4500 {
+				adapted = true
+			}
+		case "metrics":
+			if !adapted {
+				send(`{"t":"ping"}`)
+			} else if ping.IsZero() {
+				send(`{"t":"key","code":"ControlLeft","down":false}`)
+				send(`{"t":"ping"}`)
+				ping = time.Now()
+			}
+		case "release":
+			elapsed := time.Since(ping)
+			if !adapted || ping.IsZero() || elapsed < inputSilence-100*time.Millisecond || elapsed > inputSilence+time.Second || ctx.Err() != nil {
+				t.Fatalf("wrong release after %s (adapted=%v)", elapsed, adapted)
+			}
+			send(`{"t":"key","code":"KeyA","down":true}`)
+			for scan.Scan() {
+				if strings.Contains(scan.Text(), "KeyA") {
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("no standalone release or lost connection", scan.Err())
+}
+
+func TestAssistantStillStartingIsRetryable(t *testing.T) {
+	ep := peer(t, func(context.Context, bool) (*WorkerSession, bool, error) { return nil, false, ErrAgentStarting })
+	if err := ep.msg(Envelope{"t": "open", "origin": "https://desk.test", "control": false}); err != nil {
+		t.Fatal(err)
+	}
+	k, p, err := ep.read(time.Second, 4096)
+	if err != nil || k != 1 || !bytes.Contains(p, []byte(`"code":"recovering"`)) {
+		t.Fatal(string(p), err)
+	}
+}
+
+func TestRelayStartupRate(t *testing.T) {
+	w := relayWindow{}
+	w.acknowledge(0, 0, 35)
+	w.resize(4500, 437)
+	if got := w.limit.Load(); got != 4500*(35+80)/8 {
+		t.Fatal("queue delay inflated credit", got)
+	}
+	for _, tc := range []struct {
+		bytes, lost uint64
+		want        int
+	}{
+		{15000, 0, 4500}, {30000, 1, 4500}, {250000, 8, 1800}, {0, 15, 4500}, {10000, 8, 700},
+	} {
+		w.acknowledge(w.sent.Add(tc.bytes), 4500, 400)
+		if got := w.target(4500, tc.lost, 6); got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
 }

@@ -5,11 +5,11 @@ const {windowOptions,bindFrame}=require('./frame.cjs');
 const {bindInput}=require('./window-actions.cjs');
 const {format}=require('./menus.cjs');
 const {localPreferences}=require('./preferences.cjs');
-const {auxiliaryLayout,showWindow}=require('./main-layout.cjs');
+const {auxiliaryLayout,showWindow,popupRegion}=require('./main-layout.cjs');
 const {settingsHost,target:destination}=require('./settings-host.cjs');
 const updateActions=['check','pause','resume','download','auto','dev','installer','rollback','restart'];
 
-function settingsWindow({windowFor,prefs,updates,hotkeys,apply,dark,remoteCount,controller,external,expired,sessionChanged,quitting,reconnect,checkEditor,logout}){
+function settingsWindow({windowFor,main=()=>null,prefs,updates,hotkeys,apply,dark,interruption,controller,workspaces,external,expired,sessionChanged,quitting,reconnect,checkEditor,logout}){
   let host;
   let window,ready=false,recording=false,section;
   function snapshot(){
@@ -17,7 +17,8 @@ function settingsWindow({windowFor,prefs,updates,hotkeys,apply,dark,remoteCount,
     const displays=screen.getAllDisplays().map(({id,label,size},i)=>[String(id),format(rules.displayLabel.template,
       {index:i+1,name:label||rules.displayLabel.unnamed,width:size.width,height:size.height})]);
     return {...localPreferences(prefs.state,rules),keys:prefs.state.keys,keyWarning:hotkeys.warning,
-      controller:controller().status,appearance:controller().theme,displays,canStart:app.isPackaged,startHint:prefs.startHint,dark:dark(),update:updates.snapshot()};
+      controller:controller().status,appearance:controller().theme,displays,canStart:app.isPackaged,startHint:prefs.startHint,dark:dark(),
+      update:updates.snapshot(),workspaces:workspaces?.()};
   }
   function publish(){
     if(!ready||!window||window.isDestroyed())return;
@@ -36,16 +37,17 @@ function settingsWindow({windowFor,prefs,updates,hotkeys,apply,dark,remoteCount,
     if(name==='restart'||name==='rollback'){
       const restart=name==='restart';
       const version=restart?data.pending:data.previous;
-      if(!version||!restart&&data.pending)return {error:'版本状态已改变，请重试。'};
-      const count=remoteCount();
-      const {response}=await dialog.showMessageBox(win,{type:'question',title:'OpenBear Desktop',
-        message:restart?`重启客户端，切换到 ${version}？`:`下次启动时恢复到 ${version}？`,
-        detail:restart?`重启会关闭${count?`当前 ${count} 个`:''}远程桌面窗口，并中断文件传输。请先保存未完成的工作。`:
-          '只恢复这台电脑的客户端版本，不会更改主控或节点。',
-        buttons:['取消',restart?'重启客户端':'恢复版本'],cancelId:0,defaultId:0});
-      if(response!==1||win.isDestroyed())return {};
-      const now=updates.snapshot();
-      if(restart?now.pending!==version:now.pending||now.previous!==version)return {error:'版本状态已改变，请重试。'};
+      const stale={error:'版本状态已改变，请重试。'};
+      if(!version||!restart&&data.pending||value!==undefined&&value!==version)return stale;
+      // Rollback only stages the previous core for the next launch.
+      const risk=restart&&interruption();
+      if(risk){
+        const {response}=await dialog.showMessageBox(win,{type:'warning',title:'OpenBear Desktop',
+          message:`重启客户端，切换到 ${version}？`,detail:`重启会${risk}。请先保存未完成的工作。`,
+          buttons:['取消','重启客户端'],cancelId:0,defaultId:0});
+        if(response!==1||win.isDestroyed())return {};
+        if(updates.snapshot().pending!==version)return stale;
+      }
     }
     const result=await updates.action(name,value);
     return result.runtime?{}:{message:result.message};
@@ -54,10 +56,10 @@ function settingsWindow({windowFor,prefs,updates,hotkeys,apply,dark,remoteCount,
     const request=destination(target,setting);
     if(request)section=request;
     if(window&&!window.isDestroyed())return reveal();
-    const area=screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    const {area}=popupRegion(screen,main());
     const file=surface.file('settings.html'),url=pathToFileURL(file).href;
     const options=windowOptions('settings',area);
-    const bindLayout=auxiliaryLayout('settings',options,screen,prefs);
+    const bindLayout=auxiliaryLayout('settings',options,screen,prefs,'',main);
     const win=window=windowFor(options,'settings-preload.cjs',{partition:'obd-settings',additionalArguments:['--obd-settings-url='+url]},true);
     bindLayout(win);
     const wc=win.webContents;
@@ -89,7 +91,7 @@ function settingsWindow({windowFor,prefs,updates,hotkeys,apply,dark,remoteCount,
       if(!local(e)||!win.isFocused())return null;
       let result;
       try{
-        result=updateActions.includes(name)?await update(win,name,value):apply(name,value);
+        result=updateActions.includes(name)?await update(win,name,value):await apply(name,value);
       }catch{result={error:'未能保存设置，请检查本机权限。'}}
       return {state:snapshot(),...result};
     });
@@ -123,7 +125,10 @@ function settingsWindow({windowFor,prefs,updates,hotkeys,apply,dark,remoteCount,
     wc.once('did-finish-load',()=>{if(!ready&&window===win)revealTimer=setTimeout(painted,1500)});
     void win.loadFile(file).catch(()=>{if(!win.isDestroyed())win.destroy()});
   }
+  const alive=()=>!!window&&!window.isDestroyed();
   const api={open,publish,reset:()=>host?.reset(),hasFocus:wc=>host?.hasFocus(wc),
+    destroy:()=>{if(alive())window.destroy()},contents:()=>host?.contents(),
+    visible:()=>alive()&&window.isVisible(),focused:()=>alive()&&window.isFocused(),
     canLeave:async()=>{const wc=host?.contents();return !wc||await checkEditor(window,wc)},recording:win=>recording&&window===win,shortcut:()=>prefs.state.keys.settings};
   return api;
 }

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {ref, watch, effectScope, nextTick} from 'vue';
+import {createWorkspaceCache} from '../workspaceCache.js';
+import {assetHeaders} from '../workspacePreviews.js';
 const read = name => fs.readFileSync(new URL(name, import.meta.url), 'utf8');
 const between = (source, a, b) => source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a) + a.length));
 function deferred() { let resolve, reject; const promise = new Promise((a,b) => {resolve=a;reject=b;}); return {promise,resolve,reject}; }
@@ -43,19 +45,33 @@ test('archive scope changes cannot reuse a prior scope cursor; stale rejection c
 });
 
 for (const [file,name,method,start,end] of [
-  ['DocsView.vue','docs','docs','async function load()','async function refresh()'],
+  ['DocsView.vue','docs','docs','async function load(','async function refresh()'],
   ['SecretsView.vue','secrets','secrets','async function load()','async function refresh()'],
-  ['MemoryView.vue','entries','entries','async function loadEntries()','async function loadRefData()'],
+  ['MemoryView.vue','entries','entries','async function loadEntries(','async function loadRefData()'],
 ]) {
   function harness() {
     const pending=[],successes=[],selected=ref([]);let rebuilds=0;
-    const c=vm.createContext({alive:true,loadGeneration:0,loading:ref(false),loadError:ref(''),apiError:e=>e.message,showArchived:ref(false),activeCat:ref('memory'),[name]:ref([]),loadCategories:async()=>{},loadRefData:async()=>{},ElMessage:{success:s=>successes.push(s)},Api:{[method](...args){const d=deferred();pending.push({args,...d});return d.promise;}}});
+    const cache = createWorkspaceCache(); cache.bind('test');
+    const c=vm.createContext({workspaceSnapshot:cache.begin,assetHeaders,alive:true,loadGeneration:0,loading:ref(false),loadError:ref(''),apiError:e=>e.message,showArchived:ref(false),activeCat:ref('memory'),[name]:ref([]),loadCategories:async()=>{},loadRefData:async()=>{},ElMessage:{success:s=>successes.push(s)},Api:{[method](...args){const d=deferred();pending.push({args,...d});return d.promise;}}});
     const source=read('../views/'+file);
     watch(c[name], items => {rebuilds++; if (!items.length) selected.value=[];}, {flush:'sync'});
     vm.runInContext(between(source,start,end),c);
     vm.runInContext(between(source,'async function refresh()','onMounted('),c);
-    return {c,pending,selected,successes,load:()=>method==='entries'?c.loadEntries():c.load(),get rebuilds(){return rebuilds;}};
+    return {c,pending,selected,successes,load:preview=>method==='entries'?c.loadEntries(preview):c.load(preview),get rebuilds(){return rebuilds;}};
   }
+  if (name !== 'secrets') test(`${file}: revisit paints headers only and replaces them with the authoritative response`, async()=>{
+    const h = harness(); const first = h.load();
+    h.pending[0].resolve({items:[{id:1, title:'before', content:'private', body:'private'}]}); await first;
+    const next = h.load(true);
+    assert.equal(h.c[name].value[0].title, 'before');
+    assert.ok(h.c[name].value[0].previewOnly && h.c.loading.value);
+    assert.doesNotMatch(JSON.stringify(h.c[name].value), /private/);
+    h.pending[1].resolve({items:[{id:2, title:'now'}]}); await next;
+    assert.equal(h.c[name].value[0].title, 'now');
+    h.c.showArchived.value = true; const archived = h.load(true);
+    assert.equal(h.c[name].value.length,0);
+    h.pending[2].resolve({items:[]}); await archived;
+  });
   test(`${file}: only latest category/archive response rebuilds the visible list`, async()=>{
     const h=harness();const first=h.load();h.c.showArchived.value=true;if(name==='entries')h.c.activeCat.value='tools';const second=h.load();
     h.pending[1].resolve({items:[{id:'new-1'},{id:'new-2'}]});await second;

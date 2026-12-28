@@ -219,7 +219,7 @@ let statusServerRevision = 0;
 let latestStatusState = null;
 let searchGeneration = 0;
 let searchTimer = null;
-let statusTimer = null;
+let statusTimer = null, statusStopped = false;
 let dragExpandTimer = null;
 let dragExpandTarget = "";
 const overview = ref({ open: false, row: null, anchor: null });
@@ -1135,9 +1135,15 @@ async function refreshStatus() {
 }
 function scheduleStatus() {
   if (statusTimer) clearTimeout(statusTimer);
-  if (referenceCatalog.connected && referenceCatalog.ready) return;
+  if (statusStopped || document.hidden || (referenceCatalog.connected && referenceCatalog.ready)) return;
   const fast = knownConversationRows().some(running);
   statusTimer = window.setTimeout(async () => { await refreshStatus(); scheduleStatus(); }, fast ? 5000 : 20000);
+}
+function statusVisibility() {
+  statusRequestGeneration++;
+  if (document.hidden) { clearTimeout(statusTimer); return; }
+  recentClock.value = Date.now();
+  if (!referenceCatalog.connected || !referenceCatalog.ready) void refreshStatus().finally(scheduleStatus);
 }
 
 let rowMotion;
@@ -2019,7 +2025,8 @@ watch(() => referenceCatalog.treeStatus, data => { if (data) { statusRequestGene
 watch(() => referenceCatalog.activityReadVersions, () => { if (latestStatusState) applyStatus(latestStatusState.raw); });
 watch(() => [referenceCatalog.connected, referenceCatalog.ready], scheduleStatus);
 onMounted(async () => {
-  recentClockTimer = window.setInterval(() => { recentClock.value = Date.now(); }, 60000);
+  document.addEventListener('visibilitychange', statusVisibility);
+  recentClockTimer = window.setInterval(() => { if (!document.hidden) recentClock.value = Date.now(); }, 60000);
   window.addEventListener("keydown", globalKeydown);
   window.addEventListener("blur", closeOverview);
   await refreshTree({ preserve: false });
@@ -2027,6 +2034,9 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   rowMotion?.cancel();
+  statusStopped = true;
+  statusRequestGeneration++; bootstrapGeneration++;
+  document.removeEventListener('visibilitychange', statusVisibility);
   window.clearInterval(recentClockTimer);
   closeOverview();
   window.removeEventListener("blur", closeOverview);

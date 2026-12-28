@@ -90,6 +90,43 @@ async function open(main,route){
   await js(main,`window.open('${route}');void 0`);
   return until(()=>windowAt(origin+route));
 }
+async function press(win,selector){
+  win.focus();await until(()=>win.isFocused());
+  const point=await js(win,`(()=>{const el=document.querySelector(${JSON.stringify(selector)});el.scrollIntoView({block:'nearest'});
+    const r=el.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`);
+  for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...point,button:'left',clickCount:1});
+  await wait(120);
+}
+async function checkLinks(main){
+  const opened=[],plain='https://example.org/help';
+  shell.openExternal=async href=>opened.push(href);
+  const prompts=()=>dialogs.filter(d=>d.message==='在系统浏览器中打开链接？');
+  await js(main,`document.body.style.height=document.documentElement.style.height='100vh';
+    const link=document.createElement('a');
+    Object.assign(link,{href:'${plain}',target:'_blank',rel:'noreferrer noopener',textContent:'使用说明'});
+    link.style.cssText='position:fixed;top:150px;left:50px;padding:20px';document.body.append(link);void 0`);
+  const tap=async href=>{
+    await js(main,`link.href=${JSON.stringify(href)}`);
+    await press(main,'a');
+  };
+  await tap(plain);assert.deepEqual(opened,[plain]);assert.equal(prompts().length,0);
+  // Even while Chromium reports activation, scripts cannot reuse the click.
+  await js(main,`link.click();window.open('${plain}');void 0`);
+  await until(()=>prompts().length===2);assert.deepEqual(opened,[plain]);
+  await tap('https://example.org/?access_token=private');await tap('https://user:pw@example.org/');
+  assert.equal(prompts().length,2);assert.deepEqual(opened,[plain]);
+  await tap(plain+'?from=chat');await tap('http://example.org/help');await tap('https://localhost/');
+  assert.equal(prompts().length,5);assert.deepEqual(opened,[plain]);
+  await js(main,`link.onpointerdown=()=>{link.href='https://example.org/replaced'};void 0`);
+  await tap(plain);assert.equal(prompts().at(-1).detail,'https://example.org/replaced');
+  await js(main,`link.onpointerdown=null;link.onclick=e=>e.preventDefault();void 0`);
+  await tap(plain);assert.equal(prompts().length,6);
+  await js(main,`link.onclick=null;link.focus()`);
+  for(const type of ['keyDown','keyUp'])main.webContents.sendInputEvent({type,keyCode:'Enter'});
+  await until(()=>opened.length===2);
+  await js(main,`history.pushState({},'', '/api/private')`);
+  await tap(plain);assert.equal(prompts().length,6);assert.deepEqual(opened,[plain,plain]);
+}
 const dirty=`window.onbeforeunload=event=>{event.preventDefault();event.returnValue=''};void 0`;
 async function checkQuit(main){
   const target=path.join(root,'stub.txt');
@@ -98,6 +135,13 @@ async function checkQuit(main){
     item.setSavePath(target);download='started';item.once('done',(_,state)=>{download=state});
   });
   main.webContents.downloadURL(origin+'/stream');await until(()=>download==='started');
+  main.focus();await until(()=>main.isFocused());
+  await main.webContents.executeJavaScript('obd.openClientUpdate()',true);
+  const about=await until(()=>windowAt('/settings.html'));
+  await until(()=>js(about,`!document.querySelector('#about').hidden`));
+  await press(about,'#updateAction');assert.match(dialogs.at(-1).detail,/中断文件传输/);
+  assert.doesNotMatch(dialogs.at(-1).detail,/远程桌面/);assert.equal(restarts,0);
+  about.close();await until(()=>about.isDestroyed());
   const notes=await open(main,'/notes');
   await js(notes,dirty);
   const before=shortcuts.size;
@@ -109,13 +153,21 @@ async function checkQuit(main){
   assert.equal(detachments,0);assert.equal(logouts,0);
   const settings=await open(main,'/settings');
   tray('退出登录');await wait(450);
+  assert.match(dialogs.find(d=>d.message==='退出当前登录？').detail,/中断文件传输/);
   assert.ok(!main.isDestroyed()&&!settings.isDestroyed());assert.equal(logouts,0);assert.equal(detachments,0);
   const updates=require('../src/updates.cjs');
   await updates.action('restart');await wait(450);
   assert.equal(restarts,0);assert.equal(exits,0);assert.equal(detachments,0);
   assert.equal(download,'started');finishDownload();await until(()=>download==='completed');
   assert.equal(fs.readFileSync(target,'utf8'),'test '.padEnd(65536)+'ok');
-  confirm=true;await updates.action('restart');await until(()=>exits===1);
+  main.focus();await until(()=>main.isFocused());
+  await main.webContents.executeJavaScript('obd.openClientUpdate()',true);
+  const retry=await until(()=>windowAt('/settings.html'));
+  const beforeRetry=dialogs.length;
+  await press(retry,'#updateAction');await until(()=>dialogs.length>beforeRetry);
+  assert.match(dialogs.at(-1).message,/未保存/);assert.equal(exits,0);
+  confirm=true;await press(retry,'#updateAction');await until(()=>exits===1);
+  assert.equal(dialogs.length,beforeRetry+2,'after the transfer, only the editor needs a decision');
   assert.equal(restarts,1);assert.equal(logouts,0);assert.equal(detachments,1);assert.equal(shortcuts.size,0);
   assert.equal((await reset.cookies.get({name:'openbear_web_session'})).length,1);
 }
@@ -136,6 +188,23 @@ async function drafts(win,write=false){
 }
 async function checkLogout(main){
   const initial=await drafts(main,true);
+  await js(main,`const search=document.createElement('input');document.body.append(search);search.focus()`);
+  await main.webContents.insertText('搜索过');
+  await js(main,`const stored=document.createElement('textarea');stored.dataset.nativeDraftGuard='true';document.body.append(stored);stored.focus()`);
+  await main.webContents.insertText('可恢复的文字');
+  const noteRoot=fs.readFileSync(path.join(__dirname,'../../web/src/views/NotesView.vue'),'utf8').match(/<section class="kb-notes-page"[^>]*>/)[0];
+  await js(main,`document.body.insertAdjacentHTML('beforeend',${JSON.stringify(noteRoot+'<textarea></textarea></section>')});
+    const title=document.querySelector('.kb-notes-page textarea');title.focus()`);
+  await main.webContents.insertText('已保存的标题');
+  await js(main,`title.remove()`);
+  assert.equal(await main.webContents.executeJavaScriptInIsolatedWorld(1001,[{code:'window.nativeFrame.mayHaveDraft()'}]),false);
+  const editor=await open(main,'/chat');await until(()=>editor.isFocused());
+  await js(editor,`const unsaved=document.createElement('textarea');document.body.append(unsaved);unsaved.focus()`);
+  await editor.webContents.insertText('尚在内存中的草稿');
+  tray('退出登录');await until(()=>dialogs.at(-1)?.message.includes('未保存'));
+  assert.equal(logouts,0);assert.equal(detachments,0);assert.equal(await js(editor,'unsaved.value'),'尚在内存中的草稿');
+  editor.close();await until(()=>editor.isDestroyed());
+  const guardCount=dialogs.filter(d=>d.message.includes('未保存')).length;
   main.close();await until(()=>!main.isVisible());assert.equal(logouts,0);tray('显示 OpenBear');await until(()=>main.isVisible());
   async function relogin(id,forget=false){
     const ses=main.webContents.session;
@@ -146,7 +215,9 @@ async function checkLogout(main){
     assert.equal(starts,issued+1,'must obtain a fresh approval');return drafts(main);
   }
   assert.deepEqual(await relogin(1),initial,'same account should recover local text and files');
+  assert.equal(dialogs.filter(d=>d.message.includes('未保存')).length,guardCount,'search and stored edits should not prompt');
   assert.deepEqual(await relogin(2),[null,null],'new owner cannot see previous owner drafts');
+  assert.equal(dialogs.some(d=>d.message==='退出当前登录？'),false,'no generic prompt for a local logout');
   assert.deepEqual(await relogin(1,true),initial,'unbind without wiping data');
   assert.ok(dialogs.some(d=>d.checkboxLabel&&!d.checkboxChecked));
   erase=true;assert.deepEqual(await relogin(1,true),[null,null],'explicit wipe');
@@ -232,8 +303,8 @@ async function run(){
   const legacy=require('../src/policy.cjs').partitionFor(origin);
   if(scenario!=='cancel')fs.writeFileSync(file,JSON.stringify({origin,device:scenario.startsWith('device')?device:null}));
   if(scenario==='prefs')fs.mkdirSync(file+'.new');
-  if(scenario==='device-accept')globalThis.__obdRuntime={running:{version:'1.0.0'},state:{},trust:{},get:()=>null,healthy(){},receive(){},identity(){identityCalls++}};
-  if(scenario==='quit')globalThis.__obdRuntime={running:{version:'1.0.0'},state:{pending:'next'},trust:{},get:()=>({version:'2.0.0'}),healthy(){},receive(){},identity(){}};
+  if(scenario==='device-accept')globalThis.__obdRuntime={updateOrigin:()=>prefs().updateOrigin??origin,running:{version:'1.0.0'},state:{},trust:{},get:()=>null,healthy(){},receive(){},identity(){identityCalls++}};
+  if(scenario==='quit')globalThis.__obdRuntime={updateOrigin:()=>prefs().updateOrigin??origin,running:{version:'1.0.0'},state:{pending:'next'},trust:{},get:()=>({version:'2.0.0'}),healthy(){},receive(){},identity(){}};
   app.whenReady().then(async()=>{
     reset=session.fromPartition(legacy);
     if(scenario!=='cancel')await reset.cookies.set({url:origin,name:'openbear_web_session',value:'1',httpOnly:true,path:'/',expirationDate:Date.now()/1000+3600});
@@ -268,6 +339,7 @@ async function run(){
     assert.ok(!windowAt(origin+'/'),'no implicit fallback to a controller workspace');return;
   }
   const main=await until(()=>windowAt(origin+'/'));
+  if(scenario==='links')await checkLinks(main);
   if(scenario==='quit')await checkQuit(main);
   if(scenario==='clipboard')await checkClipboard(main);
   if(scenario==='preview')await checkPreview(main);
@@ -290,6 +362,6 @@ function end(err){
   if(err)console.error(err);else console.log('PASS: '+scenario);
   app.exit(err?1:0);
 }
-assert.ok(['logout','quit','device','device-lost','device-down','device-accept','prefs','cancel','clipboard','preview','selection','extension'].includes(scenario));
+assert.ok(['logout','quit','links','device','device-lost','device-down','device-accept','prefs','cancel','clipboard','preview','selection','extension'].includes(scenario));
 process.on('uncaughtException',end);process.on('unhandledRejection',end);setTimeout(()=>end(Error('timeout')),40000);
 server.listen(0,'127.0.0.1',()=>run().then(()=>end(),end));

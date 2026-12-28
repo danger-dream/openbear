@@ -12,6 +12,7 @@ import aiohttp
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from app import notifications
 from app.db.maintenance import prune_rows
 from app.lifecycle import wait_for_startup
 from app.logging import get_logger
@@ -62,6 +63,7 @@ def validate_subscription(value: object) -> dict:
 class BrowserPush:
     def __init__(self, db, *, managed=None):
         self.db = db
+        self.host = None
         self.gateway_sessions = None
         if managed is not None and managed.enabled and managed.auth_mode == "gateway":
             from app.managed.push import GatewayPushSessions
@@ -136,48 +138,66 @@ class BrowserPush:
                 "tag": "openbear:" + key, "kind": kind, "createdAt": int(time.time())}
 
     async def enqueue(self, owner: int, conversation: str, key: str, kind: str, *, conn=None,
-                      task_title: str = "", elapsed_seconds: int | None = None):
+                      task_title: str = "", elapsed_seconds: int | None = None, host=None,
+                      notice_type='', override='', mode='inherit', tg_root='', tg_notice=None,
+                      agent_key='', only='', suppressed='', merged=0):
+        # Journal even when there are no active browser subscriptions. Eligibility
+        # is determined at the original business boundary, never from recent chats.
         rows = await self.subscriptions(owner)
-        if not rows:
-            return
+        notice_type = notice_type or {'interaction': 'waiting', 'interrupted': 'failed'}.get(kind, kind)
+
         async def insert(target):
+            if kind == 'interaction' and not await self.interaction_pending(target, key, owner, conversation):
+                return False
             title = task_title
-            # Query after the subscription await, under the same writer transaction
-            # as insertion. A delayed created callback cannot resurrect a resolved
-            # interaction; the delivery worker also checks expiry before sending.
-            if kind == "interaction" and not await self.interaction_pending(target, key, owner, conversation):
-                return
-            now = int(time.time())
-            if not title and conversation:
-                row = await (await target.execute("SELECT title FROM web_conversations WHERE conversation_uuid=? AND owner_chat_id=?",
-                                                 (conversation, owner))).fetchone()
-                if row:
-                    title = str(row["title"] or "").strip() or "未命名会话"
-            payload = json.dumps(self.scoped_payload(self.payload(kind, conversation, key, task_title=title,
-                                             elapsed_seconds=elapsed_seconds)), ensure_ascii=False)
-            for row in rows:
-                await target.execute("""INSERT OR IGNORE INTO web_push_deliveries
-                    (subscription_id,event_key,payload_json,next_attempt_at,created_at) VALUES(?,?,?,?,?)""",
-                    (row["id"], key, payload, now, now))
+            if kind in notifications.SERVICE_BODY:
+                body = notifications.SERVICE_BODY[kind]
+                payload = dict(title='OpenBear', body=body, kind=kind, createdAt=int(time.time()))
+            else:
+                if not title and conversation:
+                    row = await (await target.execute('SELECT title FROM web_conversations WHERE conversation_uuid=? AND owner_chat_id=?',
+                                                      (conversation, owner))).fetchone()
+                    if row:
+                        title = str(row['title'] or '').strip() or '未命名会话'
+                payload = self.payload(kind, conversation, key, task_title=title, elapsed_seconds=elapsed_seconds)
+                body = payload['body'].split('\n')[-1]
+            # A subscription can be withdrawn or rebound between discovery and
+            # acquiring the writer. Never transfer an old event to a new login.
+            live = {(s['id'], s['session_token_hash']) for s in await self.subscriptions(owner)} if rows else set()
+            eligible = [s for s in rows if (s['id'], s['session_token_hash']) in live]
+            return await notifications.publish(target, host or self.host, owner, conversation, key, notice_type,
+                self.scoped_payload(payload), eligible, title=title, body=body, override=override, mode=mode,
+                tg_root=tg_root, tg_notice=tg_notice, agent_key=agent_key, only=only, suppressed=suppressed, merged=merged)
+
         if conn is not None:
-            await insert(conn)
+            queued = await insert(conn)
         else:
-            async with self.db.write_transaction(label="browser-push-enqueue") as target:
-                await insert(target)
+            async with self.db.write_transaction(label='notification-enqueue') as target:
+                queued = await insert(target)
         self.wake.set()
+        return queued
 
     async def observe(self, event: dict, *, owner_chat_id: int, internal_chat_id: int):
         kind = str(event.get("type") or "")
-        if kind not in {"accepted", "done", "error", "stopped"}:
+        if kind not in {"accepted", "done", "error", "stopped", "task_notification", "tool_result", "tool_progress"}:
             return
         root = str(event.get("runUuid") or event.get("rootTurnUuid") or event.get("turnUuid") or "")
         conversation = str(event.get("conversationUuid") or "")
         if not root or not conversation:
             return
+        if kind in {'task_notification', 'tool_result', 'tool_progress'}:
+            from app.web_task_telegram import agent_event, _AGENT_TERMINAL
+            agent = agent_event(event)
+            if (agent and agent['status'] in _AGENT_TERMINAL and not agent['taskUuid'].startswith('collab:')
+                    and not any(event.get(k) for k in ('taskNotificationSilent', 'hidden', 'internal'))):
+                task = agent['taskUuid']
+                await self.enqueue(owner_chat_id, conversation, 'agent:' + task, 'agent', tg_root=root,
+                                   agent_key=f"{root}:agent_finished:{task}:{agent['status']}")
+            return
         event_ms = int(event.get("ts") or 0)
         event_time = event_ms // 1000 if event_ms > 0 else int(time.time())
         if kind == "accepted":
-            if any(event.get(key) for key in ("taskNotificationSilent", "hidden", "internal")) or not await self.subscriptions(owner_chat_id):
+            if any(event.get(key) for key in ("taskNotificationSilent", "hidden", "internal")):
                 return
             await self.db.conn.execute("""INSERT OR IGNORE INTO web_push_runs
                 (root_uuid,conversation_uuid,owner_chat_id,created_at) VALUES(?,?,?,?)""",
@@ -195,7 +215,7 @@ class BrowserPush:
                 # retry. The durable start survives process restarts/steering.
                 elapsed = event_time - run["created_at"] if run["created_at"] > 0 else None
                 await self.enqueue(owner_chat_id, conversation, "run:" + root, status, conn=conn,
-                                   elapsed_seconds=elapsed)
+                                   elapsed_seconds=elapsed, tg_root=root)
         self.wake.set()  # Wake after COMMIT as well, so the reader sees the new row.
 
     async def on_interaction(self, event: str, item: dict):
@@ -205,6 +225,8 @@ class BrowserPush:
             await self.enqueue(int(item["ownerChatId"]), conversation, key, "interaction")
         elif event != "created":
             async with self.db.write_transaction(label="browser-push-interaction-resolved") as conn:
+                await conn.execute("UPDATE notification_events SET read_ms=?,resolved_ms=? WHERE owner=? AND source_key=? AND resolved_ms=0",
+                                   (notifications.now_ms(), notifications.now_ms(), item['ownerChatId'], key))
                 await conn.execute("DELETE FROM web_push_deliveries WHERE event_key=? AND state='pending'", (key,))
 
     @staticmethod
@@ -265,7 +287,7 @@ class BrowserPush:
                         # reconciliation: that timestamp is not execution time.
                         elapsed = ended - row["created_at"] if row["created_at"] > 0 and status != "interrupted" else None
                         await self.enqueue(row["owner_chat_id"], row["conversation_uuid"], "run:" + row["root_uuid"], status,
-                                           conn=conn, elapsed_seconds=elapsed)
+                                           conn=conn, elapsed_seconds=elapsed, tg_root=row['root_uuid'])
                         await conn.execute("UPDATE web_push_deliveries SET created_at=? WHERE event_key=? AND state='pending'",
                                            (ended, "run:" + row["root_uuid"]))
             self.wake.set()
@@ -284,6 +306,8 @@ class BrowserPush:
                 AND o.lifecycle IN ('active','paused','waiting_control')))""", (now - 7 * 86400,)),
         )):
             totals[index] = await prune_rows(self, table, predicate, params)
+        await prune_rows(self, 'notification_events', "created_ms<? AND (interaction='' OR resolved_ms>0)",
+                         ((now - 90 * 86400) * 1000,))
         self._prune_presence()
         return totals[1], totals[0]
 
@@ -334,6 +358,9 @@ class BrowserPush:
         elif payload.get("kind") == "interaction" and not await self.interaction_pending(
                 self.db.conn, row["event_key"], subscription["owner_chat_id"], str(payload.get("conversationUuid") or "")):
             state, error = "suppressed", "interaction_inactive"
+        elif not await notifications.delivery_live(self.db.conn, subscription['owner_chat_id'],
+                notifications.browser_id(row['subscription_id']), 'browser', row['id']):
+            state, error = 'suppressed', 'notice_inactive'
         elif quiet:
             state, error = "suppressed", "foreground"
         else:
@@ -374,5 +401,8 @@ class BrowserPush:
                 raise
             except Exception as exc:
                 log.warning("浏览器推送队列暂不可用", error_type=type(exc).__name__)
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self.wake.wait(), timeout=30)
+            # On Python 3.11 wait_for can swallow shutdown cancellation if
+            # its child waiter just completed. Wait in this task instead.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(30):
+                    await self.wake.wait()

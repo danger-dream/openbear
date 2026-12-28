@@ -38,6 +38,8 @@ function harness({conversationUuid = "conv-a", records = new Map(), fail = null,
 		props, forgetExtensionDraft,
 		draft: {value: ""},
 		draftByConversation: {value: {}},
+		unsavedTextKeys: new Set(),
+		contextEditor: {value: null},
 		restoringDraft: {value: false},
 		attachmentRestoring: {value: false},
 		pendingAttachments: {value: []},
@@ -269,10 +271,40 @@ test("deleting a conversation drops its parked files, previews and stored record
 	assert.deepEqual(h.names(), []);
 });
 
+test('desktop exit depends on recoverable drafts, not past input', async () => {
+	const h = harness();
+	await h.open();
+	const check = () => h.run('hasUnstoredDraft()');
+	assert.equal(check(), false);
+	h.context.contextEditor.value = {hasUnstoredDraft: () => true};
+	assert.equal(check(), true);
+	h.context.contextEditor.value = null;
+	await h.add('saved.txt');
+	assert.equal(check(), false);
+	const large = await h.add('volatile.txt', {bytes: MAX_FILE_BYTES + 1});
+	assert.equal(check(), true);
+	await h.switchTo('conv-b');
+	assert.equal(check(), true);
+	h.run(`releaseSentAttachments('conv-a', new Set([${JSON.stringify(large.id)}]))`);
+	assert.equal(check(), false);
+	h.context.sendPending.value = true;
+	assert.equal(check(), true);
+	h.context.sendPending.value = false;
+	const storage = {setItem(){ throw Error('quota'); }};
+	Object.assign(h.context, {window: {localStorage: storage}, userStorage: value => value, loadDraftStore: () => ({}), DRAFT_STORAGE_KEY: 'drafts'});
+	h.run(between('function saveDraftStore(', 'function draftKey('));
+	h.run(`saveDraftStore({'conv-b':'draft'}, 'conv-b')`);
+	assert.equal(check(), true);
+	storage.setItem = () => {};
+	h.run(`saveDraftStore({'conv-b':'draft'}, 'conv-b')`);
+	assert.equal(check(), false);
+});
+
 test("unavailable browser storage still keeps each conversation's files for this page", async () => {
 	const h = harness({fail: new Error("quota_exceeded")});
 	await h.open();
 	await h.add("shot.png", {type: "image/png"});
+	assert.equal(h.run('hasUnstoredDraft()'), true);
 	await h.switchTo("conv-b");
 	assert.deepEqual(h.names(), []);
 	await h.switchTo("conv-a");

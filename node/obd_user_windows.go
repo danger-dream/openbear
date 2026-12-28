@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -21,8 +22,9 @@ import (
 
 type obdLoginSession struct {
 	obdUser
-	token windows.Token
-	sid   string
+	sessionID uint32
+	token     windows.Token
+	sid       string
 }
 
 func (s *obdLoginSession) close() { s.token.Close() }
@@ -70,21 +72,59 @@ func obdLogin(ctx context.Context) (*obdLoginSession, error) {
 		t.Close()
 		return nil, obdDenied
 	}
-	return &obdLoginSession{obdUser: obdUser{Username: domain + `\` + name, Home: home, Kind: "windows", Locked: locked, Session: session}, token: t, sid: sid}, nil
+	return &obdLoginSession{
+		obdUser:   obdUser{Username: domain + `\` + name, Home: home, Kind: "windows", Locked: locked, Session: session},
+		sessionID: id,
+		token:     t,
+		sid:       sid,
+	}, nil
 }
 
-const obdPipe = `\\.\pipe\OpenBearDesktopUser-`
+const (
+	obdPipe         = `\\.\pipe\OpenBearDesktopUser-`
+	obdWinlogonPipe = `\\.\pipe\OpenBearDesktopWinlogon-`
+)
+
+func obdWinlogonOp(j obdJob) bool {
+	if j.Method != "desktop.interact" {
+		return false
+	}
+	switch j.Params.Op {
+	case "screenshot", "click", "key":
+		return true
+	}
+	return false
+}
 
 // Windows service and GUI sessions cannot inherit each other's handles.
 // Use one private local pipe, with a per-login ACL, one instance, no remote
 // clients and client-PID verification before sending ANY job data.
 func (s *obdLoginSession) run(ctx context.Context, j obdJob) (obdReply, error) {
+	if s.Locked && obdWinlogonOp(j) {
+		reply, err := s.runWinlogon(ctx, j)
+		if !reply.skippedForDesktopChange(err) {
+			return reply, err
+		}
+	}
+	return s.runInDesktop(ctx, j, s.token, "D:P(A;;GA;;;SY)(A;;GRGW;;;"+s.sid+")", obdPipe, "desktop-user-worker", `winsta0\default`, true)
+}
+
+func (s *obdLoginSession) runWinlogon(ctx context.Context, j obdJob) (obdReply, error) {
+	tok, err := windesk.DuplicateSystemTokenForSession(s.sessionID)
+	if err != nil {
+		return obdReply{}, obdDenied
+	}
+	defer tok.Close()
+	return s.runInDesktop(ctx, j, tok, "D:P(A;;GA;;;SY)", obdWinlogonPipe, "desktop-winlogon-worker", `winsta0\Winlogon`, false)
+}
+
+func (s *obdLoginSession) runInDesktop(ctx context.Context, j obdJob, tok windows.Token, sddl, pipePrefix, workerCmd, desktop string, withUserEnv bool) (obdReply, error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return obdReply{}, obdDenied
 	}
-	name := obdPipe + hex.EncodeToString(nonce[:])
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GRGW;;;" + s.sid + ")")
+	name := pipePrefix + hex.EncodeToString(nonce[:])
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return obdReply{}, obdDenied
 	}
@@ -102,16 +142,22 @@ func (s *obdLoginSession) run(ctx context.Context, j obdJob) (obdReply, error) {
 		return obdReply{}, obdDenied
 	}
 	var env *uint16
-	if windows.CreateEnvironmentBlock(&env, s.token, false) != nil {
-		return obdReply{}, obdDenied
+	if withUserEnv {
+		if windows.CreateEnvironmentBlock(&env, tok, false) != nil {
+			return obdReply{}, obdDenied
+		}
+		defer windows.DestroyEnvironmentBlock(env)
 	}
-	defer windows.DestroyEnvironmentBlock(env)
-	si := windows.StartupInfo{Desktop: windows.StringToUTF16Ptr(`winsta0\default`)}
+	si := windows.StartupInfo{Desktop: windows.StringToUTF16Ptr(desktop)}
 	si.Cb = uint32(unsafe.Sizeof(si))
-	line := windows.ComposeCommandLine([]string{exe, "desktop-user-worker", name})
+	line := windows.ComposeCommandLine([]string{exe, workerCmd, name})
+	var dirPtr *uint16
+	if withUserEnv {
+		dirPtr = windows.StringToUTF16Ptr(s.Home)
+	}
 	var pi windows.ProcessInformation
-	if windows.CreateProcessAsUser(s.token, windows.StringToUTF16Ptr(exe), windows.StringToUTF16Ptr(line), nil, nil, false,
-		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW|windows.CREATE_SUSPENDED, env, windows.StringToUTF16Ptr(s.Home), &si, &pi) != nil {
+	if windows.CreateProcessAsUser(tok, windows.StringToUTF16Ptr(exe), windows.StringToUTF16Ptr(line), nil, nil, false,
+		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW|windows.CREATE_SUSPENDED, env, dirPtr, &si, &pi) != nil {
 		return obdReply{}, obdDenied
 	}
 	defer windows.CloseHandle(pi.Process)
@@ -158,7 +204,7 @@ func (s *obdLoginSession) run(ctx context.Context, j obdJob) (obdReply, error) {
 		return obdReply{}, obdDenied
 	}
 	var reply obdReply
-	if json.NewEncoder(pipe).Encode(j) != nil || json.NewDecoder(io.LimitReader(pipe, 14<<20)).Decode(&reply) != nil {
+	if writeOBDJob(pipe, j) != nil || json.NewDecoder(io.LimitReader(pipe, maxMessage)).Decode(&reply) != nil {
 		windows.TerminateJobObject(job, 1)
 		return obdReply{}, obdLost
 	}
@@ -185,6 +231,51 @@ func RunDesktopUserWorker(ctx context.Context, args []string) error {
 	return obdServe(ctx, pipe, pipe)
 }
 
+// RunDesktopWinlogonWorker handles screenshot/click/key on the locked Winlogon
+// desktop only. It never runs commands, opens apps or accesses user files.
+func RunDesktopWinlogonWorker(ctx context.Context, args []string) error {
+	if len(args) != 1 || len(args[0]) != len(obdWinlogonPipe)+32 || !strings.HasPrefix(args[0], obdWinlogonPipe) {
+		return obdBadRequest
+	}
+	if _, err := hex.DecodeString(args[0][len(obdWinlogonPipe):]); err != nil {
+		return obdBadRequest
+	}
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(args[0]), windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+		windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+	if err != nil {
+		return obdDenied
+	}
+	pipe := os.NewFile(uintptr(h), args[0])
+	defer pipe.Close()
+	j, err := readOBDJob(pipe)
+	if err != nil {
+		return err
+	}
+	var reply obdReply
+	if !obdWinlogonOp(j) || !j.Params.valid() {
+		reply = obdReply{Error: obdBadRequest.Error()}
+	} else {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		user32 := windows.NewLazySystemDLL("user32.dll")
+		obdWindowsDPI(user32.NewProc("SetProcessDpiAwarenessContext"), user32.NewProc("SetProcessDPIAware"))
+		if active := windesk.CurrentInputDesktopName(); active != "" && strings.EqualFold(active, "Default") {
+			reply = obdReply{Error: obdSwitchedToDefault}
+		} else {
+			answer, actErr := obdInteractDisplayInput(j.Params.obdOperation)
+			if actErr != nil {
+				reply = obdReply{Error: actErr.Error()}
+			} else if len(answer.Image) > 9<<20 {
+				reply = obdReply{Error: "desktop_result_too_large"}
+			} else {
+				answer.Done = true
+				reply = answer
+			}
+		}
+	}
+	return json.NewEncoder(pipe).Encode(reply)
+}
+
 func obdOwnLogin(u obdUser) bool {
 	_, session, err := obdWindowsIdentity(windows.GetCurrentProcessToken())
 	return err == nil && session == u.Session
@@ -205,54 +296,103 @@ func obdExec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
 	return execWindows(ctx, raw, true)
 }
 
-func obdInteract(ctx context.Context, u obdUser, op obdOperation) (obdReply, error) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	user32 := windows.NewLazySystemDLL("user32.dll")
-	obdWindowsDPI(user32.NewProc("SetProcessDpiAwarenessContext"), user32.NewProc("SetProcessDPIAware"))
-	if !windesk.UserDesktopReady() {
-		return obdReply{}, obdLocked
+func obdKeySupported(code string) bool { return windesk.HasUserKey(code) }
+
+func obdLaunchWindows(op obdOperation) error {
+	target := op.App
+	isURI := strings.Contains(target, "://") || strings.HasPrefix(strings.ToLower(target), "ms-") || strings.HasPrefix(strings.ToLower(target), "shell:")
+	if !isURI {
+		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			ext := strings.ToLower(filepath.Ext(target))
+			if ext == ".exe" || ext == ".com" {
+				cmd := exec.Command(target, op.Args...)
+				if err := cmd.Start(); err == nil {
+					cmd.Process.Release()
+					return nil
+				}
+			}
+		} else if !strings.ContainsAny(target, `\/`) {
+			if resolved, err := exec.LookPath(target); err == nil {
+				ext := strings.ToLower(filepath.Ext(resolved))
+				if ext == ".exe" || ext == ".com" {
+					cmd := exec.Command(resolved, op.Args...)
+					if err := cmd.Start(); err == nil {
+						cmd.Process.Release()
+						return nil
+					}
+				}
+			}
+		}
 	}
-	msg := "允许 OpenBear 执行以下操作吗？\n" + op.prompt()
-	ok, err := windows.MessageBox(0, windows.StringToUTF16Ptr(msg), windows.StringToUTF16Ptr("OpenBear"), windows.MB_YESNO|windows.MB_DEFBUTTON2|windows.MB_SETFOREGROUND)
-	if err != nil || ok != 6 {
-		return obdReply{}, obdDeclined
+	shell32 := windows.NewLazySystemDLL("shell32.dll")
+	shellExec := shell32.NewProc("ShellExecuteW")
+	verbPtr, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return errors.New("desktop_app_launch_failed")
 	}
-	if !windesk.UserDesktopReady() {
-		return obdReply{}, obdLocked
+	filePtr, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return errors.New("desktop_app_launch_failed")
 	}
+	var paramsPtr *uint16
+	if len(op.Args) > 0 {
+		paramsPtr, err = windows.UTF16PtrFromString(windows.ComposeCommandLine(op.Args))
+		if err != nil {
+			return errors.New("desktop_app_launch_failed")
+		}
+	}
+	r, _, _ := shellExec.Call(0, uintptr(unsafe.Pointer(verbPtr)), uintptr(unsafe.Pointer(filePtr)), uintptr(unsafe.Pointer(paramsPtr)), 0, 1) // SW_SHOWNORMAL
+	if r <= 32 {
+		return errors.New("desktop_app_launch_failed")
+	}
+	return nil
+}
+
+func obdInteractDisplayInput(op obdOperation) (obdReply, error) {
 	switch op.Op {
-	case "open_app":
-		app := op.App
-		if !strings.HasSuffix(strings.ToLower(app), ".exe") {
-			app += ".exe"
-		}
-		cmd := exec.Command(app)
-		if err := cmd.Start(); err != nil {
-			return obdReply{}, errors.New("desktop_app_launch_failed")
-		}
-		cmd.Process.Release()
-		return obdReply{}, nil
 	case "screenshot":
 		data, w, h, err := windesk.UserStill()
 		if err != nil {
 			return obdReply{}, err
 		}
 		return obdJPEG(data, w, h)
+	case "key":
+		if op.Text != "" {
+			return obdReply{}, windesk.UserTypeText(op.Text)
+		}
+		return obdReply{}, windesk.UserTap(op.Key, 0, 0)
+	case "click":
+		return obdReply{}, windesk.UserTap("", *op.X, *op.Y)
+	}
+	return obdReply{}, obdBadRequest
+}
+
+func obdInteract(ctx context.Context, u obdUser, op obdOperation) (obdReply, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	obdWindowsDPI(user32.NewProc("SetProcessDpiAwarenessContext"), user32.NewProc("SetProcessDPIAware"))
+	switch op.Op {
+	case "open_app":
+		if err := obdLaunchWindows(op); err != nil {
+			return obdReply{}, err
+		}
+		return obdReply{}, nil
 	case "clipboard_read", "clipboard_write":
 		var value *string
 		if op.Op == "clipboard_write" {
 			value = &op.Text
 		}
-		text, err := windesk.UserClipboard(ctx, value)
+		text, err := windesk.UserClipboard(ctx, value, 0)
+		if errors.Is(err, windesk.ErrClipboardSize) {
+			return obdReply{}, errors.New("desktop_result_too_large")
+		}
 		if err != nil || value == nil && text == "" {
 			return obdReply{}, errors.New("desktop_clipboard_unavailable")
 		}
 		return obdReply{Text: text}, nil
-	case "key":
-		return obdReply{}, windesk.UserTap(op.Key, 0, 0)
-	case "click":
-		return obdReply{}, windesk.UserTap("", *op.X, *op.Y)
+	case "screenshot", "key", "click":
+		return obdInteractDisplayInput(op)
 	}
 	return obdReply{}, obdBadRequest
 }

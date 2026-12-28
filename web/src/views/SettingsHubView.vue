@@ -12,6 +12,7 @@ import "./settings-ui.css";
 const TemplateView = defineLazyView(() => import("./TemplateView.vue"), "提示词模板");
 const LogsView = defineLazyView(() => import("./LogsView.vue"), "系统日志");
 const SettingsView = defineLazyView(() => import("./SettingsView.vue"), "系统设置");
+const NotificationSettingsView = defineLazyView(() => import("./NotificationSettingsView.vue"), "通知管理");
 const SessionsView = defineLazyView(() => import("./SessionsView.vue"), "登录设备");
 const ChannelsView = defineLazyView(() => import("./ChannelsView.vue"), "渠道设置");
 const RathAgentsView = defineLazyView(() => import("./RathAgentsView.vue"), "Agents");
@@ -35,6 +36,7 @@ const sections = [
   { key: "templates", label: "提示词模板", hint: "Prompt 模板与渲染素材", component: TemplateView },
   { key: "agents", label: "Agents", hint: "子 Agent 池和预设能力", component: RathAgentsView },
   { key: "system-settings", label: "系统设置", hint: "运行配置、模型策略、记忆注入", component: SettingsView },
+  { key: "notification-management", label: "通知管理", hint: "接收目标、推送规则和投递记录", component: NotificationSettingsView },
   { key: "sessions", label: "登录设备", hint: desktopClient ? "查看并撤销设备登录" : "查看并撤销浏览器登录", component: SessionsView },
   { key: "logs", label: "系统日志", hint: "审计记录与操作追踪", component: LogsView },
   ...(!desktopClient && authMode.value === 'controller' ? [{ key: "client", label: "客户端", hint: "下载桌面安装包和 ASAR 核心", component: ClientDownloadsView }] : []),

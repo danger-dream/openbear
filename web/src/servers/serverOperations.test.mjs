@@ -14,6 +14,7 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Vue.nextTick(); }
 function harness(path, extra = {}) {
   const scope = Vue.effectScope(), cleanups = [];
   const context = {...Vue, console, JSON, TextEncoder, defineProps: () => ({}), defineEmits: () => () => {}, onMounted: () => {}, onBeforeUnmount: fn => cleanups.push(fn),
+    document: Object.assign(new EventTarget(), {hidden:false}),
     window: {matchMedia: () => ({matches: false, addEventListener() {}, removeEventListener() {}})},
     ElMessage: {success() {}, error() {}, info() {}, warning() {}}, ElMessageBox: {confirm: async () => {}}, ok: x => x, safeError: e => String(e?.message || e), ...extra};
   const source = parse(fs.readFileSync(new URL(path, import.meta.url), 'utf8')).descriptor.scriptSetup.content.replace(/^import[\s\S]*?;\n/gm, '');

@@ -147,13 +147,21 @@ function record(entry){
   return row;
 }
 function render(data){
+  if(data.workspace){
+    const title=data.workspace+' · 下载';
+    document.querySelector('h1').textContent=title;
+    document.title=title;
+  }
   dark=data.dark;colors();progress(data.active,data.count);
   if(data.records){
     const records=$('records');
     const previous=records.firstChild?.dataset.id;
     records.replaceChildren(...data.records.map(record));
     if(previous!==records.firstChild?.dataset.id&&!data.active.length)document.querySelector('main').scrollTop=0;
-    $('count').textContent='本机记录 · '+data.records.length;
+    $('count').textContent=data.cleared&&!data.records.length?'已清空，文件保留':'本机记录 · '+data.records.length;
+    $('undo').hidden=!data.cleared;
+    $('undo').title=data.cleared?`恢复 ${data.cleared} 条记录，关闭下载窗口前有效`:'';
+    $('clear').dataset.action=data.cleared===undefined?'clear':'clearUndoable';
     $('clear').disabled=!data.records.length;
     $('warning').textContent=messages[data.warning]||'';$('warning').hidden=!data.warning;
   }

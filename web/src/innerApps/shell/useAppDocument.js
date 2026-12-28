@@ -1,6 +1,6 @@
 import {computed, onBeforeUnmount, shallowReactive, shallowRef, ref, watch} from 'vue';
 import {request} from '../api.js';
-import {STATE_LIMIT} from '../render/guards.js';
+import {chartIdentity, STATE_LIMIT} from '../render/guards.js';
 
 const conflict = '其他位置已保存更改，未覆盖。当前输入只保留在本页，请在离开前另存。';
 const tooLarge = `未保存：状态超过 ${STATE_LIMIT} 个字符（含格式），请缩短输入。`;
@@ -83,6 +83,7 @@ export function useAppDocument(app, remove) {
     loading.value = false;
     if (!stage.readonly) {
       if (stage.discard) drafts.delete(stage.doc.version);
+      if (stage.restoredFrom) drafts.delete(stage.restoredFrom);
       app.viewState = stage.state;
       select(stage, stage.selection);
     }
@@ -136,8 +137,16 @@ export function useAppDocument(app, remove) {
       }
       const selection = !readonly && app.selectedSnapshot === doc.snapshot && !target.discard &&
         (draft || JSON.stringify(app.viewState) === JSON.stringify(state)) ? app.selection : null;
+      // A live update can beat the debounced save. Only reuse compatible chart
+      // keys, never HTML inputs or indices from a different sample.
+      const previous = current.value, local = drafts.get(previous?.doc.version);
+      const restore = !readonly && !target.discard && !draft && previous && !previous.readonly &&
+        previous.doc.version < doc.version && doc.view !== 'html' && previous.doc.view === doc.view &&
+        local && !local.conflict && Number.isSafeInteger(revision) && local.revision === revision &&
+        local.value.identity === chartIdentity(doc);
       pending.value = shallowReactive({id, doc, readonly, selection, revision, discard: target.discard,
-        state: readonly ? {} : draft?.value ?? state ?? {}});
+        restoredFrom: restore && previous.doc.version,
+        state: readonly ? {} : restore ? local.value : draft?.value ?? state ?? {}});
     } catch (e) {
       if (sequence !== id) return;
       if (e.code === 'not_found') remove();

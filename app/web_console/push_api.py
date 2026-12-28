@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from app.managed.push import GatewaySessionInactive, GatewaySessionUnavailable
+from app import notifications
 from app.web_console.core import _COOKIE, _WEB_SESSION_KEY, _sha256
 from app.web_push import validate_subscription
 
@@ -87,6 +88,10 @@ class WebAdminPushMixin:
             existing = await (await conn.execute("SELECT id,owner_chat_id,session_token_hash FROM web_push_subscriptions WHERE endpoint=?", (info["endpoint"],))).fetchone()
             if existing and existing["owner_chat_id"] != session.chat_id:
                 return web.json_response({"ok": False, "error": "subscription_owner_mismatch"}, status=409)
+            if existing and not gateway_origin and existing['session_token_hash'] != session_hash:
+                # Keep this browser's target preferences, never a previous login's backlog.
+                await conn.execute('DELETE FROM web_push_deliveries WHERE subscription_id=?', (existing['id'],))
+                self.browser_push.presence.pop(existing['id'], None)
             if gateway_origin and existing and existing["session_token_hash"] != session_hash:
                 # A device re-registration must not carry queued notifications or
                 # foreground presence from the previous gateway session.
@@ -124,6 +129,8 @@ class WebAdminPushMixin:
             (str(body.get("endpoint") or ""), request[_WEB_SESSION_KEY].chat_id, session_hash))).fetchone()
         if not row:
             return web.json_response({"ok": False, "error": "请先开启本设备通知"}, status=409)
+        if not await notifications.enabled(self.db.conn, row['owner_chat_id'], notifications.browser_id(row['id'])):
+            return web.json_response({"ok": False, "error": "接收目标已停用"}, status=409)
         try:
             status = await self.browser_push.send(dict(row), self.browser_push.payload("test", "", "test:" + str(time.time_ns())))
         except GatewaySessionInactive:

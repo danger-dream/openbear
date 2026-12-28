@@ -11,11 +11,9 @@ const dec = new TextDecoder();
 // How long direct routes get before the session starts on the relay; the
 // rest of them carry on and the session switches when one is ready.
 const DIRECT_GRACE = 500;
-// Reconnects in a row before the viewer is shown an error.
-const MAX_RETRIES = 8;
-// Errors from the controller after which a new session may well work: the
-// session or the device's tunnel ended, as a stalled link ends them.
-const RECOVERABLE = new Set(['ended']);
+// Short intervals for a link flap, with a bounded window for a waking host.
+const MAX_RETRIES = 18;
+const RETRY_WINDOW = 35000;
 const encode = s => enc.encode(s);
 export function nativeDesktopWsUrl(serverId, loc = typeof location !== 'undefined' ? location : { protocol: 'https:', host: 'localhost' }) {
   const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -57,6 +55,8 @@ export function connectNative({
   let timer;
   let current;
   let retries = 0;
+  let retryUntil = 0;
+  let connected = false;
   const skipRoutes = new Set();
   let requestControl = Boolean(control);
 
@@ -97,6 +97,7 @@ export function connectNative({
     let waiting = false;
     let rtt = 0;
     let online = false;
+    let relayBytes = null;
     let ended = false;
     let beat;
     let hadError = '';
@@ -117,13 +118,16 @@ export function connectNative({
     function fail(fatal = '', skip = false, code = '') {
       if (ended || stopped) return;
       destroy();
-      if (fatal || retries >= MAX_RETRIES) {
-        emitState('error', path, fatal || '连接已断开，请检查设备后重试。', code || hadCode);
+      const delay = Math.min(2000, 400 * 2 ** retries);
+      if (!retryUntil) retryUntil = Date.now() + RETRY_WINDOW;
+      if (fatal || retries >= MAX_RETRIES || Date.now() + delay > retryUntil) {
+        emitState('error', path, fatal || hadError || '连接已断开，请检查设备后重试。', code || hadCode);
         return;
       }
-      if (skip || !online) skipRoutes.add(path);
-      emitState('connecting', '', '连接中断，正在重新协商…');
-      timer = setTimeout(start, Math.min(5000, 1000 * 2 ** retries++));
+      if ((skip || !online) && path && path !== 'relay') skipRoutes.add(path);
+      retries++;
+      emitState('connecting', '', code === 'recovering' ? '等待设备恢复，正在自动重连…' : '连接中断，正在重新协商…');
+      timer = setTimeout(start, delay);
     }
 
     const sendRaw = p => {
@@ -142,7 +146,7 @@ export function connectNative({
           return false;
         }
         const ack = new Promise(resolve => {
-          const timer = setTimeout(() => fail('', true), 5500);
+          const timer = setTimeout(() => fail('', true), 3000);
           switching = { code, finish(ok) { clearTimeout(timer); switching = null; resolve(ok); } };
         });
         await write(await seal(encode(JSON.stringify({ t: 'switch', action: next.via, code }))));
@@ -186,6 +190,10 @@ export function connectNative({
       if (p[0] === 1) onPacket(1, p.subarray(1), 0);
       else if (p[0] === 6 && p.length > 5) onPacket(1, p.subarray(5), new DataView(p.buffer, p.byteOffset + 1, 4).getUint32(0));
       else return false;
+      if (path === 'relay' && relayBytes !== null) {
+        relayBytes += p.byteLength;
+        current.send({ t: 'relayAck', received: relayBytes });
+      }
       return true;
     }
 
@@ -218,6 +226,11 @@ export function connectNative({
         const m = JSON.parse(dec.decode(p.subarray(1)));
         if (m.t === 'policy' && !online) {
           online = true;
+          connected = true;
+          if (path === 'relay' && m.relayAck === true) {
+            relayBytes = 0;
+            current.send({ t: 'relayAck', received: 0 });
+          }
           onMessage(m);
           emitState('open', path);
           if (path === 'relay') direct?.upgrade(promote);
@@ -253,6 +266,7 @@ export function connectNative({
         if (m.t === 'stats') m.rtt = rtt;
         if (m.t === 'display') {
           retries = 0;
+          retryUntil = 0;
           hadError = '';
           hadCode = '';
         }
@@ -279,7 +293,9 @@ export function connectNative({
       });
       emitState('connecting', '', '正在连接桌面…');
       choosing = true;
-      const selected = await direct.start(DIRECT_GRACE, skipRoutes);
+      const skip = new Set(skipRoutes);
+      skipRoutes.clear();
+      const selected = await direct.start(DIRECT_GRACE, skip);
       choosing = false;
       if (ended) return;
       if (selected && !selected.closed) {
@@ -307,16 +323,19 @@ export function connectNative({
       let m;
       try { m = JSON.parse(data); } catch { return; }
       if (m.t === 'goodbye' && stopped) { destroy(); return; }
-      if (m.t === 'error' && RECOVERABLE.has(m.code) && seal) {
+      if (m.t === 'error' && m.code === 'ended' && (seal || connected)) {
+        // Process an earlier in-band stop/takeover before a transport close.
+        rx.finally(() => fail('', true, 'ended'));
+      } else if (m.t === 'error' && (m.code === 'recovering' || (connected && m.code === 'not_ready' && m.retryable !== false))) {
         hadError = m.message || '';
-        hadCode = m.code;
-        fail('', true);
+        fail('', false, 'recovering');
       } else if (m.t === 'error') {
         fail(m.message || '桌面暂不可用，请稍后重试。', false, m.code || 'error');
       } else if (m.t === 'denied') {
         fail(m.message || '没有远程桌面权限。', false, 'denied');
       } else if (m.t === 'unavailable') {
-        fail(m.message || '设备桌面暂不可用。', false, 'not_ready');
+        if (connected) fail('', false, 'recovering');
+        else fail(m.message || '设备桌面暂不可用。', false, 'not_ready');
       } else if (m.t === 'waiting' && !waiting && !seal) {
         waiting = true;
         last = Date.now();
@@ -330,14 +349,18 @@ export function connectNative({
       }
     };
     sock.onclose = () => {
-      rx.finally(() => waiting ? fail('共享请求已断开，请重新连接。', false, 'ended') : fail(hadError, false, hadCode));
+      rx.finally(() => waiting && !connected ? fail('共享请求已断开，请重新连接。', false, 'ended') : fail(hadError, false, hadCode));
     };
     beat = setInterval(() => {
-      if (waiting && Date.now() - last > 20000) { fail('等待桌面服务响应超时，请重新连接。', false, 'not_ready'); return; }
-      if (!waiting && !choosing && Date.now() - last > (path ? 7500 : 16000)) { fail('', true); return; }
+      if (waiting && Date.now() - last > 14000) {
+        if (connected) fail('', false, 'recovering');
+        else fail('等待桌面服务响应超时，请重新连接。', false, 'not_ready');
+        return;
+      }
+      if (!waiting && !choosing && Date.now() - last > (path ? 5000 : 10000)) { fail('', true); return; }
       if (sock.readyState === 1 && path !== 'relay') sock.send('{"t":"ping"}');
       if (online) current.send({ t: 'ping', time: Date.now(), rtt });
-    }, 1500);
+    }, 1000);
   }
 
   queueMicrotask(start);

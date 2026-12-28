@@ -87,6 +87,20 @@ test('conversation overview: live sections, stored layout, split handoff and pho
   await panel.locator('[data-memory=memo0]').waitFor({timeout: 30000});
   await panel.getByText(app.title, {exact: true}).waitFor();
   assert.equal(await panel.locator('.ov-group').count(), 4);
+  for (const [selector, main] of [['.product:has(.ov-icon)', '.ov-row'], ['.note-row:has(.ov-icon)', '.note-preview'], ['.ov-heading', '.ov-fold']]) {
+    const row = panel.locator(selector).first();
+    for (const part of [main, '.ov-icon']) {
+      await row.locator(part).first().hover();
+      await row.evaluate(async el => Promise.all(el.getAnimations({subtree: true}).filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {}))));
+      const paint = await row.evaluate((el, primary) => {
+        const main = el.querySelector(primary), side = el.querySelector('.ov-icon');
+        const r = el.getBoundingClientRect(), a = main.getBoundingClientRect(), b = side.getBoundingClientRect();
+        return [getComputedStyle(el).backgroundColor, getComputedStyle(main).backgroundColor, r.left <= a.left && a.right <= b.left && b.right <= r.right];
+      }, main);
+      assert.notEqual(paint[0], 'rgba(0, 0, 0, 0)', `${selector}: the whole record owns the background`);
+      assert.deepEqual(paint.slice(1), ['rgba(0, 0, 0, 0)', true], `${selector}: separate controls, one background`);
+    }
+  }
   assert.equal((await page.locator('.conversation-timeline-shell').boundingBox()).width, 752);
   const ball = await page.locator('.assistant-ball').boundingBox();
   const editor = await page.locator('.composer-box').boundingBox();

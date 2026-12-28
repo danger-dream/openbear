@@ -159,6 +159,7 @@ test('a session the controller reports ended reconnects instead of stopping, whi
   created[0].fireMessage(JSON.stringify({ t: 'hello', ticket, nonce, rtc: false }));
   await new Promise(r => setTimeout(r, 30));
   created[0].fireMessage(JSON.stringify({ t: 'error', code: 'ended', message: '远程桌面会话已结束或设备已离线。' }));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(created[0].closed, true);
   assert.equal(states.at(-1).state, 'connecting');
   await new Promise(r => setTimeout(r, 1100));
@@ -174,6 +175,7 @@ test('a session the controller reports ended reconnects instead of stopping, whi
   pkt[0] = 3;
   pkt.set(replaced, 1);
   sock.fireMessage((await serverSeal(pkt)).buffer);
+  sock.fireMessage(JSON.stringify({ t: 'error', code: 'ended' }));
   await new Promise(r => setTimeout(r, 20));
   assert.equal(states.at(-1).state, 'error');
   assert.equal(states.at(-1).code, 'replaced');
@@ -240,4 +242,87 @@ test('waiting state tolerates brief session startup without duplicating open, th
   beat();
   assert.equal(states.at(-1).state, 'error');
   assert.equal(socket.closed, true);
+});
+
+async function waitForPacket(ready) {
+  for (let i = 0; i < 100 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(ready(), 'packet was not processed');
+}
+
+test('relay acknowledges consumed video bytes, including display tags but not audio or status', async t => {
+  const {created, createSocket} = fakeSocketFactory();
+  const link = connectNative({serverId:'desk', rtc:false, createSocket});
+  t.after(() => link.close());
+  await Promise.resolve();
+  const [sock] = created;
+  const ticket = 'A'.repeat(43), nonce = 'relay-progress';
+  const seal = await makePeerCrypto(ticket, nonce, 'out');
+  const open = await makePeerCrypto(ticket, nonce, 'in');
+  sock.fireOpen();
+  sock.fireMessage(JSON.stringify({t:'hello', ticket, nonce}));
+  const wait = n => waitForPacket(() => sock.sent.length >= n);
+  await wait(2);
+  await open(sock.sent[1]);
+  for (const bytes of [[3,...enc.encode('{"t":"policy","relayAck":true}')], [1,9,8], [3,...enc.encode('{"t":"stats"}')], [6,0,0,0,1,4,5]]) {
+    sock.fireMessage((await seal(Uint8Array.from(bytes))).buffer);
+  }
+  await wait(5);
+  for (const [i,received] of [0,3,10].entries()) {
+    const data = JSON.parse(new TextDecoder().decode(await open(sock.sent[i+2])));
+    assert.deepEqual(data, {t:'relayAck', received});
+  }
+});
+
+test('reconnect waits through an offline device and stops on revocation', async t => {
+  const { created, createSocket } = fakeSocketFactory();
+  const states = [];
+  const link = connectNative({ serverId: 'test', rtc: false, createSocket, onState: s => states.push(s) });
+  t.after(() => link.close());
+  await Promise.resolve();
+  created[0].fireOpen();
+  const ticket = 'B'.repeat(43), nonce = 'back';
+  created[0].fireMessage(JSON.stringify({ t: 'hello', ticket, nonce }));
+  const seal = await makePeerCrypto(ticket, nonce, 'out');
+  await waitForPacket(() => created[0].sent.length >= 2);
+  created[0].fireMessage((await seal(Uint8Array.from([3, ...enc.encode('{"t":"policy"}')]))).buffer);
+  await waitForPacket(() => states.at(-1).state === 'open');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [code, delay] of [['ended', 400], ['not_ready', 800], ['recovering', 1600], ['recovering', 2000]]) {
+    const count = created.length;
+    created.at(-1).fireMessage(JSON.stringify({ t: 'error', code }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(states.at(-1).state, 'connecting');
+    if (code !== 'ended') assert.match(states.at(-1).detail, /等待设备恢复/);
+    t.mock.timers.tick(delay - 1);
+    assert.equal(created.length, count);
+    t.mock.timers.tick(1);
+    assert.equal(created.length, count + 1);
+    created.at(-1).fireOpen();
+  }
+  created.at(-1).fireMessage(JSON.stringify({ t: 'error', code: 'expired' }));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(90000);
+  assert.equal(created.length, 5);
+  assert.equal(states.at(-1).code, 'expired');
+});
+
+test('startup recovery is bounded and a manual close cancels scheduled attempts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const cancel of [false, true]) {
+    const { created, createSocket } = fakeSocketFactory();
+    const states = [];
+    const link = connectNative({ serverId: 'test', rtc: false, createSocket, onState: s => states.push(s) });
+    await Promise.resolve();
+    for (let i = 0; i < 24; i++) {
+      const sock = created.at(-1);
+      sock.fireOpen();
+      sock.fireMessage(JSON.stringify({ t: 'error', code: 'recovering' }));
+      if (cancel) link.close();
+      t.mock.timers.tick(2000);
+      if (created.at(-1) === sock) break;
+    }
+    assert.equal(created.length, cancel ? 1 : 18);
+    if (!cancel) assert.equal(states.at(-1).state, 'error');
+    link.close();
+  }
 });

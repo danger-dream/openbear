@@ -3,6 +3,14 @@ const unsafe = /[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]|---
 
 export const STATE_LIMIT = 65536;
 
+export function chartIdentity(doc) {
+  const fields = doc.fields || {};
+  // Duplicate table rows can only be identified within their original sample.
+  return doc.view === 'compare' && Array.isArray(fields.columns) ?
+    JSON.stringify([doc.view, fields.columns, doc.version, doc.snapshot]) :
+    JSON.stringify([doc.view, fields.id || fields.label, fields.time, fields.series]);
+}
+
 export function plain(value) {
   return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 }

@@ -167,12 +167,47 @@ export function createPushClient(win, request = pushRequest) {
   };
 }
 
-export function installPushNavigation(win, navigate) {
+// Reconcile the browser's own alerts from the authenticated inbox. A list
+// request has no device id: `notify: false` alone says nothing about Web Push.
+export async function retractReadPush(win, items, departed = []) {
+  if (!win.navigator?.serviceWorker || !ownSubscription(win)) return;
+  const expired = new Set();
+  for (const item of [...departed, ...items.filter(row => row.resolved || row.read)]) {
+    if (item.id) expired.add('ob-notice:' + item.id);
+    // Workers installed before the journal used the interaction's stable id.
+    if (item.interactionId) expired.add('openbear:interaction:' + item.interactionId);
+  }
+  if (!expired.size) return;
+  try {
+    const registration = await win.navigator.serviceWorker.getRegistration('/');
+    const notices = await registration?.getNotifications?.() || [];
+    if (!ownSubscription(win) || pageSession.blocked) return;
+    for (const notice of notices) {
+      if ((isGateway() || notice.data?.gateway || notice.data?.instanceId) && notice.data?.instanceId !== pageSession.instanceId) continue;
+      if (expired.has(notice.tag)) notice.close();
+    }
+  } catch { /* Without Notification permission, the inbox still works. */ }
+}
+
+// Capture the one-use ID before the app normalizes away the launch query.
+// A gateway click is valid only for the instance bound to this document.
+export function pushNotice(win, url = win.location.href) {
+  const target = notificationTarget(url, win.location.origin);
+  if (!target || !notificationInstanceMatches(target)) return null;
+  const {pathname, searchParams} = new URL(target, win.location.origin);
+  const id = searchParams.get('noticeId');
+  if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
+  return {id, conversationUuid:pathname === '/chat' ? searchParams.get('id') || '' : ''};
+}
+
+export function installPushNavigation(win, navigate, openNotice) {
   const listener = async event => {
     if (event.data?.type !== "openbear:notification-open") return;
     try {
       const target = notificationTarget(event.data.url, win.location.origin);
       if (!target || !notificationInstanceMatches(target)) return;
+      const notice = openNotice && pushNotice(win, target);
+      if (notice) return await openNotice(notice);
       if (target !== win.location.pathname + win.location.search && await navigate(target) === false) return;
       // Also reveal the device card when system settings is already mounted.
       win.dispatchEvent(new win.Event("openbear:notification-navigated"));

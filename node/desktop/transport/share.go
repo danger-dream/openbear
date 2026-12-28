@@ -22,11 +22,13 @@ const (
 	LocalAddress = "127.0.0.1:19489"
 	signature    = "OBDesk/1\n"
 	// stallLimit is how long a stalled viewer or controller link holds a
-	// session. The viewer reconnects on a fresh connection after 7.5 s
+	// session. The viewer reconnects on a fresh connection after 5 s
 	// without data and its new session takes this one over, so this only
 	// ends sessions nobody comes back to.
 	stallLimit = 20 * time.Second
 )
+
+var ErrAgentStarting = errors.New("桌面会话助手尚未就绪")
 
 var errReplaced = errors.New("taken over by a newer session")
 
@@ -282,6 +284,9 @@ func serveClient(parent context.Context, conn net.Conn, opts ServeOptions, activ
 	if err != nil || worker == nil || worker.In == nil || worker.Out == nil || ctx.Err() != nil {
 		end.set("capture worker did not start")
 		msg := Envelope{"t": "error", "code": "denied"}
+		if errors.Is(err, ErrAgentStarting) {
+			msg["code"] = "recovering"
+		}
 		if err != nil {
 			msg["message"] = err.Error()
 		}

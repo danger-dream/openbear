@@ -28,7 +28,8 @@
   </main>
   <footer>
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></svg>
-    <span id="count"></span>
+    <span id="count" role="status"></span>
+    <button id="undo" data-action="undoClear" hidden>撤销清空</button>
     <button id="clear" data-action="clear" title="清空下载记录，保留本地文件" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7"/></svg>
       清空记录

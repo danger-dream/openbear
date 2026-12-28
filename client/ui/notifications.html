@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>通知中心 · OpenBear Desktop</title>
+  <link rel="stylesheet" href="shell.css">
+  <link rel="stylesheet" href="notifications.css">
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true">
+    <defs>
+      <g id="done"><circle cx="12" cy="12" r="9.5"/><path d="m8 12 3 3 5-6"/></g>
+      <g id="failed"><circle cx="12" cy="12" r="9.5"/><path d="M12 7v5m0 4h.01"/></g>
+      <g id="waiting"><circle cx="12" cy="12" r="9.5"/><path d="M9.2 9a2.9 2.9 0 0 1 5.8.5c0 2.5-3 2.5-3 4m0 3h.01"/></g>
+      <g id="cron"><path d="M20 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h5M7 2v4m9-4v4M3 9h17"/><circle cx="17" cy="17" r="5"/><path d="M17 14.5V17l1.5 1"/></g>
+      <g id="hook"><path d="M7 17h10M7 17l5-10m5 10-5-10"/><circle cx="12" cy="6" r="3.5"/><circle cx="6.5" cy="17" r="3.5"/><circle cx="17.5" cy="17" r="3.5"/></g>
+      <g id="server"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></g>
+      <g id="bell"><path d="M6 8a6 6 0 1 1 12 0c0 4 1 6 2.3 7.8a.8.8 0 0 1-.7 1.2H4.4a.8.8 0 0 1-.7-1.2C5 14 6 12 6 8M10 21a4 4 0 0 0 4 0"/></g>
+      <path id="checks" d="m2 13 4.5 4.5L17 7M11 16l1.5 1.5L23 7"/>
+    </defs>
+  </svg>
+  <header>
+    <img src="../.generated/icon.png" alt="" draggable="false" width="25" height="25">
+    <h1>通知中心</h1><span id="summary" role="status"></span>
+    <div class="window-actions">
+      <button data-action="min" title="最小化" aria-label="最小化"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      <button data-action="max" title="最大化" aria-label="最大化"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1"/><path d="M8 8V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-3"/></svg></button>
+      <button data-action="close" title="关闭" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
+    </div>
+  </header>
+  <nav>
+    <div class="scope" role="group" aria-label="主控范围">
+      <button data-scope="all" aria-pressed="true">全部主控</button>
+      <button data-scope="here" aria-pressed="false">当前主控</button>
+    </div>
+    <div class="filters" role="group" aria-label="通知筛选">
+      <button data-filter="all" aria-pressed="true">全部</button>
+      <button data-filter="unread" aria-pressed="false">未读</button>
+      <button data-filter="pending" aria-pressed="false">待处理</button>
+      <button data-filter="read" aria-pressed="false">历史</button>
+      <button data-action="readAll" title="全部标为已读，不含待确认" aria-label="全部标为已读，不含待确认" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#checks"/></svg></button>
+      <button data-action="settings" title="通知设置" aria-label="通知设置" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h3m4 0h11M3 16h11m4 0h3"/><circle cx="8" cy="8" r="2.5"/><circle cx="16" cy="16" r="2.5"/></svg></button>
+    </div>
+  </nav>
+  <aside id="statusLine" role="status" hidden></aside>
+  <main>
+    <ul id="events" aria-label="通知列表"></ul>
+    <div id="empty" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#checks"/></svg><h2></h2></div>
+  </main>
+  <footer>待确认事项需在会话中处理，标为已读不会确认。</footer>
+  <div id="feedback" role="alert" hidden></div>
+  <template id="event">
+    <li>
+      <button data-action="open">
+        <span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><use/></svg></span>
+        <span class="copy">
+          <span class="meta"><bdi class="host"></bdi><span class="kind"></span><span class="state"></span></span>
+          <strong></strong><span class="detail"></span>
+        </span>
+      </button>
+      <div class="actions">
+        <time></time>
+        <button data-action="read" title="标为已读" aria-label="标为已读"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg></button>
+      </div>
+    </li>
+  </template>
+  <script src="notifications.js"></script>
+</body>
+</html>

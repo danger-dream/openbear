@@ -25,7 +25,7 @@ func directRoute(via string) bool {
 // original relay. Both directions keep the same strictly ordered AES boxes.
 func (s *call) handoff(ch chan<- handoff, via, code string) (string, bool) {
 	change := handoff{code: code, resume: make(chan packet, 1)}
-	timer := time.NewTimer(6 * time.Second)
+	timer := time.NewTimer(3500 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case ch <- change:

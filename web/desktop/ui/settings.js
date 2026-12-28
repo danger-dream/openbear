@@ -4,7 +4,8 @@ const command=name=>document.querySelector(`[data-command="${name}"]`);
 const root=document.documentElement;
 const mac=settings.platform==='darwin',windows=settings.platform==='win32';
 const scheme=matchMedia('(prefers-color-scheme: dark)');
-let state,recording,feedbackTimer,navigation,preferences;
+let state,recording,feedbackTimer,navigation,preferences,workspaceUI;
+const preferenceInputs=document.querySelectorAll('main input,main select:not(#updateOrigin)');
 
 function frame(){
   root.classList.add(mac?'obd-mac':windows?'obd-win':'obd-linux');
@@ -89,7 +90,8 @@ function renderUpdate(data){
   checking.textContent=data.state==='downloading'&&!data.verifying?(data.paused?'继续下载':'暂停下载'):'检查更新';
   checking.disabled=!data.runtime||data.state==='checking'||data.state==='offline'||data.state==='downloading'&&data.verifying;
   checking.onclick=()=>send(data.state==='downloading'?(data.paused?'resume':'pause'):'check');
-  $('previous').textContent=data.previous?`版本 ${data.previous}`:'本机暂无可恢复的版本';
+  $('previous').textContent=data.previous?`版本 ${data.previous} · 恢复后下次启动生效`:'本机暂无可恢复的版本';
+  command('rollback').onclick=()=>send('rollback',data.previous);
   command('rollback').disabled=busy||!data.previous||!!data.pending;
   $('dev').disabled=!data.canDev||busy;
   $('devHint').textContent=data.canDev?'接收这台电脑信任的开发版本':'本机未配置信任的开发密钥';
@@ -108,7 +110,7 @@ function renderUpdate(data){
     $('target').textContent=version?prefix+version:'客户端安装包';
     $('updateAction').textContent=action[1];
     $('updateAction').disabled=busy;
-    $('updateAction').onclick=()=>send(action[0]);
+    $('updateAction').onclick=()=>send(action[0],data.pending||undefined);
   }
 }
 function renderKeys(){
@@ -127,7 +129,7 @@ function renderKeys(){
   $('keyWarning').hidden=!state.keyWarning;
 }
 function setupChoices(rules){
-  for(const el of document.querySelectorAll('main select:not(#display)')){
+  for(const el of document.querySelectorAll('main select:not(#display,#updateOrigin)')){
     el.replaceChildren(...rules.options[el.id].map(([value,label,macLabel])=>{
       const suffix=el.id==='duration'&&value===rules.defaults.duration?'（默认）':'';
       return new Option((mac&&macLabel||label)+suffix,value);
@@ -143,7 +145,7 @@ function render(data){
     if(!options.some(([id])=>id===data.display))options.push([data.display,'已断开，暂用主屏']);
     $('display').replaceChildren(...options.map(([id,label])=>new Option(label,id)));
   }
-  for(const el of document.querySelectorAll('main input,main select')){
+  for(const el of preferenceInputs){
     if(el.type==='checkbox')el.checked=data[el.id]??data.update[el.id];
     else el.value=data[el.id];
   }
@@ -153,17 +155,19 @@ function render(data){
   $('background').disabled=!data.canStart||!data.start;
   for(const id of ['completed','failed','waiting'])$(id).disabled=!data.notices;
   $('screen').dataset.corner=data.position;
+  workspaceUI?.render(data.workspaces);
   renderUpdate(data.update);renderKeys();navigation.update(data);
 }
-async function send(name,value){
+async function send(name,value,onError=message=>feedback(message,true)){
   try{
     const result=await settings.change(name,value);
     render(result.state);
-    if(result.error)feedback(result.error,true);
-    else if(result.message)feedback(result.message);
+    if(result.error){onError(result.error);return false}
+    if(result.message)feedback(result.message);
+    return true;
   }catch{
     if(state)render(state);
-    feedback('未能保存设置，请重试。',true);
+    onError('未能保存设置，请重试。');return false;
   }
 }
 function stopRecording(){
@@ -172,7 +176,7 @@ function stopRecording(){
 }
 for(const button of document.querySelectorAll('[data-theme]'))button.onclick=()=>send('appearance',button.dataset.theme);
 for(const button of document.querySelectorAll('[data-command]'))button.onclick=()=>send(button.dataset.command);
-for(const el of document.querySelectorAll('main input,main select'))el.onchange=()=>send(el.id,el.type==='checkbox'?el.checked:el.id==='duration'?Number(el.value):el.value);
+for(const el of preferenceInputs)el.onchange=()=>send(el.id,el.type==='checkbox'?el.checked:el.id==='duration'?Number(el.value):el.value);
 for(const button of document.querySelectorAll('[data-key]')){
   button.onclick=()=>{
     if(recording===button)return stopRecording();
@@ -193,7 +197,10 @@ frame();colors();scheme.onchange=colors;
 settings.load().then(data=>{
   preferences=data.preferences;
   setupChoices(preferences);
-  navigation=settingsNavigation(settings,stopRecording,()=>!!recording,data.catalog);
+  // A signed UI may arrive before the core that implements workspace actions.
+  const catalog=data.workspaces?data.catalog:{...data.catalog,local:data.catalog.local.filter(item=>!['workspaces','cache'].includes(item.id))};
+  navigation=settingsNavigation(settings,stopRecording,()=>!!recording,catalog,(section,remote)=>workspaceUI?.select(section,remote));
+  if(data.workspaces)workspaceUI=settingsWorkspaces(send,bytes,()=>navigation.open({section:catalog.updateSection}));
   settings.onChange(render);
   settings.onSection(navigation.open);
   render(data);

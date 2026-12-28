@@ -5,6 +5,7 @@ import {Api} from '../../api.js';
 import ModelSettings from '../ModelSettings.vue';
 import AdaptiveMdEditor from '../AdaptiveMdEditor.vue';
 import Field from '../webhooks/WebhookField.vue';
+import NotificationOverride from '../../notifications/NotificationOverride.vue';
 import CronScriptEditor from './CronScriptEditor.vue';
 import CronDateTime from './CronDateTime.vue';
 import {createCronEditor} from './useCron.js';
@@ -20,6 +21,12 @@ const effective=computed(()=>effectiveModel(draft.config.runConfig,folder.value,
 const inherited=computed(()=>inheritedModel(draft.config.runConfig,folder.value,models.value));
 const errorFor=path=>errors.value.find(item=>item.path===path)?.message;
 const disabled=computed(()=>saving.value || loading.value);
+const notificationModes=computed(()=>{
+  const legacy=[{value:'telegram',label:'Telegram'},{value:'push',label:'Push 推送'},{value:'both',label:'Telegram + Push'}];
+  const modern=Boolean(editor.notifications.targets.value);
+  return [{value:'inherit',label:modern?'按规则通知':'继承系统会话通知'},{value:'silent',label:'静默'},
+    ...legacy.filter(item=>!modern || item.value===draft.config.notifications.mode)];
+});
 const localTimezone=Intl.DateTimeFormat().resolvedOptions().timeZone;
 const timezones=computed(()=>timezoneOptions(draft.config.schedule.timezone));
 const intervalUnit=ref(1);
@@ -71,7 +78,7 @@ defineExpose({canLeave,saving});
 </script>
 <template>
   <el-dialog :model-value="true" :title="job ? `编辑 · ${job.name}` : '新建定时任务'" width="min(900px, calc(100vw - 24px))" append-to-body class="cron-dialog cron-root mobile-viewport-dialog" :before-close="close" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
-    <div ref="root" class="cron-editor">
+    <div ref="root" class="cron-editor" data-native-draft-guard>
       <nav class="cron-tabs" role="tablist" aria-label="定时任务配置" @keydown="navigateTabs"><button v-for="[key,title] in TABS" :id="`cron-tab-${key}`" :key="key" type="button" role="tab" :data-tab="key" :aria-selected="tab===key" :aria-controls="`cron-panel-${key}`" :tabindex="tab===key?0:-1" @click="tab=key">{{ title }}</button></nav>
       <div class="cron-editor-scroll" :class="{'is-instructions':tab==='instructions'}">
         <el-skeleton v-if="loading" :rows="7" animated />
@@ -96,9 +103,11 @@ defineExpose({canLeave,saving});
             </div>
             <p class="cron-note">留空不限制。超时覆盖前置和模型，后置独立限时；预算包含子 Agent，缺失费用忽略，已发出调用可能超额。</p>
             <div class="cron-grid">
-              <Field v-model="draft.config.notifications.mode" label="完成通知" :disabled="disabled" :options="[{value:'inherit',label:'继承系统会话通知'},{value:'silent',label:'静默'},{value:'telegram',label:'Telegram'},{value:'push',label:'Push 推送'},{value:'both',label:'Telegram + Push'}]" />
+              <Field v-model="draft.config.notifications.mode" label="完成通知" :disabled="disabled" :options="notificationModes" />
               <Field label="通知范围"><el-checkbox v-model="draft.config.notifications.errorsOnly" :disabled="disabled || draft.config.notifications.mode==='silent'">仅异常通知</el-checkbox></Field>
             </div>
+            <p v-if="editor.notifications.targets.value && !['silent','inherit'].includes(draft.config.notifications.mode)" class="cron-note">此任务使用旧版渠道。改为「按规则通知」后可单独指定接收目标。</p>
+            <NotificationOverride v-else :routing="editor.notifications" :id="job?.id" :mode="draft.config.notifications.mode" :disabled="disabled" />
             <p class="cron-note">后置结束后通知；所选渠道须已在系统中配置。</p>
             <div class="cron-grid">
               <Field v-model="draft.config.conversationRetention.keepLast" path="conversationRetention.keepLast" label="会话保留最近" type="number" nullable :step="1" :min="1" unit="个" :disabled="disabled" :error="errorFor('conversationRetention.keepLast')" />

@@ -7,9 +7,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jezek/xgb/xproto"
 )
 
 func TestScaledSizeAndKeymap(t *testing.T) {
@@ -146,6 +149,9 @@ func TestIDRPreservesHeldInputs(t *testing.T) {
 	if !restartVideoInputs("idr", true, release) || !ctrl || !left {
 		t.Fatal("refresh interrupted Ctrl+drag or blocked its real key/button up")
 	}
+	if !restartVideoInputs("quality", true, release) || !ctrl || !left {
+		t.Fatal("live bitrate change interrupted Ctrl+drag")
+	}
 	if restartVideoInputs("idr", false, release) {
 		t.Fatal("refresh enabled input before the first frame")
 	}
@@ -169,5 +175,37 @@ func TestStalledFirstFrame(t *testing.T) {
 	got := captureViaX11Grab(ctx, x11Monitor{Width: 640, Height: 480}, 640, 480, 30, 4500, false, new(atomic.Uint64), make(chan videoEvent, 1))
 	if got || ctx.Err() != nil || time.Since(started) < firstFrameTimeout {
 		t.Fatal("silent encoder did not yield to backup on its own deadline")
+	}
+}
+
+func TestMappedTextDeadlineAndRestore(t *testing.T) {
+	var keys []xproto.Keysym
+	mapping := func(k xproto.Keysym) error { keys = append(keys, k); return nil }
+	post := func(byte) error { return nil }
+	if err := typeMappedText(t.Context(), "a\r\nb", mapping, post); err != nil || len(keys) != 4 || keys[1] != 0xff0d || keys[3] != 0 {
+		t.Fatal(keys, err)
+	}
+	keys = nil
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	if err := typeMappedText(ctx, strings.Repeat("x", 6000), mapping, post); err != ErrTextTooLong || len(keys) != 0 {
+		t.Fatal("typed before rejection", err)
+	}
+	if err := typeMappedText(ctx, "abc", mapping, func(event byte) error {
+		if event == xproto.KeyRelease {
+			cancel()
+		}
+		return nil
+	}); err != ErrInputIncomplete || len(keys) != 2 || keys[1] != 0 {
+		t.Fatal("cancel did not restore the mapping", keys, err)
+	}
+	keys = nil
+	if err := typeMappedText(t.Context(), "ab", mapping, func(event byte) error {
+		if event == xproto.KeyRelease {
+			return context.Canceled
+		}
+		return nil
+	}); err != ErrInputIncomplete || len(keys) != 2 || keys[1] != 0 {
+		t.Fatal("release error did not restore the mapping", keys, err)
 	}
 }

@@ -1,7 +1,7 @@
 """Servers for the main controller: server administration and diagnostics, from
 adding a server and installing its node to commands, files, billing,
-settings and the mesh network. With the exception of desktop interactions,
-authorization is decided from the conversation as with Bash."""
+settings, desktop actions and the mesh network. Authorization is decided from
+the conversation as with Bash."""
 from __future__ import annotations
 
 import asyncio
@@ -1459,8 +1459,6 @@ class ServersTool:
         # Results about several servers come labelled as a whole already.
         if action not in NODE_DATA or action == 'exec' or not isinstance(result, dict) or 'untrustedData' in result:
             return result
-        if action == 'desktop' and result.get('cancelled'):
-            return result  # a human answer, not a node response
         if action in ('batch_install', 'batch_install_status'):
             return _untrusted(result, '（job.items 中的各台服务器）')
         item = result.get('item') if isinstance(result.get('item'), dict) else {}
@@ -1471,7 +1469,8 @@ class ServersTool:
         if action not in ACTIONS or not isinstance(params, dict):
             raise InstanceError('invalid_action')
         owner = await self.owner(ctx)
-        if (action in MUTATING or action in ('update_browser', 'update_client') and params.get('check') is not True) and not await automatic_changes_allowed(self.service.db.conn, ctx):
+        if (action in MUTATING and not (action == 'desktop' and params.get('op') == 'info')
+                or action in ('update_browser', 'update_client') and params.get('check') is not True) and not await automatic_changes_allowed(self.service.db.conn, ctx):
             raise InstanceError('automatic_mutation_forbidden', 403)
         if action == 'describe':
             return self.describe(params.get('action', params.get('topic')))
@@ -2004,13 +2003,35 @@ class ServersTool:
         return _bounded_read(await self.service.update_browser(owner, server_id, data, source='ai', origin=await self.origin(ctx)))
 
     async def do_desktop(self, owner, server_id, params, ctx):
-        if await automatic_turn(self.service.db.conn, ctx):
-            raise InstanceError('desktop_human_turn_required', 403)
         sid = self.need_server(server_id)
         item = await self.service.registry.get(owner, sid)
         name = _clean(str(item.get('name') or sid)).replace('\n', ' ').replace('\r', ' ')[:160]
         target = {'owner': owner, 'service': self.service, 'serverId': sid, 'name': name}
-        return await desktop_user.desktop_action(target, params, ctx, await self.origin(ctx))
+        result = await desktop_user.desktop_action(target, params, ctx, await self.origin(ctx))
+        if params.get('op') != 'clipboard_read' or not result.get('ok'):
+            return result
+        data = result.pop('text').encode()
+        offset = params.get('offset', 0)
+        node_paged = 'totalBytes' in result
+        total_bytes = result.pop('totalBytes', len(data))
+        base_offset = result.pop('offset', 0)
+        version = result.pop('clipboardVersion', None)
+        rel = offset - base_offset if node_paged else offset
+        if rel < 0 or offset > total_bytes or rel > len(data) or (rel < len(data) and data[rel] & 0xc0 == 0x80):
+            raise InstanceError('invalid_offset')
+
+        if offset and offset < total_bytes and not params.get('clipboardVersion'):
+            raise InstanceError('clipboard_version_required')
+        if 'clipboardVersion' in params and params['clipboardVersion'] != version:
+            raise InstanceError('desktop_clipboard_changed', 409)
+
+        def render(text, size):
+            end = offset + size
+            return {**result, 'text': text, 'offset': offset, 'totalBytes': total_bytes, 'eof': end == total_bytes,
+                    **({'nextOffset': end, 'clipboardVersion': version} if end < total_bytes else {})}
+
+        part = data[rel:rel + 4 * OUTPUT_BUDGET]
+        return _byte_page(part, render, eof=offset + len(part) == total_bytes)
 
     async def do_browser(self, owner, server_id, params, ctx):
         return await self.service.browser_status(owner, server_id)
@@ -3502,8 +3523,7 @@ CONTRACTS = {
 RULES = ('Commands and writes act as root (Windows: SYSTEM) on real servers: run only what the task needs, prefer read-only inspection first. '
          'Check get.platform first: Windows runs PowerShell, Linux and macOS run bash (sh when there is no bash). '
          'Use job_start for anything longer than a few minutes or that must outlive this call (builds, downloads, servers), then job_wait. '
-         'Only desktop interactions have their own mandatory per-action human and on-device confirmations. Otherwise, like Bash, '
-         'do what the user asked directly; ask first only for destructive or hard-to-reverse '
+         'Like Bash, do what the user asked directly (including desktop actions); ask first only for destructive or hard-to-reverse '
          'effects the user has not authorized, such as deleting data, uninstalling a node or deleting a server. '
          'The interactive web terminal is for the user; use exec instead. '
          'effectState unknown means the command may still have run: check before repeating it. '
@@ -3515,7 +3535,7 @@ RULES = ('Commands and writes act as root (Windows: SYSTEM) on real servers: run
          'servers and instances (its allowServerChanges); the others answer automatic_mutation_forbidden.')
 # One line per action for describe's index.
 SUMMARIES = {
-    'desktop': 'desktop login info; one confirmed screenshot, text clipboard read/write, app launch, click or key press',
+    'desktop': 'desktop login info; direct screenshot, text clipboard read/write, app launch, click or key/text input (supports unattended, locked, and active remote-desktop sessions)',
     'processes': 'top processes, sorted and limited', 'host_details': 'hardware, disks, mounts and interfaces',
     'addresses': 'network interfaces and addresses', 'ip_intel': 'IP intelligence and saved port results', 'ip_ports': 'last saved port scan, without scanning',
     'bgp': 'BGP prefix and upstream graph', 'traffic_history': 'hourly/daily/monthly traffic buckets', 'disk_history': 'partition usage history',
@@ -3603,8 +3623,6 @@ def register_server_tools(registry, service, secret_source=None):
         try:
             result = await tool.dispatch(args.get('action'), args.get('params', {}), current_tool_context())
             encoded = json.dumps(result, ensure_ascii=False)
-            if args.get('action') == 'desktop' and result.get('cancelled'):
-                return ToolOutcome(encoded, 'cancelled', 'not_started', business_success=False)
             if args.get('action') == 'add' and result.get('created') and result.get('ok') is False:
                 return ToolOutcome(encoded, 'failed', 'reported', business_success=False)
             # A transfer that may have committed leaves the whole call's effect unknown.
@@ -3644,8 +3662,8 @@ def register_server_tools(registry, service, secret_source=None):
                  'job_start takes until/waitSeconds to wait for a match or the end in the same call. '
                  'describe gives an index of every action with the rules; describe {action} gives one action\'s contract '
                  '(action=diagnostics, browser_all, commands, files, mesh_all, ddns or bench a group). Commands and file writes run as root (Windows: SYSTEM) on real servers; keep them to what the task '
-                 'needs. desktop reports the signed-in user or requests one desktop action (screenshot, clipboard, open_app, click, key); '
-                 'interactions require a human turn, confirmation here and on the device. Do not bypass these gates via commands. '
-                 'Other actions, like Bash, do not ask: ask first only for destructive steps the user has not authorized. Main controller only.',
+                 'needs. desktop reports the signed-in user or runs a direct desktop action (screenshot, clipboard, open_app, click, key/text), '
+                 'including unattended, locked, and active remote-desktop sessions, without extra per-action confirmations. '
+                 'Like Bash, actions do not ask: ask first only for destructive steps the user has not authorized. Main controller only.',
                  {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ACTIONS}, 'params': {'type': 'object'}}, 'required': ['action'], 'additionalProperties': False},
                  handler, visibility={'main'}, effect_scope='server')

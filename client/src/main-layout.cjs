@@ -30,7 +30,7 @@ function savedDisplay(screen,layout,rule){
   if(layout&&rule.restore.display==='saved')return screen?.getAllDisplays().find(d=>d.id===layout.displayId);
 }
 function memoryEnabled(prefs,{memory}){
-  return !!memory&&(prefs.state[memory.preference]??memory.defaultEnabled)===true;
+  return !!prefs&&!!memory&&(prefs.state[memory.preference]??memory.defaultEnabled)===true;
 }
 // Older window requests supply an address. Select only the declared fields, not a full URL, for the storage key.
 function windowFields(address){
@@ -63,14 +63,47 @@ function placeBounds(win,target,display,fixed=false){
     if(valid(adjusted))win.setBounds(adjusted);
   }
 }
-const reveals=new WeakMap();
+// Window bounds and display work areas use the same DIP coordinate system, including negative origins.
+function popupRegion(screen,main){
+  const win=main&&!main.isDestroyed?.()?main:null;
+  const minimized=win?.isMinimized?.();
+  const bounds=minimized?win.getNormalBounds?.():win?.getBounds?.();
+  const display=valid(bounds)?screen.getDisplayMatching(bounds):screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const work=display.workArea;
+  if(valid(bounds)&&!minimized&&win.isVisible?.()!==false){
+    const x=Math.max(work.x,bounds.x),y=Math.max(work.y,bounds.y);
+    const width=Math.min(work.x+work.width,bounds.x+bounds.width)-x;
+    const height=Math.min(work.y+work.height,bounds.y+bounds.height)-y;
+    if(width>0&&height>0)return {display,area:{x,y,width,height},owner:win};
+  }
+  return {display,area:work,owner:null};
+}
+function popupBounds({area,display},size,kind){
+  const work=display.workArea;
+  const width=Math.min(size.width,work.width),height=Math.min(size.height,work.height);
+  const corner=kind==='downloads'||kind==='notifications';
+  const x=corner&&area.width>=width+32?area.x+area.width-width-16:area.x+Math.floor((area.width-width)/2);
+  const y=corner&&area.height>=height+32?area.y+area.height-height-16:area.y+Math.floor((area.height-height)/2);
+  return {x:clamp(x,work.x,work.x+work.width-width),y:clamp(y,work.y,work.y+work.height-height),width,height};
+}
+const reveals=new WeakMap(),placements=new WeakMap();
+function bindPopup(win,screen,main,region,move){
+  placements.set(win,()=>{
+    if(win.isMaximized()||win.isFullScreen()||win.snapped)return;
+    const next=popupRegion(screen,main());
+    if(region.owner===next.owner&&region.display.id===next.display.id&&axes.every(k=>region.area[k]===next.area[k]))return;
+    region=next;move(next);
+  });
+}
 function showWindow(win,inactive=false){
+  placements.get(win)?.();
   if(inactive)win.showInactive();else win.show();
   // Cocoa can omit 'show' while a window is occluded, including on the lock screen.
   reveals.get(win)?.();
 }
-function auxiliaryLayout(key,options,screen,prefs,pathname){
-  const fallback=valid(options)?screen.getDisplayMatching(options):screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+function auxiliaryLayout(key,options,screen,prefs,pathname,main,remember=true){
+  const region=main&&popupRegion(screen,main());
+  const fallback=region?.display||(valid(options)?screen.getDisplayMatching(options):screen.getDisplayNearestPoint(screen.getCursorScreenPoint()));
   // Older callers pass a combined id:path. Never include query parameters or fragments in preferences.
   const [plain]=key.split(/[?#]/,1);
   const split=plain.indexOf(':');
@@ -78,10 +111,10 @@ function auxiliaryLayout(key,options,screen,prefs,pathname){
   const combined=prefix&&Object.hasOwn(surface.rules('windows').windows,prefix);
   const id=combined?prefix:plain;
   const path=pathname??(combined?plain.slice(split+1):'');
-  return trackLayout(options,fallback,screen,prefs,id,path.split(/[?#]/,1)[0]);
+  return trackLayout(options,fallback,screen,remember?prefs:null,id,path.split(/[?#]/,1)[0],region,main);
 }
 function mainLayout(options,fallback,screen,prefs){return trackLayout(options,fallback,screen,prefs,'main')}
-function trackLayout(options,fallback,screen,prefs,id,path=''){
+function trackLayout(options,fallback,screen,prefs,id,path='',region,main){
   function memoryKey(rule){
     let pattern=rule.memoryKey??rule.memory?.key;
     if(!path&&pattern?.includes('{path}'))pattern=rule.memory?.key;
@@ -89,14 +122,15 @@ function trackLayout(options,fallback,screen,prefs,id,path=''){
   }
   const opening=windowRule(id),key=memoryKey(opening);
   const saved=memoryEnabled(prefs,opening)?(key==null?prefs.state.layout:prefs.state.windowLayouts?.[key]):null;
-  const display=savedDisplay(screen,saved,opening)||fallback;
+  const display=region?.display||savedDisplay(screen,saved,opening)||fallback;
   const defaults={...options},fixed=defaults.resizable===false;
   function fit(layout,monitor){
     const rule=windowRule(id);
     return fitBounds(layout,monitor,rule.fitOnOpen?windowOptions(id,monitor.workArea):defaults,rule);
   }
-  const target=fit(saved,display);
-  if(opening.fitOnOpen||valid(saved?.bounds))Object.assign(options,target);
+  const size=fit(saved,display);
+  const target=region?popupBounds(region,size,id):size;
+  if(region||opening.fitOnOpen||valid(saved?.bounds))Object.assign(options,target);
   const minWidth=defaults.minWidth??1,minHeight=defaults.minHeight??1;
   if(!fixed){
     options.minWidth=Math.min(minWidth,display.workArea.width);
@@ -107,7 +141,12 @@ function trackLayout(options,fallback,screen,prefs,id,path=''){
       const {x,y,width,height}=valid(options)?options:target;
       placeBounds(win,{x,y,width,height},display,fixed);
     }
-    let started=false,timer,pending,refitTimer,last,needsFit=false,restoreMax=!fixed&&valid(saved?.bounds)&&saved.maximized===true;
+    if(region)bindPopup(win,screen,main,region,next=>{
+      const monitor=next.display;
+      if(!fixed)win.setMinimumSize(Math.min(minWidth,monitor.workArea.width),Math.min(minHeight,monitor.workArea.height));
+      placeBounds(win,popupBounds(next,win.getBounds(),id),monitor,fixed);
+    });
+    let started=false,timer,pending,refitTimer,last,needsFit=false,restoreMax=!region&&!fixed&&valid(saved?.bounds)&&saved.maximized===true;
     let mapping,frameX=0,frameY=0;
     // On X11 the WM sends intermediate resizes before 'maximize' and even
     // getNormalBounds() can return the maximized rectangle. Keep the last settled one.
@@ -198,4 +237,4 @@ function trackLayout(options,fallback,screen,prefs,id,path=''){
     return {reset,remember,reveal,settle};
   };
 }
-module.exports={mainLayout,auxiliaryLayout,showWindow,fitMain,fitBounds,placeBounds,fractional,savedDisplay,memoryEnabled,windowFields};
+module.exports={mainLayout,auxiliaryLayout,showWindow,popupRegion,popupBounds,bindPopup,fitMain,fitBounds,placeBounds,fractional,savedDisplay,memoryEnabled,windowFields};

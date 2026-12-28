@@ -47,6 +47,7 @@ function template(rows,{state,actions,values,keys},common=[]){
     }else if(row.command!==undefined){
       const name=row.command;
       if(!commands.has(name)||typeof actions[name]!=='function')return [];
+      if(name==='pair'&&state.canPair===false){item.enabled=false;item.label='电脑已关联其他主控'}
       const handler=actions[name];
       if(name==='notices'||name==='start'){
         item.type='checkbox';item.checked=!!state[name];item.click=entry=>handler(entry.checked===true);
@@ -59,11 +60,12 @@ function template(rows,{state,actions,values,keys},common=[]){
   });
 }
 function nativeMenu(items){return require('electron').Menu.buildFromTemplate(items)}
-function buildMenus({state,actions}){
+function buildMenus({state,actions,workspaces=[]}){
   const rules=surface.rules('commands');
   const values={downloads:state.downloads,version:state.version,deviceName:state.device?.name,update:updateLabel(state.update)};
   const context={state,actions,values,keys:state.mac?windowBindings(state,'darwin'):[]};
   const common=template(rules.common,context);
+  common.splice(1,0,...workspaces);
   return {menu:nativeMenu(template(rules.tray,context,common)),
     application:state.mac?nativeMenu(template(rules.application,context,common)):null};
 }

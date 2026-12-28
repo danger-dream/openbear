@@ -7,7 +7,7 @@ const {EventEmitter}=require('node:events');
 const {preferences,startup,readStartup,backgroundLaunch,localPreferences,validPreference}=require('../src/preferences.cjs');
 const surface=require('../src/surface.cjs');
 const {defaults,descriptor,accelerator,shortcuts,validKeys}=require('../src/shortcuts.cjs');
-const {fitMain,mainLayout,auxiliaryLayout}=require('../src/main-layout.cjs');
+const {fitMain,mainLayout,auxiliaryLayout,popupBounds,popupRegion,showWindow}=require('../src/main-layout.cjs');
 const {desktopWindow}=require('../src/desktop-window.cjs');
 const {Notices}=require('../src/notices.cjs');
 // Desktop choices can change without replacing the host. Storage access cannot.
@@ -15,6 +15,8 @@ const rules=surface.rules,policy=rules('preferences');
 assert.deepEqual(policy.defaults,{notices:true,start:false,background:false,closeMode:'hide',rememberMain:true,rememberAux:true,
   rememberDesktop:true,completed:true,failed:true,waiting:true,display:'cursor',position:'bottom-right',duration:8500,appearance:null});
 assert.deepEqual({...localPreferences({}),appearance:null},policy.defaults);
+assert.equal(localPreferences({display:'workspace'}).display,'cursor','recover the screen default for the temporary build');
+assert.equal(localPreferences({display:'pointer'}).display,'cursor');
 for(const [name,choices] of Object.entries(policy.options)){
   assert.ok(choices.some(([value])=>value===policy.defaults[name]));
   for(const [value] of choices)assert.ok(validPreference(name,value));
@@ -161,6 +163,33 @@ const fixed={x:20,y:80,width:430,height:454,resizable:false};
 auxiliaryLayout('login',fixed,screen,aux);assert.deepEqual([fixed.width,fixed.height],[430,454]);
 assert.equal(screen.listenerCount('display-removed'),0);
 current=bounds;
+
+// The cursor and the last saved auxiliary layout are both on the other monitor.
+{
+  let owner={x:142,y:67,width:1030,height:620},hidden=false,minimized=false;
+  const host={getBounds:()=>owner,getNormalBounds:()=>owner,isVisible:()=>!hidden,isMinimized:()=>minimized};
+  const monitors=Object.assign(new EventEmitter(),{getAllDisplays:()=>[left,right],getDisplayMatching:rect=>rect.x<0?left:right,
+    getCursorScreenPoint:()=>({x:-50,y:60}),getDisplayNearestPoint:()=>left});
+  const region=popupRegion(monitors,host),size={width:440,height:350};
+  assert.deepEqual(popupBounds(region,size,'login'),{...size,x:437,y:202});
+  assert.deepEqual(popupBounds(region,size,'downloads'),{...size,x:716,y:321});
+  assert.deepEqual(popupBounds(region,size,'notifications'),{...size,x:716,y:321});
+  const opts=fileOptions(),pref={state:{windowLayouts:{file:{...layout,bounds:{...bounds,...size}}},rememberAux:true},save:prefs.save};
+  const bind=auxiliaryLayout('file',opts,monitors,pref,'',()=>host);
+  assert.deepEqual([opts.x,opts.y,opts.width,opts.height],[427,197,460,360]);
+  let placed={...opts};
+  const popup=Object.assign(new EventEmitter(),{isDestroyed:()=>false,isMinimized:()=>false,isFullScreen:()=>false,isMaximized:()=>false,
+    setMinimumSize(){},getBounds:()=>placed,setBounds:b=>placed=b,show(){this.emit('show')},isVisible:()=>true});
+  bind(popup);showWindow(popup);placed.x=18;showWindow(popup);assert.equal(placed.x,18,'focus must not undo a manual move');
+  owner={x:-1550,y:45,width:1200,height:880};showWindow(popup);
+  assert.deepEqual(placed,{x:-1180,y:305,width:460,height:360});
+  popup.emit('closed');assert.equal(monitors.listenerCount('display-removed'),0);
+  minimized=true;assert.equal(popupRegion(monitors,host).area,left.workArea);
+  minimized=false;hidden=true;assert.equal(popupRegion(monitors,host).area,left.workArea);
+  hidden=false;owner={x:-1750,y:0,width:450,height:300};
+  assert.deepEqual(popupBounds(popupRegion(monitors,host),size,'settings'),{...size,x:-1600,y:30});
+  assert.equal(popupRegion(monitors,null).area,left.workArea);
+}
 
 // Disabling memory must not disable native pixel fitting or overwrite the last manual size.
 const url='https://ob.test/servers?desktop=demo';

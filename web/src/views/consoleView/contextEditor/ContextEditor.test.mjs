@@ -23,6 +23,26 @@ function reply(key, draft=null){return {ok:true,baseline:sample(key),snapshotTok
 function setup(key='one'){const scope=effectScope(), props=reactive({conversationUuid:key,busy:false}), events=[];let exposed;
  const vm=scope.run(()=>Component.setup(props,{expose: value=>{exposed=value;},emit:(...args)=>events.push(args)}));return {scope,props,vm,exposed,events};}
 const settle=async()=>{await Promise.resolve();await nextTick();};
+test('desktop exit follows cached context drafts, pending saves, undo and uncommitted fields', async()=>{
+ Api.contextEditor=async key=>reply(key);
+ const {scope,vm,props,exposed}=setup();
+ const dirty=()=>exposed.hasUnstoredDraft();
+ try {
+  exposed.open();await settle();assert.equal(dirty(),false);
+  vm.addEntry('user');assert.equal(dirty(),true);
+  vm.history('undo');assert.equal(dirty(),false);
+  vm.switchTab('raw');vm.raw.value='{';assert.equal(dirty(),true);
+  vm.refreshRaw();vm.switchTab('structured');assert.equal(dirty(),false);
+  vm.addTool();assert.equal(dirty(),false);vm.entityEditor.value.data.name='draft';assert.equal(dirty(),true);
+  vm.entityEditor.value=null;assert.equal(dirty(),false);
+  vm.setField('system','saved');const pending=deferred();Api.saveContextEditorDraft=()=>pending.promise;
+  const save=vm.saveDraft();vm.setField('system','later');props.conversationUuid='two';await settle();assert.equal(dirty(),true);
+  pending.resolve({ok:true,draft:{revision:1}});await save;assert.equal(dirty(),true);
+  props.conversationUuid='one';await settle();vm.history('undo');assert.equal(dirty(),false);
+  vm.setField('system','more');exposed.close();assert.equal(dirty(),true);
+  exposed.open();await settle();await vm.saveDraft();assert.equal(dirty(),false);
+ }finally{scope.stop();}
+});
 test('keyboard-sized editor uses actual available bounds, restores normal layout, and releases observers', async()=>{
  const priorWindow=globalThis.window, priorObserver=globalThis.ResizeObserver;let observer,disconnected=false;
  let bounds={width:390,height:796},coarse=true;

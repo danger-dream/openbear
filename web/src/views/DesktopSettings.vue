@@ -18,6 +18,7 @@ const loaders = {
   TemplateView: () => import('./TemplateView.vue'),
   RathAgentsView: () => import('./RathAgentsView.vue'),
   SettingsView: () => import('./SettingsView.vue'),
+  NotificationSettingsView: () => import('./NotificationSettingsView.vue'),
   SessionsView: () => import('./SessionsView.vue'),
   LogsView: () => import('./LogsView.vue'),
   ClientDownloadsView: () => import('./ClientDownloadsView.vue'),

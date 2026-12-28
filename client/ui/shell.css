@@ -12,12 +12,13 @@ button:hover { background:var(--ob-hover) }
 button:focus-visible { outline:2px solid var(--ob-blue); outline-offset:2px }
 button:disabled { cursor:wait }
 .login {
-  -webkit-app-region:drag; border-radius:16px; text-align:center;
+  border-radius:16px; text-align:center;
   background:linear-gradient(180deg,var(--ob-apricot-wash),transparent 34%),var(--ob-bg);
   box-shadow:inset 0 0 0 1px var(--ob-border-strong);
 }
 .controls { position:absolute; right:12px; top:10px; display:flex; gap:8px; z-index:1 }
 .controls button { width:26px; height:26px; display:grid; place-items:center; border-radius:50%; background:var(--ob-border) }
+.controls button[hidden] { display:none }
 .controls button:hover { background:var(--ob-border-strong) }
 .controls svg { width:16px; height:16px; stroke:currentColor; stroke-width:1.4 }
 .obd-win .controls { top:0; right:0; gap:0 }
@@ -26,30 +27,66 @@ button:disabled { cursor:wait }
 .obd-win .controls button:hover { background:var(--ob-border) }
 .obd-win .controls button:last-child:hover { background:#c42b1c; color:white }
 .obd-win .controls button:active { opacity:.8 }
-.login header { height:211px; padding-top:58px }
+.login { display:flex; flex-direction:column }
+.login header { flex:none; height:143px; padding-top:33px; position:relative }
 .range { width:100%; position:absolute; inset:0 0 auto; color:var(--ob-apricot-text); pointer-events:none }
-.portrait { width:84px; height:84px; margin:auto; border-radius:50%; overflow:hidden; position:relative; background:linear-gradient(var(--ob-apricot-edge),var(--ob-apricot-tint)) }
-.portrait img { display:block; width:80px; margin:5px 0 0 2px }
-h1 { margin:10px 0 0; font:var(--ob-weight-bold) 24px/30px var(--ob-font-ui); letter-spacing:-.8px; color:var(--ob-text-strong) }
-form { width:min(326px,86%); margin:auto; text-align:left; position:relative }
-label,h2 { display:block; margin:0 0 8px; font-weight:var(--ob-weight-medium) }
-h2 { font-size:var(--ob-size-nav); font-weight:var(--ob-weight-title) }
-input,.main { display:flex; align-items:center; justify-content:center; gap:9px; border-radius:10px; width:100%; height:44px }
-input { padding:0 13px; border:1px solid var(--ob-border-strong); background:var(--ob-surface-raised); user-select:text; outline:none }
+.portrait { width:64px; height:64px; margin:auto; border-radius:50%; overflow:hidden; position:relative; background:linear-gradient(var(--ob-apricot-edge),var(--ob-apricot-tint)) }
+.portrait img { display:block; width:60px; margin:5px auto 0 }
+h1 { position:relative; margin:6px 0 0; font:var(--ob-weight-title) var(--ob-size-title)/var(--ob-line-title) var(--ob-font-ui); color:var(--ob-text-strong) }
+form { -webkit-app-region:no-drag; overflow:auto; scrollbar-width:thin; padding:0 10px 20px; width:min(366px,96%); margin:0 auto; text-align:left; position:relative }
+fieldset { padding:0; border:none; margin:0; min-width:0 }
+label,.marks { display:flex; align-items:center; margin:0 0 5px; gap:8px; font-weight:var(--ob-weight-medium) }
+small { margin-left:auto; font-size:var(--ob-size-caption); line-height:var(--ob-line-caption); color:var(--ob-text-subtle); font-weight:var(--ob-weight-regular) }
+h2 { margin:0; font-size:var(--ob-size-nav); font-weight:var(--ob-weight-title) }
+fieldset>input,.main { display:flex; align-items:center; justify-content:center; gap:9px; border-radius:9px; width:100%; height:40px }
+fieldset>input { padding:0 11px; border:1px solid var(--ob-border-strong); background:var(--ob-surface-raised); user-select:text; outline:none; margin-bottom:12px }
+#origin { font:var(--ob-size-control)/var(--ob-line-control) var(--ob-font-mono) }
+#origin:read-only { background:var(--ob-surface-soft); color:var(--ob-text-subtle) }
 input::placeholder { color:var(--ob-placeholder) }
-input:focus { border-color:var(--ob-apricot-text); box-shadow:0 0 0 3px rgb(var(--ob-apricot-rgb)/.19) }
+fieldset>input:focus { border-color:var(--ob-apricot-text); box-shadow:0 0 0 3px rgb(var(--ob-apricot-rgb)/.19) }
 input[aria-invalid=true] { border-color:var(--ob-danger); box-shadow:0 0 0 3px var(--ob-danger-soft) }
 input:disabled { opacity:1; color:var(--ob-text-subtle) }
-p,#status { font-size:var(--ob-size-control); line-height:var(--ob-line-control); color:var(--ob-text-subtle); margin:9px 0 0 }
-.main { margin-top:10px; font-weight:var(--ob-weight-title); background:var(--ob-chat-button); color:var(--ob-chat-button-text) }
-.main:hover:not(:disabled) { background:color-mix(in srgb,var(--ob-chat-button) 89%,var(--ob-bg)) }
+.marks { padding:4px 0 15px; border-bottom:1px solid var(--ob-border); margin-bottom:8px }
+.marks span { margin-right:auto }
+.marks label { position:relative; margin:0; border-radius:7px; width:34px; height:34px; justify-content:center; color:var(--ob-blue); background:var(--ob-blue-soft) }
+.marks label:has([value=home]) { color:var(--ob-success); background:var(--ob-success-soft) }
+.marks label:has([value=flask]) { color:var(--ob-warning); background:var(--ob-warning-soft) }
+.marks label:has([value=layers]) { color:var(--ob-violet); background:var(--ob-violet-soft) }
+.marks label:has([value=server]) { color:var(--ob-info); background:var(--ob-info-soft) }
+.marks input { position:absolute; inset:0; width:100%; height:100%; opacity:0; margin:0; cursor:pointer }
+.marks label:has(:checked) { outline:2px solid var(--ob-text); outline-offset:1px }
+.marks label:has(:focus-visible),.check input:focus-visible { outline:2px solid var(--ob-blue); outline-offset:2px }
+.marks label:has(:enabled:hover) { box-shadow:inset 0 0 0 1px currentColor }
+.marks svg { width:var(--ob-icon-toolbar); height:var(--ob-icon-toolbar); stroke:currentColor; fill:none; stroke-width:var(--ob-icon-stroke); stroke-linecap:round; stroke-linejoin:round }
+.check { min-height:32px; margin:0; font-weight:var(--ob-weight-regular); cursor:pointer }
+.check input { accent-color:var(--ob-chat-button); width:17px; height:17px; margin:0; cursor:inherit }
+.check:has(:disabled) { color:var(--ob-text-subtle); cursor:default }
+p,#status { font-size:var(--ob-size-control); line-height:var(--ob-line-control); color:var(--ob-text-subtle); margin:6px 0 0; overflow-wrap:anywhere }
+.main,#confirm { margin-top:17px; height:43px; font-weight:var(--ob-weight-title); background:var(--ob-chat-button); color:var(--ob-chat-button-text) }
+.main:hover:not(:disabled),#confirm:hover { background:color-mix(in srgb,var(--ob-chat-button) 89%,var(--ob-bg)) }
 .main:active:not(:disabled) { opacity:.8 }
 .main:disabled svg { display:none }
 .main:disabled::before { content:''; width:13px; height:13px; border:2px solid; border-right-color:transparent; border-radius:50%; animation:spin .75s linear infinite }
-#status { color:var(--ob-danger); overflow-wrap:anywhere }
+#status { color:var(--ob-danger) }
 #status:empty,#setup:has(#status:not(:empty)) #hint { display:none }
-#hint,#status { min-height:40px }
-#pending { text-align:center }
+#pending { text-align:center; padding-top:48px }
+#target { user-select:text }
+dialog { -webkit-app-region:no-drag; width:min(346px,90%); text-align:left; padding:20px; color:inherit; background:var(--ob-bg); border:1px solid var(--ob-border); border-radius:14px; box-shadow:var(--ob-shadow-dialog) }
+dialog::backdrop { background:var(--ob-mask); border-radius:16px }
+dialog>div { display:flex; justify-content:flex-end; gap:8px; margin-top:16px }
+dialog button,#confirm { margin:0; padding:0 14px; height:34px; font-size:var(--ob-size-control) }
+/* Keep native dragging disjoint from the title buttons, including their SVG children. */
+.login:not(:has(dialog[open])) header::after { content:''; position:absolute; inset:0 96px 0 0; -webkit-app-region:drag }
+.login:has(.controls [data-action=min][hidden]) header::after { right:52px }
+.obd-mac .login:not(:has(dialog[open])) header::after { left:82px; right:0 }
+@media(max-height:565px) {
+  .login header { height:91px; padding-top:28px; display:flex; gap:10px; align-items:center; justify-content:center }
+  .portrait { margin:0; width:46px; height:46px }
+  .portrait img { width:44px; margin-top:3px }
+  .range { display:none }
+  h1 { margin:0 }
+  #pending { padding-top:16px }
+}
 #code {
   display:block; margin:14px auto; padding-left:.32em; letter-spacing:.32em;
   font:var(--ob-weight-title) 34px/50px var(--ob-font-mono); color:var(--ob-apricot-text);

@@ -5,7 +5,7 @@ import postcss from "postcss";
 import {parse} from "@vue/compiler-sfc";
 import {Api} from "../../api.js";
 import {createWorkItemsStore} from "./workItems.js";
-import {turnTaskNumbers, workItemCallNumber, workItemToolPreview} from "./workItemsPresentation.js";
+import {isWorkItemMutationFrame, turnTaskNumbers, workItemCallNumber, workItemToolPreview} from "./workItemsPresentation.js";
 
 const read = name => readFileSync(new URL(name, import.meta.url), "utf8");
 
@@ -251,4 +251,62 @@ test("a file on another server names the server and offers no open action", () =
 	const drawer = read("./WorkItemsDrawer.vue");
 	assert.match(drawer, /if \(entry\.server\) return false;/);
 	assert.equal((drawer.match(/<span v-if="entry\.server" class="wi-server">服务器 \{\{ entry\.server \}\}<\/span>/g) || []).length, 2);
+});
+
+test("work item mutation frames detect completed mutating WorkItem tool calls only", () => {
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "start", payload: {toolName: "WorkItem", status: "running", arguments: JSON.stringify({action: "start", number: "3.5"})}},
+		{opType: "tool", lifecycle: "active", status: "running", payload: {toolName: "WorkItem", arguments: JSON.stringify({action: "start", number: "3.5"})}},
+	), false);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({action: "complete", number: "3.4"})}},
+		{opType: "tool", lifecycle: "terminal", status: "completed", payload: {toolName: "WorkItem", arguments: JSON.stringify({action: "complete", number: "3.4"})}},
+	), true);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({ops: [{action: "complete", number: "3.4"}, {action: "start", number: "3.5"}]})}},
+	), true);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "failed", arguments: JSON.stringify({action: "ops", ops: [{action: "complete", number: "3.4"}]})}},
+	), true);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({action: "list"})}},
+	), false);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "WorkItem", status: "completed", arguments: JSON.stringify({action: "get", number: "3"})}},
+	), false);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "tool", action: "end", payload: {toolName: "Edit", status: "completed"}},
+	), false);
+	assert.equal(isWorkItemMutationFrame(
+		{opType: "assistant_message", action: "end", payload: {toolName: "WorkItem", status: "completed"}},
+	), false);
+});
+
+test("tasks refresh once on reconnect or a replayed mutation, never on first connect", async t => {
+	t.mock.timers.enable({apis: ["setTimeout"]});
+	const calls = [];
+	t.mock.method(Api, "workItems", async uuid => { calls.push(uuid); return {tasks: tree(), running: true}; });
+	const store = createWorkItemsStore();
+	store.setConversation("a");
+	t.mock.timers.tick(1);
+	store.socketOpened("a");
+	t.mock.timers.tick(150);
+	assert.deepEqual(calls, ["a"]);
+	store.socketOpened("a");
+	store.changed({conversationUuid: "a"});
+	t.mock.timers.tick(150);
+	assert.deepEqual(calls, ["a", "a"]);
+	const payload = {toolName: "WorkItem", arguments: JSON.stringify({action: "start", number: "4.4.3"})};
+	store.noteOperationFrame({opType: "tool", action: "start", payload: {...payload, status: "running"}});
+	t.mock.timers.tick(150);
+	assert.equal(calls.length, 2);
+	store.noteOperationFrame({opType: "tool", action: "end", payload: {...payload, status: "completed"}});
+	t.mock.timers.tick(150);
+	assert.equal(calls.length, 3);
+	store.setConversation("b");
+	t.mock.timers.tick(1);
+	store.socketOpened("b");
+	store.socketOpened("a");
+	t.mock.timers.tick(150);
+	assert.deepEqual(calls, ["a", "a", "a", "b"]);
 });

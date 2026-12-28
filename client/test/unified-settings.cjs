@@ -71,7 +71,7 @@ async function click(wc,selector){
 let questions=0,signouts=0;
 dialog.showMessageBox=async(_,options)=>{
   if(options.message.includes('未保存'))questions++;
-  if(options.message==='退出当前登录？'){signouts++;return {response:1}}
+  if(options.message==='退出当前登录？')signouts++;
   return {response:0};
 };
 require('../src/main.cjs');
@@ -135,8 +135,13 @@ server.listen(0,'127.0.0.1',async()=>{
   offline=false;await click(local,'#retry');await until(()=>view.getVisible(),'manual reconnect');
   await until(()=>js(panel,`document.querySelector('.tpl-code').innerText.includes('测试草稿')`),'restored draft');
   await select('channels');await wait(panel,'[data-ob-key="model:Demo/aspen"][aria-selected="true"]');await capture('restored');
-  await select('sessions');await click(panel,'.current-device button');
-  await until(()=>signouts===1&&questions===1,'check unsaved edits before logging out');
+  await select('sessions');await wait(panel,'.current-device button');
+  panel.focus();await until(()=>panel.isFocused());
+  await panel.executeJavaScript('obdSettings.logout()',true);
+  await until(()=>signouts===1,'recent activation alone must not sign out');assert.equal(questions,0);
+  await click(panel,'.current-device button');
+  await until(()=>questions===1,'check unsaved edits before logging out');
+  assert.equal(signouts,1,'a real current-device click only needs the draft warning');
   assert(!win.isDestroyed());assert(!settings.isDestroyed());
   win.focus();await until(()=>win.isFocused());await click(win.webContents,'.sidebar-version');await wait(local,'#about');
   assert.equal(find('settings.html'),settings);await capture('about',false);

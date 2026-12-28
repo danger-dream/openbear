@@ -1,8 +1,8 @@
 import {inject, reactive} from "vue";
 import {Api} from "../../api.js";
-import {inSubtree, isClosed, leaves, walk} from "./workItemsPresentation.js";
+import {inSubtree, isClosed, isWorkItemMutationFrame, leaves, walk} from "./workItemsPresentation.js";
 
-export {STATUS_LABELS, ATTENTION, isClosed, walk, leaves, statusOf, topNumber, inSubtree, formatTime, workItemToolPreview, workItemCallNumber, turnTaskNumbers} from "./workItemsPresentation.js";
+export {STATUS_LABELS, ATTENTION, isClosed, walk, leaves, statusOf, topNumber, inSubtree, formatTime, workItemToolPreview, workItemCallNumber, turnTaskNumbers, isWorkItemMutationFrame} from "./workItemsPresentation.js";
 
 // Shared by the task drawer, the composer dock, the transcript and tool rows.
 export const WORK_ITEMS_KEY = Symbol("openbear.workItems");
@@ -12,7 +12,7 @@ export function createWorkItemsStore() {
 		conversationUuid: "", tasks: [], focus: null, running: false, turnFocuses: [],
 		outline: {text: "", tokens: 0}, loaded: false, error: "", revision: 0,
 	});
-	let generation = 0, timer = 0, opener = null;
+	let generation = 0, timer = 0, opener = null, connectedConversationUuid = "";
 	let refreshing = false, restoredTurn = "";
 
 	function reset() {
@@ -65,6 +65,7 @@ export function createWorkItemsStore() {
 		const value = String(uuid || "");
 		if (value === state.conversationUuid) return;
 		generation++;
+		connectedConversationUuid = "";
 		clearTimeout(timer);
 		timer = 0;
 		refreshing = false;
@@ -76,6 +77,18 @@ export function createWorkItemsStore() {
 
 	function changed(event) {
 		if (String(event?.conversationUuid || "") === state.conversationUuid) schedule();
+	}
+
+	function socketOpened(uuid) {
+		const value = String(uuid || "");
+		if (!value || value !== state.conversationUuid) return;
+		const reconnected = connectedConversationUuid === value;
+		connectedConversationUuid = value;
+		if (reconnected) schedule();
+	}
+
+	function noteOperationFrame(frame, operation = null) {
+		if (isWorkItemMutationFrame(frame, operation)) schedule();
 	}
 
 	function find(number) {
@@ -138,7 +151,7 @@ export function createWorkItemsStore() {
 	}
 
 	return {
-		state, refresh, schedule, setConversation, changed, find, currentItems, isCurrent, inFocus, focusFor, focusItems,
+		state, refresh, schedule, setConversation, changed, socketOpened, noteOperationFrame, find, currentItems, isCurrent, inFocus, focusFor, focusItems,
 		attention, summary,
 		setOpener(fn) { opener = typeof fn === "function" ? fn : null; },
 		open(number = "", options = {}) { opener?.(String(number || ""), options); },

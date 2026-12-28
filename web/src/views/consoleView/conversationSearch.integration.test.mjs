@@ -175,6 +175,7 @@ test('actual operation-frame projection keeps an unlocked search reader at the o
     messages:ref([]),chatState:ref({}),window:{requestAnimationFrame:()=>{throw Error('background frame forced tail scroll');}},
     operationFrameBuffer:{block:()=>{}},stateStatsByOpId:new Map(),
     debugFrames:()=>{},mergeLedgerUsageIntoState:()=>{},operationScrollImpact:()=> 'tail',
+    workItems:{schedule(){},changed(){},socketOpened(){},noteOperationFrame(){}},
     mergeScrollImpact:(_old,next)=>next,operationDebugRow:x=>x,
     scheduleOperationStateResync:()=>{throw Error('unexpected revision gap');},
     visibleEventSignatureForMessages:items=>JSON.stringify(items.map(op=>op.opId)),

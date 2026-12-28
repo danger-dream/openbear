@@ -334,10 +334,10 @@ func Options(configPath string) transport.ServeOptions {
 	}
 }
 
-// FFmpeg needs a restart even for an ordinary keyframe request. The target
-// didn't change: preserve the drag/chord and keep accepting its real up events.
+// FFmpeg also restarts for quality changes on the same display. Keep
+// accepting the real key/button releases while the new encoder starts.
 func restartVideoInputs(reason string, ready bool, release func()) bool {
-	if reason == "idr" {
+	if reason == "idr" || reason == "quality" {
 		return ready
 	}
 	release()
@@ -517,7 +517,8 @@ func runLinuxWorker(encoderPath string) {
 				}
 				w, h := monitors[idx].scaledSize(m.Height)
 				// The image shows the pointer only to a viewer watching.
-				changed := resized || videoCh == nil || idx != monIdx || w != outW || h != outH || m.FPS != curFPS || m.Kbps != curKbps || drawMouse == nextControl
+				targetChanged := resized || videoCh == nil || idx != monIdx || w != outW || h != outH || drawMouse == nextControl
+				changed := targetChanged || m.FPS != curFPS || m.Kbps != curKbps
 				if !changed && !*m.Control {
 					x.ReleaseAll()
 				}
@@ -535,7 +536,9 @@ func runLinuxWorker(encoderPath string) {
 				if *m.Audio != audioOn {
 					startAudio(*m.Audio)
 				}
-				if changed {
+				if changed && !targetChanged && control {
+					startVideo("quality")
+				} else if changed {
 					startVideo(m.Type)
 				} else {
 					sendDisplay()

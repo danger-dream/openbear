@@ -70,8 +70,10 @@ function installer(app,runtime,platform){
   }
   inspect();
   async function stage(conn,asset,target,signal,progress,checkpoint){
+    const origin=conn.origin;
+    const selected=()=>origin&&origin===conn.origin&&runtime.updateOrigin()===origin;
     const query=new URLSearchParams({target:target.sha256,installer:asset.suffix,dev:runtime.state.dev?'1':'0'});
-    const url=new URL('/api/client/installer/'+asset.sha256+'?'+query,conn.origin);
+    const url=new URL('/api/client/installer/'+asset.sha256+'?'+query,origin);
     fs.mkdirSync(root,{mode:0o700,recursive:true});
     valid(fs.lstatSync(root).isDirectory());
     const dir=fs.mkdtempSync(path.join(root,'update-'));
@@ -79,7 +81,8 @@ function installer(app,runtime,platform){
     let output,reader;
     try{
       output=await fs.promises.open(file,'wx',0o600);
-      const res=await conn.session.fetch(url.href,{headers:{Origin:conn.origin},credentials:'include',redirect:'error',cache:'no-store',signal});
+      signal.throwIfAborted();valid(selected());
+      const res=await conn.session.fetch(url.href,{headers:{Origin:origin},credentials:'include',redirect:'error',cache:'no-store',signal});
       reader=res.body?.getReader();
       const length=res.headers.get('Content-Length');
       valid(res.status===200&&reader&&(!length||Number(length)===asset.bytes));
@@ -102,9 +105,9 @@ function installer(app,runtime,platform){
       signal.throwIfAborted();
       const resultPath=path.join(dir,'result.json');
       const prepare=async relaunch=>{
-        valid(await platform.detect()===asset.suffix);
+        valid(await platform.detect()===asset.suffix&&selected());
         const launch=await platform.prepare({...asset,dir,file,resultPath,exe:process.execPath,pid:process.pid,relaunch});
-        valid(typeof launch==='function');
+        valid(typeof launch==='function'&&selected());
         const receipt=path.join(dir,'install.json');
         fs.writeFileSync(receipt,JSON.stringify({sha256:asset.sha256,factory:asset.coreSha256,time:Date.now()}),{flag:'wx',mode:0o600,flush:true});
         return launch;

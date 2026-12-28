@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Api, apiError } from "../api";
 import AssetLibrary from "../components/AssetLibrary.vue";
+import {useWorkspaceRefresh, workspaceSnapshot} from '../workspaceCache.js';
+import {assetHeaders} from '../workspacePreviews.js';
 import { usePageSubject } from "../assistant/pageRegistry.js";
 import { useResourceChanges } from "../assistant/resourceChanges.js";
 import { encode } from "gpt-tokenizer";
@@ -51,9 +53,11 @@ async function loadCategories() {
   // network/service/project 等长期事实继续聚合到“长期记忆”入口。
   activeCat.value = normalizeCategory(activeCat.value || props.activeType);
 }
-async function loadEntries() {
+async function loadEntries(preview = false) {
   if (!activeCat.value) return;
   const generation = ++loadGeneration, selectedCategory = activeCat.value, archived = showArchived.value;
+  const snapshot = workspaceSnapshot(`memory:${selectedCategory}:${archived}`);
+  if (preview) entries.value = snapshot?.preview || [];
   const current = () => alive && generation === loadGeneration && selectedCategory === activeCat.value && archived === showArchived.value;
   loading.value = true;
   loadError.value = "";
@@ -63,6 +67,7 @@ async function loadEntries() {
     const data = await Api.entries(category, archived, scope);
     if (!current()) return false;
     entries.value = data.items || [];
+    snapshot?.save(assetHeaders(entries.value));
     return true;
   } catch (error) {
     if (!current()) return false;
@@ -93,7 +98,10 @@ async function refresh() {
   if (!await loadEntries()) return;
   ElMessage.success("已刷新");
 }
-onMounted(async () => { await loadCategories(); await loadEntries(); await loadRefData(); });
+onMounted(async () => { await loadCategories(); await loadEntries(true); if (alive) await loadRefData(); });
+useWorkspaceRefresh(() => { if (!dialogOpen.value && !saving.value) void loadEntries(); }, () => {
+  if (entries.value[0]?.previewOnly) entries.value = [];
+});
 watch(() => props.activeType, (next) => {
   const normalized = normalizeCategory(next);
   if (activeCat.value !== normalized) activeCat.value = normalized;
@@ -105,9 +113,9 @@ watch(activeCat, (value) => {
     return;
   }
   emit("type-changed", activeCat.value);
-  loadEntries();
+  loadEntries(true);
 });
-watch(showArchived, () => { loadEntries(); });
+watch(showArchived, () => { loadEntries(true); });
 
 usePageSubject(() => {
   if (dialogOpen.value && editing.value) {

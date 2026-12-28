@@ -100,15 +100,32 @@ function activate(bytes,trust,id){
   if(!fs.existsSync(root))materialize(root,next.files);
   select({root,id:next.id,rules:next.rules,files:next.files,signer:next.signer});
 }
+async function cacheFiles(directory){
+  const folder=path.join(directory,'desktop-ui');
+  const entries=await fs.promises.readdir(folder,{withFileTypes:true}).catch(e=>{if(e.code==='ENOENT')return [];throw e});
+  return entries.filter(d=>d.isFile()&&/^[a-f0-9]{64}\.json(?:\.previous)?$/.test(d.name)).map(d=>path.join(folder,d.name));
+}
+async function cacheBytes(directory){
+  const sizes=await Promise.all((await cacheFiles(directory)).map(async file=>(await fs.promises.lstat(file)).size));
+  return sizes.reduce((n,size)=>n+size,0);
+}
+async function clearCache(directory){
+  ++serial;
+  // Active windows reference the verified scratch copy, never these disk receipts.
+  for(const file of await cacheFiles(directory))await fs.promises.rm(file,{force:true});
+}
 function connect({directory,account,trust}){
   reset();
   if(!trust?.()?.keys)return;
   const cache=path.join(directory,'desktop-ui',digest(account)+'.json');
   scope={cache,trust};
-  try{
-    const stat=fs.lstatSync(cache);
-    if(stat.isFile()&&stat.size<=maximum)activate(fs.readFileSync(cache),trust());
-  }catch{} // No cached surface, truncated cache or a different trust channel.
+  for(const file of [cache,cache+'.previous'])try{
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.size>maximum)continue;
+    activate(fs.readFileSync(file),trust());
+    scope.last=file;
+    break;
+  }catch{} // A truncated file or a different trust channel cannot replace the fallback.
 }
 function channelChanged(){
   if(current.signer===1&&!scope?.trust().dev){++serial;select(offline)}
@@ -122,7 +139,8 @@ async function refresh(id,session,origin){
     // one would undo a rollback the next time this account starts offline.
     const changed=current.root!==offline.root;
     select(offline);
-    try{fs.rmSync(cache,{force:true})}catch{}
+    for(const file of [cache,cache+'.previous'])try{fs.rmSync(file,{force:true})}catch{}
+    scope.last=null;
     return changed;
   }
   if(current.id===id)return false;
@@ -144,9 +162,10 @@ async function refresh(id,session,origin){
     try{
       fs.mkdirSync(path.dirname(cache),{recursive:true,mode:0o700});
       fs.writeFileSync(temp,data,{flag:'wx',mode:0o600});
-      fs.renameSync(temp,cache);
+      if(scope.last===cache&&fs.existsSync(cache))fs.renameSync(cache,cache+'.previous');
+      fs.renameSync(temp,cache);scope.last=cache;
     }catch{try{fs.unlinkSync(temp)}catch{}}
     return true;
   }catch{return false}
 }
-module.exports={file,text,rules,onChange,verify,connect,refresh,reset,close,channelChanged};
+module.exports={file,text,rules,onChange,verify,connect,refresh,reset,close,channelChanged,cacheBytes,clearCache};

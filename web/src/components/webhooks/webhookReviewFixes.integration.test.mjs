@@ -19,7 +19,7 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
 const clone=value=>JSON.parse(JSON.stringify(value));
 const message={success(){},warning(){},error(){}};
 const shell={inheritAttrs:false,setup(_,{slots}){return ()=>h('div',[slots.default?.(),slots.footer?.()]);}};
-const components={RefreshCw,PromptPolicyEditor:shell,PromptImpactDialog:shell,AdaptiveMdEditor:shell,WebhookKey:shell,WebhookField:shell,WebhookScriptEditor:shell,WebhookCollectionSettings:shell,WebhookStatistics:shell,WebhookEventDialog:shell,WebhookStatisticsConfig:shell,ModelSettings:shell,PersonaSelect:shell,WebhookAdvancedSettings:shell,WebhookEditor:shell};
+const components={RefreshCw,PromptPolicyEditor:shell,PromptImpactDialog:shell,AdaptiveMdEditor:shell,WebhookKey:shell,WebhookField:shell,WebhookScriptEditor:shell,WebhookCollectionSettings:shell,WebhookStatistics:shell,WebhookEventDialog:shell,WebhookStatisticsConfig:shell,ModelSettings:shell,PersonaSelect:shell,WebhookAdvancedSettings:shell,NotificationOverride:shell,WebhookEditor:shell};
 let seq=0;
 function harness(name,{props={},api={},live=false,extra={},confirm=async()=>{}}={}) {
  const descriptor=parse(fs.readFileSync(new URL(name,import.meta.url),'utf8')).descriptor;

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from aiogram import Bot
 
 from app.logging import get_logger
+from app.notifications import service_notice, telegram_allowed
 from app.models.thinking import clamp_think_level, default_think_level, normalize_think_level
 from app.telegram_ui import send_rich
 
@@ -175,7 +176,15 @@ async def send_pending_restart_completion_notices(bot: Bot, svc: Services) -> in
         if chat_id <= 0:
             continue
         try:
-            await send_rich(bot, chat_id, await build_restart_completion_message(svc, chat_id))
+            text = await build_restart_completion_message(svc, chat_id)
+            host = getattr(svc, 'web_admin', None)
+            if host is not None and host.config.web.enabled:
+                if not await service_notice(host, chat_id, 'restart:' + str(entry['id']), 'update', title='OpenBear 重启', text=text):
+                    continue
+            else:
+                if host is not None and not await telegram_allowed(host.db.conn, chat_id, 'update'):
+                    continue
+                await send_rich(bot, chat_id, text)
             sent += 1
         except asyncio.CancelledError:
             restore_restart_completion_notices(svc.config, failed + entries[index:])
@@ -186,5 +195,5 @@ async def send_pending_restart_completion_notices(bot: Bot, svc: Services) -> in
     if failed:
         restore_restart_completion_notices(svc.config, failed)
     if sent:
-        log.info("重启完成通知已发送", 数量=sent)
+        log.info("重启完成通知已提交", 数量=sent)
     return sent

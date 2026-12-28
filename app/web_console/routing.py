@@ -60,6 +60,8 @@ class WebAdminAppMixin:
         app = web.Application(middlewares=[compression_middleware, self._auth_middleware])
         from app.webhooks.http import install as install_webhooks
         install_webhooks(app, self)
+        from app.web_console.notifications_api import install as install_notifications
+        install_notifications(app, self)
         from app.cron.http import install as install_cron
         install_cron(app, self)
         from app.inner_apps.http import install as install_inner_apps

@@ -33,7 +33,7 @@ test("SettingsHub keeps section order/default/events and loads only the selected
   const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); await Vue.nextTick(); };
   try {
     assert.equal(loads.length, 0, "definitions alone must not request modules");
-    assert.deepEqual(Array.from(run("sections.map(item => item.key)")), ["channels", "templates", "agents", "system-settings", "sessions", "logs", "client", "install-app"]);
+    assert.deepEqual(Array.from(run("sections.map(item => item.key)")), ["channels", "templates", "agents", "system-settings", "notification-management", "sessions", "logs", "client", "install-app"]);
     const first = run("activeComponent.value");
     const view = first.setup({}, { attrs: {}, slots: {} });
     await flush();

@@ -1,0 +1,49 @@
+/* Web and OBd use the same row geometry, including workspaces served by an older controller.
+   Only the record owns the background. Sibling actions keep their own hit targets and focus rings. */
+.session-overview .ov-scroll :is(.ov-heading, .product, .note-row) {
+  border-radius: 8px;
+  transition: background-color var(--ob-feedback);
+}
+.session-overview .ov-scroll :is(.ov-heading, .product, .note-row):is(:hover, :has(:focus-visible)):has(button:enabled) {
+  background: var(--ob-hover);
+}
+.session-overview .ov-scroll .product { column-gap: 2px; margin-inline: -6px; padding-right: 2px; }
+.session-overview .ov-scroll .product > .ov-row { width: 100%; margin: 0; }
+.session-overview .ov-scroll .note-row { margin-inline: -6px; padding-inline: 6px 2px; }
+.session-overview .ov-scroll :is(.ov-heading, .product, .note-row) :is(.ov-fold, .note-preview, .ov-row):enabled:hover {
+  background: transparent;
+}
+.session-overview .ov-scroll :is(.ov-heading, .product, .note-row) > .ov-icon:enabled:hover {
+  background: var(--ob-border);
+}
+
+/* A tool summary may have a separate file or task button followed by a duration and status. */
+.conversation-process > .process-row:has(> .process-file-open) {
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 7px;
+}
+.conversation-process > .process-row:has(> .process-file-open):is(:hover, :has(:focus-visible), :has(> [aria-expanded=true])) {
+  background: var(--ob-surface-soft);
+  box-shadow: 0 0 0 4px var(--ob-surface-soft);
+  color: var(--work-text);
+}
+.conversation-process > .process-row:has(> .process-file-open) > .process-summary:is(:hover, [aria-expanded=true]):enabled {
+  background: transparent;
+  box-shadow: none;
+}
+.conversation-search-panel .search-result:is(:hover, :has(:focus-visible)) { background: var(--ob-chat-hover); }
+.conversation-search-panel .search-result .search-result-link:is(:hover, :focus-visible) { background: transparent; }
+.conversation-search-panel .search-result .search-result-link:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: -2px; }
+
+/* Keep tree indentation and drop targets distinct from the row's own controls. */
+.conversation-tree .tree-row-wrap:not(.drop-inside):has(> .tree-node-main):is(:has(:focus-visible), :has(> .is-folder-target)) {
+  background-color: var(--ob-chat-hover);
+}
+@media (hover: hover) {
+  .conversation-tree .tree-row-wrap:not(.drop-inside):has(> .tree-node-main):hover { background-color: var(--ob-chat-hover); }
+}
+.conversation-tree .tree-row-wrap.is-chat-active-row:not(.drop-inside):has(> .tree-node-main.conversation) {
+  background-color: var(--ob-chat-selected);
+}
+.conversation-tree .tree-row-wrap > .tree-node-main:is(:hover, .is-chat-active, .is-folder-target) { background: transparent; }

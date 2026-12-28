@@ -40,7 +40,17 @@ function unwrap(response) {
   return response.data;
 }
 
+function notificationResult(response) {
+  const data = unwrap(response);
+  if (data?.ok !== true) throw new Error(data?.message || data?.error || '当前主控暂不支持通知管理');
+  return data;
+}
+
 export const Api = {
+  notifications: () => api.get('/notifications').then(notificationResult),
+  readNotifications: data => api.post('/notifications/read', data).then(notificationResult),
+  notificationSettings: () => api.get('/notifications/settings').then(notificationResult),
+  changeNotification: data => api.post('/notifications/settings', data).then(notificationResult),
   innerApp: (data) => api.post('/inner-apps', data).then(unwrap),
   innerAppPackage: (file, mode, packageId = '') => api.post('/inner-apps', file, {
     params: {package: mode}, headers: {'Content-Type': 'application/octet-stream', 'X-App-Package': packageId, 'X-App-Install': mode === 'install' ? 'confirm' : 'preview'},

@@ -128,12 +128,22 @@ func TestSession(t *testing.T) {
 	if v.spec.showCursor() || len(input)+len(clipOps)+len(starts) > 0 {
 		t.Fatal("view-only operation or unnecessary restart")
 	}
+	send(key)
+	send(`{"t":"button","button":0,"x":1,"y":1,"down":true}`)
+	if recv(t, input) != keyboard(0, 30, 8) {
+		t.Fatal("missing key down")
+	}
+	recv(t, input) // move
+	recv(t, input) // button down
 	// Live bitrate update must NOT restart the encoder.
 	send(`{"t":"config","monitor":0,"fps":30,"kbps":9000,"height":1080,"audio":false,"control":true}`)
 	status("display")
-	if v.spec.targetKbps() != 9000 || len(starts) != 0 {
-		t.Fatal("live bitrate update restarted encoder")
+	if v.spec.targetKbps() != 9000 || len(starts) != 0 || len(input) != 0 {
+		t.Fatal("live bitrate update restarted encoder or released inputs")
 	}
+	send(`{"t":"release"}`)
+	recv(t, input)
+	recv(t, input)
 	// Live ForceKeyFrame must NOT restart the encoder.
 	send(`{"t":"idr"}`)
 	recv(t, idrs)

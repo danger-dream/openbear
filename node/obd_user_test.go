@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // No test opens a session, reads a real clipboard/screen or posts input.
@@ -28,7 +29,7 @@ func TestObdUserCapabilityAndRequestGate(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{`{"op":"screenshot"}`, `{"session":"x","op":"click","x":0.3}`, `{"session":"x","op":"click","x":0,"y":2}`, `{"session":"x","op":"record"}`,
-		`{"session":"x","op":"open_app","app":"./calc"}`, `{"session":"x","op":"key","key":"KeyA"}`, `{"session":"x","op":"clipboard_write"}`, `{"session":"x","op":"screenshot","command":"test"}`} {
+		`{"session":"x","op":"open_app","app":""}`, `{"session":"x","op":"key","key":"KeyA+KeyB"}`, `{"session":"x","op":"key","key":"Enter","text":"hi"}`, `{"session":"x","op":"clipboard_write"}`, `{"session":"x","op":"screenshot","command":"test"}`} {
 		if _, err := desktopUserCall(context.Background(), "desktop.interact", json.RawMessage(raw)); !errors.Is(err, obdBadRequest) {
 			t.Fatalf("accepted invalid interaction: %v", err)
 		}
@@ -58,12 +59,116 @@ func TestFileAccessGuideIsFixedAndPinned(t *testing.T) {
 	}
 }
 
-func TestObdUserLocalConsentDetails(t *testing.T) {
-	x, y := 0.0, 1.0
-	for _, op := range []obdOperation{{Op: "screenshot"}, {Op: "clipboard_read"}, {Op: "clipboard_write", Text: "private sample"}, {Op: "open_app", App: "编辑器 2"}, {Op: "click", X: &x, Y: &y}, {Op: "key", Key: "ArrowUp"}} {
-		if msg := op.prompt(); msg == "" || strings.Contains(msg, "private sample") {
-			t.Fatalf("bad local prompt for %s", op.Op)
+func TestObdClipboardUnlimitedChunksAndPaging(t *testing.T) {
+	// Exceeds the 16 MiB single-frame transport limit when assembled.
+	piece := strings.Repeat("含中文📄&\n", 600000)
+	eofFalse, eofTrue := false, true
+	op1 := obdOperation{Op: "clipboard_write", Text: piece, ChunkID: "c1", ChunkIndex: 0, EOF: &eofFalse}
+	op2 := obdOperation{Op: "clipboard_write", Text: piece, ChunkID: "c1", ChunkIndex: 1, EOF: &eofTrue}
+	if !op1.valid() || !op2.valid() {
+		t.Fatal("chunked clipboard_write rejected")
+	}
+	ready, err := obdAssembleClipboardChunk("sess", &op1)
+	if err != nil || ready {
+		t.Fatalf("expected pending chunk, got ready=%v err=%v", ready, err)
+	}
+	ready, err = obdAssembleClipboardChunk("sess", &op2)
+	if err != nil || !ready || op2.Text != piece+piece || op2.ChunkID != "" {
+		t.Fatalf("chunk assembly failed: ready=%v len=%d err=%v", ready, len(op2.Text), err)
+	}
+
+	// Pipe transport carries arbitrarily large clipboard_write payloads.
+	job := obdJob{Method: "desktop.interact", Params: obdRequest{Session: "test", obdOperation: op2}}
+	var wire bytes.Buffer
+	if err := writeOBDJob(&wire, job); err != nil || wire.Len() <= maxMessage {
+		t.Fatalf("expected payload > maxMessage, got len=%d err=%v", wire.Len(), err)
+	}
+	received, err := readOBDJob(&wire)
+	if err != nil || received.Params.Text != op2.Text {
+		t.Fatalf("clipboard truncated on pipe: err=%v len=%d", err, len(received.Params.Text))
+	}
+
+	// Non-clipboard jobs remain size-capped on the pipe.
+	job.Params.Op = "key"
+	wire.Reset()
+	if writeOBDJob(&wire, job) != nil {
+		t.Fatal("encode")
+	}
+	if _, err := readOBDJob(&wire); !errors.Is(err, obdBadRequest) {
+		t.Fatal("unexpected large non-clipboard request")
+	}
+
+	// Clipboard read slicing respects UTF-8 rune boundaries across pages.
+	full := strings.Repeat("中文测验😀", 4000)
+	var rebuilt strings.Builder
+	offset := 0
+	for {
+		slice, total, next, eof, err := obdSliceClipboard(full, offset, 4096)
+		if err != nil || total != len(full) {
+			t.Fatalf("slice failed at %d: err=%v total=%d", offset, err, total)
 		}
+		rebuilt.WriteString(slice)
+		if eof {
+			break
+		}
+		if next <= offset {
+			t.Fatalf("non-advancing offset %d -> %d", offset, next)
+		}
+		offset = next
+	}
+	if rebuilt.String() != full {
+		t.Fatal("paged clipboard mismatch")
+	}
+	if _, _, _, _, err := obdSliceClipboard("中文", 1, 100); err == nil {
+		t.Fatal("accepted mid-rune offset")
+	}
+}
+
+func TestObdPhysicalKeyChordAndText(t *testing.T) {
+	for _, key := range []string{"KeyA", "Digit0", "F5", "Numpad1", "ControlLeft+KeyS", "MetaLeft+ShiftRight+KeyG", "ShiftLeft+Tab", "ControlLeft+AltLeft+Delete"} {
+		if !(obdOperation{Op: "key", Key: key}).valid() {
+			t.Fatalf("rejected valid key %q", key)
+		}
+	}
+	if !(obdOperation{Op: "key", Text: "你好 OpenBear!\n"}).valid() {
+		t.Fatal("rejected text input")
+	}
+	for _, key := range []string{"", "KeyA+KeyB", "F99", "+Enter", "ControlLeft+ControlRight+KeyC", "KeyA\nEnter"} {
+		if obdValidChord(key) {
+			t.Fatalf("unexpected key %q", key)
+		}
+	}
+}
+
+func TestObdAppAnyTargetAndArguments(t *testing.T) {
+	if !slices.Contains(Features, "desktop.input.v2") {
+		t.Fatal("missing desktop input feature")
+	}
+	for _, app := range []string{
+		`D:\Apps With Spaces\Editor.exe`,
+		`C:\Users\Ada\Desktop\App.lnk`,
+		`D:\scripts\run.bat`,
+		`\\share\tools\app.exe`,
+		"https://example.com/path?x=1",
+		"ms-settings:display",
+		"/Applications/Text Editor.app",
+		"/opt/Text Editor/bin/editor",
+		"org.example.Editor",
+		"./local-tool",
+	} {
+		op := obdOperation{Op: "open_app", App: app, Args: []string{"--flag", "file with spaces", `测试 "1"`, ""}}
+		if !op.valid() {
+			t.Fatalf("rejected valid open_app target %q", app)
+		}
+	}
+	for _, app := range []string{"", " ", "app\nfile", "app\x00file"} {
+		if (obdOperation{Op: "open_app", App: app}).valid() {
+			t.Fatalf("accepted invalid application %q", app)
+		}
+	}
+	if (obdOperation{Op: "open_app", App: "Editor", Args: []string{"bad\x00arg"}}).valid() ||
+		(obdOperation{Op: "screenshot", Args: []string{"x"}}).valid() {
+		t.Fatal("accepted misplaced or NUL arguments")
 	}
 }
 
@@ -124,5 +229,48 @@ func TestObdUserSyntheticStill(t *testing.T) {
 	}
 	if _, err := obdJPEG(make([]byte, 13), w, h); err == nil {
 		t.Fatal("accepted incomplete frame")
+	}
+}
+
+func TestDesktopFallbackRequiresExplicitSkip(t *testing.T) {
+	skipped := obdReply{Error: obdSwitchedToDefault}
+	if !skipped.skippedForDesktopChange(nil) || skipped.skippedForDesktopChange(obdLost) ||
+		(obdReply{}).skippedForDesktopChange(obdLost) || (obdReply{}).skippedForDesktopChange(nil) ||
+		(obdReply{Done: true, Error: obdSwitchedToDefault}).skippedForDesktopChange(nil) {
+		t.Fatal("uncertain or completed requests must never be sent twice")
+	}
+}
+
+func TestClipboardVersionAndAbandonedTransfer(t *testing.T) {
+	version := obdClipboardVersion("session", "aaa")
+	if len(version) != 32 || version != obdClipboardVersion("session", "aaa") ||
+		version == obdClipboardVersion("session", "aab") || version == obdClipboardVersion("other", "aaa") {
+		t.Fatal("a continuation must be bound to the full selection and login")
+	}
+	last := false
+	op := obdOperation{Op: "clipboard_write", Text: "abc", ChunkID: "abandoned", EOF: &last}
+	pending := func() bool {
+		obdChunkMu.Lock()
+		defer obdChunkMu.Unlock()
+		return obdChunks["session\x00abandoned"] != nil
+	}
+	if _, err := obdClipboardChunk("session", &op, 15*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for pending() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if pending() {
+		t.Fatal("chunks were not released while idle")
+	}
+	if _, err := obdAssembleClipboardChunk("session", &op); err != nil || !pending() {
+		t.Fatal("missing first chunk")
+	}
+	for _, session := range []string{"other", "session"} {
+		payload := json.RawMessage(`{"op":"clipboard_abort","session":"` + session + `","chunkId":"abandoned"}`)
+		if _, err := desktopUserCall(t.Context(), "desktop.interact", payload); err != nil || pending() != (session == "other") {
+			t.Fatalf("incorrect abort for %q: %v", session, err)
+		}
 	}
 }

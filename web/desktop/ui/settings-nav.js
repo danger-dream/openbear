@@ -1,5 +1,5 @@
 'use strict';
-function settingsNavigation(api,stopRecording,isRecording,catalog){
+function settingsNavigation(api,stopRecording,isRecording,catalog,sectionChanged){
   const get=id=>document.getElementById(id);
   const root=document.documentElement,sidebar=get('sidebar'),toggle=get('navToggle'),grip=get('divider');
   const nav=sidebar.querySelector('nav'),main=document.querySelector('main');
@@ -22,8 +22,8 @@ function settingsNavigation(api,stopRecording,isRecording,catalog){
   for(const item of catalog.local)add(item,false);
   for(const item of catalog.controller)add(item,true);
   const items=Array.from(buttons.values());
-  const updateAction=get('controllerVersion').querySelector('button');
-  let current=catalog.initialSection,drawer=false,collapsed=false,customWidth,link,availability='idle',index=[],tick;
+  const updateAction=get('legacyVersion').querySelector('button');
+  let legacy=false,current=catalog.initialSection,drawer=false,collapsed=false,customWidth,link,availability='idle',index=[],tick;
   const isRemote=()=>panels.has(current);
   function layout(){
     const active=isRemote()&&!drawer&&link?.state==='online';
@@ -71,7 +71,7 @@ function settingsNavigation(api,stopRecording,isRecording,catalog){
     const matches=source=>terms.every(t=>source.toLowerCase().includes(t));
     for(const button of items){
       const panel=get(button.dataset.section);
-      button.hidden=button.hasAttribute('data-host')&&!link||!matches([button.textContent,button.dataset.terms,panel?.textContent||''].join(' '));
+      button.hidden=button.hasAttribute('data-host')&&!link||legacy&&button.dataset.section==='notification-management'||!matches([button.textContent,button.dataset.terms,panel?.textContent||''].join(' '));
     }
     results.replaceChildren();
     if(terms.length&&link&&indexed)for(const [path,title,hint] of index){
@@ -91,7 +91,7 @@ function settingsNavigation(api,stopRecording,isRecording,catalog){
   }
   api.onDisplay(section=>{if(current===section&&isRemote())display('host')});
   function open(route){
-    const {section,setting=''}=route;
+    const {section,setting=''}=legacy&&route.section==='notification-management'?{section:'notifications'}:route;
     const panel=panels.get(section);
     const button=buttons.get(panel?.parent||section);
     if(!button)return;
@@ -103,10 +103,11 @@ function settingsNavigation(api,stopRecording,isRecording,catalog){
     if(!isRemote())display(current);
     else if(link?.state!=='online'||availability!=='ready')display('host');
     else if(get('host').hidden)main.inert=true;
-    const title=button.hasAttribute('data-page-title')?document.title:button.textContent;
+    const title=button.hasAttribute('data-page-title')&&get('workspaceScope').hidden?document.title:button.textContent;
     get('sectionTitle').textContent=panel?.heading||title;
     if(drawer)showNav(false);
     if(!sidebar.inert)button.scrollIntoView({block:'nearest'});
+    sectionChanged(current,isRemote());
     api.select({section,setting});layout();
   }
   for(const button of items)button.onclick=()=>open({section:button.dataset.section});
@@ -131,20 +132,23 @@ function settingsNavigation(api,stopRecording,isRecording,catalog){
   function update(data){
     const was=link;link=data.controller;
     if(!link&&was){index=[];availability='idle';if(isRemote())open({section:catalog.initialSection})}
-    if(!was||!link)filter();
+    const old=legacy;
+    legacy=data.workspaces?.items.find(item=>item.origin===data.workspaces.current)?.legacy===true;
+    if(!was||!link||old!==legacy)filter();
     showConnection();layout();
-    for(const name of ['controllerVersion','prerelease','packages'])get(name).hidden=!link;
-    if(link){
+    get('controllerVersion').hidden=data.workspaces?!data.workspaces.items.length:!link;
+    for(const name of ['prerelease','packages'])get(name).hidden=!link;
+    if(link&&!data.workspaces){
       get('serverVersion').textContent=[link.version&&'版本 '+link.version,link.updating?'正在更新…':link.latest&&'可更新至 '+link.latest].filter(Boolean).join(' · ')||'暂无版本信息';
       updateAction.textContent=link.latest?'查看主控更新':'主控版本';
     }
-    const upgrade=!!data.update.pending||['available','mismatch','runtime','downloading'].includes(data.update.state)||!!link?.latest;
+    const upgrade=!!data.update.pending||['available','mismatch','runtime','downloading'].includes(data.update.state)||!!link?.latest||!!data.workspaces?.items.some(item=>item.latest);
     buttons.get(catalog.updateSection).classList.toggle('upgrade',upgrade);
   }
   query.oninput=()=>{filter();nav.scrollTop=0};
   function focusSearch(){showNav(true);query.focus();query.select()}
   document.addEventListener('keydown',e=>{
-    if(e.isComposing||e.defaultPrevented||isRecording())return;
+    if(e.isComposing||e.defaultPrevented||isRecording()||get('workspaceDialog').open)return;
     const mod=e.ctrlKey||e.metaKey;
     if(mod&&e.code==='KeyF'){e.preventDefault();focusSearch();return}
     if(settingsToggle(e)){e.preventDefault();showNav(sidebar.inert);return}

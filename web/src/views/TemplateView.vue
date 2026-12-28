@@ -13,6 +13,7 @@ import PromptTemplateEditor from "../components/PromptTemplateEditor.vue";
 import MobileAdminSummary from "../components/MobileAdminSummary.vue";
 import LocalPersonaSync from "../components/LocalPersonaSync.vue";
 import {usePageSubject} from "../assistant/pageRegistry.js";
+import {useReloadBlocker} from '../workspaceReload.js';
 import {useResourceChanges} from "../assistant/resourceChanges.js";
 import {openRequest, takeOpenRequest} from "../assistant/openScope.js";
 
@@ -92,6 +93,7 @@ function sampleParamsNeedRuntimeRefresh() {
 }
 
 const dirty = () => editing.value && JSON.stringify(editing.value) !== original.value;
+useReloadBlocker(() => (dirty() || saving.value) && '模板有未保存的编辑，请先保存。');
 usePageSubject(() => !props.desktopSettings && editing.value ? {kind: "template", id: editing.value.id, label: editing.value.name, main: true, role: "正在编辑",
   details: {roles: templateRoles(editing.value), unsaved: Boolean(dirty()), chars: String(editing.value.content || "").length}} : null);
 if (!props.desktopSettings) useResourceChanges(["template"], async (detail) => {

@@ -4,6 +4,7 @@ import {relation} from './relation.js';
 import {trend} from './trend.js';
 import {parseCellValue, tableValueParser} from '../../tableValues.js';
 import {mountChart} from './chart.js';
+import {chartIdentity} from './guards.js';
 import {chartCss} from './styles.js';
 import {localSdk, pagePrefix} from './sdk.js';
 
@@ -22,11 +23,7 @@ function fieldsFor(doc) {
 
 export function showChart(host, doc, state, select, save) {
   const fields = fieldsFor(doc);
-  // Duplicate rows have no persistent key. A table can only restore its
-  // original row indices and option positions within that exact sample.
-  const identity = doc.view === 'compare' && Array.isArray(fields.columns) ?
-    JSON.stringify([doc.view, fields.columns, doc.version, doc.snapshot]) :
-    JSON.stringify([doc.view, fields.id || fields.label, fields.time, fields.series]);
+  const identity = chartIdentity(doc);
   const restored = state?.identity === identity ? state : {incompatible: !!state?.identity};
   return mountChart(host, charts.get(doc.view), chartCss, fields, doc.data, restored, select,
     value => save({...value, identity}), parseCellValue);

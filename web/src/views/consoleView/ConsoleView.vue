@@ -3,6 +3,9 @@ import {computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, ref, s
 import {ClickOutside as vClickOutside, ElMessage, ElMessageBox} from "element-plus";
 import {ArrowDown, Ellipsis, EyeOff as Hide, LoaderCircle as Loading, Lock, LockOpen as Unlock, PanelRightOpen, Search} from "@lucide/vue";
 import {desktopClient} from '../../desktopClient.js';
+import {forgetSnapshot, useWorkspaceRefresh, verifyingWorkspace, workspaceSnapshot} from '../../workspaceCache.js';
+import {conversationPreview} from '../../workspacePreviews.js';
+import {useReloadBlocker} from '../../workspaceReload.js';
 import BearLogo from "../../components/BearLogo.vue";
 import ConsoleComposer from "./ConsoleComposer.vue";
 import WorkDevicePicker from '../../components/WorkDevicePicker.vue';
@@ -197,8 +200,10 @@ let pendingLoadReplaceOperations = false;
 const operationFrameBuffer = createOperationFrameBuffer();
 const conversationStateRequests = createConversationStateRequests(async (uuid, signal) => {
 	const runConfigVersionAtRequest = runConfigSaves.appliedVersion;
+	const snapshot = !props.pageHost && workspaceSnapshot(`chat:${uuid}`);
 	const data = await Api.conversationState(uuid, {timelineLimit: INITIAL_TIMELINE_LIMIT}, {signal});
-	return {data, runConfigVersionAtRequest};
+	if (data?.conversationUuid && data.conversationUuid !== uuid) throw new Error('会话已变化，请重新读取');
+	return {data, runConfigVersionAtRequest, snapshot};
 });
 const running = ref(false);
 const sendPending = ref(false);
@@ -212,6 +217,7 @@ const activeRunTurnUuid = ref("");
 const activeRunId = ref("");
 const messages = ref([]);
 const draftByConversation = ref(loadDraftStore());
+const unsavedTextKeys = new Set();
 // Bind persisted text before the first editable render, not after options/state
 // HTTP completes. Subsequent edits are authoritative while initialization waits.
 const draft = ref(String(draftByConversation.value[draftKey(props.conversationUuid)] || ""));
@@ -547,6 +553,13 @@ const messageVisibility = createMessageVisibility({
 	onError: error => ElMessage.error(apiError(error)),
 });
 const hiddenMessageCount = computed(() => messageVisibility.items.value.length);
+const preview = shallowRef(null);
+watch(() => props.conversationUuid, uuid => {
+	preview.value = !isAssistant.value && uuid && !uuid.startsWith('local:') && workspaceSnapshot(`chat:${uuid}`)?.preview;
+}, {immediate:true, flush:'sync'});
+watch([running, sendPending, () => messageVisibility.snapshot.value.revision], () => {
+	if (running.value || sendPending.value || messageVisibility.snapshot.value.revision >= 0) forgetSnapshot(`chat:${props.conversationUuid}`);
+}, {flush:'sync'});
 provide(MESSAGE_VISIBILITY, messageVisibility);
 const appWorkspace = shallowRef(null);
 const appDock = shallowRef(null);
@@ -780,8 +793,11 @@ function saveDraftStore(next, key) {
 		if (Object.hasOwn(next, key)) stored[key] = next[key];
 		else delete stored[key];
 		userStorage(window.localStorage).setItem(DRAFT_STORAGE_KEY, JSON.stringify(stored));
+		unsavedTextKeys.delete(key);
 	} catch {
 		// localStorage may be unavailable or full; in-memory drafts still work for this tab.
+		if (next[key]) unsavedTextKeys.add(key);
+		else unsavedTextKeys.delete(key);
 	}
 }
 
@@ -1242,6 +1258,7 @@ function resetOperationStore(conversationUuid = "") {
 }
 
 function applyCommittedTurnDeletion(conversationUuid, deletedRootTurns = []) {
+	forgetSnapshot(`chat:${conversationUuid}`);
 	overviewFilesRevision.value++;
 	const deleted = new Set((Array.isArray(deletedRootTurns) ? deletedRootTurns : []).map(String));
 	const survivors = deleted.size ? orderedOperationsList().filter((op) => (
@@ -1589,6 +1606,20 @@ function clearAttachments({revoke = true} = {}) {
 
 function activeAttachmentKey() {
 	return attachmentsLoadedKey || draftKey();
+}
+
+function hasUnstoredDraft() {
+	if (sendPending.value || unsavedTextKeys.size || contextEditor.value?.hasUnstoredDraft?.()) return true;
+	const atRisk = (key, files) => files.some(item => !attachmentDrafts.canRestore(key, item.id));
+	if (atRisk(activeAttachmentKey(), pendingAttachments.value)) return true;
+	for (const [key, stash] of attachmentsByConversation) {
+		if (atRisk(key, stash.attachments)) return true;
+	}
+	return false;
+}
+
+function guardDesktopDraft(event) {
+	if (!event.isTrusted && hasUnstoredDraft()) event.preventDefault();
 }
 
 function persistAttachmentList(key, attachments) {
@@ -2941,6 +2972,7 @@ function applyOperationFrameMessage(frame, options = {}) {
 		return {applied: false, scrollImpact: "none"};
 	}
 	const appliedOperation = operationsById.value.get(frame.opId);
+	if (changed) workItems.noteOperationFrame(frame, appliedOperation);
 	const scrollImpact = operationScrollImpact(frame, appliedOperation, {visibleChanged: changed});
 	pendingProjectionOps = orderedOperationsList();
 	pendingScrollImpact = mergeScrollImpact(pendingScrollImpact, scrollImpact);
@@ -4180,6 +4212,7 @@ function handleWsMessage(raw, source = {}) {
 		}
 		replayBufferedOperationFrames(Number(state.frameSeq || state.facts?.latestFrameSeq || 0));
 		if (operationFrameBuffer.blocked) scheduleOperationStateResync({requiresFullState: true});
+		workItems.schedule();
 		const afterSignature = visibleEventSignatureForMessages(messages.value);
 		noteVisibleOutput(messages.value, {force: true});
 		if (autoScrollLocked.value && beforeSignature !== afterSignature) scrollBottom();
@@ -4258,7 +4291,7 @@ function handleWsMessage(raw, source = {}) {
 }
 
 async function connectWs(conversationUuid = props.conversationUuid) {
-	if (pageSession.blocked) return null;
+	if (pageSession.blocked || (globalThis.document?.hidden && desktopClient && !props.pageHost)) return null;
 	const uuid = conversationUuid;
 	if (!uuid || String(uuid).startsWith("local:")) return null;
 	if (ws && wsConversationUuid === uuid && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return ws;
@@ -4274,6 +4307,7 @@ async function connectWs(conversationUuid = props.conversationUuid) {
 		if (props.pageHost) socket.send(JSON.stringify({type: "page_host"}));
 		if (referenceCatalog.retryAt) reconnectReferenceCatalog();
 		status.value = running.value ? status.value : "已连接";
+		workItems.socketOpened(uuid);
 		if (operationFrameBuffer.blocked) scheduleOperationStateResync({requiresFullState: true});
 	};
 	socket.onerror = () => {
@@ -4430,7 +4464,7 @@ function mergeCreatedConversationState(previousState, created, uuid, submittedRu
 	return fallback;
 }
 
-function applyLoadedConversationState(data, conversationUuid, {replaceOperations = false, runConfigVersionAtRequest = null} = {}) {
+function applyLoadedConversationState(data, conversationUuid, {replaceOperations = false, runConfigVersionAtRequest = null, snapshot} = {}) {
 	if (replaceOperations && searchWindowActive.value) {
 		// Explicit mutation/reset may have deleted the sought turn. Only normal
 		// recovery snapshots preserve historical search windows.
@@ -4477,6 +4511,9 @@ function applyLoadedConversationState(data, conversationUuid, {replaceOperations
 	hydrateAgentAutoOpenBoundary(conversationUuid, ops, operationRunState);
 	noteVisibleOutput(messages.value, {force: true});
 	replayBufferedOperationFrames(Number(data.frameSeq || data.facts?.latestFrameSeq || 0));
+	preview.value = null;
+	if (snapshot) snapshot.save(!running.value && !sendPending.value && !searchWindowActive.value
+		? conversationPreview(turns.value, messageVisibility) : null);
 }
 
 function replayBufferedOperationFrames(cursor) {
@@ -4497,7 +4534,7 @@ async function load(options = {}) {
 		|| (externalIsCurrent && !externalIsCurrent())) return;
 	const requestGeneration = ++loadRequestGeneration;
 	const searchNavigationAtRequest = searchNavigationGeneration;
-	let runConfigVersionAtRequest = runConfigSaves.appliedVersion;
+	let runConfigVersionAtRequest = runConfigSaves.appliedVersion, snapshot;
 	if (options?.replaceOperations) pendingLoadReplaceOperations = true;
 	const isCurrent = () => Boolean(
 		componentMounted
@@ -4549,18 +4586,20 @@ async function load(options = {}) {
 			requestState: async (uuid) => {
 				const result = await conversationStateRequests.request(uuid, {fresh: Boolean(options?.fresh || options?.replaceOperations)});
 				runConfigVersionAtRequest = result.runConfigVersionAtRequest;
+				snapshot = result.snapshot;
 				return result.data;
 			},
 			applyState: (data, uuid) => {
 				applyLoadedConversationState(data, uuid, {
 					replaceOperations: pendingLoadReplaceOperations,
-					runConfigVersionAtRequest,
+					runConfigVersionAtRequest, snapshot,
 				});
 				pendingLoadReplaceOperations = false;
 			},
 			connectState: (uuid) => connectWs(uuid),
 		});
 		if (outcome.stage !== "complete" || !isCurrent()) return;
+		if (options?.fresh || options?.replaceOperations) workItems.schedule();
 		if (operationFrameBuffer.blocked && !operationResyncInFlight) scheduleOperationStateResync({requiresFullState: true});
 		if (scrollMode === "bottom" && bottomScroll === pendingLoadBottomScroll) {
 			if (lockOnBottom) autoScrollLocked.value = true;
@@ -4576,7 +4615,11 @@ async function load(options = {}) {
 		}
 		return {applied: true};
 	} catch (error) {
-		if (isCurrent()) ElMessage.error(apiError(error));
+		if (isCurrent()) {
+			preview.value = null;
+			forgetSnapshot(`chat:${conversationUuid}`);
+			ElMessage.error(apiError(error));
+		}
 		return {applied: false};
 	} finally {
 		if (manageLoading && requestGeneration === loadRequestGeneration && componentMounted && conversationUuid === String(props.conversationUuid || "").trim()) {
@@ -5014,11 +5057,36 @@ function activityReadSnapshot() {
 	};
 }
 function scheduleActivityRead() { activityReadTracker?.schedule(); }
+useReloadBlocker(() => {
+	if (sendPending.value || outboundSends.current) return '消息或附件还在发送，请等待发送结果。';
+	if (unsavedTextKeys.size) return '聊天草稿无法保存到本机，请先复制或发送。';
+	if (contextEditor.value?.hasUnstoredDraft?.()) return '上下文有未保存的编辑，请先保存。';
+	if (hasUnstoredDraft()) return '有未发送的附件尚未保存到本机。请先发送或移除这些附件。';
+	return '';
+});
+useWorkspaceRefresh(checkConnectionOnResume, () => {
+	preview.value = null;
+	toolDetailCache.reset(activeConversationUuid.value);
+});
+function connectionOnFocus() {
+	// A show() is usually followed immediately by a focus event. While the
+	// owner is being revalidated the verified resume hook owns recovery.
+	if (!verifyingWorkspace()) checkConnectionOnResume();
+}
+function syncWorkspaceVisibility() {
+	if (desktopClient && document.hidden && !props.pageHost) {
+		// A read-only timeline has a replay cursor. Its socket is never the
+		// upload/send ACK socket, and is not the page assistant's host channel.
+		closeWs();
+	}
+	if (document.hidden || !desktopClient) checkConnectionOnResume();
+}
 watch(() => [props.conversationUuid, props.navigationObscured, chatState.value, referenceCatalog.treeStatus, referenceCatalog.activityReadVersions,
 	running.value, loading.value, messages.value, operationsById.value], scheduleActivityRead, {flush: "post"});
 
 onMounted(async () => {
 	componentMounted = true;
+	if (desktopClient) window.addEventListener('beforeunload', guardDesktopDraft);
 	void attachmentDrafts.prune();
 	void restoreAttachmentsForConversation(props.conversationUuid);
 	activityReadTracker = createActivityReadTracker({snapshot: activityReadSnapshot, send: items => Api.readConversationActivity(items), accepted: acceptActivityReadReceipt});
@@ -5029,10 +5097,10 @@ onMounted(async () => {
 	window.addEventListener("openbear:console-refresh", handleExternalRefresh);
 	window.addEventListener("openbear:folder-properties-changed", handleFolderPropertiesChanged);
 	window.addEventListener("openbear:locate-conversation-ready", handleExternalLocateConversation);
-	window.addEventListener("focus", checkConnectionOnResume);
-	window.addEventListener("pageshow", checkConnectionOnResume);
-	window.addEventListener("online", checkConnectionOnResume);
-	document.addEventListener("visibilitychange", checkConnectionOnResume);
+	window.addEventListener("focus", connectionOnFocus);
+	window.addEventListener("pageshow", connectionOnFocus);
+	window.addEventListener("online", connectionOnFocus);
+	document.addEventListener("visibilitychange", syncWorkspaceVisibility);
 	// Preserve the baseline visible initialization order: model options are
 	// applied before remote state, so no temporary model placeholder can render.
 	await loadOptions();
@@ -5043,6 +5111,7 @@ onMounted(async () => {
 	scheduleActiveTurnFromScroll({force: true});
 });
 onBeforeUnmount(() => {
+	if (desktopClient) window.removeEventListener('beforeunload', guardDesktopDraft);
 	detachAttachmentHydrations();
 	attachmentRestoring.value = false;
 	conversationSwitchGeneration += 1;
@@ -5070,10 +5139,10 @@ onBeforeUnmount(() => {
 	window.removeEventListener("openbear:folder-properties-changed", handleFolderPropertiesChanged);
 	window.removeEventListener("openbear:locate-conversation-ready", handleExternalLocateConversation);
 	defaultsRequestSeq += 1;
-	window.removeEventListener("focus", checkConnectionOnResume);
-	window.removeEventListener("pageshow", checkConnectionOnResume);
-	window.removeEventListener("online", checkConnectionOnResume);
-	document.removeEventListener("visibilitychange", checkConnectionOnResume);
+	window.removeEventListener("focus", connectionOnFocus);
+	window.removeEventListener("pageshow", connectionOnFocus);
+	window.removeEventListener("online", connectionOnFocus);
+	document.removeEventListener("visibilitychange", syncWorkspaceVisibility);
 	closeWs();
 	clearAttachments();
 	releaseAllStashedAttachments();
@@ -5082,7 +5151,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-	<section class="console-page h-full min-h-0 flex bg-ob-bg text-ob-text" :class="{'visibility-overlay-active': messageVisibility.selecting.value || messageVisibility.undoIds.value.length, 'is-assistant-console': isAssistant}" :style="{'--console-composer-height': `${composerHeight}px`}" @click="onConsoleClick">
+	<section class="console-page h-full min-h-0 flex bg-ob-bg text-ob-text" :data-native-draft-guard="desktopClient || undefined" :class="{'visibility-overlay-active': messageVisibility.selecting.value || messageVisibility.undoIds.value.length, 'is-assistant-console': isAssistant}" :style="{'--console-composer-height': `${composerHeight}px`}" @click="onConsoleClick">
 		<div class="console-main min-w-0 flex flex-1 flex-col" :class="{'app-split': appWorkspace?.splitWidth, 'has-app-dock': appWorkspace?.dock?.length, 'with-overview': overviewDock}"
 		     :style="workspaceStyle">
 			<ConsoleHeader
@@ -5195,7 +5264,11 @@ onBeforeUnmount(() => {
 			     @touchend.passive="handleScrollerTouchEnd"
 			     @touchcancel.passive="handleScrollerTouchEnd"
 			     @focusin="readInteractiveAnswer" @pointerdown="handleScrollerPointerDown" @beforeinput.capture="readInteractiveAnswer">
-				<div v-if="loading && !messages.length" class="grid h-full place-items-center text-sm text-ob-subtle" role="status">
+				<div v-if="preview && !messages.length" class="conversation-timeline-shell mx-auto conversation-preview" aria-busy="true">
+					<span role="status">上次查看 · 正在更新…</span>
+					<p v-for="(line, index) in preview" :key="index" :class="{'preview-user':line.user}">{{ line.text }}</p>
+				</div>
+				<div v-else-if="loading && !messages.length" class="grid h-full place-items-center text-sm text-ob-subtle" role="status">
 					<span class="conversation-loading">正在读取会话…</span>
 				</div>
 				
@@ -5597,6 +5670,13 @@ html.obd .console-page:not(.is-assistant-console) .console-scroll {
 	overflow: visible;
 }
 
+.conversation-preview {
+	display: grid; gap: 18px; padding-top: 18px; color: var(--ob-text);
+	font-size: var(--ob-size-nav); line-height: 27px; overflow-wrap: anywhere;
+}
+.conversation-preview span { text-align: center; font-size: var(--ob-size-caption); line-height: var(--ob-line-caption); color: var(--ob-text-subtle); }
+.conversation-preview p { margin: 0; white-space: pre-wrap; }
+.conversation-preview .preview-user { justify-self: end; max-width: 85%; padding: 8px 14px; border-radius: 16px; background: var(--ob-chat-selected); }
 .conversation-loading { display: grid; justify-items: center; gap: 12px; }
 .conversation-loading::before {
 	content: "";

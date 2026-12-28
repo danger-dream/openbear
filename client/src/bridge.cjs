@@ -4,7 +4,34 @@ const viewer=process.argv.includes('--obd-viewer') && location.protocol==='file:
 if (process.isMainFrame && (viewer || (origin === location.origin && /^https?:$/.test(location.protocol)))) {
   const child=process.argv.includes('--obd-child');
   const desktop=process.argv.includes('--obd-desktop');
-  let device=null,notices,newChat,clientUpdate=null;
+  let device=null,notices,newChat,clientUpdate=null,mayHaveDraft=false;
+  if(!viewer&&!desktop){
+    // Older workspaces don't report volatile drafts through beforeunload.
+    function edited({target,type}){
+      if(target.closest?.('[data-native-draft-guard]'))return;
+      if(target.isContentEditable||target.matches?.('textarea,input[type=file]')||type==='drop'||type==='attach-media')mayHaveDraft=true;
+    }
+    for(const name of ['input','paste','drop','attach-media'])window.addEventListener(name,edited,true);
+
+    // No page-callable URL opener. A physical press and the uncancelled
+    // click must agree on one anchor and destination in this document.
+    let pressed;
+    function press(event){
+      const link=event.target.closest?.('a[href][target="_blank"]:not([download])');
+      pressed=event.isTrusted&&link instanceof HTMLAnchorElement&&link.protocol==='https:'&&link.origin!==origin
+        ?{link,href:link.href}:null;
+    }
+    window.addEventListener('pointerdown',press,true);
+    window.addEventListener('keydown',event=>{if(event.key==='Enter')press(event)},true);
+    window.addEventListener('click',event=>{
+      const intent=pressed;pressed=null;
+      if(!intent||!event.isTrusted||event.defaultPrevented||event.button!==0||!navigator.userActivation.isActive||!document.hasFocus())return;
+      const {link,href}=intent;
+      if(!link.isConnected||link!==event.target.closest?.('a[href][target="_blank"]:not([download])')||link.href!==href)return;
+      event.preventDefault();
+      ipcRenderer.send('obd:external-click',href);
+    });
+  }
   let downloadState={count:0,shortcut:false,received:0,total:0,completedAt:0,completed:false};
   // The isolated document world has no IPC or Node access. Replay events which
   // may have arrived between navigation commit and the first frame.
@@ -26,7 +53,11 @@ if (process.isMainFrame && (viewer || (origin === location.origin && /^https?:$/
     window.dispatchEvent(new Event('obd:transfers'));
   });
   contextBridge.exposeInIsolatedWorld(1001,'nativeFrame',{
-    platform:process.platform,child,desktop,viewer,onTransfer,onClose,
+    platform:process.platform,child,desktop,viewer,onTransfer,onClose,mayHaveDraft:()=>mayHaveDraft,
+    onWorkspaces:track('obd:workspaces'),
+    workspace:(action,id)=>{
+      if(!child&&navigator.userActivation.isActive&&document.hasFocus())ipcRenderer.send('obd:workspace-action',action,id);
+    },
     onSize:track('obd:size'),onTitle:track('obd:title'),
     control:action=>{if(['close','max','min'].includes(action))ipcRenderer.send('window',action)},
     painted:()=>ipcRenderer.send('obd:painted'),

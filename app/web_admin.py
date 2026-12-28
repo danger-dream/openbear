@@ -222,7 +222,7 @@ class WebAdminServer(
         self.interactions = InteractionService(db)
         self.interactions.add_listener(self._interaction_changed)
         self.browser_push = BrowserPush(db, managed=config.managed)
-        self.interactions.add_listener(self.browser_push.on_interaction)
+        self.browser_push.host = self
         # Compatibility aliases; all mutations go through the shared service.
         self._web_confirmations = self.interactions.pending
         self._web_confirm_by_conversation = self.interactions.by_conversation
@@ -235,6 +235,7 @@ class WebAdminServer(
             self.telegram_replies = WebTelegramReplies(config, db, bot, self._submit_telegram_reply)
             self.interaction_telegram = InteractionTelegram(config, db, bot, self.interactions)
             self.interactions.add_listener(self.interaction_telegram.on_interaction)
+        self.interactions.add_listener(self.browser_push.on_interaction)
         self.update_service = None
         self.page_bridge = PageBridge(lambda: self.config.assistant.page_action_timeout_s,
                                       lambda conversation_uuid: assistant_conversations.scope_by_uuid(self.db, conversation_uuid))

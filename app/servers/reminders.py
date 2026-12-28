@@ -10,6 +10,7 @@ import time
 
 from app.instances.contracts import InstanceError
 from app.notice_names import quoted, telegram_html
+from app.notifications import service_notice
 from app.servers import profile as profiles
 from app.servers import releases
 from app.webhooks.repository import many, one
@@ -218,12 +219,9 @@ class Reminders:
             await conn.execute("DELETE FROM server_notifications WHERE status!='pending' AND created_ms<?", (cutoff,))
 
     async def _send(self, row):
-        tg = getattr(self.service.host, 'web_task_telegram', None)
-        if not tg:
-            return 'suppressed'
         ddns = row['kind'].startswith('ddns_')
         # The outbox keys on this stable root; a crash here cannot send twice.
-        queued = await tg.send_notice('server-notification:' + row['id'], owner_chat_id=row['owner'],
-                                      title='🌐 动态域名' if ddns else '🔔 服务器提醒', text=telegram_html(row['text']), text_html=True,
+        queued = await service_notice(self.service.host, row['owner'], 'server-notification:' + row['id'], 'ddns' if ddns else 'server',
+                                      title='🌐 动态域名' if ddns else '🔔 服务器提醒', text=telegram_html(row['text']),
                                       link=('/ddns', '打开动态域名') if ddns else ('/servers', '打开服务器'))
         return 'enqueued' if queued else 'suppressed'

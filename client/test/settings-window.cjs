@@ -28,7 +28,7 @@ const update={...clearMeter,version:'1.2.3-dev.8',sha256:'a'.repeat(64),runtime:
   target:'',notes:'',message:'',previous:'1.2.2',pending:'',installerUrl:''};
 function emit(changes){Object.assign(update,changes);for(const f of subscribers)f({...update})}
 const fake={version:update.version,snapshot:()=>({...update}),subscribe(fn){subscribers.add(fn);return ()=>subscribers.delete(fn)},
-  developmentKey:()=>update.dev?'fixture-only':null,
+  developmentKey:()=>update.dev?'fixture-only':null,canChangeSource:()=>!['checking','downloading','pending'].includes(update.state),
   prepareQuit:async()=>null,healthy:()=>calls.push('healthy'),connect:()=>{calls.push('connect');emit({state:'idle'})},
   disconnect:()=>{calls.push('disconnect');emit({state:'offline'})},async action(name,value){
     calls.push(name);
@@ -107,7 +107,7 @@ async function run(){
   assert.equal(await js(auth,'typeof settings'),'undefined');
   assert.equal(await read('document.getElementById("start").disabled'),true);
   assert.deepEqual(await read(`Array.from(document.querySelectorAll('nav [data-section]:not([hidden])'),b=>b.textContent)`),
-    ['通用','外观','通知','快捷键','关于与更新']);
+    ['主控管理','通用','外观','通知','快捷键','存储与缓存','关于与更新']);
   assert.deepEqual(await read(`Array.from(document.querySelector('#duration').options,o=>o.label)`),
     ['3 秒','5 秒','8.5 秒（默认）','15 秒','30 秒']);
   assert.equal(await read(`document.querySelector('#closeMode').selectedOptions[0].label`),mac?'隐藏主窗口':'隐藏到托盘');
@@ -157,7 +157,8 @@ async function run(){
   await key(auth,'J',true);const again=await until(()=>find('/settings.html'));
   // X11 reparents a window between show and focus, briefly reporting the WM's title bar offset.
   await until(()=>again.isFocused());
-  assert.deepEqual(again.getBounds(),placement);
+  assert.deepEqual(again.getBounds(),{...placement,x:desktop.x+Math.floor((desktop.width-placement.width)/2),
+    y:desktop.y+Math.floor((desktop.height-placement.height)/2)});
   nativeTheme.themeSource='dark';await capture(again,'general-dark');
   await click(again,'[data-section=shortcuts]');await capture(again,'shortcuts-dark');
   await click(again,'[data-command=resetKeys]');assert.equal(prefs().keys.settings,'CommandOrControl+,');
@@ -217,15 +218,32 @@ async function run(){
   assert.match(await js(ready,'document.body.textContent'),/重启客户端/);
   await js(ready,`document.querySelector('#open').click()`);
   await until(()=>ready.isDestroyed());
-  await press('#updateAction');assert.equal(calls.includes('restart'),false);
-  assert.match(question.detail,/远程桌面.*文件传输.*保存/);
-  answer=1;await press('#updateAction');assert.ok(calls.includes('restart'));
-  emit({state:'idle',pending:''});await press('[data-command=rollback]');assert.equal(update.pending,update.previous);
-  answer=0;local.close();await until(()=>local.isDestroyed());
+  question=null;
+  const restarts=()=>calls.filter(name=>name==='restart').length;
+  assert.equal(await js(local,`settings.change('restart')`),null,'scripted action is not a button press');
+  await press('#updateAction');assert.equal(restarts(),1);assert.equal(question,null);
+  update.pending='1.2.5'; // Click the old rendered action before the next state publish.
+  await press('#updateAction');assert.equal(restarts(),1,'do not restart into an unseen version');
+  assert.match(await js(local,`document.querySelector('#feedback').textContent`),/版本状态已改变/);
+  emit({state:'idle',pending:''});
+  assert.equal(await js(local,`settings.change('rollback')`),null);
+  assert.match(await js(local,`document.querySelector('#previous').textContent`),/下次启动生效/);
+  await press('[data-command=rollback]');assert.equal(update.pending,update.previous);assert.equal(question,null);
+  local.close();await until(()=>local.isDestroyed());
   await web(`window.open('/servers?desktop=demo');void 0`);
   const remote=await until(()=>find('desktop=demo'));await until(()=>remote.isFocused());
   assert.equal(held.size,0);assert.equal(await js(remote,'typeof obd'),'undefined');
   await key(remote,',');assert.equal(find('/settings.html'),undefined);
+  await click(main,'#clientUpdate');
+  const retry=await until(()=>find('/settings.html'));
+  await until(()=>js(retry,`!document.querySelector('#about').hidden`));
+  await click(retry,'#updateAction');assert.equal(restarts(),1);
+  assert.match(question.detail,/1 个远程桌面窗口.*保存/);assert.doesNotMatch(question.detail,/文件传输/);
+  answer=1;await click(retry,'#updateAction');assert.equal(restarts(),2);answer=0;
+  const bounds=retry.getBounds();retry.setContentSize(390,560);nativeTheme.themeSource='light';
+  await js(retry,`document.querySelector('#previous').scrollIntoView({block:'nearest'})`);
+  await capture(retry,'about-narrow-light');nativeTheme.themeSource='dark';await capture(retry,'about-narrow-dark');
+  retry.setBounds(bounds);await pause(150);retry.close();await until(()=>retry.isDestroyed());
   remote.close();await until(()=>held.size===1);
   main.setBounds({x:60,y:70,width:920,height:610});await until(()=>prefs().layout?.bounds.width===920);
   main.maximize();await until(()=>prefs().layout?.maximized);
@@ -250,7 +268,7 @@ async function run(){
     const view=await until(()=>changed.contentView.children.find(v=>v.getVisible()&&v.webContents?.getURL()===origin+'/settings?desktop=1'));
     const panel=view.webContents,route=await panel.executeJavaScript('window.route');
     assert.equal(route.section,extra.id);assert.equal(route.setting,'');assert.equal(route.developmentDownloads,false);
-    for(const field of ['device','accounts','display','displays','keys','update','preferences','catalog'])assert.ok(!Object.hasOwn(route,field));
+    for(const field of ['device','accounts','display','displays','keys','update','preferences','catalog','workspaces'])assert.ok(!Object.hasOwn(route,field));
     assert.equal(await panel.executeJavaScript(`typeof settings+typeof obd+typeof require+typeof nativeSettingsKeys`),'undefinedundefinedundefinedundefined');
     assert.equal(await panel.executeJavaScript(`obdSettings.developmentFiles()`),null);
     const before=question,account={webContents:panel,focus:()=>panel.focus(),isFocused:()=>panel.isFocused()};
@@ -281,7 +299,8 @@ async function run(){
     await panel.executeJavaScript(`window.removeEventListener('beforeunload',guard)`);
   }finally{surface.rules=rules}
   main.close();await until(()=>quitting);
-  assert.ok(!calls.includes('disconnect'));assert.equal(held.size,0);
+  // Assigning the first update source may clear stale updater state before connecting.
+  assert.ok(!calls.slice(calls.indexOf('connect')).includes('disconnect'));assert.equal(held.size,0);
 }
 let ended=false;
 function end(error){

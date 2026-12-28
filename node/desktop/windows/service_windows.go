@@ -136,6 +136,13 @@ func attachSessionToConsole(sessionID int) error {
 	return nil
 }
 
+// DuplicateSystemTokenForSession duplicates a SYSTEM token bound to sessionID
+// (preferring winlogon.exe in that session) so one-shot actions can reach the
+// locked Winlogon desktop.
+func DuplicateSystemTokenForSession(sessionID uint32) (windows.Token, error) {
+	return duplicateSystemTokenForSession(sessionID)
+}
+
 func duplicateSystemTokenForSession(sessionID uint32) (windows.Token, error) {
 	if tok, err := duplicateWinlogonToken(sessionID); err == nil {
 		return tok, nil

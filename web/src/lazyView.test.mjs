@@ -113,9 +113,13 @@ test('App retains route behavior across management navigation/popstate and front
   const appSource = fs.readFileSync(new URL('./App.vue', import.meta.url), 'utf8');
   const between = (start, end) => { const a = appSource.indexOf(start), b = appSource.indexOf(end, a + start.length); assert.ok(a >= 0 && b > a); return appSource.slice(a, b); };
   const pushes = [], location = { pathname: '/chat', search: '?id=A', href: 'https://example.invalid/chat?id=A', reload() { pushes.push('reload'); } };
-  let confirmation = 'cancel'; const c = vm.createContext({ ...Vue, URL, URLSearchParams, location, isInstalledMobile, desktopClient: false,
+  let confirmation = 'cancel', blocker = '', issue = '';
+  const c = vm.createContext({ ...Vue, URL, URLSearchParams, location, isInstalledMobile, desktopClient: false,
+    document:{hidden:false}, versionDisposed:false, versionVisit:0, showingDesktop:Vue.ref(false), lastPromptedFrontend:'',
+    frontendResourceFailed:Vue.ref(false), refreshChecking:Vue.ref(false), reloadBlockReason:()=>blocker,
+    reloadReadiness:async()=>issue, loadVersionInfo:()=>{}, ElMessage:{warning:reason=>pushes.push(reason)},
     window: { location, history: { pushState(_, __, path) { pushes.push(path); }, replaceState(_, __, path) { pushes.push(path); } } },
-    ElMessageBox: { confirm: async () => { if (confirmation === 'cancel') throw 'cancel'; } },
+    ElMessageBox: { alert:async reason=>pushes.push(reason), confirm: async () => { if (confirmation === 'cancel') throw 'cancel'; } },
     isLoginPath: false, sidebarOpen: Vue.ref(true), active: Vue.ref('console'), activeConversationUuid: Vue.ref('A'), memoryType: Vue.ref('identity'), settingsSection: Vue.ref('channels'), frontendRefreshRequired: Vue.ref(false),
   });
   vm.runInContext(between('const pageToPath =', 'const active =') + between("const ROUTE_POSITION =", 'function fmtTime(')
@@ -128,5 +132,11 @@ test('App retains route behavior across management navigation/popstate and front
   let prevented = 0; c.event = { preventDefault() { prevented++; } }; vm.runInContext('handlePreloadError(event)', c); await flush();
   assert.equal(prevented, 1); assert.equal(c.frontendRefreshRequired.value, true); assert.ok(!pushes.includes('reload'));
   assert.equal(c.active.value, 'console'); assert.equal(c.activeConversationUuid.value, 'B');
-  confirmation = 'accept'; await vm.runInContext('requestFrontendRefresh()', c); assert.equal(pushes.at(-1), 'reload', 'only existing explicit confirmation refreshes');
+  confirmation = 'accept'; blocker = 'unrecoverable'; await vm.runInContext('requestFrontendRefresh()', c); assert.equal(pushes.at(-1), blocker);
+  blocker = ''; issue = 'offline'; await vm.runInContext('requestFrontendRefresh()', c); assert.equal(pushes.at(-1), issue);
+  c.reloadReadiness = async () => { blocker = 'edited during check'; return ''; };
+  await vm.runInContext('requestFrontendRefresh()', c); assert.equal(pushes.at(-1), blocker);
+  blocker = ''; c.reloadReadiness = async () => { c.versionVisit++; return ''; };
+  await vm.runInContext('requestFrontendRefresh()', c); assert.ok(!pushes.includes('reload'));
+  c.reloadReadiness = async () => ''; await vm.runInContext('requestFrontendRefresh()', c); assert.equal(pushes.at(-1), 'reload', 'only existing explicit confirmation refreshes');
 });

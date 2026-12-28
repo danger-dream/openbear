@@ -129,6 +129,33 @@ test('reopen uses the latest server state; edits are conditional and a conflict 
   assert.equal(app.drafts.size, 0);
 });
 
+for (const [from, to, revision, restore] of [
+  ['breakdown', 'breakdown', 3, true], ['breakdown', 'breakdown', 4, false],
+  ['breakdown', 'html', 3, false], ['html', 'html', 3, false], ['html', 'breakdown', 3, false],
+]) {
+  test(`pending chart state on live update: ${from} to ${to}, saved revision ${revision}`, async t => {
+    let version = 1;
+    const {app, view, calls} = mount(t, () => ({
+      doc: {...(version === 1 ? first : second), view: version === 1 ? from : to, latest: version, trusted: true},
+      state: {key: 'saved'}, stateRevision: version === 1 ? 3 : revision,
+    }));
+    await settle();
+    const original = view.stages.value[0];
+    view.ready(original);
+    view.state(original, {key: 'local', identity: '["breakdown",null,null,null]'});
+    view.select(original, {label: 'old selection', indices: [1]});
+    app.latest = version = 2;
+    app.target = {};
+    await settle();
+    const next = view.stages.value.at(-1);
+    assert.equal(next.state.key, restore ? 'local' : 'saved');
+    assert.equal(next.selection, null, 'the new chart recomputes labels and indices from its own data');
+    assert.ok(calls.every(call => call.action === 'get'));
+    view.ready(next);
+    if (restore) assert.equal(app.drafts.has(1), false);
+  });
+}
+
 test('an initial request cannot outlive a revision change while checking resource bindings', async t => {
   let release;
   const {app, view, ops, calls} = mount(t, p => {

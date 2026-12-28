@@ -14,6 +14,7 @@ import {
 	isUltraThinkingLevel,
 	modelIdPart,
 	modelProviderPart,
+	rolloverTriggerForModel,
 	sliderThinkingLabel,
 } from "./modelPickerCatalog.js";
 
@@ -44,6 +45,7 @@ const props = defineProps({
 	agentDefaultThinkingLabel: { type: String, default: "模型默认" },
 	running: { type: Boolean, default: false },
 	contextStrategy: { type: String, default: "sliding_window" },
+	contextUsedDisplay: { type: String, default: "待实测" },
 	strategySaving: { type: Boolean, default: false },
 	stacked: { type: Boolean, default: false },
 	showClose: { type: Boolean, default: false },
@@ -404,6 +406,13 @@ function selectLogicalGroup(group) {
 	selectChannelModel(chosen);
 }
 
+function contextWindowText(model) {
+	const tokens = Number(model?.contextWindow);
+	return tokens > 0 && Number.isFinite(tokens) ? fmtTokens(tokens) : "未声明";
+}
+
+const contextTrigger = computed(() => rolloverTriggerForModel(effectiveModelObj.value));
+
 function modelRowAriaLabel(group) {
 	const primary = pickDefaultChannelForGroup(group) || group.channels[0];
 	return primary ? `${group.name}（${primary.key}）` : group.name;
@@ -639,6 +648,7 @@ defineExpose({ blurSearch });
 									class="rcm-model-select model-select"
 									:aria-pressed="selectedLogicalCid === group.cid"
 									:aria-label="modelRowAriaLabel(group)"
+									:aria-description="props.stacked ? `上下文 ${contextWindowText(pickDefaultChannelForGroup(group))}` : undefined"
 									@click="selectLogicalGroup(group)"
 								>
 									<ModelFamilyIcon :family="group.family" />
@@ -646,8 +656,12 @@ defineExpose({ blurSearch });
 									<span v-if="selectedLogicalCid === group.cid" class="rcm-check" aria-hidden="true">
 										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
 									</span>
+									<span v-if="props.stacked" class="rcm-model-window">
+										<span v-if="group.channels.length > 1" class="rcm-channel-count">{{ group.channels.length }} 渠道</span>
+										<span class="rcm-window-value">{{ contextWindowText(pickDefaultChannelForGroup(group)) }}</span>
+									</span>
 								</button>
-								<span v-if="group.channels.length > 1" class="rcm-channel-badge" :title="`共 ${group.channels.length} 个可用渠道`">{{ group.channels.length }} 渠道</span>
+								<span v-if="!props.stacked && group.channels.length > 1" class="rcm-channel-badge" :title="`共 ${group.channels.length} 个可用渠道`">{{ group.channels.length }} 渠道</span>
 								<button
 									type="button"
 									class="rcm-star-btn"
@@ -740,6 +754,11 @@ defineExpose({ blurSearch });
 					{{ modelProviderPart(ch) }}
 				</button>
 			</div>
+			<div class="rcm-context" aria-live="polite" aria-atomic="true">
+				<span>上下文 <b>{{ contextWindowText(effectiveModelObj) }}</b></span>
+				<span v-if="!isAgentTab">已用 <b>{{ props.contextUsedDisplay }}</b></span>
+				<span>压缩阈值 <b>{{ contextTrigger > 0 ? fmtTokens(contextTrigger) : '自动' }}</b></span>
+			</div>
 		</div>
 
 		<!-- Bottom Thinking Slider Dock -->
@@ -762,7 +781,7 @@ defineExpose({ blurSearch });
 				</div>
 				<div class="rcm-dock-center">
 					<span class="rcm-think-title" :class="sliderTitleClass">{{ sliderTitle }}</span>
-					<span class="rcm-think-sub">{{ sliderSubText }}</span>
+					<span class="rcm-think-sub" :title="props.stacked ? sliderSubText : undefined">{{ sliderSubText }}</span>
 				</div>
 				<div class="rcm-dock-right">
 					<button
@@ -1150,6 +1169,27 @@ defineExpose({ blurSearch });
 	white-space: nowrap;
 }
 .rcm-model-row.is-selected .rcm-model-name { font-weight: 600; }
+.rcm-root.is-stacked .model-select .rcm-model-name {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.rcm-model-window {
+	margin-left: auto;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+	font-size: var(--ob-size-caption);
+	line-height: var(--ob-line-caption);
+	font-variant-numeric: tabular-nums;
+	color: var(--ob-text-subtle);
+	white-space: nowrap;
+}
+.rcm-window-value { min-width: 5ch; text-align: right; }
+.rcm-model-row.is-selected .rcm-window-value { color: var(--ob-text-strong); font-weight: var(--ob-weight-title); }
 .rcm-check {
 	width: 14px;
 	height: 14px;
@@ -1431,43 +1471,54 @@ defineExpose({ blurSearch });
 	border-top: 1px solid var(--ob-border);
 	background: var(--ob-surface-raised);
 	padding: 8px 12px;
-	display: flex;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
 	align-items: center;
-	gap: 8px;
+	gap: 6px 10px;
 	flex: 0 0 auto;
 }
 .rcm-stacked-ch-label {
 	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
-	font-weight: 500;
-	flex: 0 0 auto;
+	font-weight: var(--ob-weight-medium);
 }
 .rcm-stacked-ch-follow {
-	font-size: 12px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-subtle);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
 }
 .rcm-stacked-ch-pills {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
-	overflow-x: auto;
-	scrollbar-width: none;
-	flex: 1 1 auto;
+	max-height: 70px;
+	overflow-y: auto;
+	scrollbar-width: thin;
 }
-.rcm-stacked-ch-pills::-webkit-scrollbar { display: none; }
+.rcm-context {
+	grid-column: 1 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 16px;
+	font-size: var(--ob-size-caption);
+	line-height: var(--ob-line-caption);
+	font-variant-numeric: tabular-nums;
+	color: var(--ob-text-subtle);
+}
+.rcm-context span { white-space: nowrap; }
+.rcm-context b { color: var(--ob-text); font-weight: var(--ob-weight-medium); }
 .rcm-ch-pill {
-	height: 26px;
+	min-height: 32px;
+	max-width: 100%;
 	padding: 0 10px;
 	border: 1px solid var(--ob-border);
 	border-radius: 7px;
 	background: var(--ob-surface);
 	color: var(--ob-text-subtle);
-	font-size: 12px;
-	font-weight: 500;
-	white-space: nowrap;
+	font-size: var(--ob-size-caption);
+	font-weight: var(--ob-weight-medium);
+	overflow-wrap: anywhere;
 	cursor: pointer;
 	flex: 0 0 auto;
 }
@@ -1497,6 +1548,13 @@ defineExpose({ blurSearch });
 	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 	align-items: center;
 	gap: 6px;
+}
+.rcm-root.is-stacked .rcm-dock-head { grid-template-columns: auto minmax(0, 1fr) auto; }
+.rcm-root.is-stacked .rcm-dock-center { min-width: 0; }
+.rcm-root.is-stacked :is(.rcm-think-title, .rcm-think-sub) {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 .rcm-dock-left {
 	display: flex;
@@ -1725,7 +1783,7 @@ defineExpose({ blurSearch });
 	.rcm-stacked-search input::-webkit-search-cancel-button { display: none; }
 	.rcm-stacked-search .rcm-search-clear { width: 36px; height: 36px; margin: -8px -9px -8px 0; }
 	.rcm-stacked-search .rcm-search-clear svg { width: 16px; height: 16px; }
-	.rcm-strategy-btn, .rcm-reset-btn, .rcm-fast-btn, .rcm-ch-pill { min-height: 32px; }
+	.rcm-strategy-btn, .rcm-reset-btn, .rcm-fast-btn { min-height: 32px; }
 	.rcm-reset-btn { width: 32px; }
 }
 @media (max-height: 540px) {
@@ -1743,7 +1801,6 @@ defineExpose({ blurSearch });
 @media (max-width: 360px) {
 	.rcm-strategy-btn { padding: 0 4px; font-size: var(--ob-size-caption); }
 	.rcm-fast-btn { padding: 0 7px; font-size: var(--ob-size-caption); }
-	.rcm-think-sub { max-width: 120px; }
 }
 @media (prefers-reduced-motion: reduce) {
 	.rcm-root *, .rcm-sparkle { transition: none; animation: none; }

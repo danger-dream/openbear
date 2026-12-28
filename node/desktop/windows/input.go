@@ -1,6 +1,7 @@
 package windesk
 
 import (
+	"errors"
 	"math"
 	"strconv"
 	"unicode/utf16"
@@ -54,6 +55,7 @@ var scanCodes = func() map[string]uint16 {
 
 var virtualKeys = map[string]uint16{
 	"Pause": 0x13, "PrintScreen": 0x2c, "Convert": 0x1c, "NonConvert": 0x1d, "KanaMode": 0x15,
+	"NumpadEqual":     0x92,
 	"AudioVolumeMute": 0xad, "AudioVolumeDown": 0xae, "AudioVolumeUp": 0xaf,
 	"MediaTrackNext": 0xb0, "MediaTrackPrevious": 0xb1, "MediaStop": 0xb2, "MediaPlayPause": 0xb3,
 }
@@ -79,6 +81,102 @@ func keyEvent(code string, down bool) (nativeInput, bool) {
 		}
 	}
 	return nativeInput{}, false
+}
+
+func HasUserKey(code string) bool {
+	_, ok := keyEvent(code, true)
+	return ok
+}
+
+// Send the press and its matching releases in one batch so a second
+// keyboard cannot interleave with a half-held shortcut.
+func tapChord(codes []string, send func([]nativeInput) int) error {
+	events := make([]nativeInput, 2*len(codes))
+	for i, code := range codes {
+		down, ok := keyEvent(code, true)
+		if !ok {
+			return errors.New("desktop_input_denied")
+		}
+		events[i] = down
+		events[len(events)-1-i], _ = keyEvent(code, false)
+	}
+	n := send(events)
+	if n == 0 {
+		return errors.New("desktop_input_denied")
+	}
+	if n < len(events) {
+		// Never retry the primary key. Release only keys already pressed.
+		send(events[max(n, len(events)-n):])
+		return errors.New("desktop_input_incomplete")
+	}
+	return nil
+}
+
+func typeUnicodeText(text string, send func([]nativeInput) int) error {
+	started := false
+	err := sendTextBatches(text, func(events []nativeInput) int {
+		n := send(events)
+		started = started || n > 0
+		return n
+	})
+	if err != nil && started {
+		return errors.New("desktop_input_incomplete")
+	}
+	return err
+}
+
+func sendTextBatches(text string, send func([]nativeInput) int) error {
+	var runes []rune
+	for _, r := range text {
+		if r == '\r' {
+			continue
+		}
+		runes = append(runes, r)
+	}
+	for len(runes) > 0 {
+		if runes[0] == '\n' {
+			if err := tapChord([]string{"Enter"}, send); err != nil {
+				return err
+			}
+			runes = runes[1:]
+			continue
+		}
+		if runes[0] == '\t' {
+			if err := tapChord([]string{"Tab"}, send); err != nil {
+				return err
+			}
+			runes = runes[1:]
+			continue
+		}
+		end := 0
+		for end < len(runes) && runes[end] != '\n' && runes[end] != '\t' {
+			end++
+		}
+		units := utf16.Encode(runes[:end])
+		for len(units) > 0 {
+			n := min(128, len(units))
+			if units[n-1] >= 0xd800 && units[n-1] <= 0xdbff {
+				n--
+			}
+			events := make([]nativeInput, 0, 2*n)
+			for _, u := range units[:n] {
+				events = append(events, keyboard(0, u, 4), keyboard(0, u, 6))
+			}
+			count := send(events)
+			if count == 0 {
+				return errors.New("desktop_input_denied")
+			}
+			if count != len(events) {
+				if count%2 == 1 {
+					send(events[count : count+1])
+				}
+				return errors.New("desktop_input_incomplete")
+			}
+			units = units[n:]
+		}
+		runes = runes[end:]
+	}
+	return nil
 }
 
 func absolute(p float64, origin, extent, base, span int) uint32 {

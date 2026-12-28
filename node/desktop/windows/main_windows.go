@@ -186,9 +186,9 @@ func runWorkerLoop(inReader io.Reader, outWriter io.Writer, expectedDesktop stri
 			in:       in,
 			clipboard: func(c context.Context, m message) (string, error) {
 				if m.Type == "clipGet" {
-					return readClipboardAnyDesktop(c, card.hwnd)
+					return readClipboardAnyDesktop(c, card.hwnd, maxText)
 				}
-				return "", writeClipboardAnyDesktop(c, card.hwnd, *m.Text)
+				return "", writeClipboardAnyDesktop(c, card.hwnd, *m.Text, maxText)
 			},
 			video: func(vctx context.Context, spec videoSpec, software bool, ch chan<- videoFrame) {
 				allowHW := !software && strings.EqualFold(expectedDesktop, "Default")
@@ -253,20 +253,13 @@ func ActiveUserSession() (uint32, bool, error) {
 	return id, !unlocked, nil
 }
 
-// A one-shot action has no privileged worker, desktop switch, virtual
-// monitor, cursor hiding, session takeover or background input loop.
-func UserDesktopReady() bool {
-	var id uint32
-	if windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &id) != nil || id == 0 {
-		return false
-	}
-	valid, unlocked := sessionUnlocked(id)
-	return valid && unlocked && strings.EqualFold(currentInputDesktopName(), "Default") && strings.EqualFold(currentThreadDesktopName(), "Default")
+func CurrentInputDesktopName() string {
+	return currentInputDesktopName()
 }
 
 func UserStill() ([]byte, int, int, error) {
 	screens := enumerate()
-	if len(screens) == 0 || screens[0].Width*screens[0].Height > 32<<20 || !UserDesktopReady() {
+	if len(screens) == 0 || screens[0].Width*screens[0].Height > 32<<20 {
 		return nil, 0, 0, errors.New("desktop_invalid_display")
 	}
 	m := screens[0]
@@ -278,12 +271,11 @@ func UserStill() ([]byte, int, int, error) {
 	return append([]byte(nil), g.bits...), m.Width, m.Height, nil
 }
 
-func UserClipboard(ctx context.Context, text *string) (string, error) {
-	if !UserDesktopReady() {
-		return "", errLocked
-	}
+var ErrClipboardSize = errClipSize
+
+func UserClipboard(ctx context.Context, text *string, limit int) (string, error) {
 	if text == nil {
-		return readClipboardAnyDesktop(ctx, 0)
+		return readClipboardAnyDesktop(ctx, 0, limit)
 	}
 	// EmptyClipboard requires a real owner. Use a message-only STATIC window.
 	class := windows.StringToUTF16Ptr("STATIC")
@@ -292,21 +284,21 @@ func UserClipboard(ctx context.Context, text *string) (string, error) {
 		return "", errClip
 	}
 	defer user.NewProc("DestroyWindow").Call(hwnd)
-	return "", writeClipboardAnyDesktop(ctx, hwnd, *text)
+	return "", writeClipboardAnyDesktop(ctx, hwnd, *text, limit)
 }
 
 func UserTap(code string, x, y float64) error {
+	if code != "" {
+		return tapChord(strings.Split(code, "+"), winSend)
+	}
 	screens := enumerate()
-	if len(screens) == 0 || !UserDesktopReady() {
+	if len(screens) == 0 {
 		return errors.New("desktop_input_denied")
 	}
 	in := inputs{virtual: monitor{left: metric(76), top: metric(77), Width: metric(78), Height: metric(79)}, send: winSend}
 	defer in.release()
 	down, button := true, 0
-	m := message{Type: "key", Code: code, Down: &down}
-	if code == "" {
-		m.Type, m.Button, m.X, m.Y = "button", &button, &x, &y
-	}
+	m := message{Type: "button", Button: &button, X: &x, Y: &y, Down: &down}
 	if !m.validInput() || !in.inject(m, screens[0]) {
 		return errors.New("desktop_input_denied")
 	}
@@ -315,6 +307,10 @@ func UserTap(code string, x, y float64) error {
 		return errors.New("desktop_input_incomplete")
 	}
 	return nil
+}
+
+func UserTypeText(text string) error {
+	return typeUnicodeText(text, winSend)
 }
 
 func windowsMediaCheck() error {

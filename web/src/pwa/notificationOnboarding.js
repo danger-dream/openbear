@@ -2,7 +2,7 @@ import {createPushClient} from "./pushClient.js";
 import { userStorage } from '../sessionBoundary.js';
 
 export const NOTIFICATION_PROMPT_KEY = "openbear.notifications.prompt.v1";
-export const NOTIFICATION_SETTINGS_PATH = "设置 → 系统设置 → 通知";
+export const NOTIFICATION_SETTINGS_PATH = "设置 → 通知管理 → 接收目标";
 
 // This is a record of the one-time invitation, not the notification permission
 // or subscription state. Only the browser and server can report those states.
