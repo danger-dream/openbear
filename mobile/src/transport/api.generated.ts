@@ -15,7 +15,7 @@ export function createApi(a: AxiosLike) {
     logout: () => a.post('/auth/logout', {}).then(unwrap),
     authSessions: () => a.get("/auth/sessions").then(unwrap),
     revokeAuthSession: (sessionId) => a.delete(`/auth/sessions/${encodeURIComponent(sessionId)}`).then(unwrap),
-    loginStart: (secret) => a.post("/auth/login/start", { secret }).then(unwrap),
+    loginStart: () => a.post("/auth/login/start", {}).then(unwrap),
     loginStatus: (requestUuid) => a.get(`/auth/login/status/${requestUuid}`).then(unwrap),
     consumeLogin: (requestUuid) => a.post(`/auth/login/consume/${requestUuid}`).then(unwrap),
     instanceGateway: () => a.get('/instance-gateway', {timeout: 20000}).then(unwrap),

@@ -26,9 +26,12 @@ function start(event) {
 
 <style>
 html .mobile-asset-sheet.el-drawer > .el-drawer__body { display: flex; min-height: 0; overflow: hidden; padding: 0; }
-.mobile-asset-sheet.el-drawer.btt { border-radius: 19px 19px 0 0; background: var(--ob-chat-panel); transition: transform 280ms cubic-bezier(.22,.68,0,1); }
-.mobile-asset-sheet.is-dragging.el-drawer { transition: none; user-select: none; }
-.al-sheet-overlay.el-drawer-fade-leave-active { transition: background-color 280ms linear; }
-.al-sheet-overlay.el-drawer-fade-leave-from .mobile-asset-sheet { transform: translateY(var(--sheet-drag-y, 0px)); }
-.al-sheet-overlay.el-drawer-fade-leave-active .mobile-asset-sheet { pointer-events: none; }
+.al-sheet-overlay .el-drawer.btt { overflow: hidden; border-radius: 18px 18px 0 0; background: var(--ob-chat-panel); transition: transform 280ms cubic-bezier(.22,.68,0,1); }
+.al-sheet-overlay .el-drawer.is-dragging { transition: none; user-select: none; }
+.al-sheet-overlay.el-drawer-fade-enter-active, .al-sheet-overlay.el-drawer-fade-leave-active { transition: background-color 280ms linear; }
+.al-sheet-overlay.el-drawer-fade-leave-from .el-drawer { transform: translateY(var(--sheet-drag-y, 0px)); }
+.al-sheet-overlay.el-drawer-fade-leave-active .el-drawer { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .al-sheet-overlay .el-drawer.btt, .al-sheet-overlay.el-drawer-fade-enter-active, .al-sheet-overlay.el-drawer-fade-leave-active { transition: none; }
+}
 </style>

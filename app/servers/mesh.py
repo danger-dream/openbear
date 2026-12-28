@@ -33,6 +33,7 @@ from app.servers import (
     mesh_paths,
     mesh_proxy,
     mesh_status,
+    mesh_turn,
 )
 from app.servers import mesh_model as model
 from app.servers.checks import server_region
@@ -48,6 +49,7 @@ from app.servers.mesh_config import (
     TUNING_FEATURE,
     _key32,
     build,
+    stun_endpoints,
     can_dial,
     clean_schemas,
     config_hash,
@@ -93,6 +95,7 @@ DATA_PLANE_FEATURES = frozenset({
     QUIET_FEATURE,
     mesh_fast.FAST_FEATURE,
     mesh_forward.FEATURE,
+    mesh_turn.FEATURE,
     'mesh.routing.paths',
 })
 # mesh.probe: what a server about to join measures to each relay.
@@ -184,7 +187,7 @@ SECURITY_KEYS = (('sign_key', 'signKey'), ('e2e_key', 'e2eKey'))
 INSTALL_KEY_NAMES = {'publicKey': '组网公钥', 'controlKey': '控制密钥'}
 MEMBER_FIELDS = (('role', '角色'), ('relayMode', '中转类型'), ('address', '地址'), ('publicEndpoint', '对外地址'), ('publicPorts', '对外端口'),
                  ('listen', '监听端口'), ('entry', '入口'), ('gateway', '网关'), ('tags', '标签'), ('uploadLimitMbps', '发送速率'),
-                 ('noTransit', '不中转'), ('controlAddress', '控制地址'), ('proxy', '出口代理'), ('keepRoutes', '保留原路由'),
+                 ('noTransit', '不中转'), ('stun', '穿透服务'), ('controlAddress', '控制地址'), ('proxy', '出口代理'), ('keepRoutes', '保留原路由'),
                  ('takeover', '接管网段'), ('announce', '对外宣告'), ('direct', '自动加入口'), ('auto', '跟随自动的设置'))
 
 
@@ -228,7 +231,7 @@ def _running_features(features, reads):
     # Unknown legacy member/path capabilities keep existing routes intact. New routing controls
     # and port services need confirmed data-plane support, not just a newly updated openbear-node.
     missing = DATA_PLANE_FEATURES - reads if reads is not None else {
-        NO_TRANSIT_FEATURE, TUNING_FEATURE, SMOOTH_FEATURE, QUIET_FEATURE, mesh_fast.FAST_FEATURE, mesh_forward.FEATURE}
+        NO_TRANSIT_FEATURE, TUNING_FEATURE, SMOOTH_FEATURE, QUIET_FEATURE, mesh_fast.FAST_FEATURE, mesh_forward.FEATURE, mesh_turn.FEATURE}
     return frozenset(features) - missing
 
 
@@ -812,6 +815,34 @@ class Mesh:
         """{server id: mesh address} of the applied mesh's members that have one."""
         return {m['serverId']: m['address'] for m in model.active(await self._load(owner, 'applied')) if m['address']}
 
+    async def _ice_listeners(self, owner):
+        applied = await self._applied(owner)
+        if not any(m.get('stun') for m in model.active(applied['doc'])):
+            return None
+        rows = await self._rows(owner)
+        facts = await self._facts(owner, rows)
+        doc = mesh_auto.resolve(applied['doc'], facts)
+        # A new node binary may still be running the previous mesh service.
+        confirmed = {sid for sid, fact in facts.items()
+                     if fact.get('online') and not fact.get('incompatible') and mesh_turn.FEATURE in fact.get('features', ())
+                     and sid in rows and rows[sid]['state'] not in ('cleanup', 'missing')
+                     and rows[sid]['confirmed_hash'] and rows[sid]['confirmed_hash'] == applied['hashes'].get(sid)
+                     and applied['configs'].get(sid, {}).get('self', {}).get('stun')}
+        stun = stun_endpoints(doc, facts, confirmed=confirmed)
+        return stun, doc, applied['configs'], facts, confirmed
+
+    async def stun_servers(self, owner):
+        listeners = await self._ice_listeners(owner)
+        return listeners[0] if listeners else []
+
+    async def desktop_ice(self, owner, sid, lan, source, hint):
+        listeners = await self._ice_listeners(owner)
+        if not listeners:
+            return [], []
+        stun, doc, configs, facts, confirmed = listeners
+        region = mesh_turn.viewer_region(source, hint, self.service.net.networks.get(source))
+        return stun, mesh_turn.select(doc, configs, facts, confirmed, self.status, sid, lan, region, now_ms())
+
     async def mesh_capable(self, owner):
         """Servers whose nodes have MESH_ACCESS_FEATURE: by the live session, else as last recorded."""
         out = set()
@@ -1232,7 +1263,7 @@ class Mesh:
         role = self._roles(draft, applied).get(server_id)
         hashes = (await self._applied(owner))['hashes']
         return {'ok': True, 'member': self._member_view(m, facts, draft['settings']['prefix']) if m else None, 'node': self._node_view(server_id, row, hashes, role) if row else None,
-                'status': self._shown_status(server_id, live.get('status')), 'events': list(reversed(live.get('events') or [])), 'config': latest.get(server_id)}
+                'status': self._shown_status(server_id, live.get('status')), 'events': list(reversed(live.get('events') or [])), 'config': mesh_turn.config_view(latest.get(server_id))}
 
     async def events(self, owner, server_id, before=None, before_seq=None, limit=None):
         """A node's events as stored (RETENTION_S), newest first: those before (before, before_seq) when given."""
@@ -1907,7 +1938,7 @@ class Mesh:
         latest = await self._latest(owner, net)
         network_id = net['network_id'] or str(uuid.uuid4())
         revision = net['applied_revision']
-        configs = build(doc, facts, network_id, revision)
+        configs = mesh_turn.configure(build(doc, facts, network_id, revision), facts, self.service)
         fresh = not revision or doc != previous or {k: config_hash(v) for k, v in configs.items()} != {k: config_hash(v) for k, v in latest.items()}
         if fresh:
             revision = net['revision'] + 1
@@ -2566,7 +2597,7 @@ class Mesh:
                 return None
             doc, facts = await self._load(owner, 'applied'), await self._facts(owner)
             latest = await self._latest(owner, net)
-            configs = build(doc, facts, net['network_id'], net['applied_revision'])
+            configs = mesh_turn.configure(build(doc, facts, net['network_id'], net['applied_revision']), facts, self.service)
             if {k: config_hash(v) for k, v in configs.items()} == {k: config_hash(v) for k, v in latest.items()}:
                 # Nothing new to issue. A node whose report started this (its data plane now reads the
                 # schema it was skipped for) found the lock held and did not catch up: it does now.

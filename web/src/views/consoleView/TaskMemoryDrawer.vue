@@ -1,7 +1,11 @@
 <script setup>
 import {computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import {ElMessage, ElMessageBox} from "element-plus";
-import {ArrowLeft, ArrowRight, Close, CollectionTag, Delete, EditPen, Plus, Refresh, RefreshLeft, Search} from "@element-plus/icons-vue";
+import {
+  ChevronLeft as ArrowLeft, ChevronRight as ArrowRight, X as Close, Bookmark as CollectionTag,
+  Trash2 as Delete, SquarePen as EditPen, Plus, RefreshCw as Refresh, RotateCcw as RefreshLeft,
+  Search,
+} from "@lucide/vue";
 import InteractionMarkdown from "./InteractionMarkdown.vue";
 import {Api, apiError} from "../../api.js";
 import {mobileSelectOptions} from "../../mobileSelect.js";
@@ -11,6 +15,7 @@ import {
 	TASK_MEMORY_CHANGED_EVENT_KEY,
 	createTaskMemoryBadgeState,
 	createTaskMemoryChangedEventGate,
+	normalizeTaskMemoryChangedEvent,
 	taskMemoryMutationRecovery,
 } from "./taskMemoryUiState.js";
 
@@ -70,7 +75,9 @@ const badgeCount = computed(() => drawerOpen.value
 const hasContent = computed(() => badgeCount.value > 0);
 const bodyBytes = computed(() => new TextEncoder().encode(String(form.value.body || "")).length);
 const editorTitle = computed(() => editorMode.value === "create" ? "新增记忆" : "编辑记忆");
-const canCreate = computed(() => Boolean(usableConversationUuid.value) && (scopeType.value === "conversation" || Boolean(selectedTaskUuid.value)));
+// Opening the editor from the overview must not reuse (or reset) the drawer's last Agent tab.
+const editorScope = computed(() => drawerOpen.value ? requestScopeParams(currentRequestIdentity()) : {scopeType: "conversation"});
+const canCreate = computed(() => Boolean(usableConversationUuid.value) && (editorScope.value.scopeType === "conversation" || Boolean(editorScope.value.taskUuid)));
 const emptyTitle = computed(() => activeTab.value === "agent" && !selectedTaskUuid.value
 	? "暂无 Agent 任务"
 	: query.value.trim() ? "没有找到匹配的记忆" : "还没有记忆");
@@ -390,6 +397,7 @@ async function closeEditor() {
 
 async function openDrawer() {
 	if (!usableConversationUuid.value) return;
+	if (!drawerOpen.value && editorOpen.value) return;
 	drawerOpen.value = true;
 	const token = beginRequest("open");
 	if (scopeType.value === "agent_task") await loadTasks();
@@ -428,6 +436,15 @@ async function handleTaskMemoryChanged(event) {
 	await Promise.all([loadScopedCount(), loadConversationCount()]);
 }
 
+function notifyConversationChange(action, memory) {
+	// Web mutations return the record directly, unlike tool changes delivered over the socket.
+	if (memory?.scopeType !== "conversation") return;
+	const event = normalizeTaskMemoryChangedEvent({...memory, type: "task_memory.changed", action});
+	if (!event) return;
+	changedEventGate.accept(event, currentRequestIdentity()); // The drawer already refreshes after its own writes.
+	changedEvent.value = event;
+}
+
 async function recoverStaleMutation(error, token) {
 	if (!requestIsCurrent(token)) return true;
 	const recovery = taskMemoryMutationRecovery(error);
@@ -435,6 +452,12 @@ async function recoverStaleMutation(error, token) {
 	invalidateRequests();
 	if (recovery.resetEditor) resetEditorState();
 	ElMessage.warning(recovery.message);
+	if (!drawerOpen.value) {
+		// A conflict or missing record invalidates the overview, but returns no new revision.
+		changedEvent.value = {type: "task_memory.refresh", conversationUuid: token.conversationUuid};
+		void loadConversationCount();
+		return true;
+	}
 	await Promise.all([loadCurrent({silent: true}), loadConversationCount(), loadPreview()]);
 	return true;
 }
@@ -444,11 +467,31 @@ function newMemory() {
 		ElMessage.warning("请先选择 Agent 任务");
 		return;
 	}
-	editorMode.value = "create";
 	beginRequest("detail");
-	form.value = emptyForm();
+	openEditor();
+}
+
+function openEditor(memory) {
+	editorMode.value = memory ? "edit" : "create";
+	form.value = memory ? {
+		memoryUuid: memory.memoryUuid || "",
+		name: memory.name || "",
+		description: memory.description || "",
+		body: memory.body || "",
+		autoReinjectCatalog: Boolean(memory.autoReinjectCatalog),
+		visibleToAgents: Boolean(memory.visibleToAgents),
+		revision: Number(memory.revision || 0),
+	} : emptyForm();
 	editorBaseline.value = JSON.stringify(form.value);
 	editorOpen.value = true;
+}
+
+function overviewEdit(item) {
+	if (!usableConversationUuid.value || drawerOpen.value || editorOpen.value || saving.value) return;
+	// Only accept the displayed full record, never a list summary without its body.
+	if (item && (item.conversationUuid !== usableConversationUuid.value || item.scopeType !== "conversation"
+		|| item.deletedAt || !item.memoryUuid || !item.revision || typeof item.body !== "string")) return;
+	openEditor(item);
 }
 
 async function editMemory(item) {
@@ -467,19 +510,7 @@ async function editMemory(item) {
 			await viewMemory(detail);
 			return;
 		}
-		editorMode.value = "edit";
-		form.value = {
-			memoryUuid: detail.memoryUuid || "",
-			name: detail.name || "",
-			description: detail.description || "",
-			body: detail.body || "",
-			autoReinjectCatalog: Boolean(detail.autoReinjectCatalog),
-			visibleToAgents: Boolean(detail.visibleToAgents),
-			revision: Number(detail.revision || 0),
-		};
-		editorBaseline.value = JSON.stringify(form.value);
-		editorOpen.value = true;
-		await nextTick();
+		openEditor(detail);
 	} catch (error) {
 		if (!requestIsCurrent(token)) return;
 		if (!(await recoverStaleMutation(error, token))) ElMessage.error(apiError(error));
@@ -498,12 +529,12 @@ async function saveMemory() {
 	const mode = editorMode.value;
 	const memoryUuid = String(form.value.memoryUuid || "");
 	const payload = {
-		...requestScopeParams(token),
+		...editorScope.value,
 		name,
 		description,
 		body: String(form.value.body || ""),
 		autoReinjectCatalog: Boolean(form.value.autoReinjectCatalog),
-		...(token.scopeType === "conversation" ? {visibleToAgents: Boolean(form.value.visibleToAgents)} : {}),
+		...(editorScope.value.scopeType === "conversation" ? {visibleToAgents: Boolean(form.value.visibleToAgents)} : {}),
 	};
 	saving.value = true;
 	try {
@@ -514,13 +545,15 @@ async function saveMemory() {
 			});
 		if (!requestIsCurrent(token)) return;
 		editorOpen.value = false;
-		if (result?.memory) {
+		notifyConversationChange(mode === "create" ? "create" : "update", result?.memory);
+		if (drawerOpen.value && result?.memory) {
 			detail.value = result.memory;
 			detailChanged.value = false;
 			detailError.value = "";
 		}
 		ElMessage.success(mode === "create" ? "任务记忆已创建" : "任务记忆已更新");
-		await Promise.all([loadCurrent(), loadConversationCount(), loadPreview()]);
+		if (drawerOpen.value) await Promise.all([loadCurrent(), loadConversationCount(), loadPreview()]);
+		else void loadConversationCount();
 	} catch (error) {
 		if (!requestIsCurrent(token)) return;
 		if (mode !== "edit" || !(await recoverStaleMutation(error, token))) ElMessage.error(apiError(error));
@@ -537,10 +570,11 @@ async function deleteMemory(item) {
 			customClass: "task-memory-confirm",
 		});
 		if (!requestIsCurrent(token)) return;
-		await Api.deleteTaskMemory(token.conversationUuid, item.memoryUuid, {
+		const result = await Api.deleteTaskMemory(token.conversationUuid, item.memoryUuid, {
 			...requestScopeParams(token), revision: Number(item.revision || 0),
 		});
 		if (!requestIsCurrent(token)) return;
+		notifyConversationChange("delete", result?.memory);
 		if (detail.value?.memoryUuid === item.memoryUuid) backToList();
 		ElMessage.success("已删除，可在已删除记录中恢复");
 		await Promise.all([loadCurrent(), loadConversationCount(), loadPreview()]);
@@ -553,10 +587,11 @@ async function deleteMemory(item) {
 async function restoreMemory(item) {
 	const token = beginRequest("mutation");
 	try {
-		await Api.restoreTaskMemory(token.conversationUuid, item.memoryUuid, {
+		const result = await Api.restoreTaskMemory(token.conversationUuid, item.memoryUuid, {
 			...requestScopeParams(token), revision: Number(item.revision || 0),
 		});
 		if (!requestIsCurrent(token)) return;
+		notifyConversationChange("restore", result?.memory);
 		if (detail.value?.memoryUuid === item.memoryUuid) await viewMemory({...item, deletedAt: 0});
 		ElMessage.success("任务记忆已恢复");
 		await Promise.all([loadCurrent(), loadConversationCount(), loadPreview()]);
@@ -628,7 +663,7 @@ onBeforeUnmount(() => {
 	window.removeEventListener("focus", handleWindowFocus);
 	stopRefreshTimer();
 });
-defineExpose({open: openDrawer});
+defineExpose({open: openDrawer, overviewEdit});
 </script>
 
 <template>
@@ -643,7 +678,7 @@ defineExpose({open: openDrawer});
 				:aria-expanded="drawerOpen ? 'true' : 'false'"
 				@click="openDrawer"
 			>
-				<svg class="task-memory-entry-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4a4 4 0 0 0-7 3 4 4 0 0 0-2 7 4 4 0 0 0 5 6 4 4 0 0 0 4-2M12 4a4 4 0 0 1 7 3 4 4 0 0 1 2 7 4 4 0 0 1-5 6 4 4 0 0 1-4-2V4M7 8l5 2 5-2M7 15l5-2 5 2"/></svg>
+				<svg class="task-memory-entry-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4a4 4 0 0 0-7 3 4 4 0 0 0-2 7 4 4 0 0 0 5 6 4 4 0 0 0 4-2M12 4a4 4 0 0 1 7 3 4 4 0 0 1 2 7 4 4 0 0 1-5 6 4 4 0 0 1-4-2V4M7 8l5 2 5-2M7 15l5-2 5 2"/></svg>任务记忆
 				<span v-if="badgeCount" class="task-memory-badge" aria-hidden="true">{{ badgeCount > 99 ? "99+" : badgeCount }}</span>
 			</button>
 		</el-tooltip>
@@ -804,7 +839,7 @@ defineExpose({open: openDrawer});
 					<div><label id="task-memory-auto-reinject-label" for="task-memory-auto-reinject">自动向模型提供</label><p v-if="previewShortBodyMaxChars">短正文（≤ {{ previewShortBodyMaxChars }} 字符）直接提供，长资料按需读取；受总预算限制。</p><p v-else>按当前服务的注入规则提供；实际内容可在预览中查看。</p></div>
 					<el-switch id="task-memory-auto-reinject" v-model="form.autoReinjectCatalog" :disabled="saving" aria-labelledby="task-memory-auto-reinject-label"/>
 				</div>
-				<div v-if="scopeType === 'conversation'" class="memory-switch-row">
+				<div v-if="editorScope.scopeType === 'conversation'" class="memory-switch-row">
 					<div><label id="task-memory-visible-agents-label" for="task-memory-visible-agents">允许 Agent 读取</label><p>共享便笺作为同会话 Agent 的工作输入；不授予记忆工具或修改权限。</p></div>
 					<el-switch id="task-memory-visible-agents" v-model="form.visibleToAgents" :disabled="saving" aria-labelledby="task-memory-visible-agents-label"/>
 				</div>
@@ -818,21 +853,16 @@ defineExpose({open: openDrawer});
 </template>
 
 <style scoped>
-.task-memory-entry-wrap {
-	position: fixed;
-	top: calc(48% - 3.25rem);
-	right: var(--console-float-rail-right, 1rem);
-	z-index: 32;
-	pointer-events: auto;
-	transition: right .24s cubic-bezier(.22, 1, .36, 1);
-}
-
+.task-memory-entry-wrap { position: relative; }
 .task-memory-entry {
 	position: relative;
-	display: grid;
-	width: var(--console-float-control-size, 30px);
-	height: var(--console-float-control-size, 30px);
-	place-items: center;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	min-height: 36px;
+	padding: 0 10px;
+	font-size: 13px;
 	border: 1px solid transparent;
 	border-radius: 7px;
 	outline: none;
@@ -856,9 +886,7 @@ defineExpose({open: openDrawer});
 .task-memory-entry.active { background: var(--ob-chat-selected); color: var(--ob-chat-text); }
 .task-memory-entry:focus-visible { box-shadow: 0 0 0 3px var(--ob-focus); }
 .task-memory-badge {
-	position: absolute;
-	top: -.38rem;
-	right: -.38rem;
+	margin-left: auto;
 	display: grid;
 	min-width: 1rem;
 	height: 1rem;
@@ -874,7 +902,7 @@ defineExpose({open: openDrawer});
 }
 
 .memory-drawer-header { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; flex-shrink:0; }
-.memory-drawer-header h2 { margin:0; color:var(--ob-text-strong); font-size:18px; font-weight:650; line-height:1.5; }
+.memory-drawer-header h2 { margin:0; color:var(--ob-text-strong); font-size:16px; font-weight:600; line-height:1.5; }
 .memory-drawer-header p { margin:.3rem 0 0; color:var(--tm-muted); font-size:12px; line-height:1.6; }
 .memory-tabs { flex-shrink:0; margin-top:1rem; }
 .task-picker { flex-shrink:0; margin:0 0 1rem; padding:.75rem; border-radius:.75rem; background:var(--tm-soft); }
@@ -897,7 +925,7 @@ button:focus-visible, summary:focus-visible, .memory-detail-scroll:focus-visible
 .memory-list { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:0 .25rem .5rem 0; }
 .memory-empty { display:flex; min-height:13rem; height:100%; flex-direction:column; justify-content:center; align-items:center; padding:1rem; text-align:center; color:var(--tm-muted); box-sizing:border-box; }
 .memory-empty > svg { width:30px; height:30px; margin-bottom:.85rem; opacity:.55; }
-.memory-empty strong { color:var(--bear-ink); font-size:14px; font-weight:550; }
+.memory-empty strong { color:var(--bear-ink); font-size:14px; font-weight:600; }
 .memory-empty p { max-width:23rem; font-size:13px; line-height:1.75; margin:.5rem 0; }
 .memory-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.4rem; margin-bottom:.5rem; border:1px solid var(--tm-line); border-radius:.65rem; background:var(--tm-surface); }
 .memory-row:hover { border-color:var(--tm-hover-line); background:var(--tm-soft); }
@@ -945,7 +973,7 @@ button:focus-visible, summary:focus-visible, .memory-detail-scroll:focus-visible
 .preview-content > p { font-size:12px; color:var(--tm-muted); line-height:1.6; }
 .preview-content pre { max-height:16dvh; margin:.5rem 0 0; overflow:auto; padding:.75rem; border-radius:.5rem; color:var(--tm-muted); background:var(--tm-soft); font-size:11px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
 .memory-form { display:grid; gap:.5rem; }
-.memory-form > label { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.3rem; margin-top:.5rem; color:var(--ob-text); font-size:13px; font-weight:550; }
+.memory-form > label { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.3rem; margin-top:.5rem; color:var(--ob-text); font-size:13px; font-weight:600; }
 .memory-form > label:first-child { margin-top:0; }
 .memory-form > label span { color:var(--tm-muted); font-size:12px; font-weight:400; }
 .memory-form > label span.danger { color:var(--tm-danger); }
@@ -970,19 +998,21 @@ button:focus-visible, summary:focus-visible, .memory-detail-scroll:focus-visible
 .task-memory-drawer, .task-memory-editor {
 	--bear-ink:var(--ob-text-strong); --bear-accent:var(--ob-blue); --bear-muted:var(--ob-text-subtle);
 	--tm-muted:var(--ob-text-subtle); --tm-line:var(--ob-border); --tm-hover-line:var(--ob-border-strong);
-	--tm-surface:var(--ob-surface-raised); --tm-soft:var(--ob-surface-soft); --tm-accent-soft:var(--ob-blue-soft); --tm-danger:var(--ob-danger);
+	--tm-surface:var(--ob-surface); --tm-soft:var(--ob-surface-soft); --tm-accent-soft:var(--ob-blue-soft); --tm-danger:var(--ob-danger);
 	font-family:inherit;
 }
 
 .task-memory-drawer.el-drawer { height:100dvh; max-height:100dvh; background:var(--tm-surface); }
 .task-memory-drawer .el-drawer__body { display:flex; flex-direction:column; min-height:0; overflow:hidden; padding:1.4rem 1.4rem max(1rem, env(safe-area-inset-bottom)); }
-.task-memory-drawer .el-tabs__header { margin-bottom:1rem; }
+.task-memory-drawer .el-tabs__header { margin-bottom:.8rem; }
+.task-memory-drawer .el-tabs__item { color:var(--ob-text-subtle); font-size:13px; font-weight:600; }
+.task-memory-drawer .el-tabs__item:is(:hover,.is-active) { color:var(--ob-chat-text); }
+.task-memory-drawer .el-tabs__active-bar { background:var(--ob-chat-text); }
 .task-memory-drawer .el-tabs__content { display:none; }
-.task-memory-drawer .el-tabs__item { font-size:13px; font-weight:550; }
 .task-memory-drawer .el-input__inner, .task-memory-drawer .el-select__placeholder { font-size:13px; }
 .task-memory-task-select-popper .el-select-dropdown__item { height:auto; min-height:58px; padding:9px 14px; line-height:1.5; }
 .task-memory-task-select-popper .task-option { min-width:0; max-width:100%; }
-.task-memory-task-select-popper .task-option strong { display:block; overflow:hidden; font-size:13px; font-weight:550; text-overflow:ellipsis; white-space:nowrap; }
+.task-memory-task-select-popper .task-option strong { display:block; overflow:hidden; font-size:13px; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
 .task-memory-task-select-popper .task-option small { display:flex; justify-content:space-between; gap:1rem; margin-top:3px; font-size:11px; font-weight:400; color:var(--el-text-color-secondary); }
 .task-memory-task-select-popper .task-option small span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .task-memory-task-select-popper .task-option time { flex-shrink:0; }

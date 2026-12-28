@@ -6,24 +6,25 @@ import * as Vue from 'vue';
 import { parse } from '@vue/compiler-sfc';
 import { parse as parseJs } from '@babel/parser';
 
-function page(name, api = {}, search = '') {
+function page(name, api = {}, search = '', notices = null) {
   const descriptor = parse(fs.readFileSync(new URL(`${name}View.vue`, import.meta.url), 'utf8')).descriptor;
   const source = descriptor.scriptSetup.content;
   const ast = parseJs(source, { sourceType: 'module' });
   const code = ast.program.body.filter(n => n.type !== 'ImportDeclaration').map(n => source.slice(n.start, n.end)).join('\n');
-  const context = vm.createContext({usePageSubject:()=>{}, usePageAction:()=>{}, useResourceChanges:()=>{},  ...Vue, authMode: Vue.ref('controller'), onMounted: () => {}, defineEmits: () => () => {}, Api: api, apiError: e => e.message,
+  const context = vm.createContext({usePageSubject:()=>{}, usePageAction:()=>{}, useResourceChanges:()=>{}, ...Vue,
+    inject:(key, fallback) => key === 'desktopNotifications' ? notices : fallback, authMode: Vue.ref('controller'), onMounted: () => {}, defineEmits: () => () => {}, Api: api, apiError: e => e.message,
     ElMessage: { error: () => {}, success: () => {} }, ElMessageBox: {},
     window: { location: { search } }, URLSearchParams });
   vm.runInContext(code, context);
   return { template: descriptor.template.content, run: code => vm.runInContext(code, context) };
 }
 
-test('Skills direct navigation keeps its page instead of auto-opening a conversation', () => {
+test('All management routes opened directly keep their page instead of auto-opening a conversation', () => {
   const app = parse(fs.readFileSync(new URL('../App.vue', import.meta.url), 'utf8')).descriptor;
   const binding = app.template.content.match(/<ConversationTree\b[\s\S]*?:auto-open-selected="([^"]+)"/);
   assert.ok(binding);
-  for (const active of ['skills', 'instances']) {
-    assert.equal(vm.runInNewContext(binding[1], {active}), false, active);
+  for (const active of ['servers', 'statistics', 'cron', 'webhooks', 'docs', 'memory', 'secrets', 'mcp', 'skills', 'instances', 'settings', 'notes', 'innerApps']) {
+    assert.equal(vm.runInNewContext(binding[1], {active, mobileApp: false}), false, active);
   }
   assert.equal(vm.runInNewContext(binding[1], {active: 'console'}), true);
 });
@@ -105,6 +106,13 @@ test('notifications have a dedicated domain; local device settings remain discov
   assert.equal(p.run('resultCount.value'), 1);
   p.run("query.value = ''; activeDomain.value = 'web'");
   assert.equal(p.run('showDeviceNotifications.value'), false);
-  assert.match(p.template, /<DeviceNotifications v-if="showDeviceNotifications"/);
+  assert.match(p.template, /v-if="showDeviceNotifications && notices"/);
+  assert.match(p.template, /<DeviceNotifications v-else-if="showDeviceNotifications"/);
+  const desktop = page('Settings', p.run('Api'), '', {post(){}});
+  await desktop.run('load()');
+  desktop.run("activeDomain.value = 'web'; query.value = '桌面通知'");
+  assert.equal(desktop.run('showDeviceNotifications.value'), true);
+  desktop.run("query.value = 'PWA'");
+  assert.equal(desktop.run('showDeviceNotifications.value'), false);
   assert.doesNotMatch(p.template, /<DeviceNotifications v-if="section.key/);
 });

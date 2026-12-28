@@ -1,5 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
+import { ArrowUp, X } from '@lucide/vue';
 import { flag, regionName } from '../serverHelpers.js';
 import { MeshApi } from './meshApi.js';
 import { mesh, meshError } from './meshStore.js';
@@ -199,8 +200,8 @@ function reset() { step.value = 0; Object.assign(d, {serverId: '', probe: null, 
               <button v-for="t in ORDER" :key="t" type="button" role="radio" :aria-checked="c.transport === t" :disabled="probeOf(c.relay) && probeOf(c.relay)[t] !== 'ok'"
                 :title="probeOf(c.relay) && probeOf(c.relay)[t] !== 'ok' ? `测速：${RES[probeOf(c.relay)[t]]?.[2]}` : ''" @click="setCandTransport(i, t)">{{ transportLabel(t) }}</button>
             </span>
-            <button type="button" class="ix-icon-button" :disabled="!i" title="上移" aria-label="上移" @click="moveCand(i)">↑</button>
-            <button type="button" class="ix-icon-button" title="移除" aria-label="移除" @click="d.cands.splice(i, 1)">✕</button>
+            <button type="button" class="ix-icon-button" :disabled="!i" title="上移" aria-label="上移" @click="moveCand(i)"><ArrowUp class="ob-action-icon" aria-hidden="true" /></button>
+            <button type="button" class="ix-icon-button" title="移除" aria-label="移除" @click="d.cands.splice(i, 1)"><X class="ob-action-icon" aria-hidden="true" /></button>
           </li>
           <li v-if="!d.cands.length" class="ob-warn">{{ relays.length ? '至少选一台中转，不然它连不进组网' : '组网里还没有中转：加入后它先自己待着，有了中转再设置' }}</li>
         </ol>
@@ -213,7 +214,7 @@ function reset() { step.value = 0; Object.assign(d, {serverId: '', probe: null, 
             <li v-for="(l, i) in d.links" :key="l.relay">
               <span class="m3-items-main"><b><span v-if="flag(regionOf(l.relay))" class="sv-flag" aria-hidden="true">{{ flag(regionOf(l.relay)) }}</span>{{ nm(l.relay) }}</b>
                 <small>{{ nearest.indexOf(l.relay) >= 0 && nearest.indexOf(l.relay) < 3 ? `推荐：实测最近的第 ${nearest.indexOf(l.relay) + 1} 台` : '你加的' }} · 实测 {{ msText(probeOf(l.relay)?.rttMs) || '—' }}</small></span>
-              <button type="button" class="ix-icon-button" title="移除" aria-label="移除" @click="d.links.splice(i, 1)">✕</button>
+              <button type="button" class="ix-icon-button" title="移除" aria-label="移除" @click="d.links.splice(i, 1)"><X class="ob-action-icon" aria-hidden="true" /></button>
             </li>
             <li v-if="!d.links.length" class="ob-warn">至少连一台中转</li>
           </ol>

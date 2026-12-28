@@ -1,4 +1,5 @@
 <script setup>
+import {shortcut} from '../desktopClient.js';
 import { ref } from 'vue';
 import {
   AtSign,
@@ -108,7 +109,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :disabled="!canUndo"
-        title="撤销 Ctrl+Z"
+        :title="shortcut('撤销 Ctrl+Z')"
         aria-label="撤销"
         @mousedown.prevent
         @click="editor?.chain().focus().undoHistory().run()"
@@ -119,7 +120,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :disabled="!canRedo"
-        title="重做 Ctrl+Y"
+        :title="shortcut('重做 Ctrl+Y')"
         aria-label="重做"
         @mousedown.prevent
         @click="editor?.chain().focus().redoHistory().run()"
@@ -146,7 +147,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :class="{ 'is-active': editor?.isActive('link') }"
-        title="链接 Ctrl+K"
+        :title="shortcut('链接 Ctrl+K')"
         aria-label="插入或编辑链接"
         @mousedown.prevent
         @click="emit('open-link', $event.currentTarget)"
@@ -175,7 +176,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :class="{ 'is-active': editor?.isActive('bold') }"
-        title="粗体 Ctrl+B"
+        :title="shortcut('粗体 Ctrl+B')"
         aria-label="粗体"
         @mousedown.prevent
         @click="editor?.chain().focus().toggleBold().run()"
@@ -186,7 +187,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :class="{ 'is-active': editor?.isActive('italic') }"
-        title="斜体 Ctrl+I"
+        :title="shortcut('斜体 Ctrl+I')"
         aria-label="斜体"
         @mousedown.prevent
         @click="editor?.chain().focus().toggleItalic().run()"
@@ -197,7 +198,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :class="{ 'is-active': editor?.isActive('underline') }"
-        title="下划线 Ctrl+U"
+        :title="shortcut('下划线 Ctrl+U')"
         aria-label="下划线"
         @mousedown.prevent
         @click="editor?.chain().focus().toggleUnderline().run()"
@@ -219,7 +220,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :class="{ 'is-active': editor?.isActive('highlight') }"
-        title="标记高亮 Ctrl+Shift+H"
+        :title="shortcut('标记高亮 Ctrl+Shift+H')"
         aria-label="标记高亮"
         @mousedown.prevent
         @click="editor?.chain().focus().toggleHighlight().run()"
@@ -251,7 +252,7 @@ function applyBgColor(bg) {
       <button
         type="button"
         class="sy-fmt-btn"
-        title="清除行内格式 Ctrl+\"
+        :title="shortcut('清除行内格式 Ctrl+\\')"
         aria-label="清除行内格式"
         @mousedown.prevent
         @click="editor?.chain().focus().clearInlineMarks().run()"
@@ -266,7 +267,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :class="{ 'is-active': editor?.isActive('code') }"
-        title="行内代码 Ctrl+E"
+        :title="shortcut('行内代码 Ctrl+E')"
         aria-label="行内代码"
         @mousedown.prevent
         @click="editor?.chain().focus().toggleCode().run()"
@@ -277,7 +278,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn"
         :class="{ 'is-active': editor?.isActive('kbd') }"
-        title="键盘按键 Ctrl+Shift+K"
+        :title="shortcut('键盘按键 Ctrl+Shift+K')"
         aria-label="键盘按键"
         @mousedown.prevent
         @click="editor?.chain().focus().toggleKbd().run()"
@@ -298,7 +299,7 @@ function applyBgColor(bg) {
         type="button"
         class="sy-fmt-btn sy-fmt-memo-btn"
         :class="{ 'is-active': editor?.isActive('inlineMemo') }"
-        title="备注 Ctrl+Alt+M"
+        :title="shortcut('备注 Ctrl+Alt+M')"
         aria-label="备注"
         @mousedown.prevent
         @click="emit('trigger-memo', $event.currentTarget)"

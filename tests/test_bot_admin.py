@@ -32,9 +32,6 @@ class _Conn:
 
 
 class _WebAdmin:
-    async def ensure_secret_key(self) -> str:
-        return "secret-key"
-
     async def decide_login_request(self, req_uuid: str, *, approved: bool, decided_by: int) -> str:
         self.decision = (req_uuid, approved, decided_by)
         return "approved" if approved else "denied"
@@ -42,10 +39,6 @@ class _WebAdmin:
     async def revoke_all_sessions(self, **kwargs) -> int:
         self.revoked_kwargs = kwargs
         return 3
-
-    async def reset_secret_key(self, **kwargs) -> str:
-        self.reset_kwargs = kwargs
-        return "new-secret"
 
 
 class _Config:
@@ -158,7 +151,7 @@ async def test_web_panel_has_maintenance_actions_without_disable_or_legacy_butto
     callbacks = _button_callbacks(markup)
 
     assert "Web 管理台" in text
-    assert "访问密钥" in text
+    assert "访问密钥" not in text and "失败登录冷却" not in text
     assert "当前 Web Session" in text
     assert "待确认登录" in text
     assert "状态：<code>启用</code>" in text
@@ -168,7 +161,7 @@ async def test_web_panel_has_maintenance_actions_without_disable_or_legacy_butto
     assert "settings:web_toggle" not in callbacks
     assert "web.enabled" not in "\n".join(callbacks)
     assert all(not cb.startswith("settings:") for cb in callbacks)
-    assert "web:reset_key_confirm" in callbacks
+    assert not any("reset_key" in cb or "failedLoginCooldown" in cb for cb in callbacks)
     assert "web:sessions" in callbacks
     assert "web:kick_confirm" in callbacks
 

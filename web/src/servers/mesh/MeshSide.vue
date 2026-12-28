@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
-import { Close } from '@element-plus/icons-vue';
+import { X } from '@lucide/vue';
 import { noAutofill } from '../serverHelpers.js';
 import { ruleNet, sideParts } from './meshHelpers.js';
 
@@ -71,7 +71,7 @@ defineExpose({focus: () => picker.value?.focus()});
     </div>
     <div v-if="parts.length || !chosen" class="sv-chips-edit">
       <span v-if="!chosen" class="mesh-all ob-warn">还没有选，这条规则不会生效</span>
-      <span v-for="p in parts" :key="p.kind + p.value" class="sv-chip" :class="{mono: p.kind === nets}">{{ p.text }}<button type="button" :aria-label="`从${label}删除 ${p.text}`" @click="remove(p)"><el-icon><Close /></el-icon></button></span>
+      <span v-for="p in parts" :key="p.kind + p.value" class="sv-chip" :class="{mono: p.kind === nets}">{{ p.text }}<button type="button" :aria-label="`从${label}删除 ${p.text}`" @click="remove(p)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
     </div>
     <div class="ob-inline mesh-side-add">
       <select v-if="!side.all" ref="picker" :aria-label="`${label}：添加成员或标签`" @change="pick">

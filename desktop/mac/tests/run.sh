@@ -10,6 +10,9 @@ trap 'rm -f "$bin"' EXIT
 /usr/bin/xcrun --sdk macosx clang -std=gnu11 -fobjc-arc -fblocks -O2 -Wall -Wextra \
     -mmacosx-version-min=14.0 PermissionGuideTest.m -framework Cocoa -framework ApplicationServices -o "$bin"
 "$bin"
+/usr/bin/xcrun --sdk macosx clang -std=gnu11 -fobjc-arc -fblocks -O2 -Wall -Wextra \
+    -mmacosx-version-min=14.0 PointerTest.m -framework Cocoa -framework ApplicationServices -o "$bin"
+"$bin"
 /usr/bin/xcrun --sdk macosx clang -std=gnu11 -fobjc-arc -fblocks -O2 -Wall \
     -mmacosx-version-min=14.0 InputTest.m -framework Cocoa -framework Carbon \
     -framework ApplicationServices -framework IOKit -o "$bin"
@@ -42,3 +45,10 @@ fi
 if command -v ffmpeg >/dev/null 2>&1; then
     ffmpeg -nostdin -v error -xerror -f h264 -i cadence.h264 -f null -
 fi
+/usr/bin/xcrun --sdk macosx clang -std=gnu11 -fobjc-arc -fblocks -O2 -Wall -Wextra \
+    -mmacosx-version-min=14.0 SessionTest.m ../native/Wire.m ../native/Capture.m ../native/Control.m \
+    ../native/PermissionGuide.m ../native/Pointer.m ../native/Resolution.m \
+    -framework Cocoa -framework QuartzCore -framework ApplicationServices -framework Carbon \
+    -framework CoreMedia -framework CoreVideo -framework AudioToolbox \
+    -framework ScreenCaptureKit -framework VideoToolbox -framework IOKit -o "$bin"
+"$bin"

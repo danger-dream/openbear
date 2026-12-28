@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
 import * as Vue from 'vue';
+import * as Lucide from '@lucide/vue';
 import {renderToString} from 'vue/server-renderer';
 import {parse, compileStyle} from '@vue/compiler-sfc';
 import {baseParse} from '@vue/compiler-dom';
@@ -12,7 +13,10 @@ import postcss from 'postcss';
 import draggable from 'vuedraggable';
 import {ElButton} from 'element-plus';
 import {scrollModelListAbove} from '../components/modelDragAutoScroll.js';
+import {createNative, native} from '../native/index.js';
+import {desktopProfile} from '../desktopClient.js';
 
+const restartScript = fs.readFileSync(new URL('../controllerRestart.js', import.meta.url), 'utf8');
 const files = ['SettingsHubView.vue', 'ChannelsView.vue'];
 const source = Object.fromEntries(files.map(f => [f, fs.readFileSync(new URL(f, import.meta.url), 'utf8')]));
 const sfc = Object.fromEntries(files.map(f => [f, parse(source[f]).descriptor]));
@@ -39,15 +43,16 @@ function css(f, selector, width = 390) {
 const forbidden = () => assert.fail('Business API/confirmation is forbidden in this UI harness');
 function runtime(f, overrides = {}) {
   const script = sfc[f].scriptSetup.content;
-  const names = parseScript(script, {sourceType: 'module'}).program.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations.map(d => d.id.name) : n.type === 'FunctionDeclaration' ? [n.id.name] : []);
+  const names = parseScript(script, {sourceType: 'module'}).program.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations.flatMap(d => d.id.properties?.map(p => p.value.name) ?? [d.id.name]) : n.type === 'FunctionDeclaration' ? [n.id.name] : []);
   const props = Vue.reactive({section: 'channels'}), events = [], mounted = [], unmounted = [];
-  const ctx = vm.createContext({usePageSubject:()=>{}, usePageAction:()=>{}, useResourceChanges:()=>{},  ...Vue, draggable, scrollModelListAbove, authMode: Vue.ref('controller'),
+  const ctx = vm.createContext({native, desktopProfile, usePageSubject:()=>{}, usePageAction:()=>{}, useResourceChanges:()=>{},  ...Vue, draggable, scrollModelListAbove, authMode: Vue.ref('controller'),
     defineProps: () => props, defineEmits: () => (...args) => events.push(args),
     defineLazyView: (_loader, label) => ({name: label, render: () => Vue.h('div', label)}),
     onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => unmounted.push(fn), mobileSlots: {},
     Api: new Proxy({}, {get: () => forbidden}), ElMessageBox: {confirm: forbidden}, ElMessage: {error: forbidden, success: forbidden}, apiError: String,
     copyTextToClipboard: forbidden, ...overrides,
   });
+  if (f === 'SettingsHubView.vue') vm.runInContext(restartScript.replace(/^import .*;\n/gm, '').replace('export function', 'function'), ctx);
   vm.runInContext(script.replace(/^import .*;\n/gm, ''), ctx);
   const bindings = () => Vue.proxyRefs(vm.runInContext(`({${names.join(',')}, draggable, authMode, $slots: mobileSlots})`, ctx));
   return {ctx, props, events, mounted, unmounted, run: code => vm.runInContext(code, ctx), bindings};
@@ -56,16 +61,33 @@ async function render(f, r, markup = sfc[f].template.content) {
   const compiled = Vue.compile(markup); let tree;
   const app = Vue.createSSRApp({render() { tree = compiled.call(this, r.bindings(), []); return tree; }});
   app.config.warnHandler = message => assert.fail(message);
+  // Vue.compile renders raw markup outside the SFC's script-setup binding scope.
+  const iconImport = parseScript(sfc[f].scriptSetup.content, {sourceType: 'module'}).program.body.find(n => n.source?.value === '@lucide/vue');
+  for (const {local, imported} of iconImport?.specifiers || []) app.component(local.name, Lucide[imported.name]);
   app.component('draggable', draggable);
   app.component('ElDialog', {render: () => null}); // closed dialogs; do not evaluate their slots
   app.component('ElIcon', {render() { return Vue.h('i', this.$slots.default?.()); }});
   app.component('ElButton', ElButton);
+  app.component('ElTooltip', {inheritAttrs: false, render() {return this.$slots.default?.()[0];}});
   for (const name of ['ElSelect', 'ElOption']) app.component(name, {render: () => null}); // dialog-only controls
   app.directive('loading', {getSSRProps: () => ({})});
   const html = await renderToString(app);
   return {html, nodes: walk([tree])};
 }
 const settings = 'SettingsHubView.vue', channels = 'ChannelsView.vue';
+
+test('desktop settings omit browser installation even for an old deep link', () => {
+  const r = runtime(settings, {native: () => createNative({role: 'application'})});
+  assert.equal(r.run("sections.some(s => s.key === 'install-app')"), false);
+  assert.equal(r.run("normalizeSection('install-app')"), 'channels');
+  assert.equal(r.run("normalizeSection('client')"), 'channels');
+  for (const mode of ['managed', 'gateway']) {
+    const web = runtime(settings, {authMode: Vue.ref(mode)});
+    assert.equal(web.run("normalizeSection('client')"), 'channels');
+    assert.equal(web.run("normalizeSection('install-app')"), 'install-app');
+  }
+  assert.equal(r.run("normalizeSection('sessions')"), 'sessions');
+});
 
 test('settings merges navigation only after its lazy header is ready, preserving loading/failure escape', async () => {
   const appSource = fs.readFileSync(new URL('../App.vue', import.meta.url), 'utf8');
@@ -82,14 +104,16 @@ test('settings merges navigation only after its lazy header is ready, preserving
   const Forwarder = {render() {return Vue.h('div', this.$slots['mobile-navigation']?.());}};
   const scope = Vue.reactive({
     active:'settings', activeView:Vue.markRaw(Forwarder), sidebarOpen:false, pendingConversationsOpen:false,
+    isPhone:true, get sidebarVisible(){return this.sidebarOpen;}, toggleConversationList(){scope.sidebarOpen=!scope.sidebarOpen;},
     settingsSection:'channels', pageHeaderReady:false, cronFolderId:'', cronLeaveGuard:null,
-    handleSettingsSectionChanged(){}, openWebhookProperties(){}, openRecommendationDraft(){}, selectNav(){},
+    handleSettingsSectionChanged(){}, askFromLibrary(){}, openWebhookProperties(){}, openRecommendationDraft(){}, selectNav(){},
     handleCronFolderChanged(){}, openCronConversation(){}, openConversationFolder(){},
   });
   const compiled = Vue.compile(outlet.loc.source.replace(/\s+v-else(?=\s)/, ''));
   let tree;
   const rerender = async () => {
     const app = Vue.createSSRApp({render() {tree = compiled.call(this, scope, []); return tree;}});
+    app.component('PanelLeft', {render: () => Vue.h('svg')});
     await renderToString(app); return walk([tree]);
   };
   let rendered = await rerender();
@@ -107,16 +131,24 @@ test('settings merges navigation only after its lazy header is ready, preserving
     assert.equal(css('App.vue', '.app-shell.is-settings .mobile-app-bar', width).display, 'none');
     assert.equal(css('App.vue', '.app-shell.is-settings .app-main', width)['padding-top'], '0');
     assert.equal(css(settings, '.settings-mobile-navigation', width).display, 'flex');
-    assert.equal(css(settings, '.settings-heading', width).display, 'none');
+    assert.equal(node(settings, 'settings-heading'), undefined, 'no second title beside the picker');
   }
   assert.equal(css('App.vue', '.app-shell.is-settings .mobile-app-bar', 1440).display, undefined);
-  assert.equal(css(settings, '.settings-mobile-navigation', 1440).display, 'none');
+  assert.equal(css(settings, '.settings-mobile-navigation', 1440).display, 'flex');
+  scope.isPhone = false;
+  rendered = await rerender();
+  const desktop = rendered.find(n => n.type === 'button' && classHas(n, 'mobile-sidebar-toggle'));
+  assert.equal(desktop.props['aria-expanded'], true);
+  assert.equal(desktop.props['aria-label'], '收起会话列表');
+  desktop.props.onClick();
+  rendered = await rerender();
+  assert.equal(rendered.find(n => n.type === 'button').props['aria-expanded'], false);
 });
 
 test('native pickers have one inset icon; channel switching and disclosure align without twin chevrons', () => {
   for (const width of [320, 390, 760]) {
     assert.equal(css(settings, '.settings-section-select', width).appearance, 'none');
-    assert.equal(css(settings, '.settings-section-select', width).padding, '0 40px 0 12px');
+    assert.equal(css(settings, '.settings-section-select', width).padding, '0 36px 0 4px');
     assert.equal(css(settings, '.settings-section-chevron', width).right, '14px');
     assert.equal(css(settings, '.settings-section-chevron', width)['pointer-events'], 'none');
     assert.equal(css(channels, '.channel-mobile-picker select', width).appearance, 'none');
@@ -158,6 +190,7 @@ test('everyday model actions and explicit delete align on one row without a one-
     assert.equal(css(channels, '.channels-view .model-action', width).display, 'inline-flex');
     assert.equal(css(channels, '.channels-view .model-action', width)['align-items'], 'center');
     assert.equal(css(channels, '.model-paste-action', width)['grid-column'], '1 / -1');
+    assert.ok(parseFloat(css(channels, '.channels-view .model-paste-action', width)['min-width']) >= 44);
   }
   assert.equal(matchedProperty(channels, ['.model-action-row','.channels-view .model-action-row'], 'display', 1440).value, 'flex');
   assert.equal(matchedProperty(channels, ['.model-action-group','.channels-view .model-action-row .model-action-group'], 'display', 1440).value, 'flex');
@@ -204,7 +237,10 @@ test('compiled native section picker exposes every settings section and uses exi
   const select = view.nodes.find(n => n.type === 'select');
   assert.equal(select.props['aria-label'], '切换设置分区');
   const options = view.nodes.filter(n => n.type === 'option');
-  assert.deepEqual(options.map(n => n.props.value), ['channels', 'templates', 'agents', 'system-settings', 'sessions', 'logs', 'install-app']);
+  const hints = view.nodes.filter(n => n.props?.popperClass === 'settings-icon-tip');
+  assert.deepEqual(hints.map(n => n.props.content), [...r.run('sections').map(item => item.hint), '重启 OpenBear']);
+  assert.ok(hints.every(n => n.props.showAfter === 170));
+  assert.deepEqual(options.map(n => n.props.value), ['channels', 'templates', 'agents', 'system-settings', 'sessions', 'logs', 'client', 'install-app']);
   assert.ok(view.html.includes('安装应用 (PWA)'));
   for (const option of options) {
     select.props.onChange({target: {value: option.props.value}}); await Vue.nextTick();
@@ -234,7 +270,8 @@ test('restart remains one accessible, busy-guarded existing handler; never invok
     assert.equal(component.props.loading, busy);
     assert.equal(component.props.onClick, r.run('confirmRestart'));
   }
-  const script = sfc[settings].scriptSetup.content;
+  assert.match(sfc[settings].scriptSetup.content, /confirmRestart = controllerRestart\(restarting, desktopClient\)/);
+  const script = restartScript;
   assert.match(script, /systemRestart\(\{ confirm: true, force, reason: "web settings page" \}\)/);
   assert.match(script, /resp\?\.status === 409 && resp\.data\?\.running/);
   assert.match(script, /confirmButtonText: "强制重启"/);
@@ -246,7 +283,7 @@ test('restart remains one accessible, busy-guarded existing handler; never invok
 test('320–760px navigation is a 44px picker and quiet restart, never a horizontal tab scroller', () => {
   for (const width of [320, 360, 390, 430, 640, 760]) {
     assert.equal(css(settings, '.settings-desktop-tabs', width).display, 'none');
-    assert.equal(css(settings, '.settings-subtitle', width).display, 'none');
+    assert.equal(node(settings, 'settings-subtitle'), undefined, 'no duplicate section subtitle');
     assert.equal(css(settings, '.settings-section-select', width).display, 'block');
     assert.equal(css(settings, '.settings-section-select', width)['min-width'], '0');
     assert.equal(css(settings, '.settings-section-select', width)['min-height'], '44px');
@@ -413,9 +450,11 @@ test('mobile overview/metrics wrap rather than crop, header/actions have explici
 test('761px+ keeps desktop tabs, restart style and nested model scroller/grid rules', () => {
   for (const width of [761, 1024, 1440]) {
     assert.equal(css(settings, '.settings-section-select', width).display, 'none');
-    for (const c of ['.settings-desktop-tabs', '.settings-header .settings-restart']) assert.deepEqual(css(settings, c, width), {});
+    assert.deepEqual(css(settings, '.settings-desktop-tabs', width), {'scrollbar-width': 'none'});
+    assert.deepEqual(css(settings, '.settings-header .settings-restart', width), {});
+    assert.equal(css(settings, '.settings-tab', width)['min-height'], '32px');
     assert.equal(css(settings, '.settings-header', width).background, 'var(--ob-chat-bg)');
-    assert.equal(css(settings, '.settings-header', width).padding, '12px 24px');
+    assert.equal(css(settings, '.settings-header', width).padding, '11px 20px 12px');
     for (const c of ['.channels-view', '.channels-workspace', '.channel-detail-stack', '.channels-header', '.channels-view .model-card']) assert.deepEqual(css(channels, c, width), {});
     assert.equal(css(channels, '.model-list-scroll', width)['overflow-y'], 'auto');
     assert.equal(css(channels, '.model-list-scroll', width).flex, '1 1 auto');

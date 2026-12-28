@@ -72,11 +72,9 @@ async def skills_admin_env(tmp_path):
         apply_config_hook=apply_config,
     )  # type: ignore[arg-type]
     holder["server"] = server
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
-    key = await server.get_secret_key()
-    start = await client.post("/api/auth/login/start", json={"secret": key})
+    start = await client.post("/api/auth/login/start", json={})
     request_uuid = (await start.json())["requestUuid"]
     await server.decide_login_request(request_uuid, approved=True, decided_by=123)
     approved = await client.post(f"/api/auth/login/consume/{request_uuid}")

@@ -7,6 +7,7 @@ const PAGE_TITLES = Object.freeze({
   secrets: "凭证库",
   docs: "文档库",
   notes: "笔记",
+  innerApps: "内应用",
   skills: "Skills",
   mcp: "MCP 管理",
   statistics: "数据统计",
@@ -19,6 +20,7 @@ const SETTINGS_SECTION_TITLES = Object.freeze({
   "system-settings": "系统设置",
   sessions: "登录设备",
   logs: "系统日志",
+  client: "客户端",
 });
 
 function text(value) {

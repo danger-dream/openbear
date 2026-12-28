@@ -12,17 +12,23 @@ for (const dark of [false, true]) {
   test(`${dark ? 'dark' : 'light'} root palette covers page/panel/overlay and readable controls`, () => {
     const values = themeValues(dark);
     const color = role => themeColor(`var(--ob-${role})`, values);
-    const expected = dark ? [22, 22, 32, 43] : [248, 240, 255, 246];
+    const expected = dark ? [[25,26,27], [19,20,21], [25,26,27], [37,38,40]] : [[255,255,255], [248,248,247], [255,255,255], [251,251,250]];
     for (const [index, role] of ['bg', 'sidebar', 'surface', 'surface-raised'].entries()) {
-      assert.deepEqual(color(role), Array(3).fill(expected[index]));
+      assert.deepEqual(color(role), expected[index]);
     }
     for (const value of values.values()) assert.ok(resolveThemeValue(value, values));
     for (const role of ['bg', 'surface', 'surface-raised', 'surface-soft']) {
       assert.ok(contrast(color('text'), color(role)) >= 7, `${role}: body text`);
-      assert.ok(contrast(color('text-subtle'), color(role)) >= 4, `${role}: secondary controls`);
+      for (const ink of ['text-subtle', 'text-muted', 'placeholder', 'success', 'warning', 'danger', 'blue']) {
+        assert.ok(contrast(color(ink), color(role)) >= 4.5, `${role}: ${ink}`);
+      }
     }
     for (const role of ['blue', 'success', 'warning', 'danger', 'orange', 'violet', 'info', 'text-strong', 'text-subtle']) {
       assert.ok(contrast(color('text-inverse'), color(role)) >= 4.5, `${role}: filled control`);
+    }
+    for (const ink of ['blue', 'success', 'warning', 'danger', 'info', 'orange', 'violet']) {
+      const surface = themeColor(`var(--ob-${ink}-soft)`, values, color('surface'));
+      assert.ok(contrast(color(ink), surface) >= 4.5, `${ink}: tinted label`);
     }
     const mask = resolveThemeValue(values.get('--ob-mask'), values);
     assert.equal(mask, `rgb(0 0 0 / ${dark ? '.55' : '.28'})`);
@@ -40,9 +46,9 @@ for (const dark of [false, true]) {
     assert.equal(theme.base, dark ? 'vs-dark' : 'vs');
     assert.equal(theme.inherit, true);
     assert.deepEqual(theme.rules, []);
-    assert.equal(theme.colors['editor.background'], dark ? '#202020' : '#ffffff');
-    assert.equal(theme.colors['editorSuggestWidget.background'], dark ? '#2b2b2b' : '#f6f6f6');
-    assert.equal(theme.colors['editor.foreground'], dark ? '#dedee3' : '#27272a');
+    assert.equal(theme.colors['editor.background'], dark ? '#191a1b' : '#ffffff');
+    assert.equal(theme.colors['editorSuggestWidget.background'], dark ? '#252628' : '#fbfbfa');
+    assert.equal(theme.colors['editor.foreground'], dark ? '#e8e8e5' : '#252623');
     for (const value of Object.values(theme.colors)) assert.match(value, /^#[\da-f]{6}(?:[\da-f]{2})?$/);
     assert.ok(theme.colors['editor.selectionBackground'].length === 9);
   });
@@ -58,6 +64,12 @@ test('Element bridge is root-scoped for body teleports; mobile native editor and
   assert.equal(declarations.get('--el-bg-color-overlay'), 'var(--ob-surface-raised)');
   assert.equal(declarations.get('--el-overlay-color'), 'var(--ob-mask)');
   assert.equal(declarations.get('--el-text-color-primary'), 'var(--ob-text)');
+  assert.equal(declarations.get('--el-text-color-placeholder'), 'var(--ob-placeholder)');
+  for (const type of ['radio', 'checkbox']) {
+    const selector = `.el-${type}-button`;
+    const rule = bridge.nodes.find(r => r.selector === selector);
+    assert.equal(rule.nodes.find(d => d.prop === `--el-${type}-button-checked-text-color`).value, 'var(--ob-text-inverse)');
+  }
   const surfaceRoles = new Map();
   bridge.walkRules(rule => {
     if (['.el-dialog', '.el-drawer', '.el-message-box'].includes(rule.selector)) {

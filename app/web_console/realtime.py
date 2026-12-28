@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -36,23 +37,80 @@ _SECRET_KEYS_SQL = """(
 )"""
 
 
+class CatalogReader:
+    """A private read-only connection per hub, never a retained WAL snapshot."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._conn: sqlite3.Connection | None = None
+        self._path = None
+        self._feed: tuple[int, int, dict[str, int]] = (0, 0, {})
+
+    def _reset(self):
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+        self._feed = (0, 0, {})
+
+    def close(self):
+        with self._lock:
+            self._reset()
+
+    def read(self, db_path: str, owner: int, include_archived: bool, length_cache: dict | None):
+        # Cancelling to_thread does not stop its worker. Serialize on the
+        # worker side as well, including shutdown and subsequent resyncs.
+        with self._lock:
+            if self._conn is None or self._path != db_path:
+                self._reset()
+                uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+                self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+                self._conn.row_factory = sqlite3.Row
+                self._path = db_path
+            try:
+                return _read_catalog(self._conn, owner, include_archived, length_cache, self)
+            except sqlite3.Error:
+                self._reset()
+                raise
+
+    def revisions(self, conn: sqlite3.Connection) -> tuple[int, dict[str, int]]:
+        first, seq = conn.execute(
+            """SELECT COALESCE((SELECT MIN(seq) FROM web_catalog_changes),0),
+                      COALESCE((SELECT MAX(seq) FROM web_catalog_changes),0)"""
+        ).fetchone()
+        start, cursor, previous = self._feed
+        # Retention can drop an entity's last revision. Rebuild when the
+        # oldest row moves so those entries revert to zero as before.
+        if first != start or seq < cursor:
+            revisions = {}
+            rows = conn.execute(
+                "SELECT kind,entity_id,MAX(seq) FROM web_catalog_changes GROUP BY kind,entity_id"
+            )
+        elif seq == cursor:
+            return seq, previous
+        else:
+            revisions = previous.copy()
+            rows = conn.execute(
+                "SELECT kind,entity_id,seq FROM web_catalog_changes WHERE seq>? ORDER BY seq", (cursor,)
+            )
+        for kind, entity, revision in rows:
+            key = f"{'chat' if kind == 'chat-content' else kind}:{entity}"
+            revisions[key] = max(revisions.get(key, 0), revision)
+        self._feed = (first, seq, revisions)
+        return seq, revisions
+
+
 def read_catalog(
     db_path: str, owner: int, include_archived: bool = False, length_cache: dict | None = None
 ) -> tuple[int, dict[str, dict]]:
+    with contextlib.closing(CatalogReader()) as reader:
+        return reader.read(db_path, owner, include_archived, length_cache)
+
+
+def _read_catalog(conn, owner, include_archived, length_cache, reader):
     """Read a metadata snapshot and watermark in the SAME SQLite snapshot."""
-    with sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True) as conn:
-        conn.row_factory = sqlite3.Row
+    with conn:
         conn.execute("BEGIN")
-        seq = int(
-            conn.execute("SELECT COALESCE(MAX(seq),0) FROM web_catalog_changes").fetchone()[0]
-        )
-        revisions: dict[str, int] = {}
-        for row in conn.execute(
-            "SELECT kind,entity_id,MAX(seq) AS revision FROM web_catalog_changes GROUP BY kind,entity_id"
-        ):
-            kind = "chat" if str(row["kind"]) == "chat-content" else str(row["kind"])
-            key = f"{kind}:{row['entity_id']}"
-            revisions[key] = max(revisions.get(key, 0), int(row["revision"]))
+        seq, revisions = reader.revisions(conn)
         items: dict[str, dict] = {}
         for kind, table, name, title in [
             ("mem", "memory_entries", "ref", "title"),
@@ -106,24 +164,29 @@ def read_catalog(
             )
         }
 
+        paths = {}
+
         def folder_path(key: str) -> str:
+            if key in paths:
+                return paths[key]
+            folder = key
             names, seen = [], set()
             while key and key in folders and key not in seen:
                 seen.add(key)
                 names.append(str(folders[key]["name"]))
                 key = str(folders[key]["parent_uuid"] or "")
-            return " / ".join(reversed(names))
+            paths[folder] = " / ".join(reversed(names))
+            return paths[folder]
 
         # Finish this metadata cursor before nested length reads register their
         # SQLite function; re-registering while a statement is active fails once
         # the catalog has at least three conversations. Keep the same snapshot.
+        archive_filter = "" if include_archived else "AND COALESCE(archived_at,0) IN (0,'')"
         for row in conn.execute(
-            """SELECT conversation_uuid,title,folder_uuid,archived_at,updated_at,reference_revision
-                FROM web_conversations WHERE owner_chat_id=? ORDER BY id DESC""",
+            f"""SELECT conversation_uuid,title,folder_uuid,archived_at,updated_at,reference_revision
+                FROM web_conversations WHERE owner_chat_id=? {archive_filter} ORDER BY id DESC""",
             (owner,),
         ).fetchall():
-            if row["archived_at"] and not include_archived:
-                continue
             key = "chat:" + row["conversation_uuid"]
             sizes = catalog_history_sizes(
                 conn, row["conversation_uuid"], length_cache,
@@ -192,6 +255,7 @@ class GlobalRealtime:
         self.last_cursor = -1
         self.last_calibration = 0.0
         self.reference_length_cache = {}
+        self.catalog_reader = CatalogReader()
         self.cached_version: dict = {}
         self.version_at = 0.0
 
@@ -227,6 +291,7 @@ class GlobalRealtime:
                 queue.get_nowait()
             queue.put_nowait({"type": "reconnect"})
         self.clients.clear()
+        await asyncio.to_thread(self.catalog_reader.close)
 
     def broadcast(self, value: dict):
         """Metadata every open console page receives, such as which object a tool changed."""
@@ -269,7 +334,7 @@ class GlobalRealtime:
     async def snapshot(self, queue: asyncio.Queue, owner: int, archive: bool):
         async with self.lock:
             cursor, items = await asyncio.to_thread(
-                read_catalog, self.owner.db.path, owner, archive, self.reference_length_cache
+                self.catalog_reader.read, self.owner.db.path, owner, archive, self.reference_length_cache
             )
             status = await self.owner._tree_running_state(owner)
             version = await self.version()
@@ -423,7 +488,8 @@ class GlobalRealtime:
                 if latest != state["cursor"] or calibration:
                     if scope not in catalogs:
                         catalogs[scope] = await asyncio.to_thread(
-                            read_catalog, self.owner.db.path, owner, archive, self.reference_length_cache
+                            self.catalog_reader.read, self.owner.db.path, owner, archive,
+                            self.reference_length_cache,
                         )
                     cursor, current = catalogs[scope]
                     upserts = [

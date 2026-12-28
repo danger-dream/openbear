@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { Copy } from '@lucide/vue';
 import { ElMessage } from 'element-plus';
-import { CopyDocument } from '@element-plus/icons-vue';
 
 // The one-time install command for Linux and macOS (sh) or Windows (PowerShell).
 const props = defineProps({command: {type: String, default: ''}, windowsCommand: {type: String, default: ''}, platform: {type: String, default: ''},
@@ -22,7 +22,7 @@ async function copy() {
     </div>
     <div class="sv-command">
       <code>{{ shown }}</code>
-      <button type="button" class="ix-icon-button" aria-label="复制安装命令" title="复制" @click="copy"><el-icon><CopyDocument /></el-icon></button>
+      <button type="button" class="ix-icon-button" aria-label="复制安装命令" title="复制" @click="copy"><Copy class="ob-action-icon" aria-hidden="true" /></button>
     </div>
     <p v-if="note && windows && windowsCommand" class="ix-card-note">在“以管理员身份运行”的 PowerShell 中粘贴执行，需要 Windows 10 / Server 2016 或更新的系统。命令 30 分钟内有效，只能使用一次。加 <code>-NoExec</code> 可禁止命令执行、文件读写和在线更新，加 <code>-NoTerminal</code> 可禁止网页终端。机器上已有其他节点时命令会停下，确认要覆盖就在末尾加 <code>-Force</code>。</p>
     <p v-else-if="note" class="ix-card-note">在服务器上以 root 执行（其他用户在 sh 前加 sudo，macOS 也一样）。命令 30 分钟内有效，只能使用一次。加 <code>--no-exec</code> 可禁止命令执行、文件读写和在线更新，加 <code>--no-terminal</code> 可禁止网页终端。机器上已有其他节点时命令会停下，确认要覆盖就在末尾加 <code>--force</code>（Windows 加 <code>-Force</code>）。</p>

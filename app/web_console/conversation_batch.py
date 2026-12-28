@@ -104,7 +104,7 @@ class WebAdminConversationBatchMixin:
         totals: dict[str, Any] = {key: 0 for key in _IMPACT_COUNTS}
         totals["cacheInvalidated"] = False
         updated = skipped = 0
-        results, moved = [], []
+        results, moved, device_changes = [], [], []
         async with self._conversation_tree_lock:
             for conv_uuid in ids:
                 row = await self._conversation_row(owner, conv_uuid)
@@ -115,6 +115,7 @@ class WebAdminConversationBatchMixin:
                     results.append({"conversationUuid": conv_uuid, "ok": True, "unchanged": True})
                     continue
                 impact = await self._tree_change_impact(owner, kind="conversation", item_id=conv_uuid, target_folder_id=target)
+                device_changes.extend(impact['deviceChanges'])
                 for key in _IMPACT_COUNTS:
                     totals[key] += int(impact[key])
                 totals["cacheInvalidated"] = totals["cacheInvalidated"] or impact["cacheInvalidated"]
@@ -130,6 +131,8 @@ class WebAdminConversationBatchMixin:
                 skipped += result["skippedRunningCount"]
                 moved.append(conv_uuid)
                 results.append({"conversationUuid": conv_uuid, "ok": True})
+        from app.web_console.work_device import summarize_changes
+        totals.update(summarize_changes(device_changes))
         if impact_only:
             return web.json_response({"ok": True, **totals})
         if getattr(self, "collab_groups", None) is not None:

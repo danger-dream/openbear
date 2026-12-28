@@ -17,4 +17,11 @@
   object-fit: contain;
   border-radius: 22%;
 }
+/* The pale horns sit above the much heavier face. Align the artwork,
+   not the transparent square, when sharing a row with text. */
+.bear-logo-inline {
+  position: relative;
+  top: -11.5%;
+  top: round(nearest, -11.5%, 1px);
+}
 </style>

@@ -175,6 +175,7 @@ test('desktop hover/pin sticky note, footer capture, right-click selection menu,
     assert.ok(backend.sessionNotes[0].opId);
 
     // 2. Hovering rail icon expands sticky note popover without sideways overflow; clicking pins it.
+    await page.getByRole('button', {name: '收起会话概览'}).click();
     const trigger = page.locator('.notes-entry');
     await trigger.hover();
     const popover = page.locator('.notes-sticky-popover');

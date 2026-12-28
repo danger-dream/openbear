@@ -3,9 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { onSessionEnd } from '../../sessionBoundary.js';
 import { getThemeState, setThemeMode, subscribeTheme } from '../../theme.js';
 import { connectNative } from './link.js';
+import { desktopWindow } from '../desktopWindow.js';
 import { soundPlayer, videoPlayer } from './media.js';
 import { browserShortcut, buildShortcutItems, detectClientOS, isCrossPlatform, isEditableTarget, mapShortcutEvent } from './shortcuts.js';
-import { createDesktopStage, ZOOM_OPTIONS } from './stage.js';
+import { createDesktopStage, pictureWidth, viewportSize, ZOOM_OPTIONS } from './stage.js';
 import { ICONS } from './icons.js';
 import DeskFiles from './DeskFiles.vue';
 
@@ -19,7 +20,7 @@ const props = defineProps({
 
 const emit = defineEmits(['legacy', 'back']);
 
-const ROUTES = { lan: '局域网直连', mesh: '组网直连', rtc: 'WebRTC', relay: '加密中继' };
+const ROUTES = { lan: '局域网直连', mesh: '组网直连', rtc: '点对点直连', relay: '经主控中继' };
 const SHEET_TITLES = { status: '连接状态', settings: '画面设置', keys: '发送快捷键', clip: '剪贴板与文本' };
 const MAX_CLIP_BYTES = 64 * 1024;
 const SENTINEL = '\u200b';
@@ -49,7 +50,8 @@ function toggleTheme() {
 // Viewport & compact detection
 const isCompact = ref(false);
 const viewportStyle = reactive({ '--bd-vh': '100dvh', '--bd-top': '0px', '--bd-safe': 'env(safe-area-inset-bottom, 0px)' });
-let compactMq = null;
+const shortLandscape = ref(false);
+let compactMq = null, landscapeMq = null;
 
 function syncViewport() {
   const v = window.visualViewport;
@@ -57,6 +59,7 @@ function syncViewport() {
   viewportStyle['--bd-top'] = `${v?.offsetTop ?? 0}px`;
   viewportStyle['--bd-safe'] = v && v.height < window.innerHeight - 100 ? '0px' : 'env(safe-area-inset-bottom, 0px)';
   if (compactMq) isCompact.value = compactMq.matches;
+  if (landscapeMq && !softKeyboard.value) shortLandscape.value = landscapeMq.matches;
 }
 
 // Connection & stream state
@@ -65,7 +68,7 @@ const config = reactive({
   monitor: 0,
   fps: 30,
   kbps: 4500,
-  height: 1080,
+  height: 0,
   audio: false,
   control: false,
 });
@@ -77,6 +80,7 @@ const hasFrame = ref(false);
 const frameWidth = ref(0);
 const frameHeight = ref(0);
 const routeName = ref('');
+const directPathsState = ref([]);
 const statusDetail = ref('');
 const hostError = ref('');
 const errorCode = ref('');
@@ -86,6 +90,7 @@ const stats = ref({});
 const rendered = ref({});
 const sessionsState = ref(null);
 const confirmConsoleTarget = ref(null);
+const displayWarning = ref('');
 const waitingText = ref('正在获取画面…');
 const transition = reactive({ active: true, title: '正在连接', caption: '正在验证 OpenBear 会话与设备权限…', canRetry: false, fatal: false });
 const noticeText = ref('');
@@ -100,10 +105,67 @@ const sheetDragging = ref(false);
 const sheetOffset = ref(0);
 const sheetShade = ref(1);
 const immersive = ref(false);
-const filesOpen = ref(false);
+const floatingTools = computed(() => shortLandscape.value && !transition.active);
+const toolsOpen = ref(false);
+const filesOpen = ref(false), filePanel = ref(null);
+const fileRetry = computed(() => filePanel.value?.guidedPath ? `重试打开 ${filePanel.value.guidedPath}` : '');
 const trackpad = ref(false);
 const scaleState = reactive({ mode: 'fit', label: '适应', percent: 100 });
-const showPortraitTip = ref(false);
+const portraitTipTop = ref(0);
+const viewer = desktopWindow(props.serverId, 'native');
+const followWindow = ref(!viewer);
+const preferredZoom = ref('fit');
+let restoreMonitor = null;
+const pendingMonitor = ref(null);
+// null: do not decode until the target display is confirmed. Zero denotes
+// an older host without display ids; tagged frames may overtake control.
+let displayId = null;
+let earlyFrame = null;
+
+// Pick the profile once. Resizing a window or rotating a phone must not
+// overwrite the other device's preferences in the middle of a session.
+function loadPreferences() {
+  const phone = !viewer && isCompact.value;
+  const key = `openbear.beardesk.${phone ? 'phone' : 'desktop'}`;
+  try {
+    const saved = viewer ? viewer.saved : JSON.parse(localStorage.getItem(key));
+    if (viewer) {
+      if (Number.isInteger(saved.monitor) && saved.monitor > 0) restoreMonitor = saved.monitor;
+      if (ZOOM_OPTIONS.some(([mode]) => mode === saved.zoom) || (Number(saved.zoom) >= 0.1 && Number(saved.zoom) <= 4)) {
+        preferredZoom.value = String(saved.zoom);
+      }
+    }
+    if ([2000, 4500, 9000, 16000].includes(saved?.kbps)) config.kbps = saved.kbps;
+    if ([15, 30, 45, 60].includes(saved?.fps)) config.fps = saved.fps;
+    if ([0, 540, 720, 1080, 1440, 2160].includes(saved?.height)) config.height = saved.height;
+    if (typeof saved?.followWindow === 'boolean') followWindow.value = saved.followWindow;
+    if (phone) trackpad.value = saved?.trackpad === true;
+  } catch {}
+  const sources = [() => config.kbps, () => config.fps, () => config.height, followWindow, trackpad];
+  if (viewer) sources.push(() => config.monitor, preferredZoom);
+  watch(sources, () => {
+    const { kbps, fps, height } = config;
+    const prefs = { kbps, fps, height, followWindow: followWindow.value };
+    if (viewer) return viewer.save({ ...prefs, monitor: restoreMonitor ?? config.monitor, zoom: preferredZoom.value });
+    if (phone) prefs.trackpad = trackpad.value;
+    try { localStorage.setItem(key, JSON.stringify(prefs)); } catch {}
+  });
+}
+
+const canFollow = computed(() => config.control && permitted.value && display.value.viewport === true);
+const following = computed(() => canFollow.value && followWindow.value);
+const zoomOptions = computed(() => canFollow.value ? [['follow', '远程分辨率跟随窗口'], ...ZOOM_OPTIONS] : ZOOM_OPTIONS);
+const viewport = ref(null);
+const autoHeight = computed(() => {
+  if (viewer && !following.value) {
+    const pixels = window.screen.availHeight * window.devicePixelRatio;
+    return pixels > 1440 ? 2160 : pixels > 1080 ? 1440 : 1080;
+  }
+  if (config.kbps >= 16000) return 2160;
+  if (config.kbps >= 9000 || (config.kbps >= 4500 && following.value && viewport.value?.viewportHeight > 1080)) return 1440;
+  return 1080;
+});
+let viewportTimer = 0;
 const softKeyboard = ref(false);
 const composingText = ref('');
 const latchedMods = ref([]);
@@ -191,7 +253,22 @@ const monitors = computed(() => {
   return list;
 });
 const canAudio = computed(() => display.value.audio === true);
-const routeLabel = computed(() => ROUTES[routeName.value] || '已连接');
+const suggestTraversal = computed(() => routeName.value === 'relay' && directPathsState.value.some(p => p.via === 'rtc' && !p.turn));
+const routeLabel = computed(() => {
+  const rtc = routeName.value === 'rtc' && directPathsState.value.find(p => p.via === 'rtc');
+  if (rtc?.identifying) return '线路待确认';
+  return rtc?.relay ? `经「${rtc.relay}」中转` : ROUTES[routeName.value] || '已连接';
+});
+// The direct routes other than the one in use, and how trying them went; the one in use
+// too when it has a note (addresses WebRTC left out).
+const directRows = computed(() => directPathsState.value
+  .filter(p => p.via !== routeName.value || p.note)
+  .map(p => {
+    const text = p.via === routeName.value ? '正在使用'
+      : p.state === 'ok' ? '可用' : p.state === 'trying' ? (p.reason || '正在尝试…') : (p.reason || '没有连通');
+    const label = p.relay ? '节点中转' : p.identifying ? '线路待确认' : ROUTES[p.via];
+    return { via: p.via, label, text: p.note ? `${text}；${p.note}` : text };
+  }));
 const rttText = computed(() => (stats.value.rtt == null ? '– ms' : `${Math.round(stats.value.rtt)} ms`));
 const bitrateText = computed(() => (stats.value.kbps == null ? '– Mbps' : `${(stats.value.kbps / 1000).toFixed(2)} Mbps`));
 const streamSizeText = computed(() => (frameWidth.value ? `${frameWidth.value} × ${frameHeight.value}` : '等待画面'));
@@ -207,7 +284,7 @@ const soundLabel = computed(() => {
 });
 const gestureHint = computed(() => (
   isCompact.value
-    ? '双指缩放或滚动，长按右键。直点模式放大后，单指滑动可平移画面。'
+    ? '双指滑动滚动网页，捏合缩放，长按右键。直点模式下单指可拖动滚动条，放大后可平移画面。'
     : '按住 Alt 滚轮缩放，放大后按住 Alt 拖动画面。'
 ));
 const keysHint = computed(() => (
@@ -244,13 +321,59 @@ function send(obj) {
   if (online.value && link) link.send(obj);
 }
 
-function sendConfig() {
+function measureViewport() {
+  const el = stageEl.value;
+  if (!el || document.hidden || softKeyboard.value || window.visualViewport?.height < window.innerHeight - 100) return null;
+  return viewportSize(pictureWidth(el), el.clientHeight);
+}
+
+function reportDesktop() {
+  if (!viewer || !online.value || immersive.value || displayId === null) return;
+  const info = display.value;
+  const monitor = info.monitors?.[config.monitor];
+  // The encoder can send a smaller stream than the selected physical monitor.
+  const size = monitor?.width && monitor.height ? monitor : info.width && info.height ? info : { width: frameWidth.value, height: frameHeight.value };
+  viewer.report(stageEl.value, size, following.value);
+}
+if (viewer) watch([display, frameWidth, frameHeight, following, immersive], reportDesktop, { flush: 'post' });
+
+function scheduleViewport() {
+  reportDesktop();
+  clearTimeout(viewportTimer);
+  if (!following.value) return;
+  viewportTimer = setTimeout(() => {
+    if (!following.value) return;
+    const next = measureViewport();
+    if (!next || (next.viewportWidth === viewport.value?.viewportWidth && next.viewportHeight === viewport.value?.viewportHeight)) return;
+    viewport.value = next;
+    sendConfig();
+  }, 550);
+}
+
+watch(following, active => {
+  clearTimeout(viewportTimer);
+  viewport.value = active ? measureViewport() : null;
+  if (active || scaleState.mode === 'follow') stage?.setZoom(active ? 'follow' : 'fit');
+  if (active && viewport.value) sendConfig();
+}, { flush: 'post' });
+
+function chooseZoom(mode) {
+  const enable = mode === 'follow';
+  const restore = following.value && !enable;
+  followWindow.value = enable;
+  stage?.setZoom(mode);
+  if (restore) sendConfig();
+}
+
+function sendConfig(initialViewport = null) {
   send({
     t: 'config',
     monitor: config.monitor,
+    ...(policy.value.displayIds === true ? { displayIds: true } : {}),
     fps: config.fps,
     kbps: config.kbps,
-    height: config.height,
+    height: config.height || (config.kbps === 4500 && initialViewport?.viewportHeight > 1080 ? 1440 : autoHeight.value),
+    ...(initialViewport || (following.value && viewport.value ? viewport.value : {})),
     audio: config.audio,
     control: config.control,
   });
@@ -301,6 +424,7 @@ function focusIme(useSoft = false) {
     if (!useSoft || softKeyboard.value) return;
     imeEl.value.blur();
   }
+  if (useSoft) toolsOpen.value = false;
   softKeyboard.value = useSoft;
   imeEl.value.inputMode = useSoft ? 'text' : 'none';
   resetImeValue();
@@ -664,6 +788,7 @@ function openFiles() {
   if (!canUseFiles.value) return;
   releaseInputs();
   closeSheet();
+  if (fileRetry.value) filePanel.value.retryAccess();
   filesOpen.value = true;
 }
 
@@ -695,6 +820,16 @@ async function toggleSound() {
 }
 
 // Fullscreen & immersive toolbar hiding
+watch(floatingTools, () => {
+  toolsOpen.value = false;
+  if (following.value) stage?.setZoom('follow');
+}, { flush: 'post' });
+
+function toggleTools() {
+  if (!toolsOpen.value) releaseInputs();
+  toolsOpen.value = !toolsOpen.value;
+}
+
 function setImmersive(active) {
   immersive.value = Boolean(active);
 }
@@ -726,23 +861,25 @@ function onFullscreenChange() {
 }
 
 function onGlobalKeydown(e) {
-  if (e.key === 'Escape' && immersive.value && !sheetOpen.value && !filesOpen.value) {
+  if (e.key === 'Escape' && (toolsOpen.value || immersive.value) && !sheetOpen.value && (!filesOpen.value || fileRetry.value)) {
     e.stopPropagation();
-    exitFullscreen();
+    if (toolsOpen.value) toolsOpen.value = false;
+    else exitFullscreen();
   }
 }
 
 // Portrait quick fill-height action
 function fillPortraitHeight() {
-  stage?.setZoom('height');
+  chooseZoom('height');
   showNotice('单指平移，双指缩放。点下方「铺高」可切回适应。', 2200);
 }
 
 // Stream / display / settings controls
-function onMonitorChange(e) {
+function selectMonitor(index) {
   releaseInputs();
   clearPicture();
-  config.monitor = Number(e.target.value);
+  pendingMonitor.value = index;
+  config.monitor = index;
   sendConfig();
 }
 
@@ -768,11 +905,16 @@ function refreshPicture() {
 }
 
 function clearPicture() {
+  pendingMonitor.value = null;
+  displayId = null;
+  earlyFrame = null;
   video?.clear();
+  hasFrame.value = false;
   stage?.clear();
+  if (following.value) stage?.setZoom('follow');
   frameWidth.value = 0;
   frameHeight.value = 0;
-  hasFrame.value = false;
+  displayWarning.value = '';
   waitingText.value = '正在获取画面…';
   rendered.value = {};
 }
@@ -782,7 +924,7 @@ function startFeedback() {
   let previous = performance.now();
   samplingTimer = setInterval(() => {
     const now = performance.now();
-    if (!video) return;
+    if (!video || document.hidden) return;
     const sample = video.sample((now - previous) / 1000);
     previous = now;
     rendered.value = sample;
@@ -799,6 +941,8 @@ function showTransition(title, caption = '', canRetry = false, fatal = false) {
 }
 
 function teardown() {
+  clearTimeout(viewportTimer);
+  viewport.value = null;
   clearInterval(samplingTimer);
   samplingTimer = 0;
   closeSheet();
@@ -806,6 +950,10 @@ function teardown() {
   if (online.value) releaseInputs();
   config.control = false;
   online.value = false;
+  // Re-probe from zero even on automatic reconnect. A remembered secondary
+  // is a preference, not a valid index until the new host lists its outputs.
+  if (config.monitor > 0) restoreMonitor = config.monitor;
+  config.monitor = 0;
   stopSound();
   clearPicture();
   clearClipboard();
@@ -826,24 +974,48 @@ function shutdown() {
 }
 
 function handleDisplay(msg) {
-  display.value = msg;
   const list = msg.monitors || [];
+  // A saved monitor may be unplugged. Hosts reject an out-of-range index even on the first packet.
+  if (restoreMonitor !== null) {
+    const index = restoreMonitor;
+    restoreMonitor = null;
+    if (index < list.length && index !== msg.monitor) {
+      selectMonitor(index);
+      return;
+    }
+  }
+  if (pendingMonitor.value !== null && msg.monitor !== pendingMonitor.value && list[pendingMonitor.value]) return;
+  const id = msg.displayId ?? 0;
+  const queued = earlyFrame?.id === id ? earlyFrame.bytes : null;
+  if (displayId !== null && (displayId !== id || msg.monitor !== display.value.monitor)) {
+    releaseInputs();
+    clearPicture();
+  }
+  pendingMonitor.value = null;
+  earlyFrame = null;
+  displayId = id;
+  display.value = msg;
+  const previousMonitor = config.monitor;
   if (Number.isInteger(msg.monitor) && msg.monitor >= 0 && msg.monitor < Math.max(1, list.length)) {
     config.monitor = msg.monitor;
   }
-  if (!msg.audio && config.audio) {
-    stopSound();
-    sendConfig();
-  }
+  const lostSound = !msg.audio && config.audio;
+  if (lostSound) stopSound();
   if (!permitted.value && config.control) {
     setControlMode(false);
   } else if (desiredControl.value && permitted.value && hasFrame.value && !config.control) {
     setControlMode(true);
+  } else if (lostSound || previousMonitor !== config.monitor) {
+    // An older transport may still have the removed display in its adaptive config.
+    sendConfig();
   }
+  if (queued) video?.push(queued);
 }
 
 function handleMessage(msg) {
-  if (msg.t === 'policy') {
+  if (msg.t === 'paths') {
+    directPathsState.value = Array.isArray(msg.items) ? msg.items : [];
+  } else if (msg.t === 'policy') {
     policy.value = msg;
     if (msg.control !== true) {
       config.control = false;
@@ -860,7 +1032,12 @@ function handleMessage(msg) {
     showNotice(hostError.value, 5500);
     if (!hasFrame.value) waitingText.value = hostError.value;
   } else if (online.value) {
-    if (msg.t === 'display') handleDisplay(msg);
+    if (msg.t === 'displayProgress') {
+      releaseInputs();
+      clearPicture();
+      waitingText.value = String(msg.message || '正在准备显示器…');
+    } else if (msg.t === 'displayWarning') displayWarning.value = String(msg.message || '');
+    else if (msg.t === 'display') handleDisplay(msg);
     else if (msg.t === 'sessions') sessionsState.value = msg;
     else if (msg.t === 'cursor') stage?.remoteCursor(msg);
     else if (msg.t === 'clip') acceptRemoteClip(msg.text);
@@ -869,10 +1046,12 @@ function handleMessage(msg) {
   }
 }
 
-function handlePacket(kind, bytes) {
+function handlePacket(kind, bytes, id = 0) {
   if (!online.value) return;
-  if (kind === 1) video?.push(bytes);
-  else if (kind === 2 && config.audio) sound?.push(bytes);
+  if (kind === 1) {
+    if (id === displayId) video?.push(bytes);
+    else if (id > (displayId ?? 0)) earlyFrame = { id, bytes };
+  } else if (kind === 2 && config.audio) sound?.push(bytes);
 }
 
 function handleStateChange(st) {
@@ -888,7 +1067,14 @@ function handleStateChange(st) {
       transition.active = false;
       config.control = Boolean(desiredControl.value && policy.value.control === true);
       startFeedback();
-      sendConfig();
+      if (document.hidden) send({ t: 'pause', paused: true });
+      // The first config must carry the intended size: an intermediate empty
+      // viewport would restore the host before the resumed session takes over.
+      const current = generation;
+      nextTick(() => {
+        if (current !== generation || !online.value) return;
+        sendConfig(config.control && followWindow.value && restoreMonitor === null ? measureViewport() : null);
+      });
     }
   } else if (st.state === 'closed' && /停止共享|结束共享/.test(statusDetail.value)) {
     shutdown();
@@ -915,6 +1101,7 @@ function beginConnect() {
   shutdown();
   hostError.value = '';
   errorCode.value = '';
+  directPathsState.value = [];
 
   const issue = !window.isSecureContext
     ? '请通过 HTTPS 或 localhost 打开，才能安全连接并解码画面。'
@@ -956,10 +1143,14 @@ function onVisibilityChange() {
   if (!online.value) return;
   if (document.hidden) {
     releaseInputs();
+    send({ t: 'pause', paused: true });
     video?.reset();
     sound?.flush();
     closeSheet();
   } else {
+    syncViewport();
+    scheduleViewport();
+    send({ t: 'pause', paused: false });
     video?.refresh();
     if (config.audio && !sound?.active()) {
       sound?.start().catch(() => showNotice('请重新开启声音'));
@@ -986,11 +1177,14 @@ onMounted(() => {
     compactMq = window.matchMedia('(max-width: 760px), (pointer: coarse)');
     isCompact.value = compactMq.matches;
     compactMq.addEventListener?.('change', syncViewport);
+    landscapeMq = window.matchMedia('(pointer: coarse) and (orientation: landscape) and (max-height: 520px)');
+    landscapeMq.addEventListener?.('change', syncViewport);
   }
   window.visualViewport?.addEventListener('resize', syncViewport);
   window.visualViewport?.addEventListener('scroll', syncViewport);
   window.addEventListener('resize', syncViewport);
   syncViewport();
+  loadPreferences();
 
   sound = soundPlayer();
   stage = createDesktopStage({
@@ -1003,8 +1197,14 @@ onMounted(() => {
     allowed: () => allowed.value,
     focus: () => focusIme(false),
     isCompact: () => isCompact.value,
-    onScaleChange: st => Object.assign(scaleState, st),
-    onPortraitTip: v => { showPortraitTip.value = v; },
+    pixelWheel: () => effectivePlatform.value === 'darwin',
+    onViewport: scheduleViewport,
+    onScaleChange: st => {
+      Object.assign(scaleState, st);
+      if (viewer && hasFrame.value && st.mode !== 'follow') preferredZoom.value = st.mode;
+    },
+    onPortraitTip: top => { portraitTipTop.value = top; },
+    initialTrackpad: trackpad.value,
     onTrackpadChange: v => { trackpad.value = v; },
     onNotice: (m, d) => showNotice(m, d),
   });
@@ -1013,9 +1213,18 @@ onMounted(() => {
     screenEl.value,
     () => send({ t: 'idr' }),
     (w, h) => {
+      if (displayId === null || !w || !h) return;
+      // On older hosts, discard a delayed old-size keyframe after the new
+      // display status. The normal keyframe retry will reseed the decoder.
+      const info = display.value;
+      if (!hasFrame.value && !displayId && info.width && info.height && (w !== info.width || h !== info.height)) {
+        video.reset();
+        return;
+      }
       if (frameWidth.value === w && frameHeight.value === h && hasFrame.value) return;
       frameWidth.value = w;
       frameHeight.value = h;
+      if (viewer && !hasFrame.value && !following.value) stage.setZoom(preferredZoom.value);
       hasFrame.value = true;
       stage.show(w, h);
       // Enter control automatically once the first frame arrives if authorized and user didn't choose view-only.
@@ -1048,6 +1257,7 @@ onBeforeUnmount(() => {
   unsubTheme();
   unsubSession();
   compactMq?.removeEventListener?.('change', syncViewport);
+  landscapeMq?.removeEventListener?.('change', syncViewport);
   window.visualViewport?.removeEventListener('resize', syncViewport);
   window.visualViewport?.removeEventListener('scroll', syncViewport);
   window.removeEventListener('resize', syncViewport);
@@ -1069,7 +1279,7 @@ onBeforeUnmount(() => {
   <div
     ref="rootEl"
     class="bd-root"
-    :class="{ 'is-immersive': immersive, 'is-dark': isDark }"
+    :class="{ 'is-immersive': immersive && !floatingTools, 'is-dark': isDark, 'is-landscape': floatingTools, 'tools-open': toolsOpen }"
     :style="viewportStyle"
   >
     <header class="bd-header">
@@ -1134,8 +1344,8 @@ onBeforeUnmount(() => {
             <label class="bd-scale" :title="`当前 ${scaleState.percent}% · 选择缩放方式`">
               <span>{{ scaleState.label }}</span>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.down" /></svg>
-              <select :value="scaleState.mode" aria-label="缩放模式" @change="stage?.setZoom($event.target.value)">
-                <option v-for="[val, text] in ZOOM_OPTIONS" :key="val" :value="val">{{ text }}</option>
+              <select :value="scaleState.mode" aria-label="缩放模式" @change="chooseZoom($event.target.value)">
+                <option v-for="[val, text] in zoomOptions" :key="val" :value="val">{{ text }}</option>
               </select>
             </label>
             <button type="button" class="bd-btn bd-icon" title="放大画面" aria-label="放大画面" @click="stage?.stepZoom('in')">
@@ -1174,12 +1384,13 @@ onBeforeUnmount(() => {
             type="button"
             class="bd-btn bd-wide"
             :disabled="!canUseFiles"
-            :title="canUseFiles ? '文件上传与下载' : '需拥有控制与文件权限'"
-            aria-label="文件"
+            :title="canUseFiles ? fileRetry || '文件上传与下载' : '需拥有控制与文件权限'"
+            :aria-label="fileRetry || '文件'"
+            :class="{'bd-file-retry': fileRetry}"
             @click="openFiles"
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.folder" /></svg>
-            <span>文件</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="fileRetry ? ICONS.refresh : ICONS.folder" /></svg>
+            <span>{{ fileRetry ? '重试' : '文件' }}</span>
           </button>
 
           <button
@@ -1205,6 +1416,7 @@ onBeforeUnmount(() => {
           </button>
 
           <button
+            v-if="!floatingTools"
             type="button"
             class="bd-btn bd-icon"
             :title="immersive ? '退出全屏' : '全屏'"
@@ -1276,6 +1488,14 @@ onBeforeUnmount(() => {
 
     <!-- Active native desktop session -->
     <main v-show="!transition.active" class="bd-session">
+      <div v-if="displayWarning" class="bd-session-bar" role="status">
+        <span class="bd-session-info">{{ displayWarning }}</span>
+        <div class="bd-session-actions">
+          <button type="button" class="bd-btn bd-session-btn" @click="beginConnect">重新连接</button>
+          <button v-if="canOfferLegacy" type="button" class="bd-btn bd-session-btn" @click="emit('legacy')">改用 RDP</button>
+          <button type="button" class="bd-btn bd-session-btn" @click="displayWarning = ''">关闭</button>
+        </div>
+      </div>
       <!-- Windows multi-session & secure desktop action bar -->
       <div v-if="sessionBanner" class="bd-session-bar" role="region" aria-label="Windows 会话控制">
         <span class="bd-session-info">{{ sessionBanner.text }}</span>
@@ -1340,12 +1560,12 @@ onBeforeUnmount(() => {
         <span ref="compositionEl" class="bd-composition" :hidden="!composingText">{{ composingText }}</span>
 
         <!-- Approved portrait quick fill-height control -->
-        <div v-if="showPortraitTip && !immersive && hasFrame" class="bd-portrait-tip" @pointerdown.stop>
+        <div v-if="portraitTipTop && !trackpad && !immersive && !floatingTools && hasFrame" class="bd-portrait-tip" :style="{ top: `${portraitTipTop}px` }" @pointerdown.stop>
           <button type="button" class="bd-btn bd-portrait-btn" @click.stop="fillPortraitHeight">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.expand" /></svg>
             <span>铺满高度</span>
           </button>
-          <span>双指缩放，放大后单指平移</span>
+          <span>双指上下滑动可滚动网页</span>
         </div>
 
         <div v-if="!hasFrame" class="bd-waiting" role="status">{{ waitingText }}</div>
@@ -1370,7 +1590,7 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.keyboard" /></svg>
           <span>键盘</span>
         </button>
-        <button type="button" class="bd-btn" :disabled="!allowed" @click="stage?.toggleTrackpad()">
+        <button type="button" class="bd-btn" :disabled="!allowed" :aria-pressed="String(trackpad)" @click="stage?.toggleTrackpad()">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="trackpad ? ICONS.pad : ICONS.pointer" /></svg>
           <span>{{ trackpad ? '触控板' : '直点' }}</span>
         </button>
@@ -1386,9 +1606,9 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.clip" /></svg>
           <span>剪贴板</span>
         </button>
-        <button v-if="files" type="button" class="bd-btn" :disabled="!canUseFiles" @click="openFiles">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.folder" /></svg>
-          <span>文件</span>
+        <button v-if="files" type="button" class="bd-btn" :class="{'bd-file-retry': fileRetry}" :aria-label="fileRetry || undefined" :disabled="!canUseFiles" @click="openFiles">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="fileRetry ? ICONS.refresh : ICONS.folder" /></svg>
+          <span>{{ fileRetry ? '重试' : '文件' }}</span>
         </button>
         <button type="button" class="bd-btn" :disabled="!canAudio" :aria-pressed="String(config.audio)" @click="toggleSound">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="config.audio ? ICONS.volume : ICONS.muted" /></svg>
@@ -1420,8 +1640,8 @@ onBeforeUnmount(() => {
           <label class="bd-scale" :title="`当前 ${scaleState.percent}% · 选择缩放方式`">
             <span>{{ scaleState.label }}</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.down" /></svg>
-            <select :value="scaleState.mode" aria-label="选择缩放方式" @change="stage?.setZoom($event.target.value)">
-              <option v-for="[val, text] in ZOOM_OPTIONS" :key="val" :value="val">{{ text }}</option>
+            <select :value="scaleState.mode" aria-label="选择缩放方式" @change="chooseZoom($event.target.value)">
+              <option v-for="[val, text] in zoomOptions" :key="val" :value="val">{{ text }}</option>
             </select>
           </label>
           <button type="button" class="bd-btn bd-icon" title="放大画面" aria-label="放大画面" @click="stage?.stepZoom('in')">
@@ -1441,9 +1661,20 @@ onBeforeUnmount(() => {
       </footer>
     </main>
 
-    <!-- Reveal bar in fullscreen immersive mode -->
+    <template v-if="floatingTools">
+      <div v-if="toolsOpen" class="bd-tools-outside" aria-hidden="true" @click="toolsOpen = false" />
+      <button
+        type="button"
+        class="bd-btn bd-landscape-handle"
+        :aria-expanded="String(toolsOpen)"
+        :aria-label="toolsOpen ? '收起工具栏' : '显示工具栏'"
+        @click="toggleTools"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.down" /></svg>
+      </button>
+    </template>
     <button
-      v-if="immersive"
+      v-else-if="immersive"
       type="button"
       class="bd-btn bd-reveal"
       title="显示工具栏"
@@ -1485,12 +1716,25 @@ onBeforeUnmount(() => {
         <section v-show="activePanel === 'settings'">
           <label class="bd-row">
             <span>显示器</span>
-            <select :value="String(config.monitor)" :disabled="monitors.length < 2" @change="onMonitorChange">
+            <select class="bd-monitor" :value="String(config.monitor)" :disabled="monitors.length < 2 || pendingMonitor !== null" @change="selectMonitor(Number($event.target.value))">
               <option v-for="(m, idx) in monitors" :key="idx" :value="String(idx)">
                 {{ m.name || `显示器 ${idx + 1}` }}{{ m.width ? ` · ${m.width}×${m.height}` : '' }}
               </option>
             </select>
           </label>
+
+          <div v-if="display.viewport" class="bd-row">
+            <span>远程分辨率跟随窗口</span>
+            <button
+              type="button"
+              class="bd-btn bd-switch"
+              :disabled="!canFollow"
+              :aria-pressed="String(following)"
+              aria-label="远程分辨率跟随窗口"
+              :title="canFollow ? '关闭或断开后恢复原分辨率' : '仅在控制时可用'"
+              @click="chooseZoom(following ? 'fit' : 'follow')"
+            />
+          </div>
 
           <div class="bd-row">
             <span>画面缩放</span>
@@ -1501,8 +1745,8 @@ onBeforeUnmount(() => {
               <label class="bd-scale">
                 <span>{{ scaleState.label }}</span>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.down" /></svg>
-                <select :value="scaleState.mode" aria-label="缩放模式" @change="stage?.setZoom($event.target.value)">
-                  <option v-for="[val, text] in ZOOM_OPTIONS" :key="val" :value="val">{{ text }}</option>
+                <select :value="scaleState.mode" aria-label="缩放模式" @change="chooseZoom($event.target.value)">
+                  <option v-for="[val, text] in zoomOptions" :key="val" :value="val">{{ text }}</option>
                 </select>
               </label>
               <button type="button" class="bd-btn bd-icon" aria-label="放大画面" @click="stage?.stepZoom('in')">
@@ -1514,8 +1758,9 @@ onBeforeUnmount(() => {
           <hr class="bd-hr" />
 
           <label class="bd-row">
-            <span>分辨率上限</span>
+            <span>视频分辨率上限</span>
             <select :value="String(config.height)" @change="onHeightChange">
+              <option value="0">自动 · 最高 {{ autoHeight }}p</option>
               <option value="540">540p</option>
               <option value="720">720p</option>
               <option value="1080">1080p</option>
@@ -1525,7 +1770,7 @@ onBeforeUnmount(() => {
           </label>
 
           <label class="bd-row">
-            <span>画质</span>
+            <span>画质与码率</span>
             <select :value="String(config.kbps)" @change="onKbpsChange">
               <option value="2000">流畅 · 2 Mbps</option>
               <option value="4500">均衡 · 4.5 Mbps</option>
@@ -1547,6 +1792,8 @@ onBeforeUnmount(() => {
               >{{ fps }}</button>
             </div>
           </div>
+
+          <p class="bd-hint">帧率影响流畅度。画面静止时，码率和帧率会降低。</p>
 
           <div class="bd-row">
             <span>主机声音</span>
@@ -1578,7 +1825,10 @@ onBeforeUnmount(() => {
             <span>刷新画面</span>
           </button>
 
-          <p class="bd-hint">{{ gestureHint }}</p>
+          <p class="bd-hint">
+            <template v-if="following">随窗时显示完整桌面，关闭跟随或断开时恢复原分辨率。</template>
+            {{ gestureHint }}
+          </p>
         </section>
 
         <!-- Connection status -->
@@ -1586,16 +1836,23 @@ onBeforeUnmount(() => {
           <strong class="bd-device-name">{{ displayName }}</strong>
           <dl class="bd-dl">
             <dt>连接方式</dt><dd>{{ routeLabel }}</dd>
+            <template v-for="row in directRows" :key="row.via">
+              <dt>{{ row.label }}</dt><dd>{{ row.text }}</dd>
+            </template>
             <dt>操作权限</dt><dd>{{ permissionLabel }}</dd>
             <dt>画面</dt><dd>{{ streamSizeText }}</dd>
             <dt>编码器</dt><dd>{{ display.encoder || '–' }}</dd>
             <dt>往返延迟</dt><dd>{{ rttText }}</dd>
+            <template v-if="stats.targetKbps && stats.targetFps">
+              <dt>当前编码目标</dt><dd>{{ stats.targetKbps / 1000 }} Mbps · {{ stats.targetFps }} fps</dd>
+            </template>
             <dt>接收码率</dt><dd>{{ bitrateText }}</dd>
             <dt>接收 / 呈现</dt><dd>{{ rendered.receivedFps ?? '–' }} / {{ fpsValue }} fps</dd>
             <dt>解码队列</dt><dd>{{ rendered.queue ?? '–' }} 帧</dd>
             <dt>传输 / 本地丢帧</dt><dd>{{ stats.dropped ?? '–' }} / {{ rendered.dropped ?? '–' }} 帧</dd>
             <dt>主机声音</dt><dd>{{ soundLabel }}</dd>
           </dl>
+          <p v-if="suggestTraversal" class="bd-hint">想降低延迟？在组网里给一台离你近、有公网地址的节点打开「穿透服务」。</p>
           <p v-if="hostError || statusDetail" class="bd-hint">{{ hostError || statusDetail }}</p>
           <div class="bd-pair">
             <button type="button" class="bd-btn" @click="beginConnect">
@@ -1722,6 +1979,7 @@ onBeforeUnmount(() => {
 
     <!-- Reusable file transfer drawer (reuses existing FileBrowser.vue & protections) -->
     <DeskFiles
+      ref="filePanel"
       v-if="files"
       v-model="filesOpen"
       :server-id="serverId"
@@ -1734,21 +1992,22 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .bd-root {
-  --bd-ink: #222928;
-  --bd-muted: #616c6b;
-  --bd-panel: #ffffff;
-  --bd-canvas: #f7f9f8;
-  --bd-well: #eef1f0;
-  --bd-stage: #e6eae9;
-  --bd-line: #dfe4e2;
-  --bd-edge: #cdd4d2;
+  --bd-ink: var(--ob-text-strong);
+  --bd-muted: var(--ob-text-subtle);
+  --bd-panel: var(--ob-surface);
+  --bd-canvas: var(--ob-sidebar);
+  --bd-well: var(--ob-surface-soft);
+  --bd-stage: #1c1e21;
+  --bd-floating-panel: rgb(var(--ob-surface-rgb) / .95);
+  --bd-line: var(--ob-border);
+  --bd-edge: var(--ob-border-strong);
   --bd-accent: #117f70;
   --bd-accent-soft: #d3efe8;
   --bd-primary-hover: #1d423c;
-  --bd-danger: #b23a34;
-  --bd-danger-hover: rgba(178, 58, 52, 0.1);
-  --bd-shadow: 0 8px 28px rgba(18, 37, 33, 0.1), 0 2px 5px rgba(18, 37, 33, 0.04);
-  --bd-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --bd-danger: var(--ob-danger);
+  --bd-danger-hover: var(--ob-danger-soft);
+  --bd-shadow: var(--ob-shadow-popover);
+  --bd-mono: var(--ob-font-mono);
   position: fixed;
   inset: var(--bd-top, 0px) 0 auto;
   height: var(--bd-vh, 100dvh);
@@ -1758,7 +2017,7 @@ onBeforeUnmount(() => {
   color: var(--bd-ink);
   overflow: hidden;
   overscroll-behavior: none;
-  font: 14px/1.5 'Avenir Next', 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+  font: var(--ob-size-body)/1.5 var(--ob-font-ui);
   -webkit-text-size-adjust: 100%;
   -webkit-font-smoothing: antialiased;
 }
@@ -1766,20 +2025,10 @@ onBeforeUnmount(() => {
 .bd-root.is-dark,
 :global(.dark) .bd-root,
 :global([data-theme="dark"]) .bd-root {
-  --bd-ink: #e9edec;
-  --bd-muted: #a4aeab;
-  --bd-panel: #1c2021;
-  --bd-canvas: #15191a;
-  --bd-well: #2b3031;
   --bd-stage: #101213;
-  --bd-line: #323939;
-  --bd-edge: #454d4d;
   --bd-accent: #70d5bc;
   --bd-accent-soft: #21453e;
   --bd-primary-hover: #c5e6de;
-  --bd-danger: #ff918b;
-  --bd-danger-hover: rgba(255, 145, 139, 0.14);
-  --bd-shadow: 0 8px 32px rgba(0, 0, 0, 0.34);
 }
 
 .bd-root *,
@@ -1799,7 +2048,10 @@ onBeforeUnmount(() => {
   border-radius: 7px;
   background: transparent;
   color: inherit;
-  font: 500 13px/1.3 inherit;
+  font-family: inherit;
+  font-size: var(--ob-size-control);
+  font-weight: 500;
+  line-height: 1.3;
   cursor: pointer;
   padding: 0 9px;
   min-height: 34px;
@@ -1884,7 +2136,12 @@ onBeforeUnmount(() => {
   background: var(--bd-well);
   color: var(--bd-ink);
   border-radius: 9px;
-  font-size: 13.5px;
+  font-size: var(--ob-size-control);
+}
+
+.bd-btn.bd-file-retry {
+  color: var(--ob-blue);
+  background: var(--ob-blue-soft);
 }
 
 .bd-ghost {
@@ -1970,7 +2227,7 @@ onBeforeUnmount(() => {
 .bd-segment {
   background: var(--bd-well);
   padding: 3px;
-  border-radius: 8px;
+  border-radius: 9px;
   flex: none;
 }
 
@@ -2057,7 +2314,7 @@ onBeforeUnmount(() => {
 .bd-sc-tip { fill: var(--bd-accent); stroke: var(--bd-panel); }
 
 .bd-welcome h1 {
-  font-size: 21px;
+  font-size: var(--ob-size-title);
   font-weight: 600;
   margin: 16px 0 6px;
   letter-spacing: 0.01em;
@@ -2066,7 +2323,7 @@ onBeforeUnmount(() => {
 .bd-caption {
   margin: 0 0 22px;
   color: var(--bd-muted);
-  font-size: 13.5px;
+  font-size: var(--ob-size-control);
   line-height: 1.65;
 }
 
@@ -2078,7 +2335,7 @@ onBeforeUnmount(() => {
 
 .bd-legacy-note {
   margin: 14px 0 0;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   color: var(--bd-muted);
   line-height: 1.6;
 }
@@ -2125,8 +2382,13 @@ onBeforeUnmount(() => {
   display: block;
 }
 
+.bd-cursor[hidden] {
+  display: none;
+}
+
 .bd-cursor {
   position: absolute;
+  transform-origin: 2px 2px;
   width: 23px;
   height: 23px;
   margin: -2px 0 0 -2px;
@@ -2166,15 +2428,14 @@ onBeforeUnmount(() => {
 
 .bd-portrait-tip {
   position: absolute;
-  top: calc(50% + min(28.125vw, 110px) + 22px);
   left: 0;
   right: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  color: var(--bd-muted);
-  font-size: 12px;
+  color: #bcc2c7;
+  font-size: var(--ob-size-caption);
   pointer-events: none;
 }
 
@@ -2208,7 +2469,7 @@ onBeforeUnmount(() => {
   background: var(--bd-panel);
   padding: 9px 16px;
   box-shadow: var(--bd-shadow);
-  font-size: 13px;
+  font-size: var(--ob-size-control);
   pointer-events: none;
 }
 
@@ -2240,7 +2501,7 @@ onBeforeUnmount(() => {
 .bd-footer .bd-btn {
   gap: 9px;
   min-height: 30px;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   padding: 0 6px;
   font-weight: 400;
 }
@@ -2282,6 +2543,76 @@ onBeforeUnmount(() => {
 
 .bd-root.is-immersive :is(.bd-header, .bd-footer, .bd-touchbar, .bd-modifiers) {
   display: none;
+}
+
+/* Keep both toolbar states out of the stage layout, including during rotation. */
+.bd-root.is-landscape .bd-stage {
+  padding-inline: max(calc(34px + env(safe-area-inset-left)), env(safe-area-inset-right));
+}
+
+.bd-root.is-landscape :is(.bd-header, .bd-touchbar, .bd-footer) {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 3;
+  background: var(--bd-floating-panel);
+  backdrop-filter: blur(12px);
+}
+
+.bd-root.is-landscape:not(.tools-open) :is(.bd-header, .bd-touchbar, .bd-footer) {
+  display: none;
+}
+
+.bd-root.is-landscape .bd-header {
+  top: 0;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+}
+
+.bd-root.is-landscape .bd-touchbar {
+  bottom: calc(37px + var(--bd-safe));
+  box-shadow: 0 -2px 8px rgb(0 0 0 / 12%);
+}
+
+.bd-root.is-landscape .bd-footer {
+  bottom: 0;
+}
+
+.bd-tools-outside {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  touch-action: none;
+}
+
+.bd-btn.bd-landscape-handle {
+  position: absolute;
+  left: env(safe-area-inset-left);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 4;
+  width: 34px;
+  min-height: 50px;
+  padding: 0 8px 0 0;
+  background: transparent;
+  color: #eef1f4;
+}
+
+.bd-landscape-handle svg {
+  width: 26px;
+  height: 42px;
+  padding: 10px 3px;
+  border: 1px solid rgb(255 255 255 / 20%);
+  border-left: 0;
+  border-radius: 0 12px 12px 0;
+  background: rgb(65 70 75 / 78%);
+}
+
+.bd-landscape-handle path {
+  transform-origin: center;
+  transform: rotate(-90deg);
+}
+
+.bd-landscape-handle[aria-expanded="true"] path {
+  transform: rotate(90deg);
 }
 
 /* Sheet dialog */
@@ -2326,7 +2657,7 @@ onBeforeUnmount(() => {
 
 .bd-sheet-handle h2 {
   font-weight: 600;
-  font-size: 15px;
+  font-size: var(--ob-size-nav);
   margin: 0;
 }
 
@@ -2334,7 +2665,7 @@ onBeforeUnmount(() => {
   padding: 2px 18px 16px;
   overflow: auto;
   overscroll-behavior: contain;
-  font-size: 13px;
+  font-size: var(--ob-size-control);
 }
 
 .bd-row {
@@ -2423,7 +2754,7 @@ onBeforeUnmount(() => {
 }
 
 .bd-hint {
-  font-size: 12.5px;
+  font-size: var(--ob-size-caption);
   line-height: 1.6;
   margin: 8px 0 0;
   color: var(--bd-muted);
@@ -2488,14 +2819,14 @@ onBeforeUnmount(() => {
   margin-bottom: 8px;
   border-radius: 8px;
   background: var(--bd-well);
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   color: var(--bd-muted);
 }
 
 .bd-link-btn {
   min-height: 26px;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   color: var(--bd-accent);
 }
 
@@ -2534,7 +2865,7 @@ onBeforeUnmount(() => {
 .bd-clip-status {
   min-height: 20px;
   margin-top: 7px;
-  font-size: 12.5px;
+  font-size: var(--ob-size-caption);
   color: var(--bd-muted);
   text-align: center;
 }
@@ -2618,7 +2949,7 @@ onBeforeUnmount(() => {
     flex: 1;
     flex-direction: column;
     gap: 3px;
-    font-size: 11.5px;
+    font-size: var(--ob-size-caption);
     min-height: 48px;
     padding: 0;
   }
@@ -2626,7 +2957,7 @@ onBeforeUnmount(() => {
     padding: 0;
     flex: 1;
     min-height: 36px;
-    font-size: 13.5px;
+    font-size: var(--ob-size-control);
   }
   .bd-footer {
     gap: 0;
@@ -2634,7 +2965,7 @@ onBeforeUnmount(() => {
   .bd-footer .bd-btn {
     min-height: 36px;
     gap: 6px;
-    font-size: 11.5px;
+    font-size: var(--ob-size-caption);
   }
   .bd-metrics {
     padding-inline: 4px;
@@ -2648,6 +2979,9 @@ onBeforeUnmount(() => {
   }
   .bd-phone-zoom .bd-icon {
     width: 34px;
+  }
+  .bd-row > .bd-monitor {
+    width: min(268px, calc(100% - 68px));
   }
   .bd-desk-theme {
     display: none;
@@ -2703,7 +3037,7 @@ onBeforeUnmount(() => {
   padding: 7px max(12px, env(safe-area-inset-left)) 7px max(12px, env(safe-area-inset-right));
   background: var(--bd-well);
   border-bottom: 1px solid var(--bd-line);
-  font-size: 12.5px;
+  font-size: var(--ob-size-caption);
   flex: none;
 }
 
@@ -2723,7 +3057,7 @@ onBeforeUnmount(() => {
 .bd-session-btn {
   min-height: 28px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   border: 1px solid var(--bd-edge);
   background: var(--bd-panel);
   color: var(--bd-ink);
@@ -2761,14 +3095,14 @@ onBeforeUnmount(() => {
 
 .bd-confirm-card h3 {
   margin: 0 0 8px;
-  font-size: 15px;
+  font-size: var(--ob-size-nav);
   font-weight: 600;
   color: var(--bd-ink);
 }
 
 .bd-confirm-card p {
   margin: 0 0 16px;
-  font-size: 13.5px;
+  font-size: var(--ob-size-control);
   line-height: 1.55;
   color: var(--bd-muted);
 }

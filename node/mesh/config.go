@@ -259,6 +259,10 @@ type Self struct {
 	// machine has a route of its own for them: Linux keeps what they
 	// replace and puts it back when they go. Older nodes ignore it.
 	Takeover []netip.Prefix `json:"takeover,omitempty"`
+	// STUN answers standard RFC 5389 Binding Requests on the UDP listener,
+	// for WebRTC NAT traversal. Older nodes ignore it.
+	STUN    bool   `json:"stun,omitempty"`
+	TURNKey string `json:"turnKey,omitempty"`
 }
 
 type Listen struct {

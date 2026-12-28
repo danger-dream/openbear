@@ -12,6 +12,9 @@ from pathlib import Path
 
 from app.tools.history import (
     _group_turns,
+    _history_text,
+    _json_dict,
+    _repeats_presentation,
     _render_turns,
     _resolve_conversation,
     _visible_history_items,
@@ -26,25 +29,44 @@ def _visible_chars(payload_json, internal):
     payload = json.loads(payload_json or "{}")
     if internal or not isinstance(payload, dict) or payload.get("hidden") or payload.get("internal"):
         return 0
-    text = str(payload.get("text") or payload.get("summary") or "")
+    text = _history_text(payload)
     return len(text) if text.strip() else 0
+
+
+def _same_summary(previous, current):
+    return _repeats_presentation(_history_text(_json_dict(previous)), _json_dict(current))
 
 
 def history_sizes(conn, conversation_uuid):
     """SQLite returns only IDs/lengths. Match History visibility and text choice."""
     conn.create_function("reference_body_chars", 2, _visible_chars)
+    conn.create_function("reference_repeated_summary", 2, _same_summary)
     rows = conn.execute(
-        """SELECT op_id,COALESCE(NULLIF(turn_uuid,''),'seq:' || display_seq) AS turn_id,
+        """SELECT id,op_id,op_type,turn_uuid,COALESCE(NULLIF(turn_uuid,''),'seq:' || display_seq) AS turn_id,
                   reference_body_chars(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,internal) AS chars
            FROM web_operations WHERE conversation_uuid=?
              AND op_type IN ('user_message','assistant_message') ORDER BY display_seq,id""",
         (conversation_uuid,),
     )
     turns, messages = {}, {}
+    previous = None
     for row in rows:
-        if row["chars"]:
-            messages[row["op_id"]] = row["chars"]
-            turns[row["turn_id"]] = turns.get(row["turn_id"], 0) + row["chars"]
+        if not row["chars"]:
+            continue
+        # A direct result is still addressable by ID. Only group totals drop the
+        # adjacent copy, using the same exact comparison as visible History.
+        messages[row["op_id"]] = row["chars"]
+        if (previous is not None and previous["op_id"].startswith("presentation:")
+                and row["op_type"] == "assistant_message" and row["chars"] == previous["chars"]
+                and (row["turn_uuid"] or "") == (previous["turn_uuid"] or "")
+                and conn.execute("""SELECT reference_repeated_summary(a.payload_json, b.payload_json)
+                                    FROM web_operations a, web_operations b WHERE a.id=? AND b.id=?""",
+                                 (previous["id"], row["id"])).fetchone()[0]):
+            turns[previous["turn_id"]] -= previous["chars"]
+            if not turns[previous["turn_id"]]:
+                del turns[previous["turn_id"]]
+        turns[row["turn_id"]] = turns.get(row["turn_id"], 0) + row["chars"]
+        previous = row
     return {"bodyChars": sum(turns.values()), "recentTurnChars": list(reversed(list(turns.values())))[:50],
             "turns": turns, "messages": messages}
 
@@ -58,7 +80,13 @@ def catalog_history_sizes(conn, conversation_uuid, cache=None, *, revision=0):
     if previous and now - previous[0] < 2:
         return previous[2]
     signature = int(revision or 0)
-    value = previous[2] if previous and previous[1] == signature else history_sizes(conn, conversation_uuid)
+    if previous and previous[1] == signature:
+        value = previous[2]
+    else:
+        # The catalog never resolves individual turns or messages. Only the
+        # authoritative send path needs those potentially unbounded maps.
+        sizes = history_sizes(conn, conversation_uuid)
+        value = {"bodyChars": sizes["bodyChars"], "recentTurnChars": sizes["recentTurnChars"]}
     if cache is not None:
         cache[conversation_uuid] = (now, signature, value)
     return value

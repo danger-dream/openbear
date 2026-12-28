@@ -20,6 +20,7 @@ from dataclasses import replace
 from typing import Any, Protocol
 
 from app.agent.context_overflow import is_request_size_error
+from app.agent.direct_finish import DirectFinish
 from app.agent.native_continuation import native_items_for_tool_calls
 from app.agent.result import RunResult
 from app.runtime.engine import ExecutionRuntime, RuntimeDecision, ToolBatch
@@ -420,6 +421,8 @@ class Agent:
         emergency_overflow_tries = 0  # 本轮 run 已触发的应急窗口缩减次数（防无限重试）
         empty_retry = 0           # 已触发的「空响应」补救重试次数
         reasoning_only_retry = 0  # 已触发的「只思考无正文」补救重试次数
+        answer_phase = getattr(renderer, "on_answer_phase", None)
+        answer_boundary = getattr(renderer, "set_answer_boundary", None)
         open_rendered = False         # 当前 renderer 草稿里是否已有可封口内容（正文/工具行）
         native_continuation = str(getattr(self._backend, "protocol", "") or "").lower() == "responses"
         # One frozen set drives both serializer budgeting and every physical
@@ -722,6 +725,8 @@ class Agent:
         pending: list[ToolCall] = []
         native_output_items: list[dict[str, Any]] = []
         native_round_replayable = True
+        batch_recovered = False  # the stream broke after these calls; more may have been coming
+        direct_finish = DirectFinish()
         produced_any = False
         detached_agent_count = delivered_agent_output_tokens = delivered_agent_result_count = 0
         batch_tool_images = []
@@ -764,6 +769,7 @@ class Agent:
             async def _call_model(host_self):
                 nonlocal convo, full_text, reasoning_text, signature, pending, finish, encrypted_reasoning_text
                 nonlocal native_output_items, native_round_replayable, open_rendered, emergency_overflow_tries
+                nonlocal batch_recovered
                 full_text = reasoning_text = signature = finish = ""
                 pending = []
                 native_output_items = []
@@ -842,6 +848,10 @@ class Agent:
                 async def observe(event, partial, outcome):
                     nonlocal full_text, reasoning_text, open_rendered, encrypted_reasoning_text, tool_input_active
                     result.live_output.observe(event)
+                    if answer_phase and event.kind in ("content", "answer_phase", "finish"):
+                        if event.details.get("answerPhase") or event.details.get("answerStart"):
+                            await answer_phase(event.details.get("answerPhase", ""),
+                                               new_message=bool(event.details.get("answerStart")))
                     full_text, reasoning_text = partial.text, partial.reasoning
                     new_output = bool(event.text) and (
                         event.kind in {"content", "reasoning"}
@@ -1031,6 +1041,7 @@ class Agent:
                 pending, finish = current.tool_calls, current.finish_reason
                 native_output_items = current.native_output_items
                 native_round_replayable = response.native_replayable
+                batch_recovered = response.recovered_tool_calls
                 await finish_bridge_preview(allow_marker=finish == "tool_calls" and bool(pending))
                 if response.recovered_tool_calls:
                     result.model_retry += 1
@@ -1268,6 +1279,7 @@ class Agent:
                 await session.phase("tool_result")
                 session.tool_outcome = dispatch_context.tool_outcome or ToolOutcome(tool_result, "completed", "not_started")
                 batch_tool_images.extend(session.tool_outcome.images)
+                direct_finish.observe(kind, kind_arguments, session.tool_outcome)
                 tool_duration_ms = int((time.monotonic() - tool_t0) * 1000)
                 _apply_agent_tool_usage(result, kind, tool_result)
                 delivery_tokens, delivery_count = _agent_result_delivery_budget(kind, tool_result)
@@ -1357,6 +1369,7 @@ class Agent:
                     await renderer.finalize_notice(f"⏹ 已停止（{soft_stop_reason}）")
                     return RuntimeDecision.complete(result)
             async def after_tools(host_self, *, resumed=False):
+                nonlocal encrypted_reasoning_text
                 nonlocal convo, round_no, open_rendered, emergency_overflow_tries, empty_retry, reasoning_only_retry, agent_terminal_snapshot_consumed, async_agent_tool_result_seen, agent_wait_reminder_sent, agent_wait_required, last_agent_wait_delay_s, full_text, reasoning_text, signature, pending, finish, produced_any, native_output_items, native_round_replayable, detached_agent_count, delivered_agent_output_tokens, delivered_agent_result_count, batch_tool_images
                 if batch_tool_images:
                     # All tool results must precede this synthetic image-input message.
@@ -1387,7 +1400,27 @@ class Agent:
                     _apply_footer()
                     await renderer.finalize_notice("（已达时长上限，停止）")
                     return RuntimeDecision.complete(result)
-                return RuntimeDecision.continue_()
+                conclusion = "" if (len(pending) != 1 or resumed or batch_recovered or agent_wait_required
+                                    or result.steered) else direct_finish.conclusion(tool_context, spoken=full_text)
+                if not conclusion:
+                    return RuntimeDecision.continue_()
+                # New input needs the model's own reply, not the conclusion it reached before reading it.
+                if await _inject_steers(_drain_steers(), cut=open_rendered):
+                    return RuntimeDecision.continue_()
+                # The conclusion takes the ordinary closing path, with every check a written answer
+                # passes. It is the host's segment: the finished call's phase, reasoning and opaque
+                # items belong to the tool turn already in the transcript, and no model call is counted.
+                model_start = getattr(renderer, "on_model_start", None)
+                if callable(model_start):
+                    await model_start(retry=False)
+                full_text, finish = conclusion, "stop"
+                reasoning_text = signature = encrypted_reasoning_text = ""
+                pending, native_output_items = [], []
+                open_rendered = True
+                await renderer.on_delta(full_text, "")
+                await renderer.on_status("正在收尾 …")  # flushes the text: its row binds to the open segment
+                await session.phase("finishing")
+                return await host_self.finish_response()
             async def finish_response(host_self):
                 nonlocal convo, round_no, open_rendered, emergency_overflow_tries, empty_retry, reasoning_only_retry, agent_terminal_snapshot_consumed, async_agent_tool_result_seen, agent_wait_reminder_sent, agent_wait_required, last_agent_wait_delay_s, full_text, reasoning_text, signature, pending, finish, produced_any, native_output_items, native_round_replayable, detached_agent_count, delivered_agent_output_tokens, delivered_agent_result_count, batch_tool_images
                 # 正常结束
@@ -1397,6 +1430,8 @@ class Agent:
                 # 软分段后把插话作为 user 注入，再继续请求模型。
                 final_steers = _drain_steers()
                 if final_steers:
+                    if answer_boundary:
+                        answer_boundary("steering")
                     if full_text or reasoning_text:
                         assistant_message, native_turn_complete = _assistant_message(
                             content=full_text,
@@ -1428,6 +1463,8 @@ class Agent:
                 if async_agent_tool_result_seen and agent_wait_required:
                     wait_callback = getattr(tool_context, "agent_wait", None) if tool_context is not None else None
                     if callable(wait_callback):
+                        if answer_boundary:
+                            answer_boundary("agent_wait")
                         if full_text or reasoning_text:
                             assistant_message, native_turn_complete = _assistant_message(
                                 content=full_text,
@@ -1527,6 +1564,9 @@ class Agent:
                 if finish_policy is not None and not empty_response_failed:
                     decision = await finish_policy(full_text)
                     if decision.get("action") in {"repair", "continue"}:
+                        if answer_boundary:
+                            answer_boundary("incomplete" if finish not in ("stop", "") else
+                                            decision.get("reason") or decision["action"])
                         if full_text or reasoning_text:
                             await _persist_assistant(content=full_text, reasoning=reasoning_text, signature=signature, tool_calls=[], native_output_items=list(native_output_items or []))
                             convo.append({"role": "assistant", "content": full_text})
@@ -1535,6 +1575,8 @@ class Agent:
                             tool_schemas[:] = [s for s in tool_schemas if s.get("function", {}).get("name", s.get("name")) in {"Webhook", "History"}]
                         convo.append({"role": "user", "content": decision["message"], "_openbear_source": {"kind": "runtime"}})
                         return RuntimeDecision.continue_()
+                if answer_boundary:
+                    answer_boundary("complete" if finish in ("stop", "") else "incomplete")
                 result.text = full_text
                 # 实时落库普通字段；完整 model-visible context 只进私有 checkpoint。
                 if full_text or reasoning_text or native_output_items:

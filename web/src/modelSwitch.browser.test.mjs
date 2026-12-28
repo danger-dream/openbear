@@ -35,10 +35,37 @@ test('model menu fits desktop, phone and dark phone', {skip:!chromium,timeout:18
     await page.goto(fixture.base+'/__model-test');
     await page.getByText('原会话已经完成的结果',{exact:true}).waitFor({timeout:30000});
     if(width===320)await page.evaluate(()=>document.documentElement.classList.add('dark'));
+    if(width<761){
+      const editor=page.locator('.composer-shell .reference-editor-content');
+      await editor.tap();
+      for(let i=1;i<=7;i++){
+        if(i>1)await editor.press('Enter');
+        await page.keyboard.insertText(`第${i}行草稿`);
+      }
+      await page.setViewportSize({width,height:400});
+      await page.waitForFunction(()=>document.querySelector('.reference-editor-content').clientHeight<120);
+      const visible=await editor.evaluate(async el=>{
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const caret=getSelection().getRangeAt(0).getBoundingClientRect(),box=el.getBoundingClientRect();
+        return caret.height>0&&caret.top>=box.top-1&&caret.bottom<=box.bottom+1;
+      });
+      assert.ok(visible,'the focused last line must remain visible as the phone keyboard opens');
+      await page.setViewportSize({width,height:900});
+    }
     await page.getByRole('button',{name:'运行配置',exact:true}).click();
     const option=page.getByRole('button',{name:'claude（target/claude）',exact:true});
     await option.waitFor();
     await page.waitForFunction(()=>document.getAnimations().every(a=>a.playState!=='running'));
+    if(width<761){
+      const input=page.locator('.rcm-stacked-search input');
+      await input.fill('claude');
+      await page.setViewportSize({width,height:345});
+      await page.waitForFunction(()=>document.querySelector('.rcm-root').clientHeight<345);
+      assert.ok(await option.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+      }),'the channel and reasoning controls must not cover the search result');
+    }
     const box=await option.boundingBox();
     assert.ok(box.x>=0&&box.x+box.width<=width+1&&box.y>=0&&box.y+box.height<=901,`model entry inside the screen: ${JSON.stringify(box)}`);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'no sideways scroll with the menu open');

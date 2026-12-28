@@ -1,0 +1,281 @@
+html.obd {
+  --obd-bar: 56px;
+  --obd-controls: 142px;
+  --obd-right: 0px;
+  --obd-left: 0px;
+  --obd-radius: 16px;
+  --obd-chrome: var(--ob-chat-bg, var(--ob-bg, Canvas));
+}
+html.obd-pc { --obd-right:var(--obd-controls) }
+html.obd-win { --obd-controls:152px; --ob-font-ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif }
+html.obd-mac { --obd-left:78px }
+html.obd-linux { --obd-controls:136px; --obd-radius:12px }
+html.obd body { background:var(--ob-sidebar, Canvas) }
+/* Windows with a native resize frame use the OS window outline, not a second painted mask. */
+html.obd:not(.obd-native,.obd-max),html.obd:not(.obd-native,.obd-max) body {
+  border-radius:var(--obd-radius); overflow:hidden; clip-path:inset(0 round var(--obd-radius));
+}
+html.obd:not(.obd-native,.obd-max) { background:transparent!important; contain:paint }
+html.obd .app-shell > .app-main {
+  margin:0!important; border:0; border-radius:0; box-shadow:none;
+}
+html.obd .app-sidebar.is-inline:not(.is-folded) ~ .app-main { border-left:1px solid var(--ob-chat-line) }
+html.obd .sidebar-pane { padding-top:0 }
+html.obd .console-header::before {
+  inset:0; background:var(--ob-header); mask-image:none; backdrop-filter:none;
+  box-shadow:inset 0 -1px var(--ob-border);
+}
+html.dark.obd .composer-box { background:var(--ob-surface-soft); border-color:var(--ob-border-strong) }
+html.dark.obd .composer-box:hover { border-color:rgb(var(--ob-border-rgb)/.25) }
+html.dark.obd .composer-box:focus-within { border-color:rgb(var(--ob-border-rgb)/.38) }
+html.obd .settings-header .settings-restart:not(:hover,:focus-visible) { color:var(--ob-text-subtle); background:var(--ob-surface-soft) }
+html.obd .sidebar-rail .sidebar-brand-logo { margin-top:4px }
+html.obd .sidebar-rail { padding-top:10px }
+@media (min-width:761px) and (max-height:760px) {
+  html.obd .app-sidebar :is(.sidebar-rail,.rail-controls) { gap:2px }
+  html.obd .app-sidebar .sidebar-rail :is(button.theme-entry,button.sidebar-footer-settings) { height:32px }
+}
+html.obd .app-sidebar { user-select:none }
+html.obd .app-sidebar :is(.tree-list,.app-scroll,.sidebar-pane),html.obd .settings-desktop-tabs {
+  scrollbar-width:thin; scrollbar-color:var(--ob-scrollbar) transparent;
+}
+html.obd .app-sidebar .sidebar-rail { scrollbar-width:none }
+html.obd .app-sidebar :is(.conversation-tree,.sidebar-pane):hover { scrollbar-color:var(--ob-scrollbar-hover) transparent }
+html.obd .app-sidebar :is(input,textarea,[contenteditable=true]) { user-select:text }
+
+.obd #obd-controls {
+  position:fixed; right:0; top:0; height:var(--obd-bar); display:flex; align-items:center;
+  z-index:2147483646; color:var(--ob-text-subtle, CanvasText); user-select:none; -webkit-app-region:no-drag;
+}
+.obd #obd-controls button {
+  position:relative; display:grid; place-items:center; padding:0; border:0; background:transparent;
+  color:inherit; cursor:default; -webkit-app-region:no-drag;
+}
+.obd #obd-controls button:focus-visible { outline:2px solid var(--ob-blue); outline-offset:-3px }
+.obd #obd-controls svg { width:16px; height:16px; stroke:currentColor; stroke-width:1.6; fill:none; stroke-linecap:round; stroke-linejoin:round }
+.obd-inactive #obd-controls button:not(:hover) svg { opacity:.62 }
+.obd-win #obd-controls button { width:46px; height:100%; border-radius:0; color:var(--ob-text) }
+.obd-win #obd-controls svg { stroke-width:1; stroke-linecap:butt }
+.obd-win #obd-controls button:focus-visible:hover { outline:none }
+.obd-win #obd-controls button:hover { background:var(--ob-border); color:var(--ob-text) }
+.obd-win #obd-controls button:active { background:var(--ob-border-strong) }
+.obd-win #obd-controls [data-action=close]:hover { background:#c42b1c; color:white }
+.obd-win #obd-controls [data-action=close]:active { background:#a62116 }
+.obd-linux #obd-controls { gap:4px; padding-right:11px }
+.obd-linux #obd-controls::before { content:''; height:16px; width:1px; background:var(--ob-border); margin-right:6px }
+.obd-linux #obd-controls button { width:32px; height:32px; border-radius:50% }
+.obd-linux #obd-controls button::before { content:''; position:absolute; inset:3px; border-radius:50%; background:var(--ob-border) }
+.obd-linux #obd-controls button:hover::before { background:var(--ob-border-strong) }
+.obd-linux #obd-controls button:active::before { background:var(--ob-focus) }
+.obd-linux #obd-controls svg { position:relative; color:var(--ob-text); stroke-width:1.85 }
+@media (forced-colors:active) {
+  .obd #obd-controls button:hover { outline:2px solid Highlight; outline-offset:-2px }
+}
+.obd #obd-drag { position:fixed; inset:0 0 auto; height:10px; z-index:42; -webkit-app-region:drag; user-select:none }
+.obd :is(.sidebar-rail,.sidebar-heading,.console-header,.admin-page-header,.settings-header,.statistics-header,.kb-tabs-bar,.kb-tree-header,.al-toolbar,.ia-pane.full .ia-bar,.is-dock > .assistant-head) {
+  -webkit-app-region:drag; user-select:none;
+  & :is(button,input,textarea,select,a,label,summary,[role=button],[role=tab],[role=separator],[contenteditable],[draggable=true],.el-dropdown,.el-select,.el-switch,.el-input,.el-date-editor,.settings-desktop-tabs) {
+    -webkit-app-region:no-drag;
+  }
+}
+.obd :is(.al-toolbar,.settings-header,.statistics-header) :is(input,textarea,[contenteditable=true]) { user-select:text }
+.obd :is(.el-overlay,.el-popper,.el-dialog,.el-drawer,.el-message-box,[aria-modal=true],.conversation-menu-backdrop) { -webkit-app-region:no-drag }
+
+/* Native hit regions take priority even over a teleported dialog. */
+.obd body:has(:is(.el-overlay:not([style*="display: none"]),dialog[open],.image-lightbox,.sy-editor-shell.is-fullscreen,[aria-modal=true]:not([hidden],.el-overlay *,.ia-pane,[style*="display: none"])))
+  :is(#obd-drag,.sidebar-rail,.sidebar-heading,.console-header,.admin-page-header,.settings-header,.statistics-header,.kb-tabs-bar,.kb-tree-header,.al-toolbar,.ia-pane.full .ia-bar,.is-dock > .assistant-head) { -webkit-app-region:no-drag }
+.obd .app-main [inert] :is(.console-header,.admin-page-header),.obd .app-main .console-header[inert] { -webkit-app-region:no-drag }
+.obd body:has(.app-sidebar-backdrop) .app-main :is(header,.al-toolbar,.kb-tabs-bar) { -webkit-app-region:no-drag }
+/* Immersive previews own the outermost close target, including the area behind its icon. */
+html.obd:has(.image-lightbox) :is(#obd-controls,#obd-drag,.assistant-ball) { display:none }
+html.obd .image-lightbox .image-lightbox-icon-btn { transform:none }
+html.obd [data-obd-top]:is(.assistant-ball,.assistant-panel.is-float,.notes-sticky-popover) { top:var(--obd-bar)!important }
+html.obd .assistant-panel.is-float[data-obd-top] { max-height:calc(100dvh - var(--obd-bar) - 12px) }
+html.obd:has(.el-overlay:not([style*="display: none"]) .artifact-preview-dialog.is-fullscreen) .assistant-ball { visibility:hidden }
+html.obd .el-drawer .el-drawer__close-btn,html.obd .el-dialog .el-dialog__headerbtn {
+  display:inline-grid; place-items:center; flex:none; padding:0; line-height:1;
+}
+html.obd .el-drawer__close-btn .el-icon,html.obd .el-dialog__headerbtn .el-icon { margin:0; vertical-align:middle }
+html.obd .el-drawer__header { align-items:center }
+html.obd .el-drawer__title { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+/* Keep the original focus trap and unsaved-edit guards. Only desktop side sheets become dialogs. */
+html.obd .el-overlay.is-drawer:has(> .el-drawer.rtl) {
+  --obd-panel-gap:clamp(10px,2vw,24px);
+  transition:background-color 140ms ease;
+  & > .el-drawer.rtl {
+    --obd-right:0px; --obd-panel-height:740px;
+    inset:var(--obd-bar) 0 12px; margin:auto;
+    height:min(var(--obd-panel-height),calc(100% - var(--obd-bar) - 34px));
+    max-height:calc(100% - var(--obd-bar) - 24px);
+    max-width:calc(100% - 2 * var(--obd-panel-gap));
+    border:1px solid var(--ob-border); border-radius:14px; overflow:hidden;
+    box-shadow:var(--ob-shadow-dialog); transform:none; transition:opacity 130ms ease, translate 150ms ease;
+    & > .el-drawer__header { padding:10px 14px 10px 22px; min-height:56px; margin:0 }
+    & > .el-drawer__header .el-drawer__title { font:var(--ob-weight-title) var(--ob-size-section)/var(--ob-line-body) var(--ob-font-ui); color:var(--ob-text) }
+    & > .el-drawer__body { min-height:0; overscroll-behavior:contain }
+    & :is(.el-drawer__close-btn,.dd-close,.resources-panel .close,.wi-head > button,.drawer-close) {
+      border:0; border-radius:8px; background:transparent; box-shadow:none; color:var(--ob-text-subtle);
+      &:hover { background:var(--ob-hover); color:var(--ob-text) }
+      &:focus-visible { outline:2px solid var(--ob-blue); outline-offset:-2px }
+    }
+    &.conversation-search-drawer {
+      width:560px!important; margin-top:clamp(12px,9dvh,104px);
+      height:min(var(--obd-panel-height),calc(100% - var(--obd-bar) - clamp(12px,9dvh,104px) - 20px));
+      --obd-panel-height:540px;
+      &:has(.search-info:only-child) { --obd-panel-height:286px }
+      & :is(.search-hint,.search-hidden small,.search-result-meta) { font-size:var(--ob-size-caption); color:var(--ob-text-subtle) }
+    }
+    &.work-items-drawer:has(.wi-empty) { --obd-panel-height:426px }
+    &.task-memory-drawer:has(.memory-empty) { --obd-panel-height:472px }
+    &.hidden-messages-drawer:has(.hidden-empty) { --obd-panel-height:404px }
+    & .memory-empty { min-height:min-content }
+    & .wi-empty { height:100% }
+    & .hidden-empty { min-height:100%; justify-content:center; padding-block:20px }
+    &.ia-center:has(.ia-manager > .ia-buttons) { height:fit-content }
+    &.hidden-messages-drawer { width:520px!important; --obd-panel-height:580px }
+    &.resources-drawer { width:680px!important; --obd-panel-height:576px }
+    &.ia-center { min-width:min(540px,calc(100% - 2 * var(--obd-panel-gap))); --obd-panel-height:660px }
+    &.dd-drawer { min-width:min(540px,calc(100% - 2 * var(--obd-panel-gap))) }
+    &.sv-guide-drawer { --obd-panel-height:620px }
+    &.sv-files-drawer { width:1080px!important; --obd-panel-height:840px }
+    &.sv-job-drawer { width:860px!important }
+    &.admin-drawer { width:960px!important; --obd-panel-height:810px }
+    &.mcp-drawer { width:720px!important }
+  }
+  &:is(.el-drawer-fade-enter-from,.el-drawer-fade-leave-to) > .el-drawer.rtl { opacity:0; translate:0 4px }
+  @media (prefers-reduced-motion:reduce) { &, & > .el-drawer.rtl { transition:none; translate:none } }
+}
+html.obd-win .el-overlay.is-drawer > .el-drawer.rtl { border-radius:10px }
+@media (min-width:761px) {
+  @container console (max-width:880px) {
+    html.obd .console-page:not(.is-assistant-console) .composer-shell { padding-right:64px }
+  }
+  @container composer (min-width:460px) and (max-width:590px) {
+    html.obd .composer-shell:not(.is-compact) .composer-toolbar { grid-template-columns:auto minmax(0,1fr); gap:6px }
+    html.obd .composer-shell:not(.is-compact) .composer-actions { gap:2px }
+    html.obd .composer-shell:not(.is-compact) .run-config-chip-meta { display:none }
+  }
+  html.obd-pc.assistant-docked :is(.app-main,.el-overlay.is-drawer) { --obd-right:0px }
+  html.obd-pc:not(.assistant-docked) .app-main :is(.console-header,.admin-page-header:not(.al-library *),.al-toolbar,.settings-header,.statistics-header,.kb-tabs-bar) { padding-right:var(--obd-right)!important }
+  html.obd .ia-pane.full .ia-bar { min-height:var(--obd-bar); padding-right:max(10px,var(--obd-right)); align-items:center }
+  html.obd .ia-pane .ia-close { white-space:nowrap }
+  html.obd .ia-pane .ia-id strong { line-height:22px }
+  html.obd .ia-pane .ia-id { flex-direction:row; align-items:center; overflow:hidden }
+  html.obd .ia-pane.split .ia-bar { padding-left:12px }
+  html.obd .el-drawer.rtl .el-drawer__header { margin-bottom:0 }
+  html.obd .el-drawer.rtl :is(.el-drawer__header,.resources-panel > header,.dd-drawer-head) {
+    min-height:var(--obd-bar); padding-block:6px; padding-right:max(14px,var(--obd-right)); align-items:center; flex:none;
+  }
+  html.obd .el-drawer.rtl :is(.el-drawer__close-btn,.dd-close,.resources-panel .close,.wi-head > button,.drawer-close) {
+    display:grid; place-items:center; width:36px; height:36px; padding:0; margin-block:0; flex:none;
+  }
+  html.obd .el-drawer.rtl:is(.task-memory-drawer,.work-items-drawer) > .el-drawer__body { padding-top:10px }
+  html.obd .el-drawer.rtl :is(.wi-head,.memory-drawer-header) {
+    display:grid; grid-template-columns:minmax(0,1fr) 36px; grid-template-rows:36px auto; align-items:center;
+    gap:0 12px; padding-right:max(var(--wi-inset,0px),calc(var(--obd-right) - var(--obd-inset,0px)));
+    & > div { display:contents }
+    & > button { grid-area:1/2 }
+    & p { grid-column:1/-1; margin:0 }
+  }
+  html.obd .memory-drawer-header { --obd-inset:1.4rem }
+  /* A dock saved on a larger screen must leave room for the page toolbar. */
+  html.obd.assistant-docked {
+    --obd-page-min:450px;
+    --obd-dock:min(var(--assistant-dock-width),max(340px,100vw - var(--obd-page-min)));
+    &:has(.app-sidebar.is-inline:not(.is-folded)) { --obd-page-min:680px }
+    & .app-shell { padding-right:var(--obd-dock) }
+    & .el-overlay { right:var(--obd-dock) }
+    & .assistant-panel.is-dock { width:var(--obd-dock)!important; container-type:inline-size }
+  }
+  @container console (max-width:360px) {
+    html.obd.assistant-docked .console-header { gap:3px; padding-inline:6px }
+    html.obd.assistant-docked .console-controls { gap:0 }
+  }
+  html.obd .is-dock > .assistant-head { min-height:var(--obd-bar); padding-right:max(8px,var(--obd-right)) }
+  @container (max-width:398px) {
+    html.obd-pc .is-dock .assistant-head { gap:2px; padding-left:8px }
+    html.obd-pc .is-dock .assistant-tools { gap:0 }
+    html.obd-pc .is-dock .assistant-icon { width:clamp(26px,calc((100cqw - 210px) / 5),32px) }
+    html.obd-pc .is-dock .assistant-title span { display:none }
+  }
+  html.obd .el-overlay-dialog > .el-dialog.is-fullscreen:not(.resource-lightbox,.artifact-preview-dialog) { padding-top:var(--obd-bar) }
+  html.obd .el-overlay-dialog:has(> .el-dialog:not(.is-fullscreen)) {
+    display:flex; flex-direction:column; top:var(--obd-bar); padding-block:6px; box-sizing:border-box;
+  }
+  html.obd .el-overlay-dialog > .el-dialog:not(.is-fullscreen) {
+    margin-block:auto; flex:none; max-height:calc(100dvh - var(--obd-bar) - 12px);
+    display:flex; flex-direction:column;
+    & > :is(.el-dialog__header,.el-dialog__footer) { flex:none }
+    & > .el-dialog__body { min-height:0; overflow:auto }
+  }
+  html.obd .el-overlay-dialog > .artifact-preview-dialog > .el-dialog__body { overflow:hidden }
+  html.obd .artifact-preview-dialog .artifact-preview-header {
+    display:grid; grid-template-columns:36px minmax(0,1fr) auto; grid-template-rows:34px auto;
+    gap:0 12px; padding-block:10px; align-items:center;
+    & .artifact-preview-heading { display:contents }
+    & .artifact-preview-heading p { grid-area:2/2/3/-1; margin:0 }
+    & .artifact-preview-actions { grid-area:1/3 }
+    & .artifact-preview-mark { grid-row:1/3 }
+  }
+  html.obd .el-popper.el-tooltip.is-dark:not(:has(button,a,input,textarea,select,[role=button],[tabindex])) {
+    pointer-events:none;
+  }
+  html.obd .el-dialog__header:has(> .el-dialog__title + .el-dialog__headerbtn) {
+    display:flex; align-items:center; justify-content:space-between; gap:10px; padding-right:0;
+    & > .el-dialog__headerbtn { position:static; width:32px; height:32px; margin-block:-4px }
+  }
+  html.obd .artifact-preview-dialog.is-fullscreen .artifact-preview-header { padding-inline:max(16px,var(--obd-left)) max(16px,var(--obd-right)) }
+  html.obd .sy-editor-shell.is-fullscreen .sy-editor-topbar { padding-inline:max(12px,var(--obd-left)) max(12px,var(--obd-right)); min-height:var(--obd-bar) }
+  .obd-pc .settings-header .settings-restart { flex:none }
+  .obd-pc .settings-header-row { min-width:0 }
+  .obd-pc .settings-desktop-tabs { flex:0 1 auto }
+  .obd-pc .app-main > [data-testid=frontend-refresh-required] { padding-right:var(--obd-controls) }
+  @container console (max-width:800px) {
+    .obd-pc .console-header { padding-left:10px; gap:6px }
+    .obd-pc .console-header :is(.header-subtitle,.header-separator) { display:none }
+  }
+  @container console (max-width:620px) {
+    .obd-pc .console-header :is(.header-status span,.header-metrics svg) { display:none }
+  }
+}
+/* Traffic lights live above the renderer. Keep their hit area clear even when the rail scrolls. */
+.obd-mac #obd-controls { top:6px; left:6px; right:auto; width:64px; height:26px; pointer-events:none }
+@media (min-width:761px) {
+  html.obd-mac .app-shell { --rail-width:76px }
+  html.obd-mac .app-shell .sidebar-rail { padding-top:0; margin-top:40px }
+  html.obd-mac .app-sidebar::before {
+    content:''; position:absolute; inset:0 auto auto 0; width:var(--rail-width); height:40px;
+    background:var(--ob-rail); border-right:1px solid var(--ob-rail-divider); box-sizing:border-box;
+    -webkit-app-region:drag;
+  }
+}
+html.obd:is(:fullscreen,:has(:fullscreen)) :is(#obd-controls,#obd-drag) { display:none }
+@media (max-width:760px) {
+  html.obd:not(.obd-standalone) { --obd-bar:36px; --obd-controls:0px }
+  html.obd:not(.obd-standalone) .app-shell {
+    box-sizing:border-box; position:fixed; inset:var(--obd-bar) 0 0;
+    height:calc(100dvh - var(--obd-bar)); background:var(--obd-chrome);
+  }
+  html.obd:not(.obd-standalone) body { --mobile-viewport-height:calc(100dvh - var(--obd-bar)); --mobile-viewport-top:var(--obd-bar) }
+  html.obd:not(.obd-standalone) .app-shell { --mobile-viewport-top:0px; transform:translateY(0) }
+  html.obd:not(.obd-standalone) .el-overlay .el-dialog.is-fullscreen:not(.resource-lightbox) {
+    top:var(--obd-bar); height:calc(100dvh - var(--obd-bar)); max-height:calc(100dvh - var(--obd-bar)); margin-block:0;
+  }
+  html.obd:not(.obd-standalone) .image-lightbox { --mobile-viewport-top:0px; --mobile-viewport-height:100dvh }
+  html.obd:not(.obd-standalone) body.el-popup-parent--hidden .assistant-ball { visibility:hidden }
+  html.obd:not(.obd-standalone) #obd-drag { height:var(--obd-bar); background:var(--obd-chrome) }
+  html.obd:not(.obd-standalone) #obd-drag {
+    padding-left:max(16px,var(--obd-left)); color:var(--ob-text-subtle); border-bottom:1px solid var(--ob-border);
+    font:var(--ob-weight-medium) var(--ob-size-control)/var(--obd-bar) var(--ob-font-ui);
+  }
+  html.obd:not(.obd-standalone) #obd-drag::before { content:'OpenBear' }
+  html.obd-linux:not(.obd-standalone) #obd-controls::before { display:none }
+  html.obd .app-shell .composer-shell:not(.is-compact) .reference-editor { max-width:100% }
+}
+
+html.obd-standalone { --obd-bar:38px }
+.obd-standalone #obd-drag {
+  height:var(--obd-bar); padding:0 max(var(--obd-left),var(--obd-right)); box-sizing:border-box; background:var(--obd-chrome);
+  font:500 13px/var(--obd-bar) system-ui,sans-serif; color:var(--ob-text-subtle); text-align:center;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-bottom:1px solid var(--ob-border);
+}

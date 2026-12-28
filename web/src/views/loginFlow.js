@@ -13,7 +13,7 @@ const rateLimited = (err) => err?.response?.status === 429 || err?.response?.dat
 
 // One in-memory submission owns one start, at most one consume, and one polling chain.
 // Status is NOT nonce-bound on the server: do not restore a locator across reloads.
-export function createLoginFlow({ state, api, success, error, authenticated,
+export function createLoginFlow({ state, api, error, authenticated,
   schedule = (fn, ms) => window.setTimeout(fn, ms),
   unschedule = (id) => window.clearTimeout(id), now = () => Date.now(),
   lifecycle = createLoginLifecycle(),
@@ -41,6 +41,7 @@ export function createLoginFlow({ state, api, success, error, authenticated,
     phase = "idle";
     state.loading = false;
     state.requestUuid = "";
+    state.confirmCode = "";
     state.status = status;
     state.notice = "";
     if (message) error(message);
@@ -48,7 +49,7 @@ export function createLoginFlow({ state, api, success, error, authenticated,
   const failureMessage = (err) => {
     const code = err?.response?.data?.error;
     if (code === "https_required") return "当前入口无法安全保存登录 Cookie，请使用配置的 HTTPS 地址重新打开登录页。";
-    if (code === "bad_secret") return "Secret Key 不正确，请检查后重试。";
+    if (code === "telegram_unavailable") return "未能发送 Telegram 登录确认，请稍后重试。";
     // Never echo an Axios error/config, server body or URL that might contain credentials.
     return "登录请求失败，请检查网络与访问地址后重新登录。";
   };
@@ -59,7 +60,7 @@ export function createLoginFlow({ state, api, success, error, authenticated,
       : "浏览器未保存有效登录 Cookie，请检查访问地址与 Cookie 设置后重新登录。";
   const expire = () => finish("expired", phase === "session"
     ? "登录会话确认已超时，未重复消费登录请求，请重新登录。"
-    : "登录请求已过期，请重新输入 Secret Key");
+    : "登录请求已过期，请重新登录。");
   const pauseNotice = () => {
     state.notice = !lifecycle.isOnline()
       ? "网络已断开，连接恢复后将继续确认；不会重复提交登录。"
@@ -201,14 +202,15 @@ export function createLoginFlow({ state, api, success, error, authenticated,
     if (!ready) { clearPoll(); pauseNotice(); }
     else if (resumed && !inFlight) {
       state.notice = phase === "session" ? "正在恢复登录会话确认…" : "已返回页面，正在确认 Telegram 登录状态…";
-      // poll handles expiry/backoff and starts at most one read; no secret/consume replay.
+      // poll handles expiry/backoff and starts at most one read; no start/consume replay.
       void poll(generation);
     }
   });
 
   return {
+    refreshCooldown,
     async submit() {
-      if (disposed || state.loading || inFlight || !state.secret) return;
+      if (disposed || state.loading || inFlight) return;
       refreshCooldown();
       if (state.retryAfter) return;
       const id = ++generation;
@@ -225,19 +227,24 @@ export function createLoginFlow({ state, api, success, error, authenticated,
       const startedAt = now();
       try {
         // Only explicit submit calls this POST. A lost start response cannot be recovered safely.
-        const result = await api.loginStart(state.secret);
+        const result = await api.loginStart();
         if (!current(id)) return;
         if (!result.requestUuid) { finish("invalid", "登录服务未返回有效请求，请重试"); return; }
+        if (!/^[23456789A-HJ-NP-Z]{4}$/.test(result.confirmCode || "")) {
+          finish("invalid", "未收到有效确认码，请勿批准，刷新页面后重试。");
+          return;
+        }
+        state.confirmCode = result.confirmCode;
         state.requestUuid = result.requestUuid;
         state.status = "pending";
         phase = "status";
         const ttl = Number(result.expiresIn);
         deadline = startedAt + (Number.isFinite(ttl) && ttl > 0 ? Math.min(3600, ttl) : 300) * 1000;
         if (now() >= deadline) { expire(); return; }
-        success("Secret Key 已通过，请在 Telegram 中确认登录");
       } catch (err) {
         if (!current(id)) return;
         if (rateLimited(err)) coolDown(err);
+        else if (err?.response?.data?.error === "telegram_unavailable") finish("error", failureMessage(err));
         else finish("error", transient(err)
           ? "无法确认登录请求是否已送达，未自动重试。请网络恢复后手动重新登录。"
           : failureMessage(err));

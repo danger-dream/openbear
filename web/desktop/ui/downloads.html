@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="obd obd-standalone">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>下载 · OpenBear Desktop</title>
+  <link rel="stylesheet" href="../.generated/theme.css">
+  <link rel="stylesheet" href="frame.css">
+  <link rel="stylesheet" href="downloads.css">
+</head>
+<body>
+  <header>
+    <img src="../.generated/icon.png" alt="" draggable="false" width="28" height="28">
+    <h1>下载</h1>
+    <span id="summary" role="status"></span>
+    <div id="obd-controls"></div>
+  </header>
+  <div id="warning" role="alert" hidden></div>
+  <main>
+    <ul id="active" aria-label="正在下载"></ul>
+    <ul id="records" aria-label="下载记录"></ul>
+    <div id="empty" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4.5-4.5L12 14l4.5-4.5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+      <h2>暂无下载记录</h2>
+      <p>在客户端中下载的文件会显示在这里。</p>
+    </div>
+  </main>
+  <footer>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></svg>
+    <span id="count"></span>
+    <button id="clear" data-action="clear" title="清空下载记录，保留本地文件" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7"/></svg>
+      清空记录
+    </button>
+  </footer>
+  <div id="feedback" role="alert" hidden></div>
+  <template id="row">
+    <li>
+      <div class="mark"></div>
+      <div class="info">
+        <div class="filename"></div>
+        <progress max="100" hidden></progress>
+        <div class="meta"><span class="status"></span><span class="detail"></span><span class="speed"></span></div>
+      </div>
+      <div class="actions"></div>
+    </li>
+  </template>
+  <script src="downloads.js"></script>
+</body>
+</html>

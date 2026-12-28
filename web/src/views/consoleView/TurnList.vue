@@ -1,8 +1,7 @@
 <script setup>
-import {Check, CopyDocument, Link, Hide, Clock, Timer, Top, Bottom, Coin} from "@element-plus/icons-vue";
-import {Undo2} from "@lucide/vue";
+import {ArrowDown as Bottom, ArrowUp as Top, Check, Clock, Coins as Coin, Copy as CopyDocument, EyeOff as Hide, Link2 as Link, Timer, Undo2} from "@lucide/vue";
 import {ElMessage} from "element-plus";
-import {ref} from "vue";
+import {computed, ref} from "vue";
 import {conversationTimeParts, useConversationDay} from '../../conversationTime.js';
 import { contextResourceUrl } from '../../sessionBoundary.js';
 import {artifactFormat, artifactFromUrl, openArtifactPreview} from "../../artifacts/artifactFiles.js";
@@ -32,8 +31,8 @@ import {useMessageVisibility, visibilitySelectionClasses, selectVisibilityRow} f
 const visibility = useMessageVisibility();
 const conversationDay = useConversationDay();
 import {conversationTimelineEntries, shouldRenderAssistantDivider} from "./conversationTimeline.js";
-import {eventPrimaryToolName, isAgentEvent, tokenLine, tokenPartsFromStats, fmtTokens, cachePct} from "./display.js";
-import {ListChecks, Play, StickyNote} from "@lucide/vue";
+import {eventPrimaryToolName, isAgentEvent, tokenLine, tokenPartsFromStats, fmtUsageCost, fmtTokens, cachePct} from "./display.js";
+import {ListChecks, Play, StickyNote, FileText} from "@lucide/vue";
 import {isClosed, leaves, topNumber, turnTaskNumbers, useWorkItems} from "./workItems.js";
 
 const props = defineProps({
@@ -57,7 +56,12 @@ const props = defineProps({
 	promptSuggestionsCollapsed: {type: Boolean, default: false},
 	notesEnabled: {type: Boolean, default: false},
 });
-const emit = defineEmits(["details-toggle", "reasoning-toggle", "select-tool-result", "delete-suffix", "cancel-retry", "retry-now", "locate-turn", "pick-suggestion", "dismiss-suggestions", "note-turn"]);
+const emit = defineEmits(["details-toggle", "reasoning-toggle", "select-tool-result", "delete-suffix", "cancel-retry", "retry-now", "locate-turn", "pick-suggestion", "dismiss-suggestions", "note-turn", "open-usage"]);
+
+// Cache the slot closure, not its rendered contents. Each turn tracks its own
+// reactive reads (selection, task status, clock, etc.) independently of streaming.
+const TurnSurface = {setup: (_, {slots}) => () => slots.default()};
+const lastIndex = computed(() => props.turns.length - 1);
 
 function displayEvents(turn) {
 	return Array.isArray(turn?.events) ? turn.events : [];
@@ -90,7 +94,7 @@ function conversationEvents(turn) {
 	if (!hidden.size) return view.entries;
 	if (view.hiddenIds !== hidden) {
 		view.hiddenIds = hidden;
-		view.visibleEntries = view.entries.filter(({event}) => !visibility.isHidden(event));
+		view.visibleEntries = conversationTimelineEntries(displayEvents(turn), eventPrimaryToolName, isAgentEvent, visibility.isHidden);
 	}
 	return view.visibleEntries;
 }
@@ -100,7 +104,7 @@ function useProcessRow(entry) {
 }
 
 function turnInProgress(turnIndex) {
-	const active = props.activeTurnIndex >= 0 ? props.activeTurnIndex : props.turns.length - 1;
+	const active = props.activeTurnIndex >= 0 ? props.activeTurnIndex : lastIndex.value;
 	return props.controllerRunning && turnIndex === active;
 }
 
@@ -194,6 +198,15 @@ function mediaAttachment(item) {
 	return identity ? {kind, identity} : null;
 }
 
+function stackDocuments(turn) {
+	const files = userAttachments(turn);
+	return files.length > 1 && files.every(item => !isImageAttachment(item) && !mediaAttachment(item));
+}
+
+function fileKind(item) {
+	return attachmentName(item).match(/\.([a-z\d]{1,6})$/i)?.[1].toUpperCase() || "文件";
+}
+
 function openMediaAttachment(event, item) {
 	const media = mediaAttachment(item);
 	if (media) openArtifactPreview(media.identity, attachmentName(item), event.currentTarget);
@@ -283,6 +296,14 @@ function durationMsForEvent(event) {
 }
 
 function formattedTimes(ms) { return conversationTimeParts(ms, conversationDay.value); }
+function turnCost(turn) {
+	return turn.stats?.costUsd == null ? '' : fmtUsageCost(turn.stats.costUsd);
+}
+// Older days retain the full year and the same date boundary as tool times.
+function todayLabel(ms) {
+	const {date, full} = formattedTimes(ms);
+	return !date && full ? `${Number(full.slice(5, 7))}月${Number(full.slice(8, 10))}日` : '';
+}
 function formatDatePart(ms) { return formattedTimes(ms).date; }
 function formatHoverTime(ms) { return formattedTimes(ms).time; }
 function formatFullTime(ms) { return formattedTimes(ms).full; }
@@ -308,6 +329,17 @@ function turnTokenParts(turn) {
 function hasTurnTokens(turn) {
 	const parts = turnTokenParts(turn);
 	return Number(parts.input || 0) + Number(parts.output || 0) + Number(parts.cache || 0) > 0;
+}
+
+function footerCount(value) {
+	return value < 100_000 ? value.toLocaleString('en-US') : fmtTokens(value);
+}
+
+function showTurnUsage(turn) {
+	emit('open-usage', {
+		parts: turnTokenParts(turn), durationMs: assistantDurationMs(turn), costUsd: turn.stats?.costUsd,
+		timestamp: formatFullTime(assistantTimeMs(turn)),
+	});
 }
 
 function turnTokenLine(turn) {
@@ -408,7 +440,7 @@ async function copyMessage(content, key) {
 </script>
 
 <template>
-	<template v-for="(turn, turnIndex) in props.turns" :key="turn.id">
+	<TurnSurface v-for="(turn, turnIndex) in props.turns" :key="turn.id" v-memo="[turn, turnIndex]">
 	<section v-if="(turn.user && !turn.user.syntheticPlaceholder && !visibility.isHidden(turn.user)) || hasAssistantContent(turn) || assistantMetaVisible(turn, turnIndex)" class="turn-block" :data-turn-index="turnIndex">
 		<div v-if="turn.user?.continuation" class="turn-continuation">
 			<span class="turn-continuation-label">后台任务完成后继续</span>
@@ -424,9 +456,17 @@ async function copyMessage(content, key) {
 					<CronMessageCard v-else-if="turn.user.source === 'cron'" :message="turn.user"/>
 					<InstanceMessageCard v-else-if="turn.user.source === 'instance'" :message="turn.user"/>
 					<CollabMessageCard v-else-if="turn.user.source === 'collab'" :message="turn.user"/>
-					<article v-else class="message-user">
+					<article v-else class="message-user" :class="{'is-sending': turn.user.id?.startsWith?.('local-')}">
 						<ConsoleMarkdown v-if="turn.user.content" :text="turn.user.content" :reference-bundle-id="turn.user.referenceBundleId || ''" :references="turn.user.references || []"/>
-						<div v-if="userAttachments(turn).length" class="user-attachments" :class="{ 'with-text': turn.user.content }">
+						<div v-if="stackDocuments(turn)" class="user-attachments document-stack" :class="{'with-text': turn.user.content}">
+							<a v-for="item in userAttachments(turn)" :key="item.id || item.artifactUuid || attachmentName(item)"
+							   class="user-attachment" :href="attachmentUrl(item) || undefined" target="_blank" rel="noopener noreferrer" :title="attachmentName(item)">
+								<span class="document-icon" :data-format="fileKind(item)" aria-hidden="true"><FileText :size="17" :stroke-width="1.7"/></span>
+								<span class="document-title">{{ attachmentName(item) }}</span>
+								<small>{{ fileKind(item) }}</small>
+							</a>
+						</div>
+						<div v-else-if="userAttachments(turn).length" class="user-attachments" :class="{ 'with-text': turn.user.content }">
 							<template v-for="item in userAttachments(turn)" :key="item.id || item.artifactUuid || attachmentName(item)">
 							<el-image v-if="isImageAttachment(item) && attachmentUrl(item)"
 							          class="user-attachment image"
@@ -454,7 +494,7 @@ async function copyMessage(content, key) {
 					<el-tooltip v-if="turn.user.content" content="复制消息" placement="bottom" :show-after="350">
 						<button type="button" class="message-icon-action" aria-label="复制消息"
 						        @click="copyMessage(turn.user.content, `user-${turn.user.turnUuid || turn.id}`)">
-							<el-icon><Check v-if="copiedMessageKey === `user-${turn.user.turnUuid || turn.id}`"/><CopyDocument v-else/></el-icon>
+							<el-icon><Check class="copy-check" v-if="copiedMessageKey === `user-${turn.user.turnUuid || turn.id}`"/><CopyDocument v-else/></el-icon>
 						</button>
 					</el-tooltip>
 					<button v-if="!visibility.selecting.value && visibility.canTarget(turn.user)" type="button"
@@ -471,7 +511,9 @@ async function copyMessage(content, key) {
 							<el-icon><Undo2 size="1em" :stroke-width="1.8" aria-hidden="true"/></el-icon>
 						</button>
 					</el-tooltip>
-					<time v-if="userTimeMs(turn)" class="user-message-time" :title="formatFullTime(userTimeMs(turn))"><span v-if="formatDatePart(userTimeMs(turn))" class="message-time-date">{{ formatDatePart(userTimeMs(turn)) }}</span>{{ timeBadge(userTimeMs(turn)) }}</time>
+					<span v-if="userTimeMs(turn)" class="message-stamp" :title="formatFullTime(userTimeMs(turn))">
+						<span v-if="todayLabel(userTimeMs(turn))" class="message-today">{{ todayLabel(userTimeMs(turn)) }}</span><time class="user-message-time"><span v-if="formatDatePart(userTimeMs(turn))" class="message-time-date">{{ formatDatePart(userTimeMs(turn)) }}</span>{{ timeBadge(userTimeMs(turn)) }}</time>
+					</span>
 				</div>
 			</div>
 		</div>
@@ -484,13 +526,14 @@ async function copyMessage(content, key) {
 					<ListChecks :stroke-width="1.7" aria-hidden="true"/>本轮执行范围：<b>{{ focusLabel(turnFocus(turn)) }}</b>
 				</button>
 				<ConversationWorkBlock :turn="turn" :entries="conversationEvents(turn)" :running="turnWorking(turn, turnIndex)" :duration-ms="assistantDurationMs(turn)">
-				<template #default="{entry, conversationIndex}">
+				<template #default="{entry, conversationIndex, work}">
 					<div class="timed-row timed-row-assistant visibility-hover-surface" :data-search-op-id="(entry.part !== 'reasoning' && entry.event.kind === 'answer') || entry.event.kind === 'live_status' ? entry.event.id : undefined" :class="[visibilitySelectionClasses(entry.event, visibility), {'has-inline-retry': entry.event.kind === 'model_retry'}]" @click.capture="selectVisibilityRow($event, entry.event, visibility)">
 						<span v-if="eventTimeMs(entry.event) && showEventTimeBadge(turn, turnIndex, conversationIndex)" class="time-float time-float-left" :class="{'time-float-dated': formatDatePart(eventTimeMs(entry.event))}" :title="formatFullTime(eventTimeMs(entry.event))"><span v-if="formatDatePart(eventTimeMs(entry.event))" class="time-float-date">{{ formatDatePart(eventTimeMs(entry.event)) }}</span><span>{{ timeBadge(eventTimeMs(entry.event), durationMsForEvent(entry.event)) }}</span></span>
 						<ConversationRetryEvent v-if="entry.event.kind === 'model_retry'" :event="entry.event" :retry-action-pending="props.retryActionPending" @cancel-retry="emit('cancel-retry', $event)" @retry-now="emit('retry-now', $event)"/>
 						<ConversationProcessEvent v-else-if="useProcessRow(entry)" :event="entry.event" :part="entry.part || ''" :conversation-uuid="props.conversationUuid" :active-index="props.activeToolResultIndex(entry.event)" @select-tab="emitSelectToolResult(entry.event, $event)"/>
 						<TurnEvent v-else
 						process-row
+						:grouped-status="work && entry.event.persistentRunIndicator"
 						:event="entry.event"
 						:conversation-uuid="props.conversationUuid"
 						:turn-id="turn.id"
@@ -521,15 +564,26 @@ async function copyMessage(content, key) {
 					</button>
 				</div>
 				<div v-if="assistantMetaVisible(turn, turnIndex)" class="assistant-message-meta">
-					<span class="assistant-meta-details">
-						<time v-if="assistantTimeMs(turn) || assistantDurationMs(turn)" class="assistant-message-time" :title="formatFullTime(assistantTimeMs(turn))"><span v-if="assistantTimeMs(turn)" class="footer-metric" title="回复时间"><Clock class="footer-meta-icon" aria-hidden="true"/><span v-if="formatDatePart(assistantTimeMs(turn))" class="message-time-date">{{ formatDatePart(assistantTimeMs(turn)) }}</span>{{ formatHoverTime(assistantTimeMs(turn)) }}</span><span v-if="assistantTimeMs(turn) && assistantDurationMs(turn)"> · </span><span v-if="assistantDurationMs(turn)" class="footer-metric" title="耗时"><Timer class="footer-meta-icon" aria-hidden="true"/>{{ formatDuration(assistantDurationMs(turn)) }}</span></time>
-						<span v-if="hasTurnTokens(turn)" class="turn-token-usage" :title="`本轮 Tokens：${turnTokenLine(turn)}`"><span v-if="assistantTimeMs(turn) || assistantDurationMs(turn)" class="assistant-meta-separator">· </span><span class="footer-metric" :aria-label="`输入 Tokens：${fmtTokens(turnTokenParts(turn).input)}`"><Top class="footer-meta-icon" aria-hidden="true"/><span class="footer-token-arrow">↑</span>{{ fmtTokens(turnTokenParts(turn).input) }}</span><span class="footer-metric-separator"> · </span><span class="footer-metric" :aria-label="`输出 Tokens：${fmtTokens(turnTokenParts(turn).output)}`"><Bottom class="footer-meta-icon" aria-hidden="true"/><span class="footer-token-arrow">↓</span>{{ fmtTokens(turnTokenParts(turn).output) }}</span><span class="footer-metric-separator"> · </span><span class="footer-metric" :aria-label="`缓存 Tokens：${fmtTokens(turnTokenParts(turn).cache)}，命中率 ${cachePct(turnTokenParts(turn).cache, turnTokenParts(turn).input)}`"><Coin class="footer-meta-icon" aria-hidden="true"/>缓存 {{ fmtTokens(turnTokenParts(turn).cache) }}（{{ cachePct(turnTokenParts(turn).cache, turnTokenParts(turn).input) }}）</span></span>
-					</span>
+					<button v-if="assistantTimeMs(turn) || hasTurnTokens(turn) || assistantDurationMs(turn) || turnCost(turn)"
+					        type="button" class="assistant-meta-details" aria-label="查看本轮用量" aria-haspopup="dialog"
+					        :aria-description="`${formatFullTime(assistantTimeMs(turn))} ${turnTokenLine(turn)} ${formatDuration(assistantDurationMs(turn))} ${turnCost(turn)}`"
+					        @click.stop="showTurnUsage(turn)">
+						<time v-if="assistantTimeMs(turn)" class="assistant-message-time" :title="formatFullTime(assistantTimeMs(turn))">
+							<span class="footer-metric"><Clock class="footer-meta-icon" aria-hidden="true"/><span v-if="todayLabel(assistantTimeMs(turn))" class="message-today">{{ todayLabel(assistantTimeMs(turn)) }}</span><span v-if="formatDatePart(assistantTimeMs(turn))" class="message-time-date">{{ formatDatePart(assistantTimeMs(turn)) }}</span>{{ formatHoverTime(assistantTimeMs(turn)) }}</span>
+						</time>
+						<span v-if="hasTurnTokens(turn)" class="turn-token-usage" :title="`本轮 Tokens：${turnTokenLine(turn)}`">
+							<span class="footer-metric" :aria-label="`输入 Tokens：${footerCount(turnTokenParts(turn).input)}`"><Top class="footer-meta-icon" aria-hidden="true"/><span class="footer-token-arrow">↑</span>{{ footerCount(turnTokenParts(turn).input) }}</span>
+							<span class="footer-metric" :aria-label="`输出 Tokens：${footerCount(turnTokenParts(turn).output)}`"><Bottom class="footer-meta-icon" aria-hidden="true"/><span class="footer-token-arrow">↓</span>{{ footerCount(turnTokenParts(turn).output) }}</span>
+							<span class="footer-metric footer-cache" :aria-label="`缓存 Tokens：${footerCount(turnTokenParts(turn).cache)}，命中率 ${cachePct(turnTokenParts(turn).cache, turnTokenParts(turn).input)}`"><Coin class="footer-meta-icon" aria-hidden="true"/>缓存 {{ cachePct(turnTokenParts(turn).cache, turnTokenParts(turn).input) }}</span>
+						</span>
+						<span v-if="assistantDurationMs(turn)" class="footer-metric" title="耗时"><Timer class="footer-meta-icon" aria-hidden="true"/>{{ formatDuration(assistantDurationMs(turn)) }}</span>
+						<span v-if="turnCost(turn)" class="footer-metric" title="本轮花费">{{ turnCost(turn) }}</span>
+					</button>
 					<span class="message-footer-actions">
 					<el-tooltip v-if="assistantTurnRawContent(turn)" content="复制本轮回复" placement="bottom" :show-after="350">
 						<button type="button" class="message-icon-action" aria-label="复制消息"
 						        @click="copyMessage(assistantTurnRawContent(turn), `assistant-turn-${turn.turnUuid || turn.user?.turnUuid || turn.id}`)">
-							<el-icon><Check v-if="copiedMessageKey === `assistant-turn-${turn.turnUuid || turn.user?.turnUuid || turn.id}`"/><CopyDocument v-else/></el-icon>
+							<el-icon><Check class="copy-check" v-if="copiedMessageKey === `assistant-turn-${turn.turnUuid || turn.user?.turnUuid || turn.id}`"/><CopyDocument v-else/></el-icon>
 						</button>
 					</el-tooltip>
 					<el-tooltip v-if="props.notesEnabled && !visibility.selecting.value && assistantNoteTarget(turn)" content="记入便签" placement="bottom" :show-after="350">
@@ -544,13 +598,13 @@ async function copyMessage(content, key) {
 					        :disabled="visibility.busy.value" @click.stop="visibility.openMobileMenu(assistantVisibilityTarget(turn), turn)"><el-icon><Hide/></el-icon></button>
 					</span>
 				</div>
-				<PromptSuggestions v-if="turnIndex === props.turns.length - 1 && props.promptSuggestions?.length"
+				<PromptSuggestions v-if="turnIndex === lastIndex && props.promptSuggestions?.length"
 				                   :items="props.promptSuggestions" :collapsed="props.promptSuggestionsCollapsed"
 				                   @pick="emit('pick-suggestion', $event)" @dismiss="emit('dismiss-suggestions')"/>
 			</article>
 		</div>
 	</section>
-	</template>
+	</TurnSurface>
 </template>
 
 <style scoped>
@@ -565,8 +619,10 @@ async function copyMessage(content, key) {
 .wi-turn-warn { color: var(--ob-orange); }
 
 .turn-block {
-	margin: 1.15rem 0 1.55rem;
+	margin: 18px 0 40px;
 }
+
+.turn-block:last-child { margin-bottom: 0; }
 
 .timed-row {
 	position: relative;
@@ -650,45 +706,50 @@ async function copyMessage(content, key) {
 	align-items: center;
 	justify-content: flex-end;
 	gap: .34rem;
-	padding: .22rem .18rem 0;
-	color: var(--ob-text-muted);
-	font-size: 10.5px;
+	padding: 4px 3px 0;
+	color: var(--ob-text-subtle);
+	font-size: 12px;
 	font-variant-numeric: tabular-nums;
 	line-height: 1;
 	white-space: nowrap;
 }
 
-.user-message-time {
-	color: var(--ob-text-muted);
-}
+.message-stamp { display: inline-flex; gap: 4px; align-items: baseline; }
 
 .message-time-date { color: var(--ob-text-subtle); margin-right: .35em; }
 
 .message-icon-action {
 	display: inline-grid;
-	width: 22px;
-	height: 22px;
-	flex: 0 0 22px;
+	width: 26px;
+	height: 26px;
+	flex: 0 0 26px;
 	place-items: center;
 	border: 0;
 	border-radius: 6px;
 	background: transparent;
 	color: var(--ob-text-muted);
 	cursor: pointer;
-	transition: color .14s ease, background .14s ease;
+	transition: color var(--ob-feedback), background-color var(--ob-feedback), scale var(--ob-press);
 }
+.message-icon-action .copy-check { color: var(--ob-success); }
+@media (prefers-reduced-motion: no-preference) {
+	.message-user.is-sending { animation: send-arrival var(--ob-reveal) var(--ob-ease-out); transform-origin: right bottom; }
+	.message-icon-action:active:not(:disabled) { scale: .9; }
+	.copy-check { animation: check-in var(--ob-reveal) var(--ob-ease-out); }
+}
+@keyframes send-arrival { from { opacity: .2; transform: translateY(7px) scale(.988); } }
+@keyframes check-in { from { opacity: 0; transform: scale(.58) rotate(-14deg); } }
 
 .message-hide-action { display: none; }
 .message-footer-actions { display: inline-flex; align-items: center; gap: .34rem; flex: none; }
 
-.message-icon-action .el-icon {
-	font-size: 12px;
-}
+.message-icon-action .el-icon { font-size: var(--ob-icon-inline); }
+.message-icon-action svg { stroke-width: var(--ob-icon-stroke); }
 
 .message-icon-action:hover:not(:disabled),
 .message-icon-action:focus-visible:not(:disabled) {
 	background: var(--ob-hover);
-	color: var(--ob-text-disabled);
+	color: var(--ob-chat-text);
 	outline: none;
 }
 
@@ -706,12 +767,12 @@ async function copyMessage(content, key) {
 .message-user {
 	min-width: 0;
 	max-width: 100%;
-	border-radius: 13px;
+	border-radius: 20px 20px 6px 20px;
 	background: var(--ob-chat-bubble);
-	padding: 0.85rem 1.1rem;
+	padding: 12px 18px;
 	color: var(--ob-chat-text);
-	font-size: 13px;
-	line-height: 1.85;
+	font-size: 15px;
+	line-height: 1.8;
 }
 
 .user-attachments {
@@ -813,6 +874,46 @@ async function copyMessage(content, key) {
 	display: block;
 }
 
+.document-stack {
+	width: 264px;
+	max-width: 100%;
+	margin-inline-start: auto;
+	padding: 4px 4px 2px;
+	display: flex;
+	flex-direction: column;
+	gap: 0;
+	isolation: isolate;
+}
+.document-stack .user-attachment {
+	grid-template-columns: 30px minmax(0, 1fr) auto;
+	gap: 10px;
+	min-height: 54px;
+	padding: 9px 12px;
+	background: var(--ob-surface-raised);
+	box-shadow: 0 2px 5px rgb(var(--ob-shadow-rgb) / .04);
+	border-radius: 12px;
+	transform-origin: 12% bottom;
+}
+.document-stack a + a { margin-top: -6px; }
+.document-stack a:first-child { rotate: 1.6deg; }
+.document-stack .document-title { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; font-weight: 500; }
+.document-stack small { color: var(--ob-text-muted); font-size: 11px; letter-spacing: .035em; }
+.document-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; background: var(--ob-blue-soft); color: var(--ob-blue); }
+.document-icon[data-format="PDF"] { background: var(--ob-danger-soft); color: var(--ob-danger); }
+.document-icon:is([data-format="XLSX"], [data-format="CSV"]) { background: var(--ob-success-soft); color: var(--ob-success); }
+.document-stack a:is(:hover, :focus-visible) { z-index: 1; border-color: var(--ob-border-strong); box-shadow: var(--ob-shadow-popover); }
+@media (max-width: 760px) {
+	.document-stack { padding-inline: 0; }
+	.document-stack a:first-child { rotate: .8deg; }
+	.document-stack a + a { margin-top: -4px; }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+	.document-stack a { transition: translate var(--ob-shift) var(--ob-ease-out), rotate var(--ob-shift) var(--ob-ease-out), box-shadow var(--ob-feedback); }
+	.document-stack:is(:hover, :focus-within) a:first-child { translate: 0 -4px; rotate: -.7deg; }
+	.document-stack:is(:hover, :focus-within) a:last-child { translate: 0 3px; }
+	.document-stack a:active { scale: .99; }
+}
+
 .file-tile {
 	padding: 0.7rem;
 	max-width: 100%;
@@ -868,35 +969,45 @@ button.turn-continuation-root:hover { color: var(--ob-text); }
 	min-height: 1.45rem;
 	align-items: center;
 	justify-content: flex-start;
-	gap: .34rem;
-	padding: .22rem .18rem 0;
-	color: var(--ob-text-muted);
-	font-size: 10.5px;
+	gap: 3px 12px;
+	flex-wrap: wrap;
+	padding: 12px 3px 0;
+	color: var(--ob-text-subtle);
+	font-size: 12px;
 	font-variant-numeric: tabular-nums;
-	line-height: 1;
+	line-height: 18px;
 	white-space: nowrap;
 }
 
-.assistant-meta-details { display: contents; }
+.assistant-meta-details {
+	display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 3px 12px;
+	border: 0; border-radius: 6px; padding: 2px 0; background: transparent; color: inherit;
+	text-align: left; font: inherit; font-variant-numeric: tabular-nums; cursor: pointer;
+	transition: color .15s ease;
+}
+.assistant-meta-details:is(:hover, :focus-visible) { color: var(--ob-chat-text); }
+.assistant-meta-details:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
 .footer-meta-icon { display: none; }
 
-.assistant-message-time,
-.turn-token-usage {
-	color: var(--ob-text-muted);
-}
+.turn-token-usage { display: inline-flex; flex-wrap: wrap; gap: 3px 12px; }
+.footer-metric { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+
 
 .assistant-card {
 	min-width: 0;
 	flex: 1;
 	max-width: 100%;
-	font-size: 13px;
-	line-height: 1.85;
+	font-size: 15px;
+	line-height: 1.8;
 	color: var(--ob-chat-text);
 }
 
 @media (max-width: 760px) {
-	.message-user { font-size: 14px; padding: 13px 15px; border-radius: 14px; }
-	.assistant-card { font-size: 14px; line-height: 1.95; }
+	.turn-block { margin-top: 10px; margin-bottom: 24px; }
+	.message-user { padding: 12px 16px; border-radius: 18px 18px 5px 18px; }
+	.assistant-card, .message-user { font-size: 15px; line-height: 1.75; }
+	.user-message-meta, .assistant-message-meta { font-size: var(--ob-size-caption); }
+	.user-message-meta .message-icon-action { width: 32px; height: 32px; flex-basis: 32px; }
 }
 
 /* Only the standalone separator between answer entries, not rules inside a message. */
@@ -929,27 +1040,25 @@ button.turn-continuation-root:hover { color: var(--ob-text); }
 
 @media (min-width: 761px) {
 	/* Keep hover active while the pointer crosses into the outside action gutter. */
-	.visibility-hover-surface::before { content: ''; position: absolute; left: -32px; top: 0; bottom: 0; width: 32px; }
+	.visibility-hover-surface::before { content: ''; position: absolute; right: 100%; top: 0; bottom: 0; width: calc(32px + var(--work-indent, 0px)); }
 	.visibility-selectable { cursor: pointer; }
 	/* Selection lives in the gutter: keep the original message surface untouched. */
-	.visibility-selected::after { content: ''; position: absolute; left: -19px; top: 29px; bottom: 4px; width: 2px; border-radius: 2px; background: var(--ob-text-muted); pointer-events: none; }
+	.visibility-selected::after { content: ''; position: absolute; left: calc(-19px - var(--work-indent, 0px)); top: 29px; bottom: 4px; width: 2px; border-radius: 2px; background: var(--ob-text-muted); pointer-events: none; }
 	.visibility-selectable > .time-float { display: none; }
 	/* Leave the message-action gutter clear of the existing hover timestamp. */
-	.time-float-left { right: calc(100% + 42px); }
+	.time-float-left { right: calc(100% + 42px + var(--work-indent, 0px)); }
 }
 @media (min-width: 761px) and (hover: hover) and (pointer: fine) {
-	.visibility-hover-surface:hover :deep(.message-visibility-action),
-	.visibility-hover-surface:focus-within :deep(.message-visibility-action) { opacity: 1; pointer-events: auto; }
+	.visibility-hover-surface:hover :deep(.message-visibility-action) { opacity: 1; pointer-events: auto; }
 }
 
 @media (max-width: 760px) {
 	.user-message-meta { max-width: 100%; flex-wrap: wrap; }
 	.message-hide-action { display: inline-grid; width: 32px; height: 32px; flex-basis: 32px; }
-	.assistant-message-meta { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 2px; white-space: normal; }
-	.assistant-meta-details { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 3px 8px; line-height: 1.45; }
-	.assistant-message-time { white-space: nowrap; }
-	.assistant-meta-separator, .footer-token-arrow, .footer-metric-separator { display: none; }
-	.footer-metric { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; vertical-align: middle; }
+	.assistant-message-meta { padding-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 2px; white-space: normal; }
+	.assistant-meta-details { min-height: 40px; gap: 3px 8px; line-height: 16px; }
+	.assistant-message-time { flex-basis: 100%; white-space: nowrap; }
+	.footer-token-arrow { display: none; }
 	.footer-meta-icon { display: block; width: 11px; height: 11px; flex: 0 0 11px; opacity: .8; }
 	.turn-token-usage { display: contents; }
 	.message-footer-actions { flex-wrap: nowrap; justify-self: start; align-self: start; gap: 4px; }
@@ -971,7 +1080,7 @@ button.turn-continuation-root:hover { color: var(--ob-text); }
    above the message on mobile. Persistent footer metadata is unchanged. */
 @media (max-width: 760px), (hover: none) and (pointer: coarse) {
 	.user-message-group {
-		max-width: 100%;
+		max-width: 94%;
 	}
 	.time-float,
 	.timed-row:hover > .time-float {

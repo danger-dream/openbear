@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from . import build, candidate, node_compat, scope, versions
-from .common import Commands, ReleaseError, State, atomic_json, fingerprint, load, process_ticks, sha
+from .common import Commands, ReleaseError, State, atomic_json, fingerprint, load, process_ticks, run_completed, sha
 from .github import GitHub
 from .publication import asset_metadata, delete_candidates, publish, push_candidate
 from .remote import RemoteExecutor
@@ -54,9 +54,8 @@ def verified_build(result, root=None, identity=None):
         return False
 
 
-# Tests that build the Go node, drive a real Chrome, run the built Go gateway or call
-# ssh-keygen; the matrix images carry none of them, and gateway/bin is a build output
-# outside the exported source. The node's own tests run in the node release's Go container.
+# The available toolchain varies by matrix image. The node's own tests run in
+# its Go container, and gateway/bin is not part of the exported source.
 NODE_TOOLCHAIN_SKIPS = (("tests.test_servers::", "Go toolchain is not available"),
                         ("tests.test_servers_desktop::", "Go toolchain is not available"),
                         ("tests.test_servers_front::", "Go toolchain is not available"),
@@ -88,6 +87,10 @@ def matrix_contract(results):
                 # Real-upstream tests, and real-systemd tests that need PID 1 systemd
                 # (the matrix containers have none; A/B run the unit under systemd).
                 approved = ((name.startswith(("tests.test_live_parrot::", "tests.test_live_read_images::")) and "--run-live" in reason)
+                            or (name == "tests.test_node_browser::test_node_starts_its_own_browser_as_an_unprivileged_account"
+                                and reason == "需 --run-live"
+                                and any(item["id"] == "tests.test_node_browser::test_browser_tool_drives_a_node_browser"
+                                        and item["status"] == "passed" for item in cases))
                             or (name.startswith("tests.test_systemd_watchdog_live::") and "OPENBEAR_SYSTEMD_TEST=1" in reason)
                             or (name.startswith("tests.test_servers_bench_live::") and reason.endswith("set OPENBEAR_BENCH_LIVE=1 to run a real benchmark"))
                             or any(name.startswith(module) and why in reason for module, why in NODE_TOOLCHAIN_SKIPS))
@@ -322,10 +325,20 @@ class Runner:
         self.state.execute("remote-sync", inputs, operation)
 
     def write_build_config(self):
-        atomic_json(self.directory / "build-config.json", self.build_config())
+        extra = {}
+        if (self.value.get('kind') != 'verify' and os.environ.get('OPENBEAR_CLIENT_SIGNING_KEY')
+                and 'web/desktopFiles.cjs' in self.value.get('candidate', {}).get('files', {})):
+            # Only a signed public Web resource crosses into a build workspace.
+            if '.' in __package__:
+                from ..desktop_surface import signed_asset, signing_key
+            else:
+                from desktop_surface import signed_asset, signing_key
+            build_id, data = signed_asset(self.directory / 'source', signing_key(True), self.value['candidate']['files'])
+            extra['desktopSurface'] = {'id': build_id, 'asset': data.decode('ascii')}
+        atomic_json(self.directory / "build-config.json", {**self.build_config(), **extra})
         if self.remote:
             remote_cfg = self.directory / "build-config-remote.json"
-            atomic_json(remote_cfg, self.build_config(for_remote=True))
+            atomic_json(remote_cfg, {**self.build_config(for_remote=True), **extra})
             self.remote.push_file(remote_cfg, "build-config.json", label="remote-push-build-config")
 
     def build_stage(self, name):
@@ -548,7 +561,7 @@ class Runner:
                   "seconds": round(result.get("finishedAt", time.time()) - result["startedAt"], 3)} for name, result in stages.items()]
         active = sum(invocation.get("finishedAt", time.time()) - invocation["startedAt"] for invocation in value.get("invocations", []))
         elapsed = value.get("completedAt", time.time()) - value["createdAt"]
-        result = {"runId": value["runId"], "version": value["version"], "completed": bool(value.get("completed")),
+        result = {"runId": value["runId"], "version": value["version"], "completed": run_completed(value),
                   "candidate": {k: v for k, v in value.get("candidate", {}).items() if k != "files"}, "stages": times,
                   "wallSeconds": round(elapsed, 3), "scriptActiveSeconds": round(active, 3),
                   "outsideScriptSeconds": round(max(0, elapsed - active), 3), "lastError": value.get("lastError"),
@@ -576,8 +589,13 @@ class Runner:
                     path = attempt / name
                     if path.is_dir() and not path.is_symlink():
                         shutil.rmtree(path)
-            self.value["completed"] = True
-            self.value.setdefault("completedAt", time.time())
+            if self.value.get("startsDevelopment"):
+                # A published run can still pause on a conflicting local version.
+                self.value.pop("completed", None)
+                self.value.pop("completedAt", None)
+            else:
+                self.value["completed"] = True
+                self.value.setdefault("completedAt", time.time())
 
     def develop(self):
         """After publication: the local version becomes the next patch's dev.1 (one local commit, never pushed).
@@ -595,6 +613,7 @@ class Runner:
                 raise
             print(f"Local version is now {result['version']} (local commit, not pushed)", flush=True)
         self.value.pop("lastError", None)
+        self.value.update(completed=True, completedAt=time.time())
         self.state.save()
         return self.value["development"]
 
@@ -610,7 +629,7 @@ class Runner:
             self.report()
 
     def run(self, *, approved=False):
-        if self.value.get("completed") and (self.value.get("development") or not self.value.get("startsDevelopment")):
+        if run_completed(self.value):
             self.report()
             return
         if self.value.get("published"):

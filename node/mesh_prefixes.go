@@ -89,13 +89,16 @@ func meshLocalAddresses(ifaces []meshIface, mesh []netip.Prefix) []string {
 	return sortedPrefixes(all)
 }
 
+// Hyper-V's internal switches; an external switch carries the machine's real address.
+var windowsVirtualSwitches = []string{"vEthernet (WSL", "vEthernet (Default Switch)", "vEthernet (nat)", "vEthernet (DockerNAT)"}
+
 func meshVirtualBridge(name string) bool {
 	for _, p := range []string{"docker", "br-", "veth", "virbr", "cni", "flannel", "podman", "vmnet", "vboxnet", "lxdbr", "lxcbr", "bridge1"} {
 		if strings.HasPrefix(name, p) {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(windowsVirtualSwitches, func(p string) bool { return strings.HasPrefix(name, p) })
 }
 
 type meshNets struct {

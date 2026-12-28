@@ -57,7 +57,7 @@ function shareComponent({secure = true, canShare = () => true, share = () => Pro
   const objectUrls = {createObjectURL: blob => { downloads.push(blob); return "blob:local"; }, revokeObjectURL: url => downloads.push(url)};
   const code = descriptor.scriptSetup.content.replace(/^import .*;\n/gm, "");
   const context = vm.createContext({ref, watch: (_, fn) => { contentWatcher = fn; }, onBeforeUnmount: fn => { unmount = fn; },
-    replyShareCapabilities, copyTextToClipboard: async text => { copies.push(text); },
+    desktopClient: false, replyShareCapabilities, copyTextToClipboard: async text => { copies.push(text); },
     defineProps: () => props, navigator: nav, File: FakeFile, Blob, URL: objectUrls, document,
     window: {setTimeout: callback => { timers.push(callback); }}, isSecureContext: secure});
   vm.runInContext(code, context);

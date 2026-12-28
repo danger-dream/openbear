@@ -440,7 +440,7 @@ onBeforeUnmount(() => {
 .kb-capture-btn.is-primary {
   background: var(--el-color-primary);
   border-color: var(--el-color-primary);
-  color: #fff;
+  color: var(--ob-text-inverse);
 }
 .kb-capture-btn:disabled {
   opacity: 0.55;

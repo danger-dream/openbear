@@ -3,6 +3,7 @@ import {onBeforeUnmount, ref, watch} from "vue";
 import {ElDialog} from "element-plus";
 import {ChevronRight, Copy, Download, FileText, Share2, TextQuote, X} from "@lucide/vue";
 import {copyTextToClipboard} from "../../utils/clipboard.js";
+import {desktopClient} from '../../desktopClient.js';
 import {replyShareCapabilities} from "./replyMarkdownShare.js";
 
 const props = defineProps({content: {type: String, required: true}});
@@ -33,7 +34,7 @@ function open() {
 	shareFile.value = available.file;
 	message.value = available.text || available.file
 		? ""
-		: "当前浏览器不支持系统分享，可复制原文或下载文件。";
+		: desktopClient ? "复制原文或保存为 Markdown 文件，发给其他人。" : "当前浏览器不支持系统分享，可复制原文或下载文件。";
 	shown.value = true;
 }
 async function send(kind) {
@@ -76,7 +77,7 @@ function download() {
 		try { link.click(); } finally { link.remove(); }
 		// Some mobile browsers resolve the download after the click returns.
 		window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-		message.value = "已交给浏览器下载；请在设备的下载或文件应用中确认是否保存。";
+		message.value = desktopClient ? "已请求保存，请在保存对话框中选择位置。" : "已交给浏览器下载；请在设备的下载或文件应用中确认是否保存。";
 	} catch {
 		message.value = "下载失败，请尝试复制 Markdown。";
 	}
@@ -132,7 +133,7 @@ onBeforeUnmount(close);
 .reply-share-heading { display: flex; align-items: center; gap: 12px; }
 .reply-share-emblem { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 14px; color: var(--ob-blue); background: var(--ob-blue-soft); }
 .reply-share-title { flex: 1; min-width: 0; }
-.reply-share-title h2 { margin: 0; font-size: 17px; font-weight: 650; line-height: 1.4; letter-spacing: -.3px; color: var(--ob-text-strong); }
+.reply-share-title h2 { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.4; letter-spacing: -.3px; color: var(--ob-text-strong); }
 .reply-share-title p { margin: 3px 0 0; font-size: 12px; line-height: 1.4; color: var(--ob-text-muted); }
 .reply-share-dialog button { font-family: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background-color .16s, border-color .16s; }
 .reply-share-close { display: grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ob-text-muted); }

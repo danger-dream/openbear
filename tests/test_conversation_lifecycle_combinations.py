@@ -39,7 +39,9 @@ async def stop_metadata_subscription(web_env):
 
 
 async def http(env, method, path):
-    response = await getattr(env.client, method)(path, cookies={"openbear_web_session": await _login_cookie(env)})
+    if not hasattr(env, "login_cookie"):
+        env.login_cookie = await _login_cookie(env)
+    response = await getattr(env.client, method)(path, cookies={"openbear_web_session": env.login_cookie})
     return response.status, await response.json()
 
 

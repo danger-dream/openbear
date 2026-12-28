@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
-import { Search } from '@element-plus/icons-vue';
+import {Search} from "@lucide/vue";
 import NoteIcon from './NoteIcon.vue';
 
 const props = defineProps({
@@ -107,9 +107,10 @@ const candidates = computed(() => {
   margin-top: 10px;
   max-height: 300px;
   overflow-y: auto;
-  border: 1px solid var(--ob-border, rgba(127, 127, 127, 0.22));
-  border-radius: 8px;
-  padding: 4px;
+  border: 1px solid var(--ob-border-soft);
+  border-radius: 12px;
+  background: var(--ob-sidebar);
+  padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -118,9 +119,10 @@ const candidates = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 36px;
   padding: 7px 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ob-text, #1f2328);
   font-size: 13px;
@@ -131,9 +133,9 @@ const candidates = computed(() => {
   background: var(--ob-hover, rgba(127, 127, 127, 0.12));
 }
 .kb-move-option.is-selected {
-  background: var(--ob-blue-soft, rgba(37, 99, 235, 0.13));
-  color: var(--ob-blue, #2563eb);
-  font-weight: 500;
+  background: var(--ob-surface-soft);
+  color: var(--ob-text-strong);
+  font-weight: 600;
 }
 .kb-move-option:disabled {
   opacity: 0.4;
@@ -145,5 +147,11 @@ const candidates = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .kb-move-option { min-height: 42px; font-size: 14px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kb-move-option { transition: background-color .14s ease, color .14s ease; }
 }
 </style>

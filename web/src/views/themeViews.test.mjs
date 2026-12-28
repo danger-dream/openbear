@@ -8,8 +8,8 @@ import postcss from 'postcss';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const views = 'MemoryView SecretsView DocsView SkillsView McpView SettingsHubView SettingsView ChannelsView TemplateView RathAgentsView SessionsView StatisticsView LogsView LoginView InstallAppView'.split(' ');
-const roles = new Set('bg sidebar header surface surface-raised surface-soft text text-strong text-subtle text-muted text-disabled text-inverse border border-soft border-strong hover selected focus mask blue success warning danger info violet orange blue-soft success-soft warning-soft danger-soft info-soft violet-soft orange-soft shadow-panel shadow-popover shadow-dialog shadow-inset scrollbar scrollbar-hover code-bg code-text switch-thumb chat-bg chat-text chat-subtle chat-line chat-hover chat-selected'.split(' '));
-const channels = new Set('bg sidebar header surface surface-raised surface-soft text text-strong text-subtle text-muted text-disabled text-inverse border blue success warning danger info violet orange'.split(' '));
+const roles = new Set();
+postcss.parse(readFileSync(join(dir, '../theme-tokens.css'), 'utf8')).walkDecls(/^--ob-/, decl => roles.add(decl.prop.slice(5)));
 const literal = /#[\da-f]{3,8}\b|rgba?\(\s*\d+\s*,\s*\d+/i;
 const neutralUtility = /(?<![\w-])(?:bg|text|border|ring|outline|placeholder|divide)-(?:white|black|zinc|slate|gray|neutral)(?:-\d+)?(?:\/[^\s"']+)?/;
 
@@ -37,7 +37,7 @@ test('all 15 owned view templates and styles compile with contract-backed colors
     }
     for (const token of source.matchAll(/--ob-([\w-]+)/g)) {
       const role = token[1];
-      assert.ok(role === 'shadow-rgb' || roles.has(role) || (role.endsWith('-rgb') && channels.has(role.slice(0, -4))), `${name}: undefined palette role ${token[0]}`);
+      assert.ok(roles.has(role), `${name}: undefined palette role ${token[0]}`);
     }
   }
 });

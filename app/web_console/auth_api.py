@@ -1,6 +1,7 @@
 # ruff: noqa: F401,F403,F405
 from __future__ import annotations
 
+import ipaddress
 import re
 from urllib.parse import urlencode, urlsplit
 
@@ -46,6 +47,25 @@ def _notification_login_url(login_url: str, target: str) -> str:
     return login_url + ("?" + urlencode({"next": safe_target}) if safe_target else "")
 
 
+def _login_ip(request: web.Request) -> str:
+    from app.servers.hub import handshake_source
+
+    try:
+        return str(ipaddress.ip_address(handshake_source(request)))
+    except ValueError:
+        return request.remote or ""
+
+
+def _login_device(user_agent: str) -> str:
+    browsers = (("OpenBear Desktop", r"OpenBearDesktop/"), ("Edge", r"Edg(?:A|iOS)?/"), ("Opera", r"OPR/"), ("Chrome", r"(?:Chrome|CriOS)/"),
+                ("Firefox", r"(?:Firefox|FxiOS)/"), ("Safari", r"Safari/"))
+    devices = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows NT"),
+               ("macOS", "Macintosh|Mac OS X"), ("Linux", "Linux"))
+    browser = next((name for name, pattern in browsers if re.search(pattern, user_agent, re.I)), "未知浏览器")
+    device = next((name for name, pattern in devices if re.search(pattern, user_agent, re.I)), "未知设备")
+    return f"{browser} · {device}"
+
+
 class WebAdminAuthMixin:
     @web.middleware
     async def _auth_middleware(self, request: web.Request, handler):
@@ -57,6 +77,8 @@ class WebAdminAuthMixin:
         managed = bool(getattr(getattr(self.config, "managed", None), "enabled", False))
         from app.servers.http import PUBLIC_ROUTES as SERVER_NODE_ROUTES
         from app.webhooks.http import PUBLIC_ROUTES
+        if request.match_info.route.name in {"inner-app-share", "inner-app-guest", "inner-app-guest-js", "inner-app-guest-css"}:
+            return await handler(request)
         if request.match_info.route.name in PUBLIC_ROUTES or request.match_info.route.name in SERVER_NODE_ROUTES:
             return await handler(request)
         if path == "/api/auth/mode" and request.method in {"GET", "HEAD"}:
@@ -116,7 +138,7 @@ class WebAdminAuthMixin:
                         _notification_login_url(login_url, request.query.get("next", "")),
                         headers={"Cache-Control": "no-store"},
                     )
-                # Never replay the Secret Key POST to another origin. Reject before
+                # Never replay a login POST to another origin. Reject before
                 # reading it or creating a request/Telegram notification.
                 return web.json_response(
                     {"ok": False, "error": "https_required", "loginUrl": login_url},
@@ -369,53 +391,37 @@ class WebAdminAuthMixin:
         await self.db.conn.commit()
 
     async def handle_login_post(self, request: web.Request) -> web.Response:
-        body = await self._json_body(request)
-        secret = str(body.get("secret") or "")
-        ip = request.remote or ""
+        if not self._origin_allowed(request) or request.headers.get("Sec-Fetch-Site") == "cross-site":
+            return web.json_response({"ok": False, "error": "csrf_origin_rejected"}, status=403)
+        if request.content_type != "application/json":
+            return web.json_response({"ok": False, "error": "invalid_request"}, status=400)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError):
+            body = None
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "invalid_request"}, status=400)
+        ip = _login_ip(request)
         ua = request.headers.get("User-Agent", "")[:500]
-        limited = await self._login_rate_limit_status(ip)
-        if limited["blocked"]:
-            retry_after = int(limited["retryAfter"] or 0)
-            await self.audit(
-                "web.login.rate_limited",
-                actor="web",
-                ip=ip,
-                detail={"retryAfter": retry_after},
-            )
-            resp = web.json_response(
-                {"ok": False, "error": "rate_limited", "retryAfter": retry_after},
-                status=429,
-            )
-            resp.headers["Retry-After"] = str(max(1, retry_after))
-            return resp
-        if not secrets.compare_digest(secret, await self.get_secret_key()):
-            failure = await self._record_login_failure(ip)
-            await self.audit(
-                "web.login.denied",
-                actor="web",
-                ip=ip,
-                detail={"reason": "bad_secret", **failure},
-            )
-            if failure.get("blocked"):
-                retry_after = int(failure.get("retryAfter") or 0)
-                resp = web.json_response(
-                    {"ok": False, "error": "rate_limited", "retryAfter": retry_after},
-                    status=429,
-                )
-                resp.headers["Retry-After"] = str(max(1, retry_after))
-                return resp
-            return web.json_response({"ok": False, "error": "bad_secret"}, status=403)
-        await self._clear_login_failures(ip)
         nonce = secrets.token_urlsafe(24)
-        req_uuid = await self.create_login_request(ip=ip, user_agent=ua, nonce_hash=_sha256(nonce))
+        code = "".join(secrets.choice("23456789ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(4))
+        try:
+            req_uuid = await self.create_login_request(ip=ip, user_agent=ua, nonce_hash=_sha256(nonce), code=code)
+        except web.HTTPTooManyRequests as exc:
+            retry = int(exc.headers["Retry-After"])
+            return web.json_response({"ok": False, "error": "rate_limited", "retryAfter": retry},
+                                     status=429, headers={"Retry-After": str(retry)})
+        except web.HTTPServiceUnavailable:
+            return web.json_response({"ok": False, "error": "telegram_unavailable"}, status=503)
         await self.audit("web.login.pending", actor="web", ip=ip, detail={"requestUuid": req_uuid})
         resp = web.json_response({
             "ok": True,
             "requestUuid": req_uuid,
+            "confirmCode": code,
             "expiresIn": self.config.web.login_request_ttl_seconds,
             "statusUrl": f"/api/auth/login/status/{req_uuid}",
             "consumeUrl": f"/api/auth/login/consume/{req_uuid}",
-        })
+        }, headers={"Cache-Control": "no-store"})
         resp.set_cookie(
             _LOGIN_NONCE_COOKIE,
             nonce,
@@ -623,73 +629,56 @@ class WebAdminAuthMixin:
         resp.del_cookie(_COOKIE)
         return resp
 
-    async def ensure_secret_key(self) -> str:
-        existing = await self.get_secret_key(default="")
-        if existing:
-            return existing
-        key = secrets.token_urlsafe(24)
-        await self.set_state(_STATE_WEB_SECRET, key)
-        await self.audit("web.secret.generated", actor="system", detail={})
-        return key
-
-    async def get_secret_key(self, default: str | None = None) -> str:
-        cur = await self.db.conn.execute("SELECT value FROM app_state WHERE key=?", (_STATE_WEB_SECRET,))
-        row = await cur.fetchone()
-        if row:
-            return str(row["value"] or "")
-        if default is not None:
-            return default
-        return await self.ensure_secret_key()
-
-    async def reset_secret_key(self, *, actor: str = "telegram", chat_id: int = 0) -> str:
-        key = secrets.token_urlsafe(24)
-        await self.set_state(_STATE_WEB_SECRET, key)
-        await self.db.conn.execute("UPDATE web_sessions SET revoked_at=? WHERE revoked_at=0", (now_ts(),))
-        await self.db.conn.execute("UPDATE web_login_requests SET status='expired', decided_at=? WHERE status='pending'", (now_ts(),))
-        await self.db.conn.commit()
-        await self.audit("web.secret.reset", actor=actor, chat_id=chat_id, detail={"sessionsRevoked": True})
-        return key
-
-    async def set_state(self, key: str, value: str) -> None:
-        await self.db.conn.execute(
-            """
-            INSERT INTO app_state (key, value, updated_at) VALUES (?,?,?)
-            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
-            """,
-            (key, value, now_ts()),
-        )
-        await self.db.conn.commit()
-
-    async def create_login_request(self, *, ip: str, user_agent: str, nonce_hash: str = "") -> str:
+    async def create_login_request(self, *, ip: str, user_agent: str, nonce_hash: str, code: str) -> str:
         if getattr(getattr(self.config, "managed", None), "enabled", False):
             raise web.HTTPForbidden(text="Telegram login unavailable in managed mode")
         chat_id = int(self.config.telegram.whitelist_ids[0]) if self.config.telegram.whitelist_ids else 0
+        if not chat_id:
+            raise web.HTTPServiceUnavailable()
         req_uuid = secrets.token_urlsafe(18)
-        ts = now_ts()
-        await self.db.conn.execute(
-            """
-            INSERT INTO web_login_requests (request_uuid, chat_id, status, nonce_hash, ip, user_agent, created_at, expires_at)
-            VALUES (?,?,?,?,?,?,?,?)
-            """,
-            (req_uuid, chat_id, "pending", nonce_hash, ip, user_agent, ts, ts + self.config.web.login_request_ttl_seconds),
-        )
-        await self.db.conn.commit()
-        await self._send_login_confirm(chat_id, req_uuid, ip, user_agent)
+        # Reserve before sending. Concurrent requests share one rolling window, including failed deliveries.
+        async with self.db.write_transaction(label="start-web-login") as conn:
+            ts = now_ts()
+            rows = await (await conn.execute(
+                "SELECT ip, created_at FROM web_login_requests WHERE created_at>? ORDER BY created_at DESC LIMIT 10",
+                (ts - 60,),
+            )).fetchall()
+            local = [row for row in rows if row["ip"] == ip]
+            retry_at = max(rows[9]["created_at"] if len(rows) >= 10 else 0,
+                           local[2]["created_at"] if len(local) >= 3 else 0)
+            if retry_at:
+                raise web.HTTPTooManyRequests(headers={"Retry-After": str(retry_at + 60 - ts)})
+            await conn.execute(
+                """
+                INSERT INTO web_login_requests (request_uuid, chat_id, status, nonce_hash, ip, user_agent, created_at, expires_at)
+                VALUES (?,?,?,?,?,?,?,?)
+                """,
+                (req_uuid, chat_id, "pending", nonce_hash, ip, user_agent, ts, ts + self.config.web.login_request_ttl_seconds),
+            )
+        try:
+            await self._send_login_confirm(chat_id, req_uuid, ip, user_agent, code)
+        except Exception as exc:
+            async with self.db.write_transaction(label="fail-web-login") as conn:
+                await conn.execute(
+                    "UPDATE web_login_requests SET status='expired', decided_at=? "
+                    "WHERE request_uuid=? AND status IN ('pending','approved')", (now_ts(), req_uuid),
+                )
+            await self.audit("web.login.delivery_failed", actor="web", ip=ip, detail={"reason": type(exc).__name__})
+            raise web.HTTPServiceUnavailable() from exc
         return req_uuid
 
-    async def _send_login_confirm(self, chat_id: int, req_uuid: str, ip: str, user_agent: str) -> None:
-        if not chat_id:
-            return
+    async def _send_login_confirm(self, chat_id: int, req_uuid: str, ip: str, user_agent: str, code: str) -> None:
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="✅ 确认登录", callback_data=f"web_login:approve:{req_uuid}"),
             InlineKeyboardButton(text="❌ 拒绝", callback_data=f"web_login:deny:{req_uuid}"),
         ]])
         await self.bot.send_message(
             chat_id,
-            "🔐 OpenBear Web 登录确认\n\n"
-            f"IP：{ip or 'unknown'}\n"
-            f"UA：{user_agent[:120] or 'unknown'}\n\n"
-            "如果不是你本人操作，请点拒绝并重置 Web Secret Key。",
+            "🔐 OpenBear 登录确认\n\n"
+            f"确认码：{code}\n"
+            f"设备：{_login_device(user_agent)}\n"
+            f"IP：{ip or '未知'}\n\n"
+            "请核对网页上的确认码。如非本人操作或确认码不一致，请拒绝。",
             reply_markup=keyboard,
         )
 
@@ -725,9 +714,9 @@ class WebAdminAuthMixin:
             changed = await conn.execute(
                 """
                 UPDATE web_login_requests SET status=?, decided_at=?, decided_by=?
-                WHERE request_uuid=? AND status='pending' AND expires_at>?
+                WHERE request_uuid=? AND chat_id=? AND status='pending' AND expires_at>?
                 """,
-                (new_status, ts, decided_by, req_uuid, ts),
+                (new_status, ts, decided_by, req_uuid, decided_by, ts),
             )
         if changed.rowcount != 1:
             # Another decision or expiry won after the initial status read.
@@ -785,7 +774,7 @@ class WebAdminAuthMixin:
                 (
                     _sha256(token), int(row["chat_id"] or 0), ts,
                     ts + self.config.web.session_days * 86400, ts,
-                    request.remote or "", request.headers.get("User-Agent", "")[:500],
+                    _login_ip(request), request.headers.get("User-Agent", "")[:500],
                 ),
             )
         await self.audit("web.session.created", actor="web", chat_id=int(row["chat_id"] or 0), detail={})

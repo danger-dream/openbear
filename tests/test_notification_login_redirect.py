@@ -32,7 +32,7 @@ async def test_notification_page_target_survives_unauthenticated_login_chain(log
     api = await env.client.get("/api/auth/session")
     assert api.status == 401
     assert (await api.json())["error"] == "unauthorized"
-    start = await env.client.post("/api/auth/login/start", json={"secret": await env.server.get_secret_key()})
+    start = await env.client.post("/api/auth/login/start", json={})
     request_id = (await start.json())["requestUuid"]
     nonce = start.cookies[_LOGIN_NONCE_COOKIE].value
     await env.server.decide_login_request(request_id, approved=True, decided_by=123)

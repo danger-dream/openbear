@@ -20,7 +20,7 @@
   --el-text-color-primary: var(--ob-text);
   --el-text-color-regular: var(--ob-text);
   --el-text-color-secondary: var(--ob-text-subtle);
-  --el-text-color-placeholder: var(--ob-text-muted);
+  --el-text-color-placeholder: var(--ob-placeholder);
   --el-text-color-disabled: var(--ob-text-disabled);
   --el-disabled-text-color: var(--ob-text-disabled);
   --el-disabled-bg-color: var(--ob-surface-soft);
@@ -80,6 +80,8 @@ body { accent-color: var(--ob-blue); }
   --el-button-disabled-text-color: var(--ob-text-inverse);
 }
 
+.el-radio-button { --el-radio-button-checked-text-color: var(--ob-text-inverse); }
+.el-checkbox-button { --el-checkbox-button-checked-text-color: var(--ob-text-inverse); }
 .el-tag--dark { --el-tag-text-color: var(--ob-text-inverse); }
 .el-checkbox__input.is-checked .el-checkbox__inner::after { border-color: var(--ob-text-inverse); }
 .el-checkbox__input.is-indeterminate .el-checkbox__inner::before,

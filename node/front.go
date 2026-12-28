@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -182,6 +183,40 @@ func frontCertificate(dir string) (tls.Certificate, string, error) {
 	return cert, hex.EncodeToString(sum[:]), nil
 }
 
+// frontErrorLogger wraps dst for the front TLS listener, dropping the EOF /
+// reset lines created by plain TCP latency probes that connect and close
+// without starting a TLS handshake.
+func frontErrorLogger(dst *log.Logger) *log.Logger {
+	return log.New(&frontErrorWriter{dst: dst}, "", 0)
+}
+
+type frontErrorWriter struct {
+	dst *log.Logger
+}
+
+func (w *frontErrorWriter) Write(p []byte) (int, error) {
+	msg := strings.TrimSpace(string(p))
+	if msg == "" || isBenignFrontLog(msg) {
+		return len(p), nil
+	}
+	if w.dst != nil {
+		w.dst.Print(msg)
+	} else {
+		log.Print(msg)
+	}
+	return len(p), nil
+}
+
+func isBenignFrontLog(msg string) bool {
+	if strings.Contains(msg, "use of closed network connection") {
+		return true
+	}
+	if !strings.HasPrefix(msg, "http: TLS handshake error from ") {
+		return false
+	}
+	return strings.HasSuffix(msg, ": EOF") || strings.HasSuffix(msg, ": connection reset by peer")
+}
+
 // serveFront listens for fronts on port, or stops listening for port 0.
 func (a *Agent) serveFront(port int) error {
 	f := &a.front
@@ -209,6 +244,7 @@ func (a *Agent) serveFront(port int) error {
 		return errors.New("front_listen_failed")
 	}
 	server := &http.Server{Handler: a.frontProxy(), ReadHeaderTimeout: 15 * time.Second,
+		ErrorLog:  frontErrorLogger(a.Logger),
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}}
 	// Only retire the working listener after the replacement is bound.
 	if f.server != nil {

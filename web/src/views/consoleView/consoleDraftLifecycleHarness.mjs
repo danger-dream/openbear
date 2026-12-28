@@ -30,7 +30,7 @@ async function consoleSetupCode() {
         ? {path: 'storage', namespace: 'seam'} : undefined);
       b.onLoad({filter: /.*/, namespace: 'seam'}, ({path: name}) => {
         const contents = {
-          messages: 'export const ElMessage=__env.messages; export const ElMessageBox=__env.confirm;',
+          messages: 'export const ElMessage=__env.messages; export const ElMessageBox=__env.confirm; export const ClickOutside={};',
           api: 'export const Api=__env.api; export const apiError=e=>e.message||String(e); export const conversationWsUrl=id=>`ws://test/${id}`;',
           icons: Object.keys(require('@element-plus/icons-vue')).map(key => `export const ${key}={};`).join('\n'),
           assetUrl: "export default '';",

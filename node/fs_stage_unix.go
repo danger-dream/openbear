@@ -28,8 +28,14 @@ func newFileStage(path string) (*fileStage, error) {
 	if err != nil {
 		return nil, fileError(err)
 	}
+	return newFileStageAt(parent, path)
+}
+
+// Takes ownership of parent. An already authenticated directory must never
+// be looked up again by path between checking a marker and staging a file.
+func newFileStageAt(parent int, path string) (*fileStage, error) {
 	name := ".obstage-" + randomHex(16)
-	if err = unix.Mkdirat(parent, name, 0700); err != nil {
+	if err := unix.Mkdirat(parent, name, 0700); err != nil {
 		unix.Close(parent)
 		return nil, fileError(err)
 	}

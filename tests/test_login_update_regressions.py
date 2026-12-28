@@ -22,7 +22,6 @@ async def login_env(tmp_path, monkeypatch):
     dist.mkdir()
     (dist / "index.html").write_text("<div>test shell</div>", encoding="utf-8")
     server._web_dist_dir = lambda: dist
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
@@ -32,7 +31,7 @@ async def login_env(tmp_path, monkeypatch):
         await db.close()
 
 
-async def test_https_config_redirects_http_login_before_secret_entry(login_env):
+async def test_https_config_redirects_http_login_before_telegram_request(login_env):
     env = login_env
     env.server.config.web.custom_url = "https://console.example:8443"
     response = await env.client.get("/login?ignored=1", headers={"Host": "other.invalid"}, allow_redirects=False)
@@ -52,7 +51,7 @@ async def test_https_config_redirects_http_login_before_secret_entry(login_env):
 async def test_http_auth_request_rejected_before_any_nonce_or_notification(login_env, path, method):
     env = login_env
     env.server.config.web.custom_url = "https://console.example"
-    response = await getattr(env.client, method)(path, json={"secret": await env.server.get_secret_key()})
+    response = await getattr(env.client, method)(path, json={})
     assert response.status == 400
     assert (await response.json())["error"] == "https_required"
     assert not response.cookies
@@ -66,7 +65,7 @@ async def test_https_proxy_login_keeps_secure_cookie_and_nonce_validation(login_
     env.server.config.web.custom_url = "https://console.example"
     headers = {"X-Forwarded-Proto": "https"}
     assert (await env.client.get("/login", headers=headers)).status == 200
-    start = await env.client.post("/api/auth/login/start", headers=headers, json={"secret": await env.server.get_secret_key()})
+    start = await env.client.post("/api/auth/login/start", headers=headers, json={})
     payload = await start.json()
     assert payload["expiresIn"] == 300
     nonce = start.cookies[_LOGIN_NONCE_COOKIE]

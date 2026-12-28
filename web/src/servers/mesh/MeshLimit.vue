@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue';
+import { X } from '@lucide/vue';
 import { flag, regionName } from '../serverHelpers.js';
 import { mesh, save } from './meshStore.js';
 import { errorMessage, errorsUnder, nameOf, TRANSPORTS } from './meshHelpers.js';
@@ -69,7 +70,7 @@ function remove() { limits.value.splice(index.value, 1); commit(); emit('close')
         <span v-if="!tags.length" class="instance-muted">还没有节点打标签。</span>
       </div>
       <div v-else-if="k[side].kind === 'machines'" class="m3-chips">
-        <span v-for="id in k[side].ids || []" :key="id" class="sv-chip">{{ name(id) }}<button type="button" :aria-label="`去掉 ${name(id)}`" @click="toggle(side, 'ids', id)">✕</button></span>
+        <span v-for="id in k[side].ids || []" :key="id" class="sv-chip">{{ name(id) }}<button type="button" :aria-label="`去掉 ${name(id)}`" @click="toggle(side, 'ids', id)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
         <MeshNodeSelect :options="members.filter(x => !(k[side].ids || []).includes(x.serverId)).map(m => ({value: m.serverId, label: m.name, region: regionOf(m.serverId)}))"
           placeholder="添加节点…" :aria-label="`${label}：添加节点`" width="200px" @change="id => id && toggle(side, 'ids', id)" />
       </div>
@@ -82,7 +83,7 @@ function remove() { limits.value.splice(index.value, 1); commit(); emit('close')
       </div>
       <label class="ob-check"><input type="checkbox" :checked="k.via != null" @change="useVia($event.target.checked)" /><span>只能经过指定节点（跨界连接至少一端须在这些节点里）</span></label>
       <div v-if="k.via != null" class="m3-chips">
-        <span v-for="id in k.via" :key="id" class="sv-chip">{{ name(id) }}<button type="button" :aria-label="`去掉指定节点 ${name(id)}`" @click="toggleVia(id)">✕</button></span>
+        <span v-for="id in k.via" :key="id" class="sv-chip">{{ name(id) }}<button type="button" :aria-label="`去掉指定节点 ${name(id)}`" @click="toggleVia(id)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
         <MeshNodeSelect :options="members.filter(x => !k.via.includes(x.serverId)).map(m => ({value: m.serverId, label: m.name, region: regionOf(m.serverId)}))"
           placeholder="添加指定节点…" aria-label="只能经过：添加节点" width="220px" @change="id => id && toggleVia(id)" />
       </div>

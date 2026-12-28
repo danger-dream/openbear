@@ -6,6 +6,7 @@ import pkg from "@vue/compiler-sfc";
 import {compile, createSSRApp, h, ref} from "vue";
 import {renderToString} from "vue/server-renderer";
 import {projectOperationMessages} from "../../timelineProjection.js";
+import {answerDisplays, hasPresentation} from "../../innerApps/shell/answer.js";
 
 // Render the real TurnEvent SFC. Only the browser-only markdown pipeline is
 // stubbed: these assertions are about which timeline row carries the failure
@@ -56,12 +57,13 @@ function turnEvent(event) {
   vm.runInContext(script, context);
   const app = createSSRApp({
     render,
-    setup: () => vm.runInContext(`({props, emit: () => {}, ${setupNames.join(", ")}})`, context),
+    setup: () => ({answerDisplays, hasPresentation, ...vm.runInContext(`({props, emit: () => {}, ${setupNames.join(", ")}})`, context)}),
   });
   for (const name of ["el-tooltip", "el-icon", "el-image", "Check", "CopyDocument", "Undo2", "Link",
     "ArrowRight", "Bell", "CircleCheck", "CircleClose", "MagicStick", "Refresh", "Tools"]) {
     app.component(name, slot);
   }
+  app.component("AppAnswerBlock", {props: ['display'], setup: props => () => h('div', {'data-display': props.display.displayId})});
   app.component("AgentEventCard", slot);
   app.component("ConsoleToolEvent", slot);
   app.component("ConsoleUserInteractionEvent", slot);
@@ -108,6 +110,16 @@ test("a legacy error row without the boolean marker keeps rendering its text onl
   });
   assert.equal(banner(html), 0);
   assert.match(html, /旧版错误行/);
+});
+
+test("a completed display is independent of text, never mounted from the failure or a live draft", async () => {
+  const display = {appId:'app', displayId:'shown', snapshot:'s1', version:1, intent:'inline'};
+  const message = {content:'', presentations:[display]};
+  assert.match(await turnEvent({kind:'answer', message}), /data-display="shown"/);
+  assert.doesNotMatch(await turnEvent({kind:'answer', message:{...message,live:true}}), /data-display/);
+  const failure = await turnEvent({kind:'answer', failure:true, message:{...message,content:'请求中断'}});
+  assert.equal(banner(failure), 1);
+  assert.doesNotMatch(failure, /data-display/);
 });
 
 test("a normal completed answer renders no failure affordance", async () => {

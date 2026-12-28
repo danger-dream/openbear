@@ -123,6 +123,11 @@ type dxgiCapturer struct {
 
 	// CPU staging fallback (when hardware MFT / VideoProcessor is unavailable)
 	staging *comObj
+
+	// What the last frame said of the desktop and pointer: whether the
+	// image updated, whether the pointer updated, and whether duplication
+	// keeps the pointer apart from the image.
+	framePresented, pointerMoved, pointerSeparate bool
 }
 
 func newDXGICapturer(mon monitor, dstW, dstH int) (*dxgiCapturer, error) {
@@ -178,20 +183,11 @@ func newDXGICapturer(mon monitor, dstW, dstH int) (*dxgiCapturer, error) {
 			break
 		}
 		var desc dxgiOutputDesc
-		if r := out.call(7, uintptr(unsafe.Pointer(&desc))); int32(r) >= 0 {
-			if (mon.handle != 0 && desc.monitor == mon.handle) ||
-				(int(desc.desktopCoordinates.left) == mon.left && int(desc.desktopCoordinates.top) == mon.top) {
-				matchedOutput = out
-				c.srcW = int(desc.desktopCoordinates.right - desc.desktopCoordinates.left)
-				c.srcH = int(desc.desktopCoordinates.bottom - desc.desktopCoordinates.top)
-				break
-			}
-			if matchedOutput == nil && desc.attachedToDesktop != 0 {
-				matchedOutput = out
-				c.srcW = int(desc.desktopCoordinates.right - desc.desktopCoordinates.left)
-				c.srcH = int(desc.desktopCoordinates.bottom - desc.desktopCoordinates.top)
-				continue
-			}
+		if r := out.call(7, uintptr(unsafe.Pointer(&desc))); int32(r) >= 0 && mon.matchesOutput(desc.monitor, desc.attachedToDesktop != 0) {
+			matchedOutput = out
+			c.srcW = int(desc.desktopCoordinates.right - desc.desktopCoordinates.left)
+			c.srcH = int(desc.desktopCoordinates.bottom - desc.desktopCoordinates.top)
+			break
 		}
 		out.release()
 	}
@@ -252,6 +248,13 @@ func (c *dxgiCapturer) initGPUVideoProcessor() {
 		vdev.release()
 		return
 	}
+
+	// D3D11_VIDEO_PROCESSOR_COLOR_SPACE: matrix bit 2, nominal range bits 4–5.
+	// Some drivers default to full-range NV12, while H.264 defaults to studio range.
+	input, output := uint32(1<<2|2<<4), uint32(1<<2|1<<4)
+	vctx.call(28, uintptr(unsafe.Pointer(vp)), 0, uintptr(unsafe.Pointer(&input))) // SetStreamColorSpace
+	vctx.call(15, uintptr(unsafe.Pointer(vp)), uintptr(unsafe.Pointer(&output)))   // SetOutputColorSpace
+	vctx.call(37, uintptr(unsafe.Pointer(vp)), 0, 0)                               // SetStreamAutoProcessingMode(FALSE)
 
 	// Working BGRA texture owned by us so we can release DXGI desktop frame immediately after CopyResource.
 	bgraDesc := d3d11Texture2DDesc{
@@ -358,6 +361,12 @@ func (c *dxgiCapturer) AcquireFrame(timeoutMs uint32, wantGPU bool) error {
 		res.release()
 		c.dupl.call(14) // ReleaseFrame
 	}()
+	c.framePresented = info.lastPresentTime != 0
+	c.pointerMoved = info.lastMouseUpdateTime != 0
+	c.pointerSeparate = info.pointerPosition.visible != 0
+	if !c.framePresented {
+		return nil // Keep the last desktop texture for an idle comparison.
+	}
 
 	tex, qhr := res.qi(&iidID3D11Texture2D)
 	if int32(qhr) < 0 || tex == nil {
@@ -376,10 +385,9 @@ func (c *dxgiCapturer) AcquireFrame(timeoutMs uint32, wantGPU bool) error {
 	return nil
 }
 
-// UploadBGRA uploads a CPU BGRA image into bgraTex so a completely static desktop
-// can emit frame 0 immediately without abandoning the GPU DXGI+NVENC pipeline.
+// UploadBGRA keeps the GPU conversion and encoder alive while GDI supplies frames.
 func (c *dxgiCapturer) UploadBGRA(bgra []byte, stride int) bool {
-	if c.bgraTex == nil || len(bgra) < stride*c.srcH {
+	if c.bgraTex == nil || stride < c.srcW*4 || len(bgra) < stride*c.srcH {
 		return false
 	}
 	// ID3D11DeviceContext::UpdateSubresource = slot 48
@@ -403,8 +411,25 @@ func (c *dxgiCapturer) ConvertGPUNV12() error {
 	return nil
 }
 
-// ConvertCPUNV12 maps staging BGRA texture and converts (+ scales) into dstNV12.
+func (c *dxgiCapturer) matchLast(p *desktopProbe, pixels []byte, gpu bool) {
+	if gpu {
+		if c.ensureStaging() != nil {
+			return
+		}
+		c.ctx.call(47, uintptr(unsafe.Pointer(c.staging)), uintptr(unsafe.Pointer(c.bgraTex)))
+	}
+	_ = c.readStaging(func(src []byte, pitch int) {
+		p.matchesLast(pixels, src, c.srcW, c.srcH, pitch)
+	})
+}
+
 func (c *dxgiCapturer) ConvertCPUNV12(dstNV12 []byte) error {
+	return c.readStaging(func(src []byte, pitch int) {
+		bgraToNV12(src, c.srcW, c.srcH, pitch, dstNV12, c.dstW, c.dstH)
+	})
+}
+
+func (c *dxgiCapturer) readStaging(read func([]byte, int)) error {
 	if c.staging == nil {
 		return errors.New("no staging texture")
 	}
@@ -414,7 +439,7 @@ func (c *dxgiCapturer) ConvertCPUNV12(dstNV12 []byte) error {
 	}
 	defer c.ctx.call(15, uintptr(unsafe.Pointer(c.staging)), 0)
 	src := unsafe.Slice((*byte)(unsafe.Pointer(mapped.pData)), int(mapped.rowPitch)*c.srcH)
-	bgraToNV12(src, c.srcW, c.srcH, int(mapped.rowPitch), dstNV12, c.dstW, c.dstH)
+	read(src, int(mapped.rowPitch))
 	return nil
 }
 
@@ -432,104 +457,4 @@ func (c *dxgiCapturer) Close() {
 	c.ctx.release()
 	c.dev.release()
 	*c = dxgiCapturer{}
-}
-
-// Fast BT.601 BGRA -> NV12 conversion with nearest-neighbor scaling when src != dst.
-func bgraToNV12(bgra []byte, srcW, srcH, srcStride int, nv12 []byte, dstW, dstH int) {
-	yPlane := nv12[:dstW*dstH]
-	uvPlane := nv12[dstW*dstH:]
-	sameSize := srcW == dstW && srcH == dstH
-
-	if sameSize {
-		for y := 0; y < dstH; y++ {
-			row := bgra[y*srcStride:]
-			yRow := yPlane[y*dstW:]
-			for x := 0; x < dstW; x++ {
-				off := x * 4
-				b := int(row[off])
-				g := int(row[off+1])
-				r := int(row[off+2])
-				yVal := ((66*r + 129*g + 25*b + 128) >> 8) + 16
-				if yVal < 16 {
-					yVal = 16
-				} else if yVal > 235 {
-					yVal = 235
-				}
-				yRow[x] = byte(yVal)
-			}
-			if y&1 == 0 && y+1 < dstH {
-				row2 := bgra[(y+1)*srcStride:]
-				uvRow := uvPlane[(y>>1)*dstW:]
-				for x := 0; x < dstW; x += 2 {
-					o0 := x * 4
-					o1 := o0 + 4
-					b := (int(row[o0]) + int(row[o1]) + int(row2[o0]) + int(row2[o1]) + 2) >> 2
-					g := (int(row[o0+1]) + int(row[o1+1]) + int(row2[o0+1]) + int(row2[o1+1]) + 2) >> 2
-					r := (int(row[o0+2]) + int(row[o1+2]) + int(row2[o0+2]) + int(row2[o1+2]) + 2) >> 2
-					uVal := ((-38*r - 74*g + 112*b + 128) >> 8) + 128
-					vVal := ((112*r - 94*g - 18*b + 128) >> 8) + 128
-					if uVal < 16 {
-						uVal = 16
-					} else if uVal > 240 {
-						uVal = 240
-					}
-					if vVal < 16 {
-						vVal = 16
-					} else if vVal > 240 {
-						vVal = 240
-					}
-					uvRow[x] = byte(uVal)
-					uvRow[x+1] = byte(vVal)
-				}
-			}
-		}
-		return
-	}
-
-	// Scaled path
-	xMap := make([]int, dstW)
-	for x := 0; x < dstW; x++ {
-		xMap[x] = (x * srcW / dstW) * 4
-	}
-	for y := 0; y < dstH; y++ {
-		sy := y * srcH / dstH
-		row := bgra[sy*srcStride:]
-		yRow := yPlane[y*dstW:]
-		for x := 0; x < dstW; x++ {
-			off := xMap[x]
-			b := int(row[off])
-			g := int(row[off+1])
-			r := int(row[off+2])
-			yVal := ((66*r + 129*g + 25*b + 128) >> 8) + 16
-			if yVal < 16 {
-				yVal = 16
-			} else if yVal > 235 {
-				yVal = 235
-			}
-			yRow[x] = byte(yVal)
-		}
-		if y&1 == 0 {
-			uvRow := uvPlane[(y>>1)*dstW:]
-			for x := 0; x < dstW; x += 2 {
-				off := xMap[x]
-				b := int(row[off])
-				g := int(row[off+1])
-				r := int(row[off+2])
-				uVal := ((-38*r - 74*g + 112*b + 128) >> 8) + 128
-				vVal := ((112*r - 94*g - 18*b + 128) >> 8) + 128
-				if uVal < 16 {
-					uVal = 16
-				} else if uVal > 240 {
-					uVal = 240
-				}
-				if vVal < 16 {
-					vVal = 16
-				} else if vVal > 240 {
-					vVal = 240
-				}
-				uvRow[x] = byte(uVal)
-				uvRow[x+1] = byte(vVal)
-			}
-		}
-	}
 }

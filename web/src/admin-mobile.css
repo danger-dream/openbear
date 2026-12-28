@@ -37,7 +37,7 @@
   .admin-page .admin-card-actions .el-button { min-width: 0; padding-inline: 8px; }
 
   /* A 28px summary, not dashboard tiles. The full numbers stay a tap away. */
-  .admin-page .admin-summary { position: relative; z-index: 14; flex: none; margin: 0; padding: 0 12px; color: var(--el-text-color-secondary); background: var(--el-bg-color); font-size: 11px; }
+  .admin-page .admin-summary { position: relative; z-index: 14; flex: none; margin: 0; padding: 0 12px; color: var(--el-text-color-secondary); background: var(--el-bg-color); font-size: var(--ob-size-caption); }
   .admin-summary > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; cursor: pointer; list-style: none; }
   .admin-summary > summary::-webkit-details-marker { display: none; }
   .admin-summary > summary > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -46,7 +46,7 @@
   .admin-summary .admin-summary-details { position: absolute; top: 100%; left: 12px; right: 12px; max-height: 35dvh; overflow-y: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--el-border-color); border-radius: 8px; background: var(--el-bg-color-overlay); box-shadow: var(--ob-shadow-popover); }
   .admin-summary-details > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; padding: 4px 0; }
   .admin-summary-details dd { margin: 0; color: var(--el-text-color-primary); overflow-wrap: anywhere; }
-  .admin-inline-help { margin-bottom: 8px; color: var(--el-text-color-secondary); font-size: 11px; }
+  .admin-inline-help { margin-bottom: 8px; color: var(--el-text-color-secondary); font-size: var(--ob-size-caption); }
   .admin-inline-help summary { min-height: 28px; line-height: 28px; cursor: pointer; }
   .admin-inline-help p { padding: 6px 0; line-height: 1.6; }
 
@@ -96,7 +96,7 @@
   .secrets-dialog .asset-form-grid > div:first-child { grid-column: 1 / -1; }
   .admin-dialog .asset-form-toggles { flex-wrap: wrap; gap: 4px 12px; }
   .admin-dialog .asset-form-toggles .el-switch__label--left { display: none; }
-  .admin-dialog .asset-form-meta { font-size: 10px; line-height: 1.6; color: var(--el-text-color-secondary); }
+  .admin-dialog .asset-form-meta { font-size: var(--ob-size-caption); line-height: 1.6; color: var(--el-text-color-secondary); }
   .asset-form-meta .asset-importance { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   .admin-dialog .asset-editor { height: auto; min-height: 0; flex: none; }
   .admin-dialog .asset-editor > div { flex: none; height: auto; }
@@ -214,7 +214,7 @@
   .mcp-page .settings-link { height: 30px; padding: 0 8px; border-radius: 6px; border-color: transparent; background: var(--el-fill-color-light); }
   .mcp-page .admin-filters > div { display: flex; flex-direction: row; align-items: center; gap: 8px; }
   .mcp-page .admin-filters .el-input { flex: 1 1 0%; }
-  .mcp-page .admin-filters .ml-auto { flex: none; white-space: nowrap; font-size: 10px; }
+  .mcp-page .admin-filters .ml-auto { flex: none; white-space: nowrap; font-size: var(--ob-size-caption); }
   .mcp-page .mcp-card { padding: 10px; }
   .mcp-page .mcp-card > div:first-child { flex-wrap: wrap; }
   .mcp-page .mcp-card > div:first-child > div:first-child { flex-basis: 100%; }

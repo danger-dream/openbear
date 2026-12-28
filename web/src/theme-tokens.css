@@ -2,20 +2,41 @@
    light/dark palette. Root scope also covers dialogs/popovers teleported to body.
    RGB channels keep Tailwind's /opacity utilities working in both appearances. */
 :root {
-  --ob-bg-rgb: 248 248 248;
-  --ob-sidebar-rgb: 240 240 240;
-  --ob-header-rgb: 248 248 248;
+  --ob-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Helvetica Neue", Arial, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --ob-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --ob-size-caption: 12px;
+  --ob-size-control: 13px;
+  --ob-size-body: 14px;
+  --ob-size-nav: 15px;
+  --ob-size-section: 16px;
+  --ob-size-title: 18px;
+  --ob-line-caption: 18px;
+  --ob-line-control: 20px;
+  --ob-line-body: 22px;
+  --ob-line-title: 26px;
+  --ob-weight-regular: 400;
+  --ob-weight-medium: 500;
+  --ob-weight-title: 600;
+  --ob-weight-bold: 700;
+  --ob-icon-inline: 15px;
+  --ob-icon-toolbar: 17px;
+  --ob-icon-touch: 19px;
+  --ob-icon-stroke: 1.7;
+
+  --ob-bg-rgb: 255 255 255;
+  --ob-sidebar-rgb: 248 248 247;
+  --ob-header-rgb: 255 255 255;
   --ob-surface-rgb: 255 255 255;
-  --ob-surface-raised-rgb: 246 246 246;
-  --ob-floating-control-rgb: 240 240 240;
-  --ob-surface-soft-rgb: 241 241 242;
-  --ob-text-rgb: 39 39 42;
-  --ob-text-strong-rgb: 24 24 27;
-  --ob-text-subtle-rgb: 112 112 120;
-  --ob-text-muted-rgb: 145 145 154;
+  --ob-surface-raised-rgb: 251 251 250;
+  --ob-floating-control-rgb: 255 255 255;
+  --ob-surface-soft-rgb: 242 242 240;
+  --ob-text-rgb: 37 38 35;
+  --ob-text-strong-rgb: 29 29 27;
+  --ob-text-subtle-rgb: 102 103 98;
+  --ob-text-muted-rgb: 106 107 103;
   --ob-text-disabled-rgb: 168 168 176;
   --ob-text-inverse-rgb: 255 255 255;
-  --ob-border-rgb: 24 24 27;
+  --ob-border-rgb: 17 17 12;
   --ob-border-alpha: .08;
   --ob-border-soft-alpha: .04;
   --ob-border-strong-alpha: .16;
@@ -24,10 +45,18 @@
   --ob-focus-alpha: .25;
   --ob-semantic-soft-alpha: .08;
   --ob-blue-rgb: 37 99 235;
-  --ob-success-rgb: 34 131 57;
-  --ob-warning-rgb: 155 104 26;
-  --ob-danger-rgb: 194 65 75;
-  --ob-info-rgb: 100 116 139;
+  --ob-success-rgb: 28 115 51;
+  --ob-warning-rgb: 137 87 18;
+  --ob-apricot-rgb: 255 190 82;
+  --ob-apricot-ink: #452805;
+  --ob-apricot-text: #96541a;
+  --ob-apricot-tint: #fff3d9;
+  --ob-apricot-wash: #fff7e8;
+  --ob-apricot-edge: #f0cf91;
+  --ob-jade-rgb: 21 105 90;
+  --ob-indigo-rgb: 73 80 160;
+  --ob-danger-rgb: 176 53 65;
+  --ob-info-rgb: 88 102 123;
   --ob-violet-rgb: 124 58 237;
   --ob-orange-rgb: 172 79 0;
   --ob-shadow-rgb: 0 0 0;
@@ -42,34 +71,23 @@
   /* A pale highlight crosses readable gray text on light surfaces. */
   --ob-process-sweep-strong: #e4e4e7;
   --ob-process-sweep-soft: #71717a;
-  /* Conversation chrome: shared by the sidebar, transcript and its controls.
-     Separate roles leave settings, editors and work-detail surfaces unchanged. */
-  --ob-chat-bg: #f8f8f8;
-  --ob-chat-sidebar: #f0f0f0;
-  --ob-chat-panel: #ffffff;
-  --ob-chat-bubble: #eeeeef;
-  --ob-chat-text: #343438;
-  --ob-chat-subtle: #737378;
-  --ob-chat-muted: #95959a;
-  --ob-chat-line: rgb(20 20 24 / .065);
-  --ob-chat-border: rgb(20 20 24 / .13);
-  --ob-chat-hover: rgb(20 20 24 / .045);
-  --ob-chat-selected: rgb(20 20 24 / .078);
-  --ob-chat-button: #29292c;
-  --ob-chat-button-text: #fafafa;
+  --ob-chat-selected: #ececea;
+  --ob-rail: #f0f0ed;
+  --ob-rail-divider: #dadad7;
+  --ob-rail-text: #60605d;
 }
 html.dark {
-  --ob-bg-rgb: 22 22 22;
-  --ob-sidebar-rgb: 22 22 22;
-  --ob-header-rgb: 22 22 22;
-  --ob-surface-rgb: 32 32 32;
-  --ob-surface-raised-rgb: 43 43 43;
-  --ob-floating-control-rgb: 38 38 38;
-  --ob-surface-soft-rgb: 48 48 48;
-  --ob-text-rgb: 222 222 227;
-  --ob-text-strong-rgb: 244 244 245;
-  --ob-text-subtle-rgb: 163 163 173;
-  --ob-text-muted-rgb: 133 133 144;
+  --ob-bg-rgb: 25 26 27;
+  --ob-sidebar-rgb: 19 20 21;
+  --ob-header-rgb: 25 26 27;
+  --ob-surface-rgb: 25 26 27;
+  --ob-surface-raised-rgb: 37 38 40;
+  --ob-floating-control-rgb: 37 38 40;
+  --ob-surface-soft-rgb: 35 36 37;
+  --ob-text-rgb: 232 232 229;
+  --ob-text-strong-rgb: 243 243 241;
+  --ob-text-subtle-rgb: 177 177 174;
+  --ob-text-muted-rgb: 153 155 151;
   --ob-text-disabled-rgb: 102 102 112;
   --ob-text-inverse-rgb: 24 24 27;
   --ob-border-rgb: 255 255 255;
@@ -83,6 +101,14 @@ html.dark {
   --ob-blue-rgb: 96 165 250;
   --ob-success-rgb: 110 231 162;
   --ob-warning-rgb: 246 196 83;
+  --ob-apricot-rgb: 255 190 82;
+  --ob-apricot-ink: #452805;
+  --ob-apricot-text: #ffc366;
+  --ob-apricot-tint: #413322;
+  --ob-apricot-wash: #332a20;
+  --ob-apricot-edge: #634e36;
+  --ob-jade-rgb: 129 217 195;
+  --ob-indigo-rgb: 167 191 255;
   --ob-danger-rgb: 251 133 133;
   --ob-info-rgb: 163 163 173;
   --ob-violet-rgb: 180 154 248;
@@ -96,22 +122,26 @@ html.dark {
   --ob-scrollbar-hover: rgb(var(--ob-border-rgb) / .28);
   --ob-process-sweep-strong: #f4f4f5;
   --ob-process-sweep-soft: #858590;
-  --ob-chat-bg: #1c1c1e;
-  --ob-chat-sidebar: #161618;
-  --ob-chat-panel: #252527;
-  --ob-chat-bubble: #27272a;
-  --ob-chat-text: #d8d8dc;
-  --ob-chat-subtle: #98989e;
-  --ob-chat-muted: #82828a;
-  --ob-chat-line: rgb(255 255 255 / .065);
-  --ob-chat-border: rgb(255 255 255 / .13);
-  --ob-chat-hover: rgb(255 255 255 / .05);
-  --ob-chat-selected: rgb(255 255 255 / .095);
-  --ob-chat-button: #e6e6e9;
-  --ob-chat-button-text: #262628;
+  --ob-chat-selected: #2b2c2e;
+  --ob-rail: #0f1011;
+  --ob-rail-divider: #343538;
+  --ob-rail-text: #b2b3b7;
 }
 /* Re-evaluated from channels at the theme root. Consumers only choose roles. */
 :root, html.dark {
+  --ob-chat-bg: var(--ob-bg);
+  --ob-chat-sidebar: var(--ob-sidebar);
+  --ob-chat-panel: var(--ob-surface);
+  --ob-chat-bubble: var(--ob-surface-soft);
+  --ob-chat-text: var(--ob-text-strong);
+  --ob-chat-subtle: var(--ob-text-subtle);
+  --ob-chat-muted: var(--ob-text-muted);
+  --ob-chat-line: var(--ob-border);
+  --ob-chat-border: var(--ob-border-strong);
+  --ob-chat-hover: var(--ob-hover);
+  --ob-chat-button: var(--ob-text-strong);
+  --ob-chat-button-text: var(--ob-bg);
+
   --ob-bg: rgb(var(--ob-bg-rgb));
   --ob-sidebar: rgb(var(--ob-sidebar-rgb));
   --ob-header: rgb(var(--ob-header-rgb));
@@ -123,6 +153,7 @@ html.dark {
   --ob-text-strong: rgb(var(--ob-text-strong-rgb));
   --ob-text-subtle: rgb(var(--ob-text-subtle-rgb));
   --ob-text-muted: rgb(var(--ob-text-muted-rgb));
+  --ob-placeholder: var(--ob-text-subtle);
   --ob-text-disabled: rgb(var(--ob-text-disabled-rgb));
   --ob-text-inverse: rgb(var(--ob-text-inverse-rgb));
   --ob-blue: rgb(var(--ob-blue-rgb));

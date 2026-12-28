@@ -40,7 +40,6 @@ func TestSession(t *testing.T) {
 	sounds := make(chan sound, 4)
 	input := make(chan nativeInput, 32)
 	idrs := make(chan struct{}, 8)
-	bitrates := make(chan int, 8)
 	var clip string
 	clipOps := make(chan string, 8)
 	s := session{
@@ -62,9 +61,8 @@ func TestSession(t *testing.T) {
 		video: func(c context.Context, spec videoSpec, soft bool, out chan<- videoFrame) {
 			starts <- stream{c, spec, soft, out}
 		},
-		forceIDR:   func() { idrs <- struct{}{} },
-		setBitrate: func(kbps int) { bitrates <- kbps },
-		audio:      func(_ context.Context, enabled bool, out chan<- audioEvent) { sounds <- sound{enabled, out} },
+		forceIDR: func() { idrs <- struct{}{} },
+		audio:    func(_ context.Context, enabled bool, out chan<- audioEvent) { sounds <- sound{enabled, out} },
 	}
 	out := &output{queue: make(chan packet, 16)}
 	cmd := make(chan message)
@@ -133,7 +131,7 @@ func TestSession(t *testing.T) {
 	// Live bitrate update must NOT restart the encoder.
 	send(`{"t":"config","monitor":0,"fps":30,"kbps":9000,"height":1080,"audio":false,"control":true}`)
 	status("display")
-	if recv(t, bitrates) != 9000 || len(starts) != 0 {
+	if v.spec.targetKbps() != 9000 || len(starts) != 0 {
 		t.Fatal("live bitrate update restarted encoder")
 	}
 	// Live ForceKeyFrame must NOT restart the encoder.
@@ -160,7 +158,7 @@ func TestSession(t *testing.T) {
 	}
 	send(`{"t":"config","monitor":1,"fps":60,"kbps":9000,"height":1080,"audio":true,"control":true}`)
 	next := recv(t, starts)
-	if v.ctx.Err() == nil || next.spec.width != 1920 || next.spec.fps != 60 || next.spec.kbps != 9000 {
+	if v.ctx.Err() == nil || next.spec.width != 1920 || next.spec.fps != 60 || next.spec.kbps != 9000 || next.spec.targetKbps() != 9000 || v.spec.targetKbps() != 4500 {
 		t.Fatal("reconfigure")
 	}
 	send(key)
@@ -229,4 +227,127 @@ func TestStdin(t *testing.T) {
 	if *recv(t, ch).Text != "汉字" || recv(t, ch).Type != "release" || context.Cause(ctx) != io.EOF {
 		t.Fatal("stdin/EOF")
 	}
+}
+
+func TestPauseAndDisconnect(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(io.EOF)
+	commands := make(chan message, 8)
+	out := &output{queue: make(chan packet, 8)}
+	starts := make(chan videoSpec, 4)
+	released := make(chan bool, 4)
+	held := false
+	s := session{monitors: []monitor{{Name: "main", Width: 1600, Height: 1200}},
+		hold: func() { held = true },
+		video: func(ctx context.Context, spec videoSpec, _ bool, _ chan<- videoFrame) {
+			starts <- spec
+			<-ctx.Done()
+			released <- true
+		},
+	}
+	go s.run(ctx, cancel, commands, out)
+	cfg := decode(t, `{"t":"config","monitor":0,"control":true,"audio":false,"height":1080,"fps":30,"kbps":4500}`)
+	pause := decode(t, `{"t":"pause","paused":true}`)
+	resume := decode(t, `{"t":"pause","paused":false}`)
+	commands <- pause
+	commands <- cfg
+	cfg.FPS = 60
+	commands <- cfg
+	commands <- resume
+	if got := recv(t, starts); got.fps != 60 {
+		t.Fatal("hidden session encoded stale config")
+	}
+	commands <- resume
+	commands <- pause
+	recv(t, released)
+	commands <- decode(t, `{"t":"idr"}`)
+	commands <- decode(t, `{"t":"disconnect"}`)
+	p := recv(t, out.queue)
+	if !held || !bytes.Contains(p.data, []byte("disconnectAck")) || len(starts) > 0 {
+		t.Fatalf("disconnect or duplicate resume: %s", p.data)
+	}
+}
+
+func TestBlockedCaptureRequiresSoftwareWorker(t *testing.T) {
+	// Native code ignores cancellation. The original worker must tell the
+	// service how to restart, not silently close its pipe. The replacement
+	// must give up with a visible error rather than request a third worker.
+	software := false
+	for attempt := range 2 {
+		ctx, stop := context.WithCancelCause(context.Background())
+		defer stop(io.EOF)
+		commands := make(chan message)
+		var wire bytes.Buffer
+		out := startOutput(ctx, stop, &wire)
+		started := make(chan bool, 1)
+		unblock := make(chan struct{})
+		defer close(unblock)
+		s := session{software: software, monitors: []monitor{{Width: 800, Height: 600}},
+			video: func(_ context.Context, _ videoSpec, soft bool, _ chan<- videoFrame) {
+				started <- soft
+				<-unblock
+			},
+		}
+		go s.run(ctx, stop, commands, out)
+		commands <- decode(t, `{"t":"config","monitor":0,"control":false,"audio":false,"height":600,"fps":30,"kbps":4500}`)
+		if recv(t, started) != (attempt == 1) {
+			t.Fatal("wrong initial capture path", attempt)
+		}
+		select {
+		case <-out.done:
+		case <-time.After(9 * time.Second):
+			t.Fatal("blocked capture did not terminate")
+		}
+		if attempt == 0 {
+			if wire.Len() < 5 || string(wire.Bytes()[5:]) != `{"t":"_retrySoftware"}` {
+				t.Fatalf("lost restart reason: %v wire=%q", context.Cause(ctx), wire.Bytes())
+			}
+			software = true
+		} else if !strings.Contains(wire.String(), "桌面采集无响应") || !strings.HasSuffix(wire.String(), `{"t":"stop"}`) {
+			t.Fatalf("no terminal error after software timeout: %q", wire.Bytes())
+		}
+	}
+}
+
+func TestCaptureStopsResponding(t *testing.T) {
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(io.EOF)
+	commands := make(chan message)
+	out := &output{queue: make(chan packet, 8)}
+	input := make(chan nativeInput, 8)
+	starts := make(chan bool, 3)
+	frames := make(chan videoFrame, 1)
+	s := session{monitors: []monitor{{Width: 800, Height: 600}}, in: inputs{send: func(b []nativeInput) int { input <- b[0]; return len(b) }}, forceIDR: func() {}, video: func(c context.Context, spec videoSpec, soft bool, ch chan<- videoFrame) {
+		starts <- soft
+		for {
+			select {
+			case f := <-frames:
+				ch <- f
+			case <-c.Done():
+				return
+			}
+		}
+	}}
+	go s.run(ctx, stop, commands, out)
+	commands <- decode(t, `{"t":"config","monitor":0,"control":true,"audio":false,"height":600,"fps":30,"kbps":4500}`)
+	if recv(t, starts) {
+		t.Fatal("unexpected initial fallback")
+	}
+	frame := func() { frames <- videoFrame{"test", []byte{1}}; recv(t, out.queue); recv(t, out.queue) }
+	frame()
+	key := decode(t, `{"t":"key","code":"KeyA","down":true}`)
+	commands <- key
+	recv(t, input)
+	commands <- decode(t, `{"t":"idr"}`)
+	if recv(t, input) != keyboard(0, 30, 10) || !recv(t, starts) {
+		t.Fatal("missing key release or encoder recovery")
+	}
+	commands <- key
+	commands <- message{Type: "metrics"}
+	if len(input) != 0 {
+		t.Fatal("blind input while frozen")
+	}
+	frame()
+	commands <- key
+	recv(t, input)
 }

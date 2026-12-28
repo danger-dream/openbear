@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import { useVueFlow, VueFlow } from '@vue-flow/core';
 import '@vue-flow/core/dist/style.css';
 import { ElMessage } from 'element-plus';
-import { ArrowUpRight, Boxes, Cable, CornerDownRight, LayoutGrid, Link2, Maximize, Minus, MousePointer2, Network, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, ShieldCheck, Undo2, X } from '@lucide/vue';
+import { ArrowUpRight, Boxes, Cable, ChevronRight, CornerDownRight, LayoutGrid, Link2, Maximize, Minus, MousePointer2, Network, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, ShieldCheck, Undo2, X } from '@lucide/vue';
 import { flag, regionName } from '../serverHelpers.js';
 import { MeshApi } from './meshApi.js';
 import { directPeers, install, layout, loadPeers, mesh, meshError, meshErrorText, place, reloadDraft, removeFromMesh, ruleHover, save, saveLayout, summaryPeers } from './meshStore.js';
@@ -1251,7 +1251,7 @@ defineExpose({select, join, fit});
               </template>
               <button type="button" class="mesh-dock-close" aria-label="取消选择" @click="pick(null)"><X :size="16" /></button>
             </template>
-            <button v-else-if="!linking && !pathPick" type="button" class="mesh-dock-entry" @click="sheet = 'overview'">网格设置与访问规则<span aria-hidden="true">›</span></button>
+            <button v-else-if="!linking && !pathPick" type="button" class="mesh-dock-entry" @click="sheet = 'overview'">网格设置与访问规则<ChevronRight class="ob-action-icon" aria-hidden="true" /></button>
           </div>
         </template>
       </div>

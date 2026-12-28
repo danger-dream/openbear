@@ -1,6 +1,6 @@
 <script setup>
 import {computed, ref} from 'vue';
-import {SetUp, ArrowRight} from '@element-plus/icons-vue';
+import {Settings2 as SetUp, ChevronRight as ArrowRight} from "@lucide/vue";
 import {time} from '../../components/cron/cronConfig.js';
 const props = defineProps({message: {type: Object, required: true}});
 const open = ref(false);

@@ -73,6 +73,7 @@ _CONTROLLER_GROUPS = frozenset({"features", "updates"})
 
 
 def settings_specs_payload(managed: bool = False) -> dict[str, Any]:
+    hidden = set() if managed else {"web.failedLoginCooldownMinutes"}
     groups = []
     groups_by_key: dict[str, dict[str, Any]] = {}
     for key, (title, paths) in GROUPS.items():
@@ -81,7 +82,7 @@ def settings_specs_payload(managed: bool = False) -> dict[str, Any]:
         payload = {
             "key": key,
             "title": title,
-            "paths": [path for path in paths if path in SPECS],
+            "paths": [path for path in paths if path in SPECS and path not in hidden],
         }
         groups.append(payload)
         groups_by_key[key] = payload
@@ -99,7 +100,7 @@ def settings_specs_payload(managed: bool = False) -> dict[str, Any]:
         "domains": domains,
         "groups": groups,  # backward-compatible for older Web clients
         "specs": {path: _managed_spec(path, serialize_spec(spec)) if managed else serialize_spec(spec) for path, spec in SPECS.items()
-                  if not (managed and spec.group in _CONTROLLER_GROUPS)},
+                  if path not in hidden and not (managed and spec.group in _CONTROLLER_GROUPS)},
     }
 
 

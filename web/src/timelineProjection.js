@@ -1239,7 +1239,8 @@ export function projectOperationMessages(operations = [], options = {}) {
       // satisfy `isError`, so only the boolean can identify the failure itself
       // for display.
       const isFailure = payload.error === true;
-      if (text || isError) {
+      const presentations = Array.isArray(payload.presentations) ? payload.presentations : [];
+      if (text || isError || presentations.length) {
         finishActiveReasoning(turn, Number(op.createdAtMs || 0));
         mergeAnswerEvent(turn.events, {
           kind: "answer",
@@ -1252,7 +1253,7 @@ export function projectOperationMessages(operations = [], options = {}) {
           failure: isFailure,
           reasoningActive: false,
           operation: op,
-          message: { id: `${op.opId}:message`, eventKey: op.opId, turnUuid: turn.turnUuid, role: "assistant", content: helpers.answerContent(text), reasoning: "", error: isError, failure: isFailure, live: !payload.complete },
+          message: { id: `${op.opId}:message`, eventKey: op.opId, turnUuid: turn.turnUuid, role: "assistant", content: helpers.answerContent(text), ...(presentations.length ? {presentations} : {}), reasoning: "", error: isError, failure: isFailure, live: !payload.complete },
         });
       }
       continue;

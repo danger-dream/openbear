@@ -62,7 +62,7 @@ test('the task drawer scrolls edge to edge without sideways overflow', {skip:!ch
       await page.getByRole('button',{name:'更多会话操作'}).click();
       await page.locator('.mobile-tool-actions button:has(span:text-is("任务"))').click();
     } else {
-      await page.locator('.work-items-entry').click();
+      await page.getByRole('button', {name:'打开任务面板', exact:true}).click();
     }
     const drawer=page.locator('.work-items-drawer');
     await drawer.locator('.wi-card').waitFor();
@@ -155,6 +155,8 @@ test('a running task without children shows as being worked on', {skip:!chromium
   await dock.locator('.wi-dock-main').click();
   await dock.locator('.wi-dock-row.is-current',{hasText:'#4'}).waitFor();
   await capture(page,'work-items-running-dock.png');
+  await page.locator('.session-overview .task-row', {hasText:lone.title}).waitFor();
+  await page.getByRole('button', {name:'收起会话概览'}).click();
   await page.locator('.work-items-entry').click();
   await page.locator('.work-items-drawer .wi-card .wi-now',{hasText:'正在做'}).waitFor();
   await page.locator('.work-items-drawer .wi-focus-cur',{hasText:'#4'}).waitFor();

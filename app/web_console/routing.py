@@ -62,6 +62,10 @@ class WebAdminAppMixin:
         install_webhooks(app, self)
         from app.cron.http import install as install_cron
         install_cron(app, self)
+        from app.inner_apps.http import install as install_inner_apps
+        install_inner_apps(app, self)
+        from app.web_console.work_device import install as install_work_device
+        install_work_device(app, self)
         if getattr(self, "managed_runtime", None) is not None:
             from app.managed.http import install as install_managed
             install_managed(app, self, self.managed_runtime)

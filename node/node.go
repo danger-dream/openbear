@@ -11,6 +11,8 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -171,12 +173,15 @@ type Agent struct {
 	buildOnce sync.Once
 	buildHash string
 	updateMu  sync.Mutex
+	replaced  bool
 
 	browserOnce sync.Once
 	browser     *browserHost
 
-	desktopOnce sync.Once
-	desktop     *desktopManager
+	desktopOnce    sync.Once
+	desktop        *desktopManager
+	desktopAction  atomic.Bool // never send input into another request's consent dialog
+	clientCoreBusy atomic.Bool // one writer to the signed inbox, independent of desktop input
 
 	jobsOnce sync.Once
 	jobStore *jobStore
@@ -197,6 +202,7 @@ type Agent struct {
 }
 
 type envelope struct {
+	Build    string          `json:"build,omitempty"`
 	T        string          `json:"t"`
 	ID       string          `json:"id,omitempty"`
 	Method   string          `json:"method,omitempty"`
@@ -579,6 +585,8 @@ func (a *Agent) session(parent context.Context) error {
 			continue
 		}
 		switch message.T {
+		case "build.confirmed":
+			a.confirmBuild(message.Build)
 		case "close":
 			return notice(message.Code, message.Reason)
 		case "call":
@@ -607,6 +615,11 @@ func (a *Agent) sendHello(ch *channel, address string, onBackup bool) error {
 	hello := map[string]any{"t": "hello", "info": info, "caps": a.config().Capabilities, "version": Version,
 		"build": a.build(), "endpoint": address, "backup": onBackup, "features": Features,
 		"protocol": ProtocolVersion, "protocolMin": ProtocolMin, "front": a.config().Front}
+	if exe, err := a.executable(); err == nil {
+		if _, err := os.Lstat(replacedPath(exe)); err == nil {
+			hello["confirmBuild"] = true
+		}
+	}
 	if status := a.frontStatus(); status != nil {
 		hello["frontAccess"] = status
 	}
@@ -783,7 +796,7 @@ func (a *Agent) dispatch(ctx context.Context, m envelope) (result any, next erro
 		switch m.Method {
 		case "exec", "update", "fs.list", "fs.stat", "fs.read", "fs.write", "fs.writeSafe", "fs.edit", "fs.transfer", "fs.hash", "fs.cancel",
 			"job.start", "job.list", "job.status", "job.stop", "front.serve",
-			"desktop.status", "desktop.guide",
+			"desktop.status", "desktop.guide", "desktop.userInfo", "desktop.userExec", "desktop.interact", "desktop.clientCore", "fs.accessGuide",
 			"mesh.status", "mesh.install", "mesh.apply", "mesh.tls", "mesh.upgrade", "mesh.uninstall",
 			"mesh.prepare", "mesh.activate", "mesh.confirm", "mesh.abort":
 			return nil, nil, errors.New("capability_disabled")
@@ -814,6 +827,20 @@ func (a *Agent) dispatch(ctx context.Context, m envelope) (result any, next erro
 		result, err = a.frontServe(m.Params)
 	case "desktop.status", "desktop.guide":
 		result, err = a.desktopCall(ctx, m.Method, m.Params)
+	case "desktop.userInfo", "desktop.userExec", "desktop.interact", "desktop.clientCore", "fs.accessGuide":
+		if m.Method == "desktop.clientCore" {
+			if !a.clientCoreBusy.CompareAndSwap(false, true) {
+				return nil, nil, errors.New("desktop_busy")
+			}
+			defer a.clientCoreBusy.Store(false)
+		}
+		if m.Method == "desktop.interact" || m.Method == "fs.accessGuide" {
+			if !a.desktopAction.CompareAndSwap(false, true) {
+				return nil, nil, errors.New("desktop_busy")
+			}
+			defer a.desktopAction.Store(false)
+		}
+		result, err = desktopUserCall(ctx, m.Method, m.Params)
 	case "mesh.status", "mesh.install", "mesh.apply", "mesh.tls", "mesh.upgrade", "mesh.uninstall",
 		"mesh.prepare", "mesh.activate", "mesh.confirm", "mesh.abort", "mesh.probe":
 		result, err = a.meshCall(ctx, m.Method, m.Params)
@@ -972,6 +999,45 @@ func (a *Agent) publicIPs(ctx context.Context) (string, string, string) {
 	}
 	a.ipAt = time.Now()
 	return a.ipv4, a.ipv6, a.ipv4Proxy
+}
+
+// ownIPv4 tells whether addr is this machine's IPv4 rather than a proxy's exit: the one
+// services in China see, or abroad for a server the user puts outside China. An address
+// that is neither is looked up again first, at most once in ipRefreshCooldown, since the
+// line's own may have changed. With none known (a front asks no echo service, or every
+// lookup failed) any address is.
+func (a *Agent) ownIPv4(ctx context.Context, addr netip.Addr, abroad, bound bool) bool {
+	check := func() (ok, stale bool) {
+		a.ipMu.Lock()
+		defer a.ipMu.Unlock()
+		line, exit := a.ipv4, a.ipv4Proxy
+		if abroad && exit != "" {
+			line, exit = exit, line
+		}
+		switch addr.String() {
+		case line:
+			return true, false
+		case exit:
+			return false, false
+		}
+		// The echo lookups use the default route. A bound interface can have
+		// its own mapping; exclude only an identified proxy exit there.
+		if bound {
+			return true, false
+		}
+		return line == "", time.Since(a.ipAt) >= ipRefreshCooldown
+	}
+	ok, stale := check()
+	if ok || !stale {
+		return ok
+	}
+	if ch := a.currentChannel(); ch != nil {
+		a.refreshIPs(ctx, ch, true)
+	} else {
+		a.publicIPs(ctx)
+	}
+	ok, _ = check()
+	return ok
 }
 
 // pickPublicV4: the machine's IPv4, and the exit traffic abroad leaves from when the

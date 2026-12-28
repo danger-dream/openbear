@@ -44,6 +44,7 @@ function cleanMember(m) {
   for (const [k, v] of Object.entries(m)) {
     if (VIEW_MEMBER_KEYS.has(k) || v === undefined) continue;
     if (k === 'noTransit' && !v) continue;
+    if (k === 'stun' && !v) continue;
     if (k === 'announce' && v !== false) continue;
     if (k === 'publicPorts' && (!v || !Object.keys(v).length)) continue;
     out[k] = v;
@@ -73,6 +74,11 @@ export function move(list, index, delta) {
 // carry its reason after a colon ("invalid_config: self.address outside …").
 const MESH_ERRORS = {
   mesh_access_move_failed: '迁出接入点未成功，已保留旧网络和成员，没有下发配置或卸载',
+  stun_needs_update: '当前组网服务不支持穿透，请先更新节点并等待组网服务升级完成',
+  stun_requires_udp: '开启穿透服务需要先开启 UDP 监听端口',
+  stun_site_relay: '站点中转不对外宣告地址，不能提供穿透服务；如这台有公网 IP，请先把「中转类型」改为公网中转',
+  stun_not_announced: '已设为「不对外宣告」，不能提供穿透服务；请先在「对外地址」开启对外宣告',
+  stun_requires_endpoint: '开启穿透服务需要节点有可用的对外地址',
   mesh_change_requires_online_nodes: '重编号需要所有受影响节点在线并支持确认提交，请先连接或更新节点；旧网络未修改',
   mesh_change_recovering: '正在恢复旧网络，尚未收到全部节点的恢复确认，请等待节点重连',
   mesh_change_unconfirmed: '新网络未获全部节点确认，已撤回这次变更；未确认节点会按期限自主恢复旧配置',
@@ -808,11 +814,16 @@ export function eventView(e, member, members, keys = {}) {
   }
   case 'firewall.restored': return out('组网的防火墙规则被别的程序改动了，已经自动恢复', detail);
   case 'mtu.own': {
-    // "<iface> <mtu>: this node's own packets up to <n> bytes, the network's <m>", or "none: … up to the network's <m> bytes".
+    // "<iface> <mtu>: this node's own packets past <w> bytes in fragments and TCP within it, up to the network's <m>";
+    // from older nodes "<iface> <mtu>: this node's own packets up to <n> bytes, the network's <m>";
+    // or "none: … up to the network's <m> bytes[ whole]".
+    if ((r = /^(\S+) (\d+): .* past (\d+) bytes in fragments and TCP within it, up to the network's (\d+)$/.exec(detail))) {
+      return out(`本机网卡 ${r[1]} 的 MTU 是 ${r[2]}，装不下组网的满尺寸包：本机发出的组网包超过 ${r[3]} 字节的拆成两片发出，TCP 保持在 ${r[3]} 字节以内不拆，组网网卡和全网一样是 ${r[4]}`);
+    }
     if ((r = /^(\S+) (\d+): .* up to (\d+) bytes, the network's (\d+)$/.exec(detail))) {
       return out(`本机网卡 ${r[1]} 的 MTU 是 ${r[2]}，装不下组网的满尺寸包：本机发出的组网包上限调到 ${r[3]} 字节（全网 ${r[4]}）`, '', {tone: 'warn'});
     }
-    if ((r = /^none: .* up to the network's (\d+) bytes$/.exec(detail))) return out(`本机网卡装得下组网的满尺寸包，本机发出的组网包上限回到全网的 ${r[1]} 字节`, '', {tone: 'ok'});
+    if ((r = /^none: .* up to the network's (\d+) bytes( whole)?$/.exec(detail))) return out(`本机网卡装得下组网的满尺寸包，本机发出的组网包上限回到全网的 ${r[1]} 字节`, '', {tone: 'ok'});
     return out('本机组网包上限变了', detail);
   }
   case 'gateway.standby': {

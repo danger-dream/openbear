@@ -10,16 +10,18 @@ import postcss from 'postcss';
 const source = fs.readFileSync(new URL('./ConsoleComposer.vue', import.meta.url), 'utf8');
 const editor = fs.readFileSync(new URL('../../references/ReferenceEditor.vue', import.meta.url), 'utf8');
 const between = (source, start, end) => { const a = source.indexOf(start), b = source.indexOf(end, a + start.length); assert.ok(a >= 0 && b > a); return source.slice(a, b); };
+const displaySource = fs.readFileSync(new URL('./display.js', import.meta.url), 'utf8');
+const fmtTokens = vm.runInNewContext(between(displaySource, 'function trimCompactNumber(', 'export function fmtBytes(').replace('export ', '') + '\nfmtTokens');
 const walk = nodes => (nodes || []).flatMap(node => [node, ...walk(Array.isArray(node.children) ? node.children : [])]);
 const ast = walk(baseParse(parse(source).descriptor.template.content).children);
 const attachmentTemplate = ast.find(node => node.type === 1 && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'attachment-strip'));
 const editorTemplate = ast.find(node => node.type === 1 && node.tag === 'ReferenceEditor');
 const sendTemplate = ast.find(node => node.type === 1 && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'send-button'));
 async function render(template, bindings) {
-  bindings = {stopButtonShape: 'square', ...bindings};
+  bindings = {stopButtonShape: 'square', emptyUsage: false, desktopClient: false, fmtTokens, ...bindings};
   let tree; const slotTrees = [];
   const compiled = compile(template.loc.source), app = createSSRApp({ render() { tree = compiled.call(this, bindings, []); return tree; } });
-  for (const name of ['Close', 'Document', 'Promotion', 'Layers', 'Coins', 'Clock3', 'ArrowDown']) app.component(name, { render: () => h('svg') });
+  for (const name of ['Close', 'Document', 'Promotion', 'ArrowDown']) app.component(name, { render: () => h('svg') });
   app.component('ElImage', { render: () => h('img') });
   app.component('ElTooltip', { inheritAttrs: false, render() { const nodes = this.$slots.default?.() || []; slotTrees.push(...nodes); return nodes; } });
   app.component('ReferenceEditor', { render: () => h('div') });
@@ -27,25 +29,49 @@ async function render(template, bindings) {
   const html = await renderToString(app); return { html, nodes: walk([tree, ...slotTrees]) };
 }
 
-test('mobile footer keeps context, then icon-only Tokens/cache, cost and duration in order with accessible labels', async () => {
+test('usage strip retains the phone context meter and key totals, opens the same details and does not count cache twice', async () => {
   const template = ast.find(node => node.type === 1 && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'composer-usage-summary'));
-  const props = {contextUsage:{used:125000},tokensText:'75.5M',cachePercentText:'96.0%',durationText:'12m34s',costText:'$3.45678'};
+  const props = {contextUsage:{used:125000,compactionCount:3},tokenParts:{input:75100000,output:400000,cache:72096000},tokensText:'75.5M',tokensDetail:'输入、输出及缓存明细',cachePercentText:'96.0%',durationText:'12m34s',costText:'$3.45678'};
+  const calls = [];
   for (const values of [{}, {durationText:'250m08s',costText:'$106.91340'}, {durationText:'—',costText:'—'}]) {
     Object.assign(props, values);
-    const {html} = await render(template, {props});
+    const {html,nodes} = await render(template, {props,phone:true,emit:event=>calls.push(event)});
     assert.ok(html.includes(`总耗时 ${props.durationText}`));
     assert.ok(html.includes(`总花费 ${props.costText}`));
     assert.match(html, /context-usage-trigger/);
     assert.match(html, /125000/);
-    assert.match(html, /75\.5M（96\.0%）/);
-    assert.match(html, /aria-label="总 Tokens 75\.5M；缓存命中率 96\.0%"/);
-    assert.equal((html.match(/<svg/g)||[]).length,3);
+    assert.match(html, /总 Tokens 75\.5M；缓存命中率 96\.0%/);
+    assert.match(html, /title="输入、输出及缓存明细"/);
+    assert.match(html, /读取缓存 72,096,000 Tokens · 会话累计读缓存 Tokens \/ 累计完整输入 Tokens/);
+    assert.doesNotMatch(html,/<svg|ChartNoAxesCombined/i);
     const visibleText=html.replace(/<[^>]*>/g,'');
-    assert.doesNotMatch(visibleText,/Tokens|总耗时|总花费|压缩/);
+    assert.match(visibleText,/用量 75\.5M Tokens.*输入 75\.1M.*输出 400K.*缓存 96\.0%.*压缩 3 次/);
+    assert.ok(visibleText.includes('耗时 '+props.durationText));
+    assert.ok(visibleText.includes('费用 '+props.costText));
     assert.ok(visibleText.indexOf('125000')<visibleText.indexOf('75.5M'));
-    assert.ok(visibleText.indexOf('75.5M')<visibleText.indexOf(props.costText));
-    if(props.costText!==props.durationText) assert.ok(visibleText.indexOf(props.costText)<visibleText.indexOf(props.durationText));
+    assert.ok(visibleText.indexOf('75.5M')<visibleText.indexOf(props.durationText));
+    if(props.costText!==props.durationText) assert.ok(visibleText.indexOf(props.durationText)<visibleText.indexOf(props.costText));
+    nodes.find(n=>n.props?.class==='composer-totals').props.onClick();
+    assert.equal(calls.pop(),'open-usage');
   }
+});
+
+test('desktop summary presents seven labelled values, abbreviating all three token totals consistently', async () => {
+  const template = ast.find(node => node.type === 1 && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'composer-usage-summary'));
+  const tokenParts = {input:235052906, output:597001, cache:231052906};
+  const props = {contextUsage:{compactionCount:2},tokenParts,tokensText:fmtTokens(tokenParts.input + tokenParts.output),cachePercentText:'98.3%',durationText:'3:22:44',costText:'$194.401'};
+  const {html} = await render(template, {props,phone:false,emit(){}});
+  assert.doesNotMatch(html, /<svg|context-usage-trigger/);
+  const totals = [...html.matchAll(/<span class="composer-total[^"]*"[^>]*>([^<]+)<b>(.*?)<\/b>/g)].map(m=>(m[1]+m[2]).replace(/<[^>]*>/g,''));
+  assert.deepEqual(totals,['用量 235.65M Tokens','输入 235.05M','输出 597K','缓存 98.3%','压缩 2 次','耗时 3:22:44','费用 $194.401']);
+});
+
+test('the phone usage strip does not contain a second jump target when reading history', async () => {
+  const template = ast.find(node => node.type === 1 && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'composer-usage-summary'));
+  const {html} = await render(template, {phone:true, props:{tokenParts:{}, awayFromBottom:true}});
+  assert.doesNotMatch(html, /回到最新消息|composer-jump/);
+  assert.match(html, /context-usage-trigger/);
+  assert.match(html, /composer-totals/);
 });
 
 test('actual attachment remove button has a filename, stops preview bubbling and emits only the selected attachment', async () => {
@@ -104,7 +130,7 @@ test('touch keyboard Enter inserts a hard break before ReferenceEditor sends; de
   const breaks = [], calls = [], props = { canSend: true, draft: 'draft', conversationUuid: 'A' };
   let touch = true, suggestion = false;
   const composerTextarea = ref({ editor: { view: { composing: false }, commands: { insertContent: node => breaks.push(node) } } });
-  const c = vm.createContext({ composerTextarea, window: { matchMedia: () => ({ matches: touch }) }, document: { querySelector: () => suggestion ? {} : null } });
+  const c = vm.createContext({ desktopClient: false, composerTextarea, window: { matchMedia: () => ({ matches: touch }) }, document: { querySelector: () => suggestion ? {} : null } });
   vm.runInContext(between(source, 'function onComposerKeydownCapture(', 'function scheduleRunConfigPosition('), c);
   const { nodes } = await render(editorTemplate, { props, composerTextarea, emit: (...args) => calls.push(args), onPaste() {}, onComposerKeydownCapture: c.onComposerKeydownCapture, scheduleRunConfigPosition() {}, onComposerFocusOut() {}, composerFocused: false });
   const node = nodes[0];
@@ -139,7 +165,8 @@ test('touch keyboard Enter inserts a hard break before ReferenceEditor sends; de
   suggestion = true; assert.equal(key().prevented, undefined);
   suggestion = false; touch = false; assert.equal(key().prevented, undefined);
   assert.equal(breaks.length, 1, 'only plain mobile Enter inserts a break');
-  touch=true;event=key();reference.event=event;
+  c.desktopClient=true; assert.equal(key().prevented,undefined,'touch-capable desktop client keeps Enter to send');
+  c.desktopClient=false; touch=true;event=key();reference.event=event;
   assert.equal(event.prevented,true,'plain touch Enter stays a newline');
   touch=false;event=key();reference.event=event;
   assert.equal(vm.runInContext('onKey(view,event)',reference),true,'desktop Enter still sends');
@@ -168,7 +195,7 @@ test('open desktop run-config popover follows composer focusout and visual viewp
   let stopWatch;
   const runConfigPopperOptions = ref({});
   const c = vm.createContext({ props, runConfigDesktopVisible, runConfigPopover, runConfigPopperOptions, runConfigContent: ref(null), window: win, nextTick, watch: (...args) => { stopWatch = watch(...args); } });
-  vm.runInContext('let runConfigPositionFrame = 0;\n' + between(source, 'function scheduleRunConfigPosition(', 'onMounted(() => {'), c);
+  vm.runInContext('let runConfigPositionFrame = 0;\n' + between(source, 'function scheduleRunConfigPosition(', 'let appAskGeneration ='), c);
   props.modelMenuOpen = true; runConfigDesktopVisible.value = true; await nextTick(); await nextTick(); flushFrame(); await nextTick();
   assert.deepEqual(positions, [80]);
   assert.equal(runConfigPopperOptions.value.strategy, 'absolute');

@@ -49,7 +49,7 @@ defineExpose({pause: () => audio.value?.pause()});
 .audio-player-time { flex: none; color: var(--ob-text-subtle); font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; }
 .audio-player-seek { flex: 1; min-width: 48px; height: 20px; margin: 0; accent-color: var(--ob-violet); cursor: pointer; }
 .audio-player-seek:disabled { cursor: default; opacity: .5; }
-.audio-player-rate { flex: none; min-width: 40px; height: 32px; padding: 0 6px; border: 0; border-radius: 16px; background: transparent; color: var(--ob-text-subtle); font: 600 12px/1 ui-monospace, SFMono-Regular, Consolas, monospace; cursor: pointer; }
+.audio-player-rate { flex: none; min-width: 40px; height: 32px; padding: 0 6px; border: 0; border-radius: 16px; background: transparent; color: var(--ob-text-subtle); font: 600 12px/1 var(--ob-font-mono); cursor: pointer; }
 .audio-player-rate:hover { background: var(--ob-hover); color: var(--ob-text-strong); }
 .audio-player button:focus-visible, .audio-player-seek:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: 2px; }
 </style>

@@ -253,6 +253,10 @@ class WebAdminConversationsMixin:
         extensions: dict[str, Any] | None = None,
         assistant: bool = False,
         assistant_scope: str = "",
+        default_work_server_id: str = "",
+        default_work_enrolled_ms: int | None = None,
+        work_device: dict | None = None,
+        copy_work_device_from: str = "",
     ) -> dict[str, Any]:
         conv_uuid = conversation_uuid or str(uuid.uuid4())
         config = run_config if isinstance(run_config, dict) else {}
@@ -310,6 +314,10 @@ class WebAdminConversationsMixin:
                             "INSERT OR IGNORE INTO sessions (chat_id, created_at, updated_at) VALUES (?,?,?)",
                             (internal, ts, ts),
                         )
+                        if not assistant and origin_kind == 'user' and (default_work_server_id or copy_work_device_from or work_device is not None):
+                            from app.web_console.work_device import initialize
+                            await initialize(self, conn, owner_chat_id, conv_uuid, default_work_server_id, copy_work_device_from,
+                                             enrolled_ms=default_work_enrolled_ms, override=work_device)
                         if getattr(self, "extensions", None) is not None:
                             await self.extensions.insert_initial(conn, conv_uuid, extensions)
                         await conn.execute(
@@ -618,6 +626,7 @@ class WebAdminConversationsMixin:
                         "prompt_template": source.get("prompt_template") or ""},
             folder_uuid=str(source.get("folder_uuid") or ""),
             extensions=await self._extensions_copy(old_uuid),
+            copy_work_device_from=old_uuid,
         )
         new_uuid = str(new_row.get("conversation_uuid") or "")
         new_internal = int(new_row.get("internal_chat_id") or 0)
@@ -1001,6 +1010,8 @@ class WebAdminConversationsMixin:
         except Exception:
             await self.db.conn.rollback()
             with contextlib.suppress(Exception):
+                from app.web_console.work_device import forget_default
+                await forget_default(self.db.conn, owner_chat_id, new_uuid)
                 await self.db.conn.execute("DELETE FROM web_conversations WHERE conversation_uuid=?", (new_uuid,))
                 await self.db.conn.execute("DELETE FROM sessions WHERE chat_id=?", (new_internal,))
                 await self.db.conn.commit()

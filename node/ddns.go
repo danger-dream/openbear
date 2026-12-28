@@ -77,6 +77,9 @@ type ddnsProbeIn struct {
 	Cmd          string        `json:"cmd"`
 	V6Select     *ddnsSelectIn `json:"v6Select"`
 	AllowPrivate bool          `json:"allowPrivate"`
+	// Abroad: the user puts this server outside China, so its own IPv4 is the one services
+	// abroad see (the controller's node_hello takes it so too).
+	Abroad bool `json:"abroad"`
 }
 
 // ddnsSelect picks one of a NIC's usable IPv6 addresses. Index counts from 1,
@@ -100,13 +103,14 @@ type ddnsSpec struct {
 	cmd                 string
 	sel                 ddnsSelect
 	allowPrivate        bool
+	abroad              bool
 }
 
 // spec checks one probe; watch adds the key, interval and confirm count that
 // a one-off diagnosis has no use for.
 func (in ddnsProbeIn) spec(watch bool) (ddnsSpec, error) {
 	s := ddnsSpec{key: in.Key, family: in.Family, method: in.Method, bindIface: in.BindIface, iface: in.Iface,
-		cmd: in.Cmd, allowPrivate: in.AllowPrivate}
+		cmd: in.Cmd, allowPrivate: in.AllowPrivate, abroad: in.Abroad}
 	switch in.Family {
 	case "v4":
 	case "v6":

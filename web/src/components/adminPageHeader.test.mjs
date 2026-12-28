@@ -8,7 +8,7 @@ import {parse, compileScript, compileTemplate, compileStyle} from '@vue/compiler
 import {baseParse} from '@vue/compiler-dom';
 import postcss from 'postcss';
 import {ElButton, ElCheckbox, ElSwitch} from 'element-plus';
-import {Plus, Refresh, InfoFilled} from '@element-plus/icons-vue';
+import {Info, RefreshCw} from '@lucide/vue';
 
 const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 const header = parse(read('./AdminPageHeader.vue')).descriptor;
@@ -47,24 +47,24 @@ async function render(markup, scope, components = {}) {
   const instance = Vue.createSSRApp({render() { tree = compiled.call(this, scope, []); return tree; }});
   // The filters' selects need Element Plus's id and z-index providers under SSR; their markup is not under test here.
   const ElSelect = {render() { return Vue.h('select', this.$slots.default?.()); }}, ElOption = {render() { return Vue.h('option'); }};
-  for (const [name, component] of Object.entries({ElButton, ElCheckbox, ElOption, ElSelect, ElSwitch, Plus, Refresh, InfoFilled, ...components})) instance.component(name, component);
+  for (const [name, component] of Object.entries({ElButton, ElCheckbox, ElOption, ElSelect, ElSwitch, Info, RefreshCw, ...components})) instance.component(name, component);
   instance.config.warnHandler = message => assert.fail(message);
   const html = await renderToString(instance);
   return {html, tree, nodes: walk([tree])};
 }
 
-test('shared header compiles and keeps one bounded 66px/60px header with neutral tokens', () => {
+test('shared header compiles and keeps one bounded 56px/52px header with neutral tokens', () => {
   const script = compileScript(header, {id:'admin-header'});
   assert.deepEqual(compileTemplate({source:header.template.content, filename:'AdminPageHeader.vue', id:'admin-header', compilerOptions:{bindingMetadata:script.bindings}}).errors, []);
   for (const style of header.styles) assert.deepEqual(compileStyle({source:style.content, filename:'AdminPageHeader.vue', id:'admin-header', scoped:true}).errors, []);
   for (const width of [320, 360, 390, 430, 760, 761, 1024, 1440]) {
     const phone = width <= 760;
-    assert.equal(css(header, '.admin-page-header', width).height, phone ? 'calc(60px + env(safe-area-inset-top, 0px))' : '66px');
+    assert.equal(css(header, '.admin-page-header', width).height, phone ? 'calc(52px + env(safe-area-inset-top, 0px))' : '56px');
     assert.equal(css(header, '.admin-page-header', width).background, 'var(--ob-chat-bg)');
     assert.equal(css(header, '.admin-page-header', width).flex, 'none');
-    assert.equal(css(header, '.admin-header-title', width)['font-size'], '13px');
-    assert.equal(css(header, '.admin-header-title', width)['font-weight'], '500');
-    assert.equal(css(header, '.admin-header-navigation', width).display, phone ? 'flex' : 'none');
+    assert.equal(css(header, '.admin-header-title', width)['font-size'], 'var(--ob-size-nav)');
+    assert.equal(css(header, '.admin-header-title', width)['font-weight'], 'var(--ob-weight-title)');
+    assert.equal(css(header, '.admin-header-navigation', width).display, 'flex');
     assert.equal(css(header, '.admin-header-more', width).display, phone ? 'grid' : 'none');
     if (phone) {
       assert.equal(css(header, '.admin-header-actions', width).position, 'absolute');
@@ -132,6 +132,7 @@ test('skill and MCP pages forward navigation/readiness and retain primary, refre
   for (const name of names) {
     const node = ast(pages[name]).find(n => n.tag === 'AdminPageHeader'); assert.ok(node, name);
     const called = [], scope = Vue.reactive({
+      Info:Vue.markRaw(Info), RefreshCw:Vue.markRaw(RefreshCw),
       summary:{enabled:true}, mcpToggling:false, settingsEntryAvailable:true, settingsHref:'/settings?section=system-settings&setting=mcp.installDir', mcpSettingPaths:['mcp.installDir'], loading:false, reloading:false, installOpen:false,
       emit:(...args) => called.push(args), openEdit:row => called.push(['edit', row]), refresh:() => called.push(['refresh']), load:() => called.push(['load']), clearSelection:() => called.push(['clear']), reloadSkills:() => called.push(['reloadSkills']), reloadMcp:() => called.push(['reloadMcp']), setMcpEnabled:value => called.push(['setMcpEnabled', value]),
       $slots:{'mobile-navigation':() => [Vue.h('button', {'aria-label':'打开导航'}, '导航')]},

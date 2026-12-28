@@ -34,6 +34,7 @@ def fixture_source(root, version="1.2.4"):
     put(root / "uv.lock", f'version=1\n[[package]]\nname="openbear"\nversion="{version}"\nsource={{virtual="."}}\n')
     for name in ("openbear.service", "openbear.json.example", "README.md"):
         put(root / name, "{}")
+    shutil.copy2(ROOT / "LICENSE", root)
     put(root / "scripts/install.sh", "#!/bin/bash\necho installer\n")
     put(root / "scripts/runtime.py", "# retained runtime helper\n")
     put(root / "scripts/smoke_release_login.py", "# fake Docker executes only the test simulation\n")
@@ -403,6 +404,7 @@ def test_package_actual_candidate_classifier_validator_unique_zip_and_smoke(conf
     assert result["zipSha256"] == build.sha256(assets / "openbear-1.2.4.zip")
     with zipfile.ZipFile(assets / "openbear-1.2.4.zip") as archive:
         names = archive.namelist()
+        assert archive.read("LICENSE") == (ROOT / "LICENSE").read_bytes()
         assert "scripts/runtime.py" in names
         assert "benchmark-package/ip.check.place/v0.1.0/main/ref/cookies.txt" in names
         assert "benchmark-package/tcpquality/v0.1.0/manifest.json" in names

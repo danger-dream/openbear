@@ -39,7 +39,7 @@ for (const target of targets) {
       authMode: Vue.ref('controller'), authModeError: Vue.ref(''), loadAuthMode: async () => 'controller',
       ElMessage: {success() {}, error(message) {assert.fail(message);}},
       Api: {
-        async loginStart() {calls.push('start'); return {requestUuid: 'request', expiresIn: 300};},
+        async loginStart() {calls.push('start'); return {requestUuid: 'request', confirmCode: 'K7M2', expiresIn: 300};},
         async loginStatus() {calls.push('status'); return {status: 'approved'};},
         async consumeLogin() {calls.push('consume');},
         async authSession() {calls.push('session'); return {ok: true};},
@@ -50,7 +50,7 @@ for (const target of targets) {
       }),
     });
     vm.runInContext(descriptor.scriptSetup.content.replace(/^import .*;\n/gm, ''), context);
-    await vm.runInContext('state.secret = "test-only"; submit()', context);
+    await vm.runInContext('submit()', context);
     assert.equal(redirects.length, 1); // No premature redirect before session verification.
     await callbacks.shift()();
     assert.deepEqual(calls, ['start', 'status', 'consume', 'session']);

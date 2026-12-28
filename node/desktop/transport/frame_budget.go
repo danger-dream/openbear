@@ -18,3 +18,26 @@ func (b *FrameBudget) Observe(active Config, delivered, keys uint64) bool {
 	b.Ceiling = max(15, active.FPS*3/4)
 	return true
 }
+
+// A lone drop resets recovery but is not a congestion streak. Idle time is
+// not evidence of spare bandwidth either.
+func observeNetwork(bad, good int, lost, delivered uint64) (int, int) {
+	if lost > 1 || (lost == 1 && delivered < 8) {
+		return bad + 1, 0
+	}
+	if lost == 1 || delivered == 0 {
+		return max(0, bad-1), 0
+	}
+	return max(0, bad-1), good + 1
+}
+
+func adaptNetwork(active, desired Config, ceiling int, congested bool) Config {
+	if congested {
+		active.Kbps = max(min(700, desired.Kbps), active.Kbps*2/3)
+		active.FPS = max(min(15, desired.FPS), active.FPS*3/4)
+	} else {
+		active.Kbps = min(desired.Kbps, active.Kbps*5/4)
+		active.FPS = min(ceiling, active.FPS+8)
+	}
+	return active
+}

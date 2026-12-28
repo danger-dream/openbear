@@ -1,10 +1,12 @@
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import {Bell} from "@lucide/vue";
+import { ArrowUp, Bell, Bot, Brain, Check, ChevronRight, Globe, ListChecks, Paperclip, Plus, Puzzle, RefreshCw, Search, Shield, SlidersHorizontal, Sparkles, SquarePen, Webhook, Wrench, X } from "@lucide/vue";
 import { Api, apiError } from "../api";
 import { authMode } from '../authMode.js';
+import SettingsValueDialog from "./SettingsValueDialog.vue";
 import ModelOrderPicker from "../components/ModelOrderPicker.vue";
+import {shortcut} from '../desktopClient.js';
 import DeviceNotifications from "../pwa/DeviceNotifications.vue";
 import SystemExtensionDefaults from "../components/SystemExtensionDefaults.vue";
 import { settingDisplayValue, settingStorageValue, settingRangeLabel } from "./settingsDisplay.js";
@@ -13,8 +15,10 @@ import { mobileSelectOptions } from "../mobileSelect.js";
 import { usePageSubject } from "../assistant/pageRegistry.js";
 import { useResourceChanges } from "../assistant/resourceChanges.js";
 
+const props = defineProps({desktopSettings: {type: Boolean, default: false}, desktopTarget: Object, restarting: Boolean});
+const emit = defineEmits(['restart']);
+const DesktopSystem = defineAsyncComponent(() => import('./desktopSystem/DesktopSystem.vue'));
 const webhookEnvironment = ref(null);
-const webhookSettingFailures = reactive({});
 const MdEditor = defineAsyncComponent(() => import("../components/AdaptiveMdEditor.vue"));
 const PromptTemplateEditor = defineAsyncComponent(() => import("../components/PromptTemplateEditor.vue"));
 const userMessageTemplateCompletionRoots = ['time', 'message', 'conversation', 'runtimeInfo.model', 'runtimeInfo.host', 'runtimeInfo.os', 'folderWorkspaceDir'];
@@ -28,6 +32,9 @@ function builtinPrompt(spec) {
 }
 
 const loading = ref(false);
+const loaded = ref(false);
+const loadError = ref('');
+const systemExtensions = ref(null);
 const saving = reactive({});
 const domains = ref([]);
 const specs = ref({});
@@ -36,13 +43,23 @@ const masked = ref({});
 const usingBuiltin = ref({});
 const draft = reactive({});
 const activeDomain = ref("agent");
-watch(() => activeDomain.value, async domain => {
-  if (domain !== 'webhooks') return;
+async function loadWebhookEnvironment() {
   try { webhookEnvironment.value = await Api.webhookEnvironment(); } catch { webhookEnvironment.value = null; }
+}
+watch(activeDomain, domain => {
+  if (domain === 'webhooks' && !props?.desktopSettings) void loadWebhookEnvironment();
 });
 const query = ref("");
+const searchTerm = computed(() => query.value.trim());
 const revision = ref(0);
 const editingPath = ref("");
+const editingSpec = computed(() => specs.value[editingPath.value]);
+// Keep a scalar editor separate from the persisted row and any in-flight refresh of other fields.
+const editorOpen = ref(false);
+const editValue = ref("");
+const editError = ref("");
+let editOrigin;
+const savedNotice = ref(null);
 const editingPromptPath = ref("");
 const promptPreviewOpen = ref(false);
 const promptPreviewText = ref("");
@@ -51,8 +68,30 @@ const promptPreviewIsTemplate = ref(false);
 const previewingPrompt = ref("");
 const testingNotification = ref(false);
 const testingBrowser = ref(false);
+const changingNotices = ref(false);
+const notices = props?.desktopSettings ? null : inject('desktopNotifications', null);
+const setNotices = notices?.setEnabled;
+async function toggleDesktopNotices(event) {
+  if (!event.isTrusted || changingNotices.value) return;
+  changingNotices.value = true;
+  try {
+    const updated = await setNotices(!desktopNotices.value);
+    if (typeof updated !== 'boolean') throw new Error();
+    desktopNotices.value = updated;
+  } catch { ElMessage.error('未能保存桌面通知设置，请重试。'); }
+  finally { changingNotices.value = false; }
+}
+const desktopNotices = ref(notices?.enabled?.());
+if (notices?.enabled) {
+  let stop;
+  onMounted(() => { stop = notices.onChange?.(() => { desktopNotices.value = notices.enabled(); }); });
+  onBeforeUnmount(() => stop?.());
+}
 const browserProbe = ref(null);
-const browserProbeState = computed(() => browserProbe.value?.endpoint === String(draft['browser.mainEndpoint'] || '').trim() ? browserProbe.value : null);
+const browserEditResult = ref(null);
+watch(browserEditResult, result => result?.scrollIntoView({block: 'nearest'}), {flush: 'post'});
+const browserEndpoint = computed(() => String(editingPath.value === 'browser.mainEndpoint' ? editValue.value : draft['browser.mainEndpoint'] || '').trim());
+const browserProbeState = computed(() => browserProbe.value?.endpoint === browserEndpoint.value ? browserProbe.value : null);
 const compressionModels = ref([]);
 const extensionOptions = ref([]);
 const newConversationModel = ref("");
@@ -89,10 +128,11 @@ async function saveAssistantExtensions(spec) {
   if (isDirty(spec) && !saving[spec.path]) await save(spec);
 }
 async function selectAssistantModel(spec, value) {
-  if (!(await selectOption(spec, value))) return;
+  if (!(await selectOption(spec, value))) return false;
   const levelSpec = specs.value?.["assistant.thinkingLevel"], fastSpec = specs.value?.["assistant.fastMode"];
   if (levelSpec && draft[levelSpec.path] && assistantThinkingValue.value !== draft[levelSpec.path]) await selectOption(levelSpec, "");
   if (fastSpec && draft[fastSpec.path] && !assistantFastSupported.value) await toggleBool(fastSpec);
+  return true;
 }
 
 
@@ -103,35 +143,40 @@ const selectOptions = {
   ],
 };
 
-const vAutofocus = {
-  mounted(el) {
-    const input = el.querySelector?.("input, textarea") || el;
-    requestAnimationFrame(() => {
-      input?.focus?.();
-      input?.select?.();
-    });
-  },
+const domainIcons = computed(() => ({
+  agent: Bot, tools: Wrench, work_items: ListChecks, assistant: Sparkles, features: Puzzle, updates: ArrowUp,
+  browser: Globe, memory: Brain, media: Paperclip, notifications: Bell, web: Shield, webhooks: Webhook, interface: SlidersHorizontal,
+}));
+const refreshTarget = inject('settingsRefreshTarget', null);
+const settingsContent = ref(null);
+const expandedDetails = reactive(new Map());
+// Short reading labels only. The full server text stays searchable and is shown in details.
+const summaries = {
+  'agent.maxRunWallSeconds': '设为 0 时不限制单轮时长。',
+  'agent.noProgressRounds': '连续重复相同调用时先提醒，仍无进展再停止本轮。',
+  'models.namingModels': '生成会话标题。默认优先用预计费用最低的计费模型。',
+  'agent.namingTimeoutS': '单次生成会话标题的最长等待时间。',
+  'agent.namingMaxRetries': '首次失败后额外尝试的次数。',
+  'agent.namingMaxTurns': '用于命名的最近对话轮数。设为 0 时读取全部。',
+  'agent.namingMaxChars': '命名时保留完整用户输入，优先裁剪助手输出。',
 };
-
-const domainIcons = {
-  agent: 'M8 4h8v4H8zM5 8h14v12H5zM9 12v2m6-2v2M9 17h6M2 11v5m20-5v5',
-  tools: 'm8 5-5 7 5 7m8-14 5 7-5 7M14 3l-4 18',
-  work_items: 'M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11',
-  browser: 'M3 4h18v16H3zM3 9h18M7 6.5h.01M11 6.5h.01',
-  memory: 'M5 3h14v18H5zM9 7h6M9 11h6M9 15h4',
-  media: 'M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M16 8h.01',
-  web: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18',
-  interface: 'M3 4h18v16H3zM3 9h18M9 9v11',
-  features: 'M8 7h8a5 5 0 0 1 0 10H8A5 5 0 0 1 8 7m8 2.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5',
-  updates: 'M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4M12 8v4l3 2',
-  webhooks: 'M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4',
-};
+function detailsOpen(spec) {
+  if (expandedDetails.has(spec.path)) return expandedDetails.get(spec.path);
+  // Reveal hidden matches (including deep links) and live model-order feedback.
+  const q = searchTerm.value.toLowerCase();
+  if (q && !String(spec.title || "").toLowerCase().includes(q)) return true;
+  return spec.path === 'models.namingModels' && Boolean(draft[spec.path]?.length || isDirty(spec));
+}
+watch([activeDomain, searchTerm], () => {
+  expandedDetails.clear();
+  settingsContent.value?.scrollTo?.({top: 0, behavior: 'instant'});
+}, {flush: 'post'});
 
 function okOrThrow(data) { if (data?.ok === false) throw new Error(data.error || "操作失败"); return data; }
 function matchesQuery(spec) {
-  const q = query.value.trim().toLowerCase();
+  const q = searchTerm.value.toLowerCase();
   if (!q) return true;
-  return [spec?.path, spec?.title, spec?.desc, spec?.effect, spec?.unit]
+  return [spec?.path, spec?.title, spec?.desc, summaries[spec?.path], spec?.effect, spec?.unit]
     .some((x) => String(x || "").toLowerCase().includes(q));
 }
 const managedMaintenancePaths = new Set(['web.enabled', 'web.host', 'web.port', 'tools.skillsDir', 'mcp.installDir', 'media.downloadDir', 'web.loginRequestTtlSeconds']);
@@ -144,6 +189,7 @@ function specsForSection(section) {
   return (section?.paths || []).map((path) => specs.value[path]).filter(settingAvailable).filter(matchesQuery);
 }
 function revealNotificationDomain() {
+  if (props?.desktopSettings) return;
   const params = new URLSearchParams(window.location.search);
   if (window.location.pathname === '/settings' && params.get('section') === 'system-settings' && params.get('domain') === 'notifications') {
     activeDomain.value = 'notifications';
@@ -154,11 +200,12 @@ onMounted(() => window.addEventListener('openbear:notification-navigated', revea
 onBeforeUnmount(() => window.removeEventListener('openbear:notification-navigated', revealNotificationDomain));
 
 function matchesDeviceNotificationQuery() {
-  const q = query.value.trim().toLowerCase();
+  const q = searchTerm.value.toLowerCase();
+  if (notices) return !q || '桌面通知 本设备 客户端 托盘 开启 关闭 notification'.includes(q);
   return !q || '通知 本设备系统通知 浏览器 pwa 安卓 android chrome 应用 权限 开启 关闭 测试 notification push'.includes(q);
 }
 function matchesExtensionDefaultsQuery() {
-  const q = query.value.trim().toLowerCase();
+  const q = searchTerm.value.toLowerCase();
   return !q || '新会话默认扩展 系统默认 工具 自动允许模型开启扩展 extensions token'.includes(q);
 }
 function domainSettingCount(domain, filtered = false) {
@@ -173,7 +220,7 @@ const activeDomainInfo = computed(() => {
   return ['managed', 'gateway'].includes(authMode.value) && domain.key === 'notifications' ? {...domain, desc: '本设备系统通知；实例登录和健康事件由主控管理。'} : domain;
 });
 const visibleSections = computed(() => {
-  const sourceDomains = query.value.trim() ? domains.value : [activeDomainInfo.value];
+  const sourceDomains = searchTerm.value ? domains.value : [activeDomainInfo.value];
   return sourceDomains.flatMap((domain) => (domain?.sections || []).map((section) => ({
     ...section,
     domainKey: domain.key,
@@ -182,9 +229,9 @@ const visibleSections = computed(() => {
   }))).filter((section) => section.specs.length > 0);
 });
 const showDeviceNotifications = computed(() => domains.value.some(domain => domain.key === 'notifications') &&
-  (query.value.trim() ? matchesDeviceNotificationQuery() : activeDomain.value === 'notifications'));
+  (searchTerm.value ? matchesDeviceNotificationQuery() : activeDomain.value === 'notifications'));
 const showExtensionDefaults = computed(() => domains.value.some(domain => domain.key === 'tools') &&
-  (query.value.trim() ? matchesExtensionDefaultsQuery() : activeDomain.value === 'tools'));
+  (searchTerm.value ? matchesExtensionDefaultsQuery() : activeDomain.value === 'tools'));
 const totalSettings = computed(() => Object.values(specs.value || {}).filter(settingAvailable).length + Number(domains.value.some(domain => domain.key === 'notifications'))
   + Number(domains.value.some(domain => domain.key === 'tools')));
 const restartCount = computed(() => Object.values(specs.value || {}).filter(settingAvailable).filter((s) => s.effect === "需要重启").length);
@@ -204,8 +251,8 @@ function isLongText(spec) { return spec?.kind === "str" && /prompt|提示词/i.t
 function optionLabel(spec, value) {
   return optionsFor(spec).find((item) => item.value === value)?.label || value;
 }
-function namingCallPlan() {
-  const configured = Array.isArray(draft["models.namingModels"]) ? draft["models.namingModels"] : [];
+function namingCallPlan(candidates = draft["models.namingModels"]) {
+  const configured = Array.isArray(candidates) ? candidates : [];
   const attempts = 1 + Math.max(0, Number(draft["agent.namingMaxRetries"] ?? values.value["agent.namingMaxRetries"] ?? 3) || 0);
   if (!configured.length) return `未配置候选时自动选择预计费用最低的可用计费模型；无计费模型时回退会话主模型。最多调用 ${attempts} 次。`;
   const names = new Map(compressionModels.value.map(model => [model.key, model.label || model.model || model.key]));
@@ -245,14 +292,15 @@ function displayedValue(spec) {
   if (value === undefined || value === null || value === "") return spec.path.startsWith('webhooks.') ? (spec.path.includes('retention.') ? '不自动清理' : '使用服务器默认') : "未设置";
   if (hasOptions(spec)) return optionLabel(spec, value);
   if (spec.path === 'contextManagement.toolResultArtifactTokens' && Number(value) === 0) return '关闭（0 token）';
-  return `${settingDisplayValue(spec, value)}${spec.unit || ""}`;
+  const unit = spec.unit || "";
+  return `${settingDisplayValue(spec, value)}${/^[秒分时小轮天次字]/.test(unit) ? " " : ""}${unit}`;
 }
-usePageSubject(() => {
-  const editingSpec = specs.value?.[editingPath.value || editingPromptPath.value];
+if (!props?.desktopSettings) usePageSubject(() => {
+  const subject = editingSpec.value || specs.value?.[editingPromptPath.value];
   const shown = visibleSections.value.flatMap((section) => section.specs.map((spec) => spec.path));
   return [
-    ...(editingSpec ? [{kind: "setting", id: editingSpec.path, label: editingSpec.title, role: "正在编辑", details: {path: editingSpec.path, desc: editingSpec.desc}}] : []),
-    {kind: "settings-section", id: activeDomainInfo.value?.key || "", label: query.value.trim() ? `搜索「${query.value.trim()}」` : activeDomainInfo.value?.title || "系统设置",
+    ...(subject ? [{kind: "setting", id: subject.path, label: subject.title, role: "正在编辑", details: {path: subject.path, desc: subject.desc}}] : []),
+    {kind: "settings-section", id: activeDomainInfo.value?.key || "", label: searchTerm.value ? `搜索「${searchTerm.value}」` : activeDomainInfo.value?.title || "系统设置",
       details: {paths: shown.slice(0, 40)}},
   ];
 });
@@ -262,7 +310,7 @@ useResourceChanges(["setting"], async (detail) => {
   values.value = data.values || values.value;
   applyFeatureSettings(values.value);
   const spec = specs.value?.[detail.id];
-  if (spec && editingPath.value !== detail.id && editingPromptPath.value !== detail.id) draft[detail.id] = normalizeDraftValue(spec, values.value[detail.id]);
+  if (spec && editingPromptPath.value !== detail.id) draft[detail.id] = normalizeDraftValue(spec, values.value[detail.id]);
 }, {keys: (detail) => [`setting:${detail.id}`]});
 function isDirty(spec) {
   if (!spec) return false;
@@ -281,6 +329,8 @@ function inputPlaceholder(spec) {
   if (spec.kind === "float") return "数字";
   return "输入文本";
 }
+function isInterpreter(spec) { return ['webhooks.scripts.pythonPath', 'webhooks.scripts.nodePath'].includes(spec.path); }
+function desktopReadOnly(spec) { return isInterpreter(spec) || spec.readOnly || spec.readonly; }
 function interpreterPath(spec) {
   return webhookEnvironment.value?.runtimes?.find(item => item.runtime === (spec.path.includes('python') ? 'python' : 'node'))?.path || values.value[spec.path] || '未找到解释器';
 }
@@ -289,16 +339,68 @@ function effectTagType(effect) {
   if (effect === "需要重启") return "warning";
   return "info";
 }
+function setExtensions(data) {
+  systemExtensions.value = data?.ok === false ? null : data;
+  extensionOptions.value = (data?.extensions || []).map(item => ({value: item.key, label: item.label || item.key, tokens: Number(item.tokens || 0)}));
+}
+
+// The unified window keeps one inline editor. Give it only advertised, permitted
+// fields and presentation values (never the contents of a sensitive setting).
+const changedFrom = reactive(new Map());
+function desktopField(spec) {
+  const path = spec.path;
+  const sensitive = Boolean(spec.sensitive || masked.value[path]);
+  const options = path === 'assistant.model' ? assistantModelOptions.value
+    : path === 'assistant.thinkingLevel' ? assistantThinkingOptions.value : optionsFor(spec);
+  const value = sensitive ? '' : path === 'assistant.thinkingLevel' ? assistantThinkingValue.value
+    : normalizeDraftValue(spec, values.value[path]);
+  const label = sensitive ? (values.value[path] ? '已设置' : '未设置')
+    : isInterpreter(spec) ? interpreterPath(spec) : displayedValue(spec);
+  return {
+    ...spec, sensitive, label, value, options, placeholder: inputPlaceholder(spec),
+    readOnly: desktopReadOnly(spec),
+    fastBlocked: path === 'assistant.fastMode' && !assistantFastSupported.value,
+    builtin: usingBuiltin.value[path] || (spec.editor === 'template' && value === spec.defaultValue),
+    completionRoots: templateCompletionRoots(path),
+    modified: changedFrom.has(path),
+  };
+}
+const desktopCatalog = computed(() => domains.value.map(domain => ({
+  key: domain.key, title: domain.title, icon: domainIcons.value[domain.key] || SlidersHorizontal,
+  sections: domain.sections.map(section => ({key: section.key, title: section.title,
+    fields: (section.paths || []).map(path => specs.value[path]).filter(settingAvailable).map(desktopField),
+  })),
+})));
+async function commitDesktop(path, value) {
+  const spec = specs.value[path];
+  if (loading.value || !settingAvailable(spec) || desktopReadOnly(spec)) return false;
+  if (spec.kind === 'bool') return toggleBool(spec);
+  if (path === 'assistant.model') return selectAssistantModel(spec, value);
+  return save(spec, value);
+}
+
+// A kept-alive system page can outlive changes in the Channels tab. Refresh
+// the catalog, not the settings or the user's draft, when it becomes visible.
+let modelRequest = 0;
+async function loadModels() {
+  const request = ++modelRequest;
+  const options = await Api.rathOptions().catch(() => null);
+  if (request !== modelRequest) return;
+  if (options?.models || !props?.desktopSettings) compressionModels.value = options?.models || [];
+  const defaults = Promise.resolve().then(() => Api.conversationDefaults()).then(data => {
+    if (request === modelRequest) newConversationModel.value = data?.defaults?.mainModel || '';
+  }).catch(() => {});
+  if (props?.desktopSettings) await defaults;
+}
 async function load() {
+  if (loading.value) return;
   loading.value = true;
+  loadError.value = '';
   try {
-    const [specData, settingsData, modelData, extensionData] = await Promise.all([Api.settingsSpecs(), Api.settings(), Api.rathOptions().catch(() => ({models: []})),
-      Promise.resolve().then(() => Api.folderExtensions("__system")).catch(() => ({extensions: []}))]);
-    compressionModels.value = modelData.models || [];
-    extensionOptions.value = (extensionData.extensions || []).map((item) => ({value: item.key, label: item.label || item.key, tokens: Number(item.tokens || 0)}));
-    Promise.resolve().then(() => Api.conversationDefaults())
-      .then((data) => { newConversationModel.value = data?.defaults?.mainModel || ""; }).catch(() => {});
+    const [specData, settingsData, extensionData] = await Promise.all([Api.settingsSpecs(), Api.settings(),
+      Promise.resolve().then(() => Api.folderExtensions("__system")).catch(() => null), loadModels()]);
     okOrThrow(specData); okOrThrow(settingsData);
+    setExtensions(extensionData);
     const apiDomains = (specData.domains || []).filter((domain) => (domain.sections || []).length > 0);
     domains.value = apiDomains.length
       ? apiDomains
@@ -310,7 +412,7 @@ async function load() {
     specs.value = Object.fromEntries(Object.entries(specData.specs || {}).filter(([path]) => visiblePaths.has(path)));
     // MCP 管理页的深链只定位真实可编辑的设置项，不猜测默认分区。
     const settingPath = typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("setting") || "";
-    if (settingPath && specs.value[settingPath]) {
+    if (!props?.desktopSettings && settingPath && specs.value[settingPath]) {
       const domain = domains.value.find((item) => (item.sections || []).some((section) => (section.paths || []).includes(settingPath)));
       if (domain) activeDomain.value = domain.key;
       query.value = settingPath;
@@ -323,38 +425,53 @@ async function load() {
     revision.value = settingsData.revision || 0;
     if (!domains.value.some((domain) => domain.key === activeDomain.value)) activeDomain.value = domains.value[0]?.key || "";
     hydrateDraft();
+    // Every desktop domain is visible at once, including the detected script interpreters.
+    if (props?.desktopSettings && Object.values(specs.value).some(isInterpreter)) await loadWebhookEnvironment();
+    loaded.value = true;
   } catch (error) {
-    ElMessage.error(apiError(error));
+    loadError.value = apiError(error);
+    if (!props?.desktopSettings || loaded.value) ElMessage.error(loadError.value);
   } finally {
     loading.value = false;
   }
 }
 function isEditing(spec) {
-  return Boolean(spec) && (editingPath.value === spec.path || isDirty(spec));
+  return Boolean(spec) && editingPath.value === spec.path;
 }
-async function beginEdit(spec) {
-  if (!spec || spec.kind === "bool" || spec.kind === "multi") return;
+function editorInitialValue(spec) {
+  return spec.sensitive ? "" : String(normalizeDraftValue(spec, values.value[spec.path]));
+}
+function beginEdit(spec, origin) {
+  if (!spec || saving[spec.path] || editingPath.value || spec.kind === "bool" || spec.kind === "multi") return;
+  editOrigin = origin;
+  editValue.value = editorInitialValue(spec);
+  editError.value = "";
   editingPath.value = spec.path;
-  await nextTick();
+  editorOpen.value = true;
 }
-function reset(spec, options = {}) {
-  if (!spec) return;
-  delete webhookSettingFailures[spec.path];
-  draft[spec.path] = normalizeDraftValue(spec, values.value[spec.path]);
-  if (!options.keepOpen && editingPath.value === spec.path) editingPath.value = "";
+function finishEdit() {
+  editingPath.value = "";
+  editValue.value = "";
+  editError.value = "";
+  editOrigin?.focus({preventScroll: true});
+  editOrigin = null;
+}
+function reset(spec) {
+  if (spec) draft[spec.path] = normalizeDraftValue(spec, values.value[spec.path]);
 }
 async function save(spec, overrideValue = undefined) {
-  if (!settingAvailable(spec) || saving[spec.path]) return false;
-  if (spec.sensitive && !String(draft[spec.path] || "").trim()) {
-    ElMessage.info("敏感字段留空表示不修改");
-    reset(spec, { keepOpen: true });
+  if (!settingAvailable(spec) || saving[spec.path] || (props?.desktopSettings && desktopReadOnly(spec))) return false;
+  const input = overrideValue === undefined ? draft[spec.path] : overrideValue;
+  if (spec.sensitive && !String(input || "").trim()) {
+    if (isEditing(spec)) editError.value = "敏感字段留空表示不修改";
+    else { ElMessage.info("敏感字段留空表示不修改"); reset(spec); }
     return false;
   }
   saving[spec.path] = true;
   try {
-    const input = overrideValue === undefined ? draft[spec.path] : overrideValue;
-    const templateDrafts = Object.values(specs.value).filter(item => item.editor === 'template').map(item => ({path: item.path, value: draft[item.path], dirty: isDirty(item)}));
-    delete webhookSettingFailures[spec.path];
+    if (isEditing(spec)) editError.value = "";
+    const previous = values.value[spec.path];
+    const templateDrafts = props?.desktopSettings ? [] : Object.values(specs.value).filter(item => item.editor === 'template').map(item => ({path: item.path, value: draft[item.path], dirty: isDirty(item)}));
     const emptyWebhook = spec.path.startsWith('webhooks.') && (input == null || (typeof input === 'string' && !input.trim()));
     const data = await Api.updateSetting(spec.path, emptyWebhook ? null : settingStorageValue(spec, input));
     okOrThrow(data);
@@ -365,7 +482,19 @@ async function save(spec, overrideValue = undefined) {
     masked.value = fresh.masked || {};
     usingBuiltin.value = fresh.usingBuiltin || {};
     revision.value = fresh.revision || data.revision || revision.value;
-    if (spec.path.startsWith('webhooks.')) draft[spec.path] = normalizeDraftValue(spec, values.value[spec.path]);
+    if (props?.desktopSettings) {
+      // Compare with the first value we changed in this window, not a spec default.
+      // The API may also return the original value (a masked echo is a no-op).
+      const path = spec.path;
+      if (spec.sensitive || masked.value[path]) {
+        if (values.value[path] !== previous || masked.value[path]) changedFrom.set(path, true);
+      } else {
+        const original = changedFrom.get(path) ?? JSON.stringify(normalizeDraftValue(spec, previous));
+        if (original === JSON.stringify(normalizeDraftValue(spec, values.value[path]))) changedFrom.delete(path);
+        else changedFrom.set(path, original);
+      }
+      hydrateDraft();
+    } else if (spec.path.startsWith('webhooks.')) draft[spec.path] = normalizeDraftValue(spec, values.value[spec.path]);
     else {
       const currentTemplates = Object.fromEntries(templateDrafts.map(item => [item.path, draft[item.path]]));
       hydrateDraft();
@@ -373,33 +502,20 @@ async function save(spec, overrideValue = undefined) {
         if ((item.path !== spec.path && item.dirty) || currentTemplates[item.path] !== item.value) draft[item.path] = currentTemplates[item.path];
       }
     }
-    if (editingPath.value === spec.path) editingPath.value = "";
+    if (isEditing(spec)) editorOpen.value = false;
     if (isPromptEditorSpec(spec) && !isDirty(spec) && editingPromptPath.value === spec.path) editingPromptPath.value = "";
-    ElMessage.success(`${spec.title} 已保存`);
+    savedNotice.value = {text: `${spec.title} 已保存`};
     return true;
   } catch (error) {
-    if (spec.path.startsWith('webhooks.') && spec.kind !== 'bool') webhookSettingFailures[spec.path] = apiError(error);
-    else if (spec.editor !== 'template') draft[spec.path] = normalizeDraftValue(spec, values.value[spec.path]);
-    ElMessage.error(apiError(error));
+    if (props?.desktopSettings) { reset(spec); throw error; }
+    if (isEditing(spec)) editError.value = `${apiError(error)}（草稿已保留）`;
+    else {
+      if (spec.editor !== 'template') draft[spec.path] = normalizeDraftValue(spec, values.value[spec.path]);
+      ElMessage.error(apiError(error));
+    }
     return false;
   } finally {
     saving[spec.path] = false;
-  }
-}
-function handleEditorBlur(spec) {
-  window.setTimeout(() => {
-    if (editingPath.value !== spec.path || saving[spec.path] || webhookSettingFailures[spec.path]) return;
-    reset(spec);
-  }, 80);
-}
-function onEditorKeydown(event, spec) {
-  if (event.isComposing || event.keyCode === 229) return;
-  if (event.key === "Escape") {
-    event.preventDefault();
-    reset(spec);
-  } else if (event.key === "Enter" && !isLongText(spec)) {
-    event.preventDefault();
-    void save(spec);
   }
 }
 async function selectOption(spec, value) {
@@ -413,7 +529,7 @@ async function toggleBool(spec) {
     catch { return; }
   }
   draft[spec.path] = !Boolean(draft[spec.path]);
-  await save(spec);
+  return save(spec);
 }
 async function toggleMulti(spec, value) {
   if (!spec || saving[spec.path]) return;
@@ -443,8 +559,8 @@ async function previewPrompt(spec) {
     previewingPrompt.value = "";
   }
 }
-async function testBrowserConnection() {
-  const endpoint = String(draft['browser.mainEndpoint'] || '').trim();
+async function testBrowserConnection(candidate) {
+  const endpoint = typeof candidate === 'string' ? candidate.trim() : browserEndpoint.value;
   if (testingBrowser.value || !endpoint) return;
   testingBrowser.value = true;
   browserProbe.value = null;
@@ -473,53 +589,62 @@ async function testTaskNotification() {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  watch(savedNotice, (notice, _, onCleanup) => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => { savedNotice.value = null; }, 1800);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+  void load();
+});
 </script>
 
 <template>
-  <div class="settings-shell settings-ui h-full" v-loading="loading">
-    <header class="settings-toolbar">
-      <div class="min-w-0">
-        <div class="flex items-center gap-2.5">
-          <h1>系统设置</h1>
-          <span class="settings-health-dot" title="配置白名单与原子写入已启用"></span>
-        </div>
-        <p>按使用场景管理 OpenBear，不必在配置文件里翻找参数。</p>
-      </div>
-      <div class="settings-toolbar__actions">
-        <div class="settings-search">
-          <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
-          <input v-model="query" type="search" placeholder="搜索全部设置" aria-label="搜索全部设置" />
-          <button v-if="query" type="button" aria-label="清除搜索" @click="query = ''">×</button>
-        </div>
-        <button class="settings-refresh" type="button" :disabled="loading" title="刷新设置" aria-label="刷新设置" @click="load"><svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1"/></svg></button>
-      </div>
-    </header>
-
-    <div class="settings-layout">
+  <div class="settings-shell settings-ui h-full" :class="{'desktop-shell': desktopSettings}" v-loading="loading">
+    <DesktopSystem v-if="desktopSettings" :catalog="desktopCatalog" :target="desktopTarget" :models="compressionModels"
+      :loading="loading" :loaded="loaded" :load-error="loadError" :extensions="systemExtensions" :restarting="restarting"
+      :commit="commitDesktop" :naming-plan="namingCallPlan" :browser-probe="browserProbe"
+      :testing-browser="testingBrowser" :testing-notification="testingNotification"
+      @refresh="load" @reactivate="loadModels" @restart="emit('restart')" @extensions="setExtensions"
+      @probe="testBrowserConnection" @notify="testTaskNotification" />
+    <div v-else class="settings-layout">
       <aside class="settings-sidebar">
+        <div class="settings-sidebar__title">
+          <h1 title="按使用场景管理 OpenBear，不必在配置文件里翻找参数。">系统设置</h1>
+          <span class="settings-health-dot" title="配置白名单与原子写入已启用"></span>
+          <Teleport :to="refreshTarget || 'body'" :disabled="!refreshTarget">
+            <el-tooltip content="刷新设置" placement="bottom" :show-after="170" :hide-after="0" :show-arrow="false"
+                        :offset="6" :enterable="false" :trigger="['hover', 'focus']" popper-class="settings-icon-tip">
+              <button class="settings-refresh" type="button" :disabled="loading" aria-label="刷新设置" @click="load">
+                <RefreshCw class="ob-action-icon" aria-hidden="true" />
+              </button>
+            </el-tooltip>
+          </Teleport>
+        </div>
         <label class="settings-domain-picker admin-mobile-only">
-          <span>设置领域</span>
           <select :value="activeDomain" aria-label="切换设置领域" @change="activeDomain = $event.target.value; query = ''">
             <option v-for="domain in domains" :key="domain.key" :value="domain.key">{{ domain.title }} · {{ domainSettingCount(domain) }} 项</option>
           </select>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4" /></svg>
         </label>
-        <div class="settings-sidebar__eyebrow">设置领域</div>
+        <div class="settings-search">
+          <Search :size="16" :stroke-width="1.7" aria-hidden="true" />
+          <input v-model="query" type="search" placeholder="搜索全部设置" aria-label="搜索全部设置" />
+          <button v-if="query" type="button" aria-label="清除搜索" @click="query = ''"><X class="ob-action-icon" aria-hidden="true" /></button>
+        </div>
         <nav class="settings-domain-list" aria-label="设置领域">
           <button
             v-for="domain in domains"
             :key="domain.key"
             type="button"
             class="settings-domain"
-            :class="activeDomain === domain.key && !query ? 'is-active' : ''"
+            :class="activeDomain === domain.key && !searchTerm ? 'is-active' : ''"
+            :aria-current="activeDomain === domain.key && !searchTerm ? 'page' : undefined"
+            :title="['managed', 'gateway'].includes(authMode) && domain.key === 'notifications' ? '本设备系统通知与实例事件' : domain.desc"
             @click="activeDomain = domain.key; query = ''"
           >
-            <span class="settings-domain__icon"><Bell v-if="domain.key === 'notifications'" :size="16" aria-hidden="true" /><svg v-else class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="domainIcons[domain.key] || domainIcons.agent" /></svg></span>
-            <span class="settings-domain__copy">
-              <strong>{{ domain.title }}</strong>
-              <small>{{ ['managed', 'gateway'].includes(authMode) && domain.key === 'notifications' ? '本设备系统通知与实例事件' : domain.desc }}</small>
-            </span>
+            <component :is="domainIcons[domain.key] || SlidersHorizontal" :size="17" :stroke-width="1.7" aria-hidden="true" />
+            <strong>{{ domain.title }}</strong>
             <span class="settings-domain__count">{{ domainSettingCount(domain) }}</span>
           </button>
         </nav>
@@ -529,40 +654,53 @@ onMounted(load);
         </div>
       </aside>
 
-      <main class="settings-content">
+      <main ref="settingsContent" class="settings-content">
         <section class="settings-intro">
-          <div class="settings-intro__mark"><Bell v-if="!query && activeDomain === 'notifications'" :size="20" aria-hidden="true" /><svg v-else class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><template v-if="query"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></template><path v-else :d="domainIcons[activeDomain] || domainIcons.agent" /></svg></div>
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2.5">
-              <h2>{{ query ? `搜索“${query}”` : activeDomainInfo.title }}</h2>
+              <h2>{{ searchTerm ? '搜索结果' : activeDomainInfo.title }}</h2>
               <span class="settings-count-chip">{{ resultCount }} 项</span>
             </div>
-            <p>{{ query ? '正在全部设置中匹配标题、说明、配置路径和生效方式。' : activeDomainInfo.desc }}</p>
+            <p>{{ searchTerm ? '在全部设置中查找' : activeDomainInfo.desc }}</p>
           </div>
           <div class="settings-summary">
             <span v-if="restartCount"><b>{{ restartCount }}</b> 项需重启</span>
-            <span :class="dirtyCount ? 'has-dirty' : ''"><b>{{ dirtyCount }}</b> 项未保存</span>
+            <span v-if="dirtyCount" class="has-dirty"><b>{{ dirtyCount }}</b> 项未保存</span>
           </div>
         </section>
 
         <p v-if="['managed', 'gateway'].includes(authMode)" class="text-xs text-macsub mb-3">此实例不使用 Telegram。容器重启、升级和持久化目录由主控维护；其他业务设置仍可在此管理。</p>
-        <DeviceNotifications v-if="showDeviceNotifications" />
+        <section v-if="showDeviceNotifications && notices" class="settings-section settings-list" aria-label="桌面通知">
+          <div class="settings-row">
+            <div class="settings-row__main">
+              <div class="settings-row__copy">
+                <h4>桌面通知</h4>
+                <p>任务结束或需要确认时，在这台电脑上提醒。退出客户端后停止提醒，不影响其他设备。</p>
+                <p v-if="!setNotices">按 {{ shortcut('Ctrl+,') }}，在客户端菜单中开关「桌面通知」。</p>
+              </div>
+              <div v-if="setNotices" class="setting-control flex items-center justify-end gap-3">
+                <span class="setting-state-text">{{ desktopNotices ? '开启' : '关闭' }}</span>
+                <button type="button" class="mac-toggle" role="switch" aria-label="桌面通知" :class="{'is-on': desktopNotices}"
+                  :aria-checked="!!desktopNotices" :disabled="changingNotices || typeof desktopNotices !== 'boolean'" @click="toggleDesktopNotices">
+                  <span class="mac-toggle__knob"></span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+        <DeviceNotifications v-else-if="showDeviceNotifications" />
         <SystemExtensionDefaults v-if="showExtensionDefaults" />
 
-        <div v-if="!visibleSections.length && !showDeviceNotifications && !showExtensionDefaults" class="settings-empty">
-          <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
-          <strong>没有找到匹配设置</strong>
-          <p>换个关键词，或者搜索配置路径。</p>
-        </div>
+        <p v-if="!loading && !resultCount" class="settings-empty" role="status">未找到设置，请换个关键词或搜索配置路径。</p>
 
         <section v-for="section in visibleSections" :key="`${section.domainKey}:${section.key}`" class="settings-section">
           <header class="settings-section__header">
             <div>
               <div class="flex flex-wrap items-center gap-2">
                 <h3>{{ section.title }}</h3>
-                <span v-if="query" class="settings-domain-label">{{ section.domainTitle }}</span>
+                <span v-if="searchTerm" class="settings-domain-label">{{ section.domainTitle }}</span>
               </div>
-              <p>{{ section.specs.length }} 项设置</p>
+              <p>{{ section.specs.length }} 项{{ searchTerm ? '匹配' : '设置' }}</p>
             </div>
             <button
               v-if="authMode === 'controller' && section.key === 'web_notifications'"
@@ -582,203 +720,183 @@ onMounted(load);
               class="settings-row"
               :class="[
                 isDirty(spec) ? 'is-dirty' : '',
-                spec.group === 'compaction' ? 'is-context' : '',
                 isPromptEditorSpec(spec) ? 'is-prompt' : '',
               ]"
             >
-              <template v-if="isPromptEditorSpec(spec)">
-                <div class="settings-prompt-card">
-                  <div class="flex flex-wrap items-start justify-between gap-3">
-                    <div class="min-w-0">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <h4>{{ spec.title }}</h4>
-                        <span class="settings-effect" :class="`is-${effectTagType(spec.effect)}`">{{ spec.effect }}</span>
+              <div class="settings-row__main">
+                <div class="settings-row__copy">
+                  <div class="settings-caption">
+                    <h4>
+                      <button type="button" class="show-tech" :aria-expanded="detailsOpen(spec)" :aria-controls="`setting-details-${spec.path}`"
+                              :title="detailsOpen(spec) ? '收起配置详情' : '查看配置详情'" @click="expandedDetails.set(spec.path, !detailsOpen(spec))">
+                        {{ spec.title }}<ChevronRight class="ob-action-icon" aria-hidden="true" />
+                      </button>
+                    </h4>
+                    <span v-if="spec.sensitive" class="settings-sensitive">敏感</span>
+                    <span v-if="spec.effect === '需要重启'" class="settings-effect is-warning">{{ spec.effect }}</span>
+                  </div>
+                  <p>{{ summaries[spec.path] || spec.desc }}</p>
+                  <div v-if="spec.path === 'browser.mainEndpoint'" class="browser-connection-test">
+                    <button type="button" class="mac-text-button" :disabled="testingBrowser || saving[spec.path] || !browserEndpoint" @mousedown.prevent @click="testBrowserConnection">{{ testingBrowser ? '验证中…' : '测试连接' }}</button>
+                    <span v-if="browserProbeState" role="status" :class="{'is-error': !browserProbeState.ok}">{{ browserProbeState.text }}</span>
+                  </div>
+                </div>
+
+                <div class="setting-control min-w-0">
+                  <div v-if="isPromptEditorSpec(spec)" class="settings-prompt-actions">
+                    <template v-if="isPromptEditing(spec)">
+                      <button class="mac-text-button" :class="previewingPrompt === spec.path ? 'is-loading' : ''" :disabled="Boolean(previewingPrompt)" @click="previewPrompt(spec)">{{ previewingPrompt === spec.path ? '渲染中…' : '预览' }}</button>
+                      <button class="mac-text-button" :disabled="saving[spec.path]" @click="useBuiltinPrompt(spec)">恢复内置默认</button>
+                      <button class="mac-text-button" :disabled="saving[spec.path]" @click="reset(spec); editingPromptPath = ''">关闭编辑器</button>
+                      <button class="mac-text-button is-primary" :class="saving[spec.path] ? 'is-loading' : ''" :disabled="saving[spec.path] || !isDirty(spec)" @click="save(spec)">{{ saving[spec.path] ? '保存中…' : '保存' }}</button>
+                    </template>
+                    <button v-else class="mac-text-button is-secondary" @click="editingPromptPath = spec.path; expandedDetails.set(spec.path, true)">编辑提示词</button>
+                  </div>
+                  <template v-else-if="isInterpreter(spec)"><span class="value-pill value-pill--readonly" :title="interpreterPath(spec)"><span class="value-pill__label">{{ interpreterPath(spec) }}</span></span></template>
+                  <template v-else-if="spec.path === 'assistant.fastMode'">
+                    <div class="flex items-center justify-end gap-3">
+                      <span class="setting-state-text" :class="{'is-unsupported': !assistantFastSupported}">{{ !assistantFastSupported ? `${assistantModel?.label || '所选模型'} 不支持` : draft[spec.path] ? '开启' : '关闭' }}</span>
+                      <button type="button" class="mac-toggle" :class="draft[spec.path] && assistantFastSupported ? 'is-on' : ''"
+                              :disabled="saving[spec.path] || (!assistantFastSupported && !draft[spec.path])" :aria-pressed="Boolean(draft[spec.path] && assistantFastSupported)" @click="toggleBool(spec)">
+                        <span class="mac-toggle__knob">{{ saving[spec.path] ? '…' : '' }}</span>
+                        <span class="sr-only">切换 {{ spec.title }}</span>
+                      </button>
+                    </div>
+                  </template>
+                  <template v-else-if="spec.kind === 'bool'">
+                    <div class="flex items-center justify-end gap-3">
+                      <span class="setting-state-text">{{ draft[spec.path] ? '开启' : '关闭' }}</span>
+                      <button
+                        type="button"
+                        class="mac-toggle"
+                        :class="draft[spec.path] ? 'is-on' : ''"
+                        :disabled="saving[spec.path]"
+                        :aria-pressed="Boolean(draft[spec.path])"
+                        @click="toggleBool(spec)"
+                      >
+                        <span class="mac-toggle__knob">{{ saving[spec.path] ? '…' : '' }}</span>
+                        <span class="sr-only">切换 {{ spec.title }}</span>
+                      </button>
+                    </div>
+                  </template>
+                  <template v-else-if="['models.compressionModels', 'models.namingModels', 'models.suggestionModels'].includes(spec.path)">
+                    <div class="summary-model-setting">
+                      <ModelOrderPicker v-model="draft[spec.path]" :models="compressionModels" :disabled="saving[spec.path]"
+                        :label="{'models.namingModels': '命名模型', 'models.suggestionModels': '推荐模型'}[spec.path] || '摘要模型'"
+                        :empty-label="spec.path === 'models.compressionModels' ? '使用当前执行模型' : '自动选择最便宜模型'"
+                        :footer-text="{'models.namingModels': '按调用次数循环候选；配置候选后不追加隐藏模型。', 'models.suggestionModels': '按顺序尝试，前一个失败才换下一个；配置候选后不追加隐藏模型。'}[spec.path] || ''" />
+                      <div v-if="isDirty(spec)" class="summary-model-save">
+                        <button type="button" class="mac-text-button" :disabled="saving[spec.path]" @click="reset(spec)">取消更改</button>
+                        <button type="button" class="mac-text-button is-primary" :disabled="saving[spec.path]" @click="save(spec)">{{ saving[spec.path] ? '保存中…' : '保存模型及顺序' }}</button>
                       </div>
-                      <p>{{ spec.desc }}</p>
                     </div>
-                    <div class="settings-prompt-actions">
-                      <template v-if="isPromptEditing(spec)">
-                        <button class="mac-text-button" :class="previewingPrompt === spec.path ? 'is-loading' : ''" :disabled="Boolean(previewingPrompt)" @click="previewPrompt(spec)">{{ previewingPrompt === spec.path ? '渲染中…' : '预览' }}</button>
-                        <button class="mac-text-button" :disabled="saving[spec.path]" @click="useBuiltinPrompt(spec)">恢复内置默认</button>
-                        <button class="mac-text-button" :disabled="saving[spec.path]" @click="reset(spec, { keepOpen: true }); editingPromptPath = ''">关闭编辑器</button>
-                        <button class="mac-text-button is-primary" :class="saving[spec.path] ? 'is-loading' : ''" :disabled="saving[spec.path] || !isDirty(spec)" @click="save(spec)">{{ saving[spec.path] ? '保存中…' : '保存' }}</button>
-                      </template>
-                      <button v-else class="mac-text-button is-primary" @click="editingPromptPath = spec.path">编辑提示词</button>
+                  </template>
+                  <template v-else-if="spec.path === 'assistant.model'">
+                    <el-select :model-value="draft[spec.path] || ''" filterable size="small" class="assistant-model-select" :disabled="saving[spec.path]" :popper-options="mobileSelectOptions()"
+                               placeholder="跟随新会话默认模型" :aria-label="spec.title" @update:model-value="selectAssistantModel(spec, $event)">
+                      <el-option v-for="option in assistantModelOptions" :key="option.value" :label="option.label" :value="option.value"/>
+                    </el-select>
+                  </template>
+                  <template v-else-if="spec.path === 'assistant.thinkingLevel'">
+                    <el-select :model-value="assistantThinkingValue" size="small" class="assistant-model-select" :popper-options="mobileSelectOptions()"
+                               :disabled="saving[spec.path] || assistantThinkingOptions.length < 2" :placeholder="assistantThinkingOptions[0].label" :aria-label="spec.title" @update:model-value="selectOption(spec, $event)">
+                      <el-option v-for="option in assistantThinkingOptions" :key="option.value" :label="option.label" :value="option.value"/>
+                    </el-select>
+                  </template>
+                  <template v-else-if="spec.path === 'assistant.extensions'">
+                    <el-select :model-value="draft[spec.path] || []" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="3" size="small"
+                               class="assistant-model-select assistant-extension-select" :popper-options="mobileSelectOptions()" placeholder="不开启扩展" :aria-label="spec.title"
+                               @update:model-value="setAssistantExtensions(spec, $event)" @visible-change="$event || saveAssistantExtensions(spec)" @remove-tag="saveAssistantExtensions(spec)">
+                      <el-option v-for="option in optionsFor(spec)" :key="option.value" :label="option.label" :value="option.value">
+                        <span class="assistant-extension-option"><span>{{ option.label }}</span><small>≈{{ option.tokens >= 1000 ? `${(option.tokens / 1000).toFixed(1)}K` : option.tokens }} tokens</small></span>
+                      </el-option>
+                    </el-select>
+                  </template>
+                  <template v-else-if="isMulti(spec)">
+                    <div class="event-multi" :class="saving[spec.path] ? 'is-saving' : ''">
+                      <button
+                        v-for="option in optionsFor(spec)"
+                        :key="option.value"
+                        type="button"
+                        :class="(draft[spec.path] || []).includes(option.value) ? 'is-active' : ''"
+                        :disabled="saving[spec.path]"
+                        :aria-pressed="(draft[spec.path] || []).includes(option.value)"
+                        @click="toggleMulti(spec, option.value)"
+                      ><Check v-if="(draft[spec.path] || []).includes(option.value)" class="ob-action-icon" aria-hidden="true" /><Plus v-else class="ob-action-icon" aria-hidden="true" />{{ option.label }}</button>
                     </div>
-                  </div>
-                  <div v-if="isPromptEditing(spec)" class="settings-prompt-editor mt-4">
-                    <PromptTemplateEditor v-if="spec.editor === 'template'" mobile-flow v-model="draft[spec.path]" :completion-roots="templateCompletionRoots(spec.path)" square />
-                    <MdEditor v-else mobile-flow v-model="draft[spec.path]" completion-mode="none" square />
-                  </div>
-                  <div class="settings-technical is-open">
-                    <code>{{ spec.path }}</code>
+                  </template>
+                  <template v-else-if="hasOptions(spec)">
+                    <div class="mac-segmented" :class="saving[spec.path] ? 'is-saving' : ''">
+                      <button
+                        v-for="option in optionsFor(spec)"
+                        :key="option.value"
+                        type="button"
+                        :class="values[spec.path] === option.value ? 'is-active' : ''"
+                        :disabled="saving[spec.path] || values[spec.path] === option.value"
+                        @click="selectOption(spec, option.value)"
+                      >{{ option.label }}</button>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <button type="button" class="value-pill" aria-haspopup="dialog" :aria-expanded="isEditing(spec)"
+                            :title="displayedValue(spec)" :aria-label="`编辑${spec.title}：${displayedValue(spec)}`"
+                            @click="beginEdit(spec, $event.currentTarget)">
+                      <span class="value-pill__label">{{ displayedValue(spec) }}</span>
+                      <SquarePen class="ob-action-icon value-pill__edit" aria-hidden="true" />
+                    </button>
+                  </template>
+                </div>
+              </div>
+
+              <div v-if="isPromptEditing(spec)" class="settings-prompt-editor mt-4">
+                <PromptTemplateEditor v-if="spec.editor === 'template'" mobile-flow v-model="draft[spec.path]" :completion-roots="templateCompletionRoots(spec.path)" square />
+                <MdEditor v-else mobile-flow v-model="draft[spec.path]" completion-mode="none" square />
+              </div>
+
+              <Transition name="settings-reveal">
+                <div v-show="detailsOpen(spec)" :id="`setting-details-${spec.path}`" class="settings-technical">
+                  <span v-if="spec.effect !== '需要重启'" class="settings-effect" :class="`is-${effectTagType(spec.effect)}`">{{ spec.effect }}</span>
+                  <code>{{ spec.path }}</code>
+                  <span v-if="spec.unit">单位 {{ spec.unit }}</span>
+                  <span v-if="spec.min != null || spec.max != null">{{ settingRangeLabel(spec) }}</span>
+                  <template v-if="isPromptEditorSpec(spec)">
                     <span v-if="usingBuiltin[spec.path]" class="settings-builtin">跟随内置默认</span>
                     <span v-if="spec.variables?.length">变量：<code v-for="name in spec.variables" :key="name">{{ promptVariableLabel(name, spec) }} </code></span>
                     <span v-else-if="spec.editor === 'template'">输入 [[ 补全变量，行首 @ 补全模板指令</span>
                     <span v-else>无可用占位符</span>
-                  </div>
+                  </template>
+                  <p v-if="summaries[spec.path]">{{ spec.desc }}</p>
+                  <p v-if="spec.path === 'models.namingModels'" class="naming-model-plan">{{ namingCallPlan() }}</p>
                 </div>
-              </template>
-
-              <template v-else>
-                <div class="settings-row__main">
-                  <div class="settings-row__copy">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <h4>{{ spec.title }}</h4>
-                      <span v-if="spec.sensitive" class="settings-sensitive">敏感</span>
-                    </div>
-                    <p>{{ spec.desc }}</p>
-                    <div v-if="spec.path === 'browser.mainEndpoint'" class="browser-connection-test">
-                      <button type="button" class="mac-text-button" :disabled="testingBrowser || saving[spec.path] || !String(draft[spec.path] || '').trim()" @mousedown.prevent @click="testBrowserConnection">{{ testingBrowser ? '验证中…' : '测试连接' }}</button>
-                      <span v-if="browserProbeState" role="status" :class="{'is-error': !browserProbeState.ok}">{{ browserProbeState.text }}</span>
-                    </div>
-                  </div>
-
-                  <div class="setting-control min-w-0">
-                    <template v-if="['webhooks.scripts.pythonPath','webhooks.scripts.nodePath'].includes(spec.path)"><span class="value-pill value-pill--readonly" :title="interpreterPath(spec)"><span class="value-pill__label">{{ interpreterPath(spec) }}</span></span></template>
-                    <template v-else-if="spec.path === 'assistant.fastMode'">
-                      <div class="flex items-center justify-end gap-3">
-                        <span class="setting-state-text">{{ !assistantFastSupported ? `${assistantModel?.label || '所选模型'} 不支持` : draft[spec.path] ? '开启' : '关闭' }}</span>
-                        <button type="button" class="mac-toggle" :class="draft[spec.path] && assistantFastSupported ? 'is-on' : ''"
-                                :disabled="saving[spec.path] || (!assistantFastSupported && !draft[spec.path])" :aria-pressed="Boolean(draft[spec.path] && assistantFastSupported)" @click="toggleBool(spec)">
-                          <span class="mac-toggle__knob">{{ saving[spec.path] ? '…' : '' }}</span>
-                          <span class="sr-only">切换 {{ spec.title }}</span>
-                        </button>
-                      </div>
-                    </template>
-                    <template v-else-if="spec.kind === 'bool'">
-                      <div class="flex items-center justify-end gap-3">
-                        <span class="setting-state-text">{{ draft[spec.path] ? '开启' : '关闭' }}</span>
-                        <button
-                          type="button"
-                          class="mac-toggle"
-                          :class="draft[spec.path] ? 'is-on' : ''"
-                          :disabled="saving[spec.path]"
-                          :aria-pressed="Boolean(draft[spec.path])"
-                          @click="toggleBool(spec)"
-                        >
-                          <span class="mac-toggle__knob">{{ saving[spec.path] ? '…' : '' }}</span>
-                          <span class="sr-only">切换 {{ spec.title }}</span>
-                        </button>
-                      </div>
-                    </template>
-                    <template v-else-if="['models.compressionModels', 'models.namingModels', 'models.suggestionModels'].includes(spec.path)">
-                      <div class="summary-model-setting">
-                        <ModelOrderPicker v-model="draft[spec.path]" :models="compressionModels" :disabled="saving[spec.path]"
-                          :label="{'models.namingModels': '命名模型', 'models.suggestionModels': '推荐模型'}[spec.path] || '摘要模型'"
-                          :empty-label="spec.path === 'models.compressionModels' ? '使用当前执行模型' : '自动选择最便宜模型'"
-                          :footer-text="{'models.namingModels': '按调用次数循环候选；配置候选后不追加隐藏模型。', 'models.suggestionModels': '按顺序尝试，前一个失败才换下一个；配置候选后不追加隐藏模型。'}[spec.path] || ''" />
-                        <p v-if="spec.path === 'models.namingModels'" class="naming-model-plan">{{ namingCallPlan() }}</p>
-                        <div v-if="isDirty(spec)" class="summary-model-save">
-                          <button type="button" class="mac-text-button" :disabled="saving[spec.path]" @click="reset(spec)">取消更改</button>
-                          <button type="button" class="mac-text-button is-primary" :disabled="saving[spec.path]" @click="save(spec)">{{ saving[spec.path] ? '保存中…' : '保存模型及顺序' }}</button>
-                        </div>
-                      </div>
-                    </template>
-                    <template v-else-if="spec.path === 'assistant.model'">
-                      <el-select :model-value="draft[spec.path] || ''" filterable size="small" class="assistant-model-select" :disabled="saving[spec.path]" :popper-options="mobileSelectOptions()"
-                                 placeholder="跟随新会话默认模型" :aria-label="spec.title" @update:model-value="selectAssistantModel(spec, $event)">
-                        <el-option v-for="option in assistantModelOptions" :key="option.value" :label="option.label" :value="option.value"/>
-                      </el-select>
-                    </template>
-                    <template v-else-if="spec.path === 'assistant.thinkingLevel'">
-                      <el-select :model-value="assistantThinkingValue" size="small" class="assistant-model-select" :popper-options="mobileSelectOptions()"
-                                 :disabled="saving[spec.path] || assistantThinkingOptions.length < 2" :placeholder="assistantThinkingOptions[0].label" :aria-label="spec.title" @update:model-value="selectOption(spec, $event)">
-                        <el-option v-for="option in assistantThinkingOptions" :key="option.value" :label="option.label" :value="option.value"/>
-                      </el-select>
-                    </template>
-                    <template v-else-if="spec.path === 'assistant.extensions'">
-                      <el-select :model-value="draft[spec.path] || []" multiple collapse-tags collapse-tags-tooltip :max-collapse-tags="3" size="small"
-                                 class="assistant-model-select assistant-extension-select" :popper-options="mobileSelectOptions()" placeholder="不开启扩展" :aria-label="spec.title"
-                                 @update:model-value="setAssistantExtensions(spec, $event)" @visible-change="$event || saveAssistantExtensions(spec)" @remove-tag="saveAssistantExtensions(spec)">
-                        <el-option v-for="option in optionsFor(spec)" :key="option.value" :label="option.label" :value="option.value">
-                          <span class="assistant-extension-option"><span>{{ option.label }}</span><small>≈{{ option.tokens >= 1000 ? `${(option.tokens / 1000).toFixed(1)}K` : option.tokens }} tokens</small></span>
-                        </el-option>
-                      </el-select>
-                    </template>
-                    <template v-else-if="isMulti(spec)">
-                      <div class="event-multi" :class="saving[spec.path] ? 'is-saving' : ''">
-                        <button
-                          v-for="option in optionsFor(spec)"
-                          :key="option.value"
-                          type="button"
-                          :class="(draft[spec.path] || []).includes(option.value) ? 'is-active' : ''"
-                          :disabled="saving[spec.path]"
-                          :aria-pressed="(draft[spec.path] || []).includes(option.value)"
-                          @click="toggleMulti(spec, option.value)"
-                        ><span>{{ (draft[spec.path] || []).includes(option.value) ? '✓' : '+' }}</span>{{ option.label }}</button>
-                      </div>
-                    </template>
-                    <template v-else-if="hasOptions(spec)">
-                      <div class="mac-segmented" :class="saving[spec.path] ? 'is-saving' : ''">
-                        <button
-                          v-for="option in optionsFor(spec)"
-                          :key="option.value"
-                          type="button"
-                          :class="values[spec.path] === option.value ? 'is-active' : ''"
-                          :disabled="saving[spec.path] || values[spec.path] === option.value"
-                          @click="selectOption(spec, option.value)"
-                        >{{ option.label }}</button>
-                      </div>
-                    </template>
-                    <template v-else>
-                      <button v-if="!isEditing(spec)" type="button" class="value-pill" @click="beginEdit(spec)">
-                        <span class="value-pill__label">{{ displayedValue(spec) }}</span>
-                        <span class="value-pill__edit" aria-hidden="true"><svg class="settings-icon" viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></span>
-                      </button>
-                      <div v-else class="setting-editor space-y-1.5">
-                        <div class="editor-bar">
-                          <el-input
-                            v-if="isLongText(spec)"
-                            v-autofocus
-                            v-model="draft[spec.path]"
-                            class="setting-input setting-input--textarea"
-                            size="small"
-                            type="textarea"
-                            :autosize="{ minRows: 4, maxRows: 12 }"
-                            :placeholder="inputPlaceholder(spec)"
-                            :disabled="saving[spec.path]"
-                            @blur="handleEditorBlur(spec)"
-                            @keydown="onEditorKeydown($event, spec)"
-                          />
-                          <el-input
-                            v-else
-                            v-autofocus
-                            v-model="draft[spec.path]"
-                            class="setting-input"
-                            size="small"
-                            type="text"
-                            :inputmode="spec.kind === 'int' || spec.kind === 'float' ? 'decimal' : undefined"
-                            :placeholder="inputPlaceholder(spec)"
-                            :disabled="saving[spec.path]"
-                            @blur="handleEditorBlur(spec)"
-                            @keydown="onEditorKeydown($event, spec)"
-                          ><template v-if="spec.displayScale > 1" #append>{{ spec.unit }}</template></el-input>
-                          <button type="button" class="mac-icon-action mac-icon-action--primary" :class="saving[spec.path] ? 'is-loading' : ''" :disabled="!isDirty(spec) || saving[spec.path]" title="保存" @mousedown.prevent @click="save(spec)">{{ saving[spec.path] ? '…' : '✓' }}</button>
-                          <button type="button" class="mac-icon-action" :disabled="saving[spec.path]" title="撤销" @mousedown.prevent @click="reset(spec)">↩</button>
-                        </div>
-                        <div v-if="webhookSettingFailures[spec.path]" role="alert" class="editor-hint">{{ webhookSettingFailures[spec.path] }}（草稿已保留）</div>
-                        <div class="editor-hint">
-                          <template v-if="spec.sensitive">留空保存不修改 · 失焦或 Esc 还原</template>
-                          <template v-else>Enter 保存 · 失焦或 Esc 还原</template>
-                        </div>
-                      </div>
-                    </template>
-                  </div>
-                </div>
-
-                <div class="settings-technical is-open">
-                  <code>{{ spec.path }}</code>
-                  <span class="settings-effect" :class="`is-${effectTagType(spec.effect)}`">{{ spec.effect }}</span>
-                  <span v-if="spec.unit">单位 {{ spec.unit }}</span>
-                  <span v-if="spec.min != null || spec.max != null">{{ settingRangeLabel(spec) }}</span>
-                </div>
-              </template>
+              </Transition>
             </article>
           </div>
         </section>
+        <footer class="settings-mobile-info">
+          <p v-if="!searchTerm">{{ activeDomainInfo.desc }}</p>
+          <p v-else-if="resultCount">全部领域共 {{ resultCount }} 项匹配</p>
+          <p v-if="dirtyCount" class="text-ob-warning">{{ dirtyCount }} 项未保存</p>
+          <p>{{ totalSettings }} 项设置 · {{ restartCount }} 项需重启 · Revision {{ revision }}</p>
+          <p>配置白名单与原子写入已启用</p>
+        </footer>
       </main>
     </div>
+
+    <SettingsValueDialog
+      v-if="editingSpec" :spec="editingSpec" :open="editorOpen" :busy="saving[editingPath]"
+      :summary="summaries[editingPath]" :placeholder="inputPlaceholder(editingSpec)" :multiline="isLongText(editingSpec)"
+      :value="editValue" :changed="editValue !== editorInitialValue(editingSpec)" :error="editError"
+      @input="editValue = $event; editError = ''" @save="save(editingSpec, editValue)"
+      @cancel="editorOpen = false" @closed="finishEdit"
+    >
+      <div v-if="editingPath === 'browser.mainEndpoint'" class="browser-connection-test">
+        <button type="button" :disabled="testingBrowser || saving[editingPath] || !browserEndpoint" @click="testBrowserConnection">{{ testingBrowser ? '验证中…' : '测试连接' }}</button>
+        <span v-if="browserProbeState" ref="browserEditResult" role="status" :class="{'is-error': !browserProbeState.ok}">{{ browserProbeState.text }}</span>
+      </div>
+    </SettingsValueDialog>
+    <Transition name="settings-notice">
+      <div v-if="savedNotice" class="settings-toast" role="status">{{ savedNotice.text }}</div>
+    </Transition>
 
     <el-dialog v-model="promptPreviewOpen" class="settings-ui admin-dialog mac-dialog" :title="promptPreviewTitle" width="860px" top="7vh" append-to-body>
       <div class="prompt-preview-note">{{ promptPreviewIsTemplate ? '使用模板引擎和示例参数渲染当前草稿；不保存、不运行模型。' : '使用示例变量渲染；保存时仍会再次执行相同的占位符校验。' }}</div>
@@ -795,14 +913,11 @@ onMounted(load);
 .browser-connection-test { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .browser-connection-test span { color: var(--ob-text-subtle); font-size: 12px; overflow-wrap: anywhere; }
 .browser-connection-test span.is-error { color: var(--ob-danger); }
-.settings-row.is-context p, .settings-row.is-context .settings-technical, .settings-row.is-context .settings-builtin, .settings-row.is-context .mac-text-button { font-size: 12px; }
-.settings-row.is-context .value-pill__label, .settings-row.is-context .mac-segmented button { font-size: 13px; }
 .summary-model-setting { width: 100%; min-width: 0; }
 .assistant-model-select { width: min(100%, 300px); }
 .assistant-extension-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; }
-.assistant-extension-option small { color: var(--settings-muted); font-size: 11px; }
-.naming-model-plan { margin: 7px 2px 0; color: var(--settings-muted); font-size: 12px; line-height: 1.55; }
-.summary-model-save { display:flex; justify-content:flex-end; gap:8px; margin-top:10px; font-size:12px; }
+.assistant-extension-option small { color: var(--settings-muted); font-size: var(--ob-size-caption); }
+.summary-model-save { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:10px; font-size:12px; }
 .settings-shell {
   --settings-ink: var(--ob-chat-text);
   --settings-muted: var(--ob-chat-subtle);
@@ -814,370 +929,211 @@ onMounted(load);
   color: var(--settings-ink);
   background: var(--ob-chat-bg);
 }
-.settings-toolbar {
+.settings-shell.desktop-shell { width: 100%; min-width: 0; }
+.settings-layout {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: 248px minmax(0, 1fr);
+}
+.settings-sidebar {
   display: flex;
-  min-height: 66px;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  padding: 12px 24px;
-  border-bottom: 1px solid var(--settings-line);
-  background: var(--ob-chat-bg);
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 24px 16px 0;
+  border-right: 1px solid var(--settings-line);
 }
-.settings-toolbar h1 {
-  font-size: 13px;
-  font-weight: 500;
-}
-.settings-toolbar p {
-  margin-top: 3px;
-  color: var(--settings-muted);
-  font-size: 11px;
-}
-.settings-health-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 99px;
-  background: var(--ob-success);
-}
-.settings-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+.settings-sidebar__title { display: flex; align-items: center; gap: 8px; padding: 0 8px; margin-bottom: 16px; }
+.settings-sidebar__title h1 { font-size: var(--ob-size-title); font-weight: var(--ob-weight-title); line-height: var(--ob-line-title); }
+.settings-health-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--ob-success); }
 .settings-search {
   display: flex;
-  width: min(320px, 34vw);
-  height: 32px;
+  flex: none;
+  min-width: 0;
+  min-height: 36px;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: var(--ob-chat-hover);
-  color: var(--ob-text-muted);
-  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
+  margin-bottom: 20px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--ob-surface-soft);
+  color: var(--settings-muted);
+  transition: box-shadow .16s ease;
 }
-.settings-search:focus-within {
-  border-color: var(--ob-border-strong);
-  background: var(--ob-chat-hover);
-  box-shadow: 0 0 0 2px var(--ob-focus);
-}
-.settings-search input {
-  min-width: 0;
-  flex: 1;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--ob-text);
-  font-size: 12px;
-}
+.settings-search:focus-within { box-shadow: 0 0 0 2px var(--ob-focus); }
+.settings-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--settings-ink); font-size: 13px; }
 .settings-search input::-webkit-search-cancel-button { display: none; }
-.settings-search button {
-  display: grid;
-  width: 18px;
-  height: 18px;
-  place-items: center;
-  border-radius: 99px;
-  background: transparent;
-  color: var(--ob-text-subtle);
-  font-size: 13px;
-  line-height: 1;
-}
-.settings-refresh {
+.settings-search button, .settings-refresh {
   display: grid;
   width: 32px;
   height: 32px;
   place-items: center;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
+  border-radius: 8px;
   color: var(--ob-chat-subtle);
-  font-size: 18px;
   transition: background-color .15s ease, color .15s ease;
 }
-.settings-refresh:hover:not(:disabled) { background: var(--ob-chat-hover); color: var(--ob-chat-text);
-}
-.settings-layout {
-  display: grid;
-  min-height: 0;
-  flex: 1;
-  grid-template-columns: 240px minmax(0, 1fr);
-  gap: 20px;
-  padding: 0 0 0 24px;
-}
-.settings-sidebar {
-  display: flex;
-  min-height: 0;
-  margin: 20px 0;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 8px;
-  border: 1px solid var(--settings-line);
-  border-radius: 12px;
-  background: var(--ob-surface);
-}
-.settings-sidebar__eyebrow {
-  padding: 6px 10px 10px;
-  color: var(--ob-text-muted);
-  font-size: 11px;
-  font-weight: 500;
-}
+.settings-search button { margin-right: -8px; }
+.settings-search button:hover, .settings-refresh:hover:not(:disabled) { background: var(--ob-chat-hover); color: var(--ob-chat-text); }
+.settings-refresh:disabled { opacity: .45; cursor: wait; }
+.settings-refresh:disabled svg { animation: settings-spin .8s linear infinite; }
+@keyframes settings-spin { to { transform: rotate(360deg); } }
 .settings-domain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-height: 0;
   flex: 1;
-  overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: none;
 }
 .settings-domain {
   display: grid;
-  width: 100%;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-  padding: 10px 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  color: var(--settings-muted);
   text-align: left;
-  transition: border-color .12s ease, background-color .12s ease;
+  transition: background-color .15s ease, color .15s ease;
 }
-.settings-domain:hover {
-  border-color: transparent;
-  background: var(--ob-chat-hover);
-}
-.settings-domain.is-active {
-  border-color: transparent;
-  background: var(--ob-chat-selected);
-}
-.settings-domain__icon {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  background: transparent;
-  color: var(--ob-chat-subtle);
-  font-size: 16px;
-}
-.settings-domain.is-active .settings-domain__icon {
-  color: var(--ob-chat-text);
-}
-.settings-domain__copy { min-width: 0; }
-.settings-domain__copy strong {
-  display: block;
-  color: var(--ob-text);
-  font-size: 13px;
-  font-weight: 500;
-}
-.settings-domain__copy small {
-  display: block;
-  overflow: hidden;
-  margin-top: 2px;
-  color: var(--ob-text-subtle);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.settings-domain__count {
-  min-width: 24px;
-  padding: 2px 6px;
-  border-radius: 99px;
-  background: transparent;
-  color: var(--ob-text-subtle);
-  font-family: inherit;
-  font-size: 11px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.settings-sidebar__footer {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 8px;
-  padding: 12px 8px 3px;
-  border-top: 1px solid var(--ob-border);
-  color: var(--ob-text-muted);
-  font-family: inherit;
-  font-size: 11px;
-}
+.settings-domain strong { font-size: 14px; line-height: 20px; font-weight: 400; }
+.settings-domain:hover { background: var(--ob-sidebar); }
+.settings-domain.is-active { background: var(--ob-surface-soft); color: var(--settings-ink); }
+.settings-domain.is-active strong { font-weight: var(--ob-weight-title); }
+.settings-domain__count, .settings-sidebar__footer { font-size: 12px; color: var(--settings-muted); font-variant-numeric: tabular-nums; }
+.settings-sidebar__footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 16px 8px; }
+.settings-mobile-info, .settings-domain-picker { display: none; }
 .settings-content {
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 44px 0;
+  padding: 36px max(40px, calc((100% - 852px) / 2)) 80px;
+  scrollbar-gutter: stable;
   scroll-behavior: smooth;
-  min-width: 0;
+  overflow-wrap: anywhere;
+  container: settings-body / inline-size;
 }
-.settings-intro {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 0;
-  padding: 6px 0 16px;
-  background: transparent;
-}
-.settings-intro__mark {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: 8px;
-  background: var(--ob-chat-hover);
-  color: var(--ob-chat-subtle);
-  font-size: 19px;
-}
-.settings-intro h2 {
-  font-size: 16px;
-  font-weight: 600;
-}
-.settings-intro p {
-  margin-top: 3px;
-  color: var(--settings-muted);
-  font-size: 12px;
-}
-.settings-count-chip,
-.settings-domain-label {
-  padding: 2px 6px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: var(--ob-chat-hover);
-  color: var(--ob-text-subtle);
-  font-size: 11px;
-}
-.settings-summary {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 16px;
-}
-.settings-summary span {
-  padding: 4px 0;
-  background: transparent;
-  color: var(--ob-text-subtle);
-  font-size: 11px;
-}
+.settings-intro { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; }
+.settings-intro h2 { font-size: var(--ob-size-title); font-weight: var(--ob-weight-title); line-height: var(--ob-line-title); }
+.settings-intro p { margin-top: 4px; color: var(--settings-muted); font-size: var(--ob-size-control); line-height: var(--ob-line-control); }
+.settings-count-chip { color: var(--settings-muted); font-size: var(--ob-size-caption); }
+.settings-summary { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--settings-muted); }
 .settings-summary b { color: var(--ob-text); }
-.settings-summary .has-dirty {
-  background: transparent;
-  color: var(--ob-warning);
-}
-.settings-summary .has-dirty b { color: var(--ob-warning); }
-.settings-section {
-  overflow: hidden;
-  margin-bottom: 14px;
-  border: 1px solid var(--settings-line);
-  border-radius: 12px;
-  background: var(--ob-surface);
-}
+.settings-summary .has-dirty, .settings-summary .has-dirty b { color: var(--ob-warning); }
+.settings-section { margin-bottom: 36px; }
 .settings-section__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--ob-border);
-  background: var(--ob-hover);
+  gap: 6px 12px;
+  margin-bottom: 12px;
 }
-.settings-section__header h3 {
-  font-size: 13px;
-  font-weight: 600;
+.settings-section__header > div { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.settings-content :deep(.device-notifications__heading h3),
+.settings-content :deep(.system-extensions__heading h3),
+.settings-section__header h3 { font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); line-height: var(--ob-line-body); }
+.settings-section__header p, .settings-domain-label { font-size: var(--ob-size-caption); line-height: var(--ob-line-caption); color: var(--settings-muted); }
+.settings-content :deep(.device-notifications__state),
+.settings-content :deep(.device-notifications__footnote p),
+.settings-content :deep(.system-extensions__state),
+.settings-content :deep(.system-extensions__foot) { font-size: var(--ob-size-caption); line-height: var(--ob-line-caption); }
+.settings-domain-label { padding: 2px 6px; border-radius: 5px; background: var(--ob-surface-soft); }
+.settings-list {
+  --row-inset: 20px;
+  padding: 0 var(--row-inset);
+  border-radius: 16px;
+  border: 1px solid var(--ob-border-soft);
+  background: var(--ob-sidebar);
 }
-.settings-section__header p {
-  margin-top: 2px;
-  color: var(--ob-text-muted);
-  font-size: 11px;
-}
-.settings-list { background: transparent; }
 .settings-row {
   position: relative;
-  padding: 16px;
-  border-bottom: 1px solid var(--ob-border);
+  padding: 16px 0;
+  border-bottom: 1px solid var(--settings-line);
   transition: background-color .12s ease;
 }
 .settings-row:last-child { border-bottom: 0; }
-.settings-row:hover { background: var(--ob-hover); }
 .settings-row.is-dirty {
+  margin-inline: calc(-1 * var(--row-inset));
+  padding-inline: var(--row-inset);
   background: var(--ob-warning-soft);
   box-shadow: inset 2px 0 0 var(--ob-warning);
 }
-.settings-row.is-prompt { padding: 16px; }
+.settings-row:first-child { border-top-left-radius: 15px; border-top-right-radius: 15px; }
+.settings-row:last-child { border-bottom-left-radius: 15px; border-bottom-right-radius: 15px; }
 .settings-row__main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(220px, 340px);
+  grid-template-columns: minmax(0, 1fr) minmax(108px, 26%);
   align-items: center;
-  gap: 24px;
+  gap: 20px;
 }
+.settings-row__main:has(.summary-model-setting, .mac-segmented, .event-multi, .assistant-model-select, .value-pill--readonly) {
+  grid-template-columns: minmax(0, 1fr) minmax(210px, 36%);
+}
+.settings-row.is-prompt .settings-row__main { grid-template-columns: minmax(0, 1fr) auto; }
+.settings-row:has(.settings-prompt-editor) .settings-row__main { display: block; }
+.settings-row:has(.settings-prompt-editor) .setting-control { margin-top: 12px; }
 .settings-row__copy { min-width: 0; }
-.settings-row h4 {
-  color: var(--ob-text);
-  font-size: 13px;
-  font-weight: 500;
-}
-.settings-row__copy > p,
-.settings-prompt-card > div:first-child p {
-  max-width: 720px;
-  margin-top: 4px;
-  color: var(--settings-muted);
-  font-size: 12px;
-  line-height: 1.65;
-}
-.settings-sensitive {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--ob-hover);
-  color: var(--ob-text-subtle);
-  font-size: 11px;
-  font-weight: 400;
-}
+.settings-caption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.settings-row h4 { min-width: 0; font-size: 14px; font-weight: 500; line-height: 22px; }
+.show-tech { display: flex; align-items: center; gap: 6px; min-height: 24px; text-align: left; border-radius: 6px; }
+.show-tech svg { width: 24px; height: 24px; padding: 5px; border-radius: 50%; flex: none; color: var(--ob-text-muted); transition: transform .15s ease, background-color .15s ease; }
+.show-tech[aria-expanded="true"] svg { transform: rotate(90deg); }
+.show-tech:hover svg { color: var(--settings-ink); background: var(--ob-hover); }
+.settings-row__copy > p { margin-top: 4px; color: var(--settings-muted); font-size: var(--ob-size-control); line-height: var(--ob-line-control); }
+.settings-sensitive { padding: 2px 6px; border-radius: 4px; background: var(--ob-surface-soft); color: var(--settings-muted); font-size: var(--ob-size-caption); }
+.settings-effect.is-warning { color: var(--ob-warning); font-size: 12px; }
 .settings-technical {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
-  margin-top: 8px;
-  padding: 0;
-  background: transparent;
-  color: var(--ob-text-subtle);
-  font-size: 11px;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--ob-surface-soft);
+  color: var(--settings-muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
-.settings-technical > code {
-  color: var(--ob-text-subtle);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+.settings-technical code { color: var(--settings-ink); white-space: normal; overflow-wrap: anywhere; }
+.settings-technical > p { flex-basis: 100%; }
+.settings-reveal-enter-active, .settings-reveal-leave-active {
+  overflow: hidden;
+  interpolate-size: allow-keywords;
+  transition: opacity .15s ease, height .18s ease, padding-block .18s ease, margin-top .18s ease;
 }
-.settings-effect {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--ob-hover);
-  color: var(--ob-text-subtle);
-  font-size: 11px;
-  font-weight: 400;
-}
-.settings-effect.is-success { background: var(--ob-hover); color: var(--ob-text-subtle); }
-.settings-effect.is-warning { background: var(--ob-warning-soft); color: var(--ob-warning); }
-.settings-empty {
-  display: grid;
-  min-height: 300px;
-  place-items: center;
-  align-content: center;
-  gap: 7px;
-  border: 1px dashed var(--ob-border-strong);
+.settings-reveal-enter-from, .settings-reveal-leave-to { opacity: 0; height: 0; padding-block: 0; margin-top: 0; }
+.settings-empty { padding: 24px; color: var(--settings-muted); font-size: 14px; }
+.settings-toast {
+  position: fixed;
+  z-index: 100;
+  top: max(16px, env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 90%;
+  padding: 9px 16px;
   border-radius: 12px;
-  background: var(--ob-surface);
-  color: var(--ob-text-muted);
-  text-align: center;
+  box-shadow: var(--ob-shadow-popover);
+  font-size: 13px;
+  line-height: 1.65;
+  background: var(--ob-chat-button);
+  color: var(--ob-chat-button-text);
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }
-.settings-empty > div { font-size: 28px; }
-.settings-empty strong { color: var(--ob-text); font-size: 13px; }
-.settings-empty p { font-size: 12px; }
+.settings-notice-enter-active, .settings-notice-leave-active { transition: opacity .16s ease; }
+.settings-notice-enter-from, .settings-notice-leave-to { opacity: 0; }
 .setting-control {
   display: flex;
   min-width: 0;
   max-width: 100%;
+  align-items: center;
   justify-content: flex-end;
-}
-.setting-editor { min-width: 0; width: 100%; max-width: 360px; }
-.value-pill--readonly { cursor: default; }
-.value-pill--readonly:hover { transform: none; }
-.settings-prompt-card {
-  display: block;
 }
 .settings-prompt-editor {
   height: min(58vh, 520px);
@@ -1194,7 +1150,7 @@ onMounted(load);
   border-radius: 6px;
   background: transparent;
   color: var(--ob-chat-subtle);
-  font-size: 12px;
+  font-size: var(--ob-size-control);
   transition: background-color .15s ease, color .15s ease, opacity .15s ease;
   display: inline-flex;
   align-items: center;
@@ -1203,18 +1159,19 @@ onMounted(load);
   cursor: pointer;
   white-space: nowrap;
 }
-.mac-text-button:hover:not(:disabled) { background: var(--ob-chat-hover); color: var(--ob-chat-text);
+.mac-text-button:not(.is-primary):hover:not(:disabled) { background: var(--ob-chat-hover); color: var(--ob-chat-text);
 }
 .mac-text-button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
+.mac-text-button.is-secondary { background: var(--ob-chat-selected); color: var(--ob-chat-text); }
 .mac-text-button.is-primary {
-  border-color: transparent;
-  background: var(--ob-chat-selected);
-  color: var(--ob-chat-text);
+  background: var(--ob-chat-button);
+  color: var(--ob-chat-button-text);
   font-weight: 500;
 }
+.mac-text-button.is-primary:hover:not(:disabled) { opacity: .87; }
 .mac-text-button.is-primary:disabled {
   border-color: transparent;
   background: var(--ob-chat-hover);
@@ -1227,133 +1184,41 @@ onMounted(load);
   letter-spacing: 0.01em;
 }
 .value-pill {
-  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  min-width: 188px;
+  min-width: 108px;
   max-width: 100%;
-  height: 34px;
+  min-height: 34px;
   gap: 12px;
-  padding: 0 7px 0 13px;
-  border: 1px solid var(--ob-border);
-  border-radius: 7px;
-  background:
-    var(--ob-chat-hover);
-  color: var(--ob-text);
+  padding: 6px 12px;
+  border: 1px solid rgb(var(--ob-text-strong-rgb) / .11);
+  border-radius: 9px;
+  background: var(--ob-surface);
+  color: var(--settings-ink);
+  box-shadow: var(--ob-shadow-panel);
   transition: border-color .15s ease, background-color .15s ease;
-  cursor: pointer;
 }
-.value-pill:hover {
-  border-color: var(--ob-border-strong);
-  background: var(--ob-chat-selected);
-}
-.value-pill__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 13px;
-}
-.value-pill__edit {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 auto;
-  place-items: center;
-  background: transparent;
-  color: var(--ob-text-subtle);
-  font-size: 12px;
-}
-.editor-bar {
-  display: flex;
-  align-items: center;
-  width: min(360px, 100%);
-  gap: 5px;
-  padding: 4px;
-  border: 1px solid var(--ob-border-strong);
-  border-radius: 7px;
-  background:
-    var(--ob-surface);
-  box-shadow:
-    0 0 0 2px var(--ob-focus);
-}
-.editor-hint {
-  padding-right: 12px;
-  text-align: right;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--ob-text-muted);
-}
-.setting-input {
-  flex: 1;
-  min-width: 0;
-}
-:deep(.setting-input .el-input__wrapper) {
-  min-height: 28px;
-  padding: 0 8px;
-  border-radius: 5px;
-  background: transparent;
-  box-shadow: none !important;
-}
-:deep(.setting-input .el-input__inner) {
-  height: 28px;
-  color: var(--ob-text-strong);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-}
-:deep(.setting-input .el-input__inner::placeholder) {
-  color: var(--ob-text-muted);
-}
-.mac-icon-action {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ob-chat-subtle);
-  font-size: 13px;
-  line-height: 1;
-  transition: background-color .15s ease, color .15s ease, opacity .15s ease;
-  cursor: pointer;
-}
-.mac-icon-action:hover:not(:disabled) { background: var(--ob-chat-hover); color: var(--ob-chat-text);
-}
-.mac-icon-action:disabled {
-  cursor: not-allowed;
-  opacity: 0.42;
-}
-.mac-icon-action--primary {
-  border-color: transparent;
-  background: var(--ob-chat-selected);
-  color: var(--ob-chat-text);
-}
-.mac-icon-action--primary:disabled {
-  background: var(--ob-chat-hover);
-  border-color: transparent;
-  color: var(--ob-text-disabled);
-}
-.mac-icon-action.is-loading {
-  font-weight: 700;
-}
+button.value-pill:hover { border-color: var(--ob-text-muted); }
+.value-pill__label { min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; font-size: 14px; font-weight: var(--ob-weight-medium); line-height: 20px; }
+.value-pill--readonly { cursor: text; background: transparent; border: 0; box-shadow: none; }
+.value-pill--readonly .value-pill__label { white-space: normal; font-size: 13px; }
+.value-pill__edit { flex: none; color: var(--ob-text-muted); }
 .mac-toggle {
   position: relative;
+  flex: none;
   width: 40px;
   height: 22px;
   padding: 1px;
   border: 1px solid var(--ob-border);
   border-radius: 999px;
-  background: var(--ob-border-strong);
+  background: rgb(var(--ob-text-subtle-rgb) / .35);
   transition: background-color .18s ease, border-color .18s ease;
   cursor: pointer;
 }
 .mac-toggle.is-on {
-  border-color: var(--ob-blue);
-  background: var(--ob-blue);
+  border-color: transparent;
+  background: var(--ob-success);
 }
 .mac-toggle:disabled {
   cursor: wait;
@@ -1367,7 +1232,7 @@ onMounted(load);
   border-radius: 999px;
   background: var(--ob-switch-thumb);
   color: var(--ob-info);
-  font-size: 11px;
+  font-size: var(--ob-size-caption);
   box-shadow: 0 1px 2px rgb(var(--ob-shadow-rgb) / .15);
   transform: translateX(0);
   transition: transform 0.18s cubic-bezier(.2,.8,.2,1);
@@ -1378,21 +1243,22 @@ onMounted(load);
 
 .mac-segmented {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   min-height: 34px;
   padding: 3px;
   border: 1px solid var(--ob-border);
   border-radius: 7px;
-  background: var(--ob-chat-hover);
+  background: var(--ob-surface-soft);
 }
 .mac-segmented button {
   min-width: 76px;
-  height: 26px;
+  min-height: 26px;
   padding: 0 11px;
   border-radius: 4px;
   color: var(--ob-text-subtle);
-  font-size: 12px;
+  font-size: var(--ob-size-control);
   transition: color .15s ease, background-color .15s ease;
   cursor: pointer;
 }
@@ -1425,18 +1291,16 @@ onMounted(load);
   border-radius: 6px;
   background: transparent;
   color: var(--ob-text-subtle);
-  font-size: 12px;
+  font-size: var(--ob-size-control);
   transition: border-color .16s ease, background .16s ease, color .16s ease;
   cursor: pointer;
 }
-.event-multi button span { width: 10px; color: var(--ob-text-muted); font-weight: 700; }
 .event-multi button:hover:not(:disabled) { border-color: var(--ob-border-strong); color: var(--ob-text); background: var(--ob-chat-hover); }
 .event-multi button.is-active {
   border-color: var(--ob-border-strong);
   background: var(--ob-chat-selected);
   color: var(--ob-chat-text);
 }
-.event-multi button.is-active span { color: var(--ob-chat-text); }
 .event-multi.is-saving { opacity: .65; }
 
 .settings-builtin {
@@ -1460,126 +1324,101 @@ onMounted(load);
   padding: 14px;
   white-space: pre-wrap;
   color: var(--ob-text);
-  font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: var(--ob-size-caption)/var(--ob-line-control) var(--ob-font-mono);
 }
 
 /* Shared admin-control treatment, scoped to this page (including its dialog). */
 
 .settings-shell button:focus-visible, .mac-text-button:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
 
-.settings-icon { display: block; width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-
-.settings-intro__mark .settings-icon { width: 18px; height: 18px; }
-
-.settings-refresh:disabled { opacity: .45; cursor: not-allowed; }
-
 .settings-prompt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-.summary-model-setting :deep(.model-picker-trigger) { height: 34px; background: var(--ob-chat-hover); box-shadow: none; }
-
-.value-pill--readonly, .value-pill--readonly:hover { cursor: default; border-color: var(--ob-border); background: var(--ob-chat-hover); }
-
+.summary-model-setting :deep(.model-picker-trigger), .assistant-model-select :deep(.el-select__wrapper) {
+  min-height: 36px;
+  border-radius: 9px;
+  background: var(--ob-surface);
+  font-size: 13px;
+}
+.summary-model-setting :deep(.model-picker-trigger) { box-shadow: none; }
 .event-multi button:disabled { cursor: wait; }
 
-@media (max-width: 980px) {
-  .settings-toolbar { padding-inline: 18px; }
-  .settings-layout {
-    grid-template-columns: 220px minmax(0, 1fr);
-    gap: 12px;
-    padding: 0 0 0 12px;
-  }
-  .settings-sidebar { margin: 12px 0; }
-  .settings-content { padding: 12px 12px 36px 0; }
-  .settings-domain__copy small { display: none; }
-  .settings-row__main { grid-template-columns: minmax(0, 1fr) minmax(190px, 280px); }
-  .settings-summary { display: none; }
+@media (max-width: 1120px) {
+  .settings-layout { grid-template-columns: 212px minmax(0, 1fr); }
+  .settings-sidebar { padding-inline: 12px; }
+  .settings-content { padding: 28px 24px 48px; }
+  .settings-row__main { gap: 16px; }
 }
-
+@container settings-body (max-width: 540px) {
+  .settings-row .settings-row__main:has(.summary-model-setting, .mac-segmented, .event-multi, .assistant-model-select, .value-pill--readonly) { display: block; }
+  .settings-row__main:has(.summary-model-setting, .mac-segmented, .event-multi, .assistant-model-select, .value-pill--readonly) .setting-control { margin-top: 8px; }
+}
 @media (max-width: 760px) {
-  .settings-shell { display: flex; min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
-  .settings-toolbar > div:first-child { display: none; }
-  .settings-domain-picker { display: flex; align-items: center; gap: 10px; position: relative; }
-  .settings-domain-picker > span { flex: none; color: var(--settings-muted); }
-  .settings-domain-picker select { appearance: none; min-width: 0; width: 100%; min-height: 32px; padding: 0 34px 0 10px; border: 1px solid var(--settings-line); border-radius: 9px; background: transparent; color: inherit; }
-  .settings-domain-picker svg { position: absolute; right: 12px; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; pointer-events: none; }
-  .settings-sidebar .settings-domain-list { display: none; }
-  .settings-prompt-card > div:first-child > div:last-child { flex-wrap: wrap; gap: 8px; }
-  .settings-technical { min-width: 0; overflow-wrap: anywhere; }
-  .settings-technical code { white-space: normal; }
-  .settings-intro h2 { overflow-wrap: anywhere; }
-  .settings-intro__mark { flex-shrink: 0; }
-  .settings-section__header { flex-wrap: wrap; gap: 8px; }
-  .mac-segmented { flex-wrap: wrap; }
-  .mac-segmented button { min-height: 40px; white-space: normal; }
-  .mac-text-button { min-height: 40px; }
-  .settings-prompt-editor { max-width: 100%; }
-  .settings-refresh { min-width: 32px; min-height: 32px; width: 32px; height: 32px; }
-  .settings-search { min-height: 32px; height: 32px; }
-  .settings-toolbar {
-    position: relative;
-    z-index: 1;
-    min-height: auto;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
-    padding: 6px 12px;
-  }
-  .settings-toolbar__actions { width: 100%; }
-  .settings-search { width: auto; flex: 1; }
-  .settings-layout {
-    display: flex;
-    flex: 1 1 0%;
-    min-height: 0;
-    flex-direction: column;
-    overflow: hidden;
-    gap: 0;
-    padding: 0 10px;
-  }
+  .settings-shell { min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
+  .settings-layout { display: flex; flex: 1 1 0%; min-height: 0; flex-direction: column; overflow: hidden; }
   .settings-sidebar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     flex: none;
-    margin-top: 8px;
-    margin-bottom: 6px;
-    padding: 6px 10px;
-    border-radius: 12px;
-    box-shadow: none;
+    gap: 12px;
+    padding: 4px max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px));
+    border: 0;
   }
-  .settings-sidebar__eyebrow,
-  .settings-sidebar__footer { display: none; }
-  .settings-domain-list {
-    display: flex;
-    gap: 6px;
-    overflow-x: auto;
-    padding-bottom: 2px;
+  .settings-sidebar__title, .settings-sidebar__footer, .settings-sidebar .settings-domain-list { display: none; }
+  .settings-domain-picker { display: flex; align-items: center; min-width: 0; position: relative; }
+  .settings-domain-picker select { appearance: none; width: 100%; min-width: 0; min-height: 44px; padding: 0 26px 0 10px; border: 0; border-radius: 10px; background: var(--ob-surface-soft); color: inherit; font-size: 16px; text-overflow: ellipsis; }
+  .settings-domain-picker svg { position: absolute; right: 8px; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; pointer-events: none; }
+  .settings-refresh { width: 44px; height: 44px; }
+  .settings-sidebar__title:has(.settings-refresh) { display: flex; grid-column: 1 / -1; margin: 0; justify-content: space-between; }
+  .settings-search { margin: 0; gap: 6px; min-height: 44px; }
+  .settings-search input { font-size: 16px; }
+  .settings-search button { width: 40px; height: 44px; flex: none; }
+  .settings-content {
+    flex: 1 1 0%;
+    padding: 8px max(16px, env(safe-area-inset-right, 0px)) calc(44px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+    scrollbar-width: none;
+    scrollbar-gutter: auto;
+    -webkit-overflow-scrolling: touch;
   }
-  .settings-domain {
-    width: auto;
-    min-width: max-content;
-    grid-template-columns: 26px auto;
-    margin: 0;
-    padding: 7px 10px 7px 7px;
-    border-radius: 12px;
-  }
-  .settings-domain:hover { transform: none; }
-  .settings-domain.is-active { box-shadow: none; }
-  .settings-domain__icon { width: 26px; height: 26px; border-radius: 8px; font-size: 12px; }
-  .settings-domain__copy small,
-  .settings-domain__count { display: none; }
-  .settings-content { flex: 1 1 0%; min-height: 0; overflow-y: auto; padding: 0 0 12px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .settings-content::-webkit-scrollbar { display: none; }
-  .settings-intro { padding: 13px; border-radius: 0; }
-  .settings-intro__mark { width: 36px; height: 36px; border-radius: 11px; }
-  .settings-section { border-radius: 12px; }
-  .settings-row { padding: 13px; }
-  .settings-row__main { display: block; }
-  .setting-control { margin-top: 11px; justify-content: flex-start; }
-  .setting-control > div { width: 100%; justify-content: space-between; }
-  .value-pill,
-  .editor-bar { width: 100%; }
+  .settings-intro { display: none; }
+  .settings-content:has(.settings-empty) { display: flex; flex-direction: column; }
+  .settings-empty + .settings-mobile-info { margin-top: auto; }
+  .settings-toast { top: auto; bottom: max(24px, env(safe-area-inset-bottom, 0px)); }
+  .settings-section { margin-bottom: 24px; }
+  .settings-section__header { padding-inline: 4px; }
+  .settings-list { --row-inset: 14px; }
+  .settings-row { padding-block: 8px 14px; }
+  .settings-row__main { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 4px; }
+  .settings-row__copy { display: contents; }
+  .settings-caption { grid-column: 1; grid-row: 1; min-height: 44px; }
+  .show-tech { gap: 2px; min-height: 44px; }
+  .show-tech svg { width: 22px; padding: 4px; }
+  .settings-row h4 { font-size: 15px; font-weight: var(--ob-weight-title); }
+  .settings-row__copy > p, .browser-connection-test { grid-column: 1 / -1; margin-top: 0; }
+  .setting-control { grid-row: 1; grid-column: 2; }
+  .setting-control > div { gap: 6px; }
+  .setting-state-text:not(.is-unsupported) { display: none; }
+  .mac-toggle::after { content: ""; position: absolute; inset: -12px -3px; }
+  .value-pill { min-width: 0; max-width: 122px; gap: 8px; padding: 4px 0 4px 6px; border: 0; background: transparent; box-shadow: none; min-height: 44px; }
+  .settings-row .settings-row__main:has(.summary-model-setting, .mac-segmented, .event-multi, .assistant-model-select, .value-pill--readonly, .is-unsupported) { display: block; }
+  .settings-row__main:has(.summary-model-setting, .mac-segmented, .event-multi, .assistant-model-select, .is-unsupported) .setting-control { margin-top: 8px; }
+  .value-pill--readonly, .assistant-model-select, .event-multi { width: 100%; max-width: none; }
+  .event-multi { justify-content: flex-start; }
+  .summary-model-setting :deep(.model-picker-trigger), .assistant-model-select :deep(.el-select__wrapper) { min-height: 40px; }
+  .settings-technical { gap: 8px; padding-inline: 12px; }
+  .settings-row.is-prompt .settings-row__main { display: block; }
+  .settings-row.is-prompt .setting-control { margin-top: 12px; justify-content: flex-start; }
+  .settings-row:has(.settings-prompt-editor) .settings-prompt-actions { justify-content: flex-end; }
+  .settings-technical > code { width: 100%; }
   .mac-segmented { width: 100%; }
-  .mac-segmented button { flex: 1; }
-  .settings-prompt-card > div:first-child { display: block; }
-  .settings-prompt-card > div:first-child > div:last-child { margin-top: 12px; }
-  .settings-prompt-editor { min-height: 0; height: auto; }
+  .mac-segmented button { flex: 1; min-height: 40px; white-space: normal; }
+  .mac-text-button, .event-multi button { min-height: 40px; }
+  .settings-prompt-editor { min-height: 0; height: auto; max-width: 100%; }
+  .settings-mobile-info { display: grid; gap: 4px; padding: 0 4px; color: var(--settings-muted); font-size: 12px; }
 }
-
+@media (prefers-reduced-motion: reduce) {
+  .settings-content { scroll-behavior: auto; }
+  .settings-refresh:disabled svg { animation: none; }
+  .settings-notice-enter-active, .settings-notice-leave-active, .show-tech svg, .settings-reveal-enter-active, .settings-reveal-leave-active, .mac-toggle, .mac-toggle__knob { transition: none; }
+}
 </style>

@@ -26,6 +26,7 @@ from app.llm.client import HTTPClient
 from app.llm.error_payloads import error_event, read_error
 from app.llm.events import StreamEvent, ToolCall, Usage
 from app.llm.image_limits import prepare_image_payload
+from app.llm.image_work import has_images, run_image_work
 from app.llm.multimodal import for_model_media, text_from_content, to_anthropic_content
 from app.llm.tool_arguments import safe_tool_arguments_dict
 from app.llm.tool_input import ToolInputTracker
@@ -341,10 +342,11 @@ class AnthropicBackend(LLMBackend):
         service_tier = opts.get("service_tier")
         fast_request = opts.get("fast_request")
         _, fast_headers = fast_request_parts(fast_request)
-        payload = self._payload(messages, system, tools, max_tokens, True,
-                                opts.get("think_level"), sid, service_tier, fast_request, model=model,
-                                cache_ttl=opts.get("cache_ttl"))
-        payload["model"] = model
+        payload = await run_image_work(
+            has_images(messages), self.build_payload, messages, model=model, system=system,
+            tools=tools, max_tokens=max_tokens, stream=True, think_level=opts.get("think_level"),
+            session_id=sid, service_tier=service_tier, fast_request=fast_request, cache_ttl=opts.get("cache_ttl"),
+        )
         url = f"{self._base}/messages"
 
         # content_block 索引 → 累积状态
@@ -508,10 +510,11 @@ class AnthropicBackend(LLMBackend):
         service_tier = opts.get("service_tier")
         fast_request = opts.get("fast_request")
         _, fast_headers = fast_request_parts(fast_request)
-        payload = self._payload(messages, system, tools, max_tokens, False,
-                                opts.get("think_level"), sid, service_tier, fast_request, model=model,
-                                cache_ttl=opts.get("cache_ttl"))
-        payload["model"] = model
+        payload = await run_image_work(
+            has_images(messages), self.build_payload, messages, model=model, system=system,
+            tools=tools, max_tokens=max_tokens, stream=False, think_level=opts.get("think_level"),
+            session_id=sid, service_tier=service_tier, fast_request=fast_request, cache_ttl=opts.get("cache_ttl"),
+        )
         url = f"{self._base}/messages"
         data = await self._client.post_json(
             url,

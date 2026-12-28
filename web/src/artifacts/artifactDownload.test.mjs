@@ -58,7 +58,7 @@ function fetchFile(bytes = Uint8Array.of(0, 127, 255, 10)) {
 }
 
 test("real save-panel SFC template compiles; all entry points retain canonical attachment links", () => {
- for (const path of ["ArtifactDownload.vue", "ArtifactCard.vue", "ArtifactImagePath.vue", "ArtifactPreview.vue", "../views/consoleView/ConsoleMarkdown.vue"]) {
+ for (const path of ["ArtifactDownload.vue", "ArtifactCard.vue", "MediaActionMenu.vue", "ArtifactPreview.vue", "../views/consoleView/ConsoleMarkdown.vue"]) {
   const {descriptor: part} = parse(readFileSync(new URL(path, import.meta.url), "utf8"), {filename: path});
   assert.deepEqual(compileTemplate({source: part.template.content, filename: path, id: path}).errors, []);
   if (path === "ArtifactDownload.vue") continue;

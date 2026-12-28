@@ -1,4 +1,5 @@
 <script setup>
+import {shortcut} from '../desktopClient.js';
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -1025,7 +1026,7 @@ onBeforeUnmount(() => {
             >
               <ChevronsDownUp :size="13.5" />
             </button>
-            <button type="button" class="kb-tool-btn" title="全局搜索 (Ctrl+P)" aria-label="全局全文搜索" @click="openQuickSearch">
+            <button type="button" class="kb-tool-btn" :title="shortcut('全局搜索 (Ctrl+P)')" aria-label="全局全文搜索" @click="openQuickSearch">
               <Search :size="13.5" />
             </button>
             <button type="button" class="kb-tool-btn" title="导入 Markdown / ZIP" aria-label="导入笔记" @click="openImportDialog()">
@@ -1043,7 +1044,7 @@ onBeforeUnmount(() => {
         <div class="kb-tree-filter">
           <Search :size="12.5" class="kb-filter-icon" />
           <input v-model="treeFilter" type="search" placeholder="筛选文档…" aria-label="过滤笔记标题" />
-          <button v-if="treeFilter" type="button" class="kb-filter-clear" aria-label="清空过滤" @click="treeFilter = ''">×</button>
+          <button v-if="treeFilter" type="button" class="kb-filter-clear" aria-label="清空过滤" @click="treeFilter = ''"><X :size="15" aria-hidden="true" /></button>
         </div>
 
         <div
@@ -1122,7 +1123,7 @@ onBeforeUnmount(() => {
               @click="openNote(row.noteUuid, { enterMobileEditor: true })"
             >
               <span class="kb-row-title">{{ row.title }}</span>
-              <span v-if="row.pinned" class="kb-row-pin" title="已置顶">★</span>
+              <span v-if="row.pinned" class="kb-row-pin" title="已置顶"><Pin :size="13" aria-hidden="true" /></span>
               <Lock v-if="row.isReadonly" :size="11" class="kb-row-lock" title="只读锁定" />
             </button>
 
@@ -1440,8 +1441,8 @@ onBeforeUnmount(() => {
   height: 100%;
   min-width: 0;
   min-height: 0;
-  background: var(--ob-surface, #ffffff);
-  color: var(--ob-text, #222222);
+  background: var(--ob-surface);
+  color: var(--ob-text-strong);
 }
 
 .kb-notes-page svg {
@@ -1457,7 +1458,7 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-/* SiYuan-inspired subtle muted Tree Sidebar */
+/* The tree and editor keep independent scrolling and a common top baseline. */
 .kb-tree-pane {
   position: relative;
   display: flex;
@@ -1465,7 +1466,7 @@ onBeforeUnmount(() => {
   flex: none;
   min-height: 0;
   border-right: 1px solid var(--ob-border);
-  background: var(--ob-bg);
+  background: var(--ob-surface);
   user-select: none;
 }
 
@@ -1480,18 +1481,20 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 35px;
-  padding: 0 8px 0 12px;
+  height: 56px;
+  padding: 0 10px 0 14px;
   gap: 4px;
   flex: none;
+  container-type: inline-size;
 }
 
 .kb-tree-title {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 13px;
-  color: var(--ob-text, #222222);
+  font-size: var(--ob-size-nav);
+  color: var(--ob-text-strong);
+  white-space: nowrap;
 }
 
 .kb-tree-title strong {
@@ -1499,8 +1502,8 @@ onBeforeUnmount(() => {
 }
 
 .kb-tree-count {
-  font-size: 11px;
-  color: var(--ob-text-muted, #8c959f);
+  font-size: 12px;
+  color: var(--ob-text-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1514,41 +1517,51 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 30px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 7px;
   background: transparent;
-  color: var(--ob-text-subtle, #5f6368);
-  opacity: 0.78;
+  color: var(--ob-text-subtle);
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
 
 .kb-tool-btn:hover {
-  opacity: 1;
-  background: var(--ob-hover, rgba(127, 127, 127, 0.13));
-  color: var(--ob-text, #222222);
+  background: var(--ob-hover);
+  color: var(--ob-text-strong);
 }
 
-/* Sleek low-interference filter input */
+/* Keep all six tree tools reachable when the pane is resized down to 210px. */
+@container (max-width: 260px) {
+  .kb-tree-tools { gap: 0; }
+  .kb-tool-btn { width: 26px; }
+  .kb-tree-title { flex-direction: column; gap: 0; font-size: var(--ob-size-body); }
+}
+@container (max-width: 206px) {
+  .kb-tool-btn { width: 24px; }
+  .kb-tree-title { font-size: var(--ob-size-caption); }
+}
+
+.kb-tree-tools svg, .kb-filter-icon { width: var(--ob-icon-inline); height: var(--ob-icon-inline); stroke-width: var(--ob-icon-stroke); }
 .kb-tree-filter {
   position: relative;
   display: flex;
   align-items: center;
-  margin: 0 8px 5px;
-  padding: 0 8px;
-  height: 27px;
+  margin: 6px 14px 12px;
+  padding: 0 10px;
+  height: 36px;
   border: 1px solid transparent;
-  border-radius: 6px;
-  background: rgb(var(--ob-border-rgb) / 0.055);
+  border-radius: 9px;
+  background: var(--ob-surface-soft);
   transition: border-color 0.14s ease, background 0.14s ease;
+  flex: none;
 }
 
 .kb-tree-filter:focus-within {
   background: var(--ob-surface);
-  border-color: rgb(var(--ob-blue-rgb) / 0.48);
+  border-color: var(--ob-focus);
 }
 
 .kb-filter-icon {
@@ -1563,27 +1576,27 @@ onBeforeUnmount(() => {
   outline: none;
   background: transparent;
   color: inherit;
-  font-size: 12px;
-  padding: 0 5px;
+  font-size: 13px;
+  padding: 0 8px;
 }
 
 .kb-tree-filter input::placeholder {
-  color: var(--ob-text-muted, #8c959f);
+  color: var(--ob-placeholder);
 }
 
 .kb-filter-clear {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 26px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
   color: var(--ob-text-muted, #8c959f);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 16px;
   line-height: 1;
 }
 
@@ -1596,21 +1609,23 @@ onBeforeUnmount(() => {
   flex: 1 1 0%;
   min-height: 0;
   overflow-y: auto;
-  padding: 2px 6px 18px;
+  padding: 0 8px max(18px, env(safe-area-inset-bottom));
+  overscroll-behavior: contain;
 }
 
-/* SiYuan exact 28px tree row with 16px per-level indent */
+/* Deep nesting still leaves room for a title and both row actions. */
 .kb-tree-row {
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 28px;
-  margin: 1px 0;
-  padding-left: calc(var(--kb-depth, 0) * 16px + 2px);
+  min-height: 34px;
+  margin: 2px 0;
+  padding-left: calc(var(--kb-depth, 0) * var(--kb-indent) + 2px);
   padding-right: 3px;
-  border-radius: 5px;
-  color: var(--ob-text, #222222);
+  border-radius: 8px;
+  color: var(--ob-text);
   transition: background 0.1s ease;
+  --kb-indent: clamp(4px, 11% - 17px, 16px);
 }
 
 .kb-tree-row:hover {
@@ -1618,21 +1633,21 @@ onBeforeUnmount(() => {
 }
 
 .kb-tree-row.is-active {
-  background: var(--ob-selected);
-  color: var(--ob-text);
-  font-weight: 500;
+  background: var(--ob-surface-soft);
+  color: var(--ob-text-strong);
+  font-weight: 600;
 }
 
 .kb-tree-row.drop-inside {
-  outline: 1.5px solid var(--ob-blue, #2563eb);
-  background: rgba(37, 99, 235, 0.08);
+  outline: 1.5px solid var(--ob-blue);
+  background: var(--ob-blue-soft);
 }
 
 .kb-tree-row.drop-before::before,
 .kb-tree-row.drop-after::after {
   content: '';
   position: absolute;
-  left: calc(var(--kb-depth, 0) * 16px + 8px);
+  left: calc(var(--kb-depth, 0) * var(--kb-indent) + 8px);
   right: 6px;
   height: 2px;
   background: var(--ob-blue, #2563eb);
@@ -1701,13 +1716,13 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 34px;
   padding: 0 4px 0 1px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   text-align: left;
   cursor: pointer;
@@ -1722,8 +1737,8 @@ onBeforeUnmount(() => {
 }
 
 .kb-row-pin {
-  font-size: 10px;
-  color: #eab308;
+  display: inline-flex;
+  color: var(--ob-warning);
   flex: none;
 }
 
@@ -1733,9 +1748,8 @@ onBeforeUnmount(() => {
 }
 
 .kb-row-subcount {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ob-text-muted, #8c959f);
-  opacity: 0.72;
   flex: none;
   padding: 0 5px;
   font-variant-numeric: tabular-nums;
@@ -1765,10 +1779,10 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 21px;
-  height: 21px;
+  width: 24px;
+  height: 26px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--ob-text-subtle, #5f6368);
   cursor: pointer;
@@ -1807,6 +1821,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 8px;
   margin-top: 10px;
+  flex-wrap: wrap;
 }
 
 /* Right Main Pane & SiYuan-style Tab Bar */
@@ -1820,12 +1835,12 @@ onBeforeUnmount(() => {
 
 .kb-tabs-bar {
   display: flex;
-  align-items: stretch;
-  gap: 2px;
-  height: 35px;
-  padding: 0 6px;
+  align-items: center;
+  gap: 5px;
+  height: 56px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--ob-border);
-  background: var(--ob-bg);
+  background: var(--ob-surface);
   flex: none;
 }
 
@@ -1835,8 +1850,8 @@ onBeforeUnmount(() => {
 
 .kb-tabs-track {
   display: flex;
-  align-items: stretch;
-  gap: 1px;
+  align-items: center;
+  gap: 4px;
   flex: 1 1 0%;
   min-width: 0;
   overflow-x: auto;
@@ -1851,16 +1866,18 @@ onBeforeUnmount(() => {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   max-width: 196px;
   padding: 0 7px 0 11px;
-  font-size: 12.5px;
-  color: var(--ob-text-subtle, #5f6368);
+  font-size: 13px;
+  color: var(--ob-text-subtle);
   cursor: pointer;
   white-space: nowrap;
   flex: none;
   user-select: none;
   transition: background 0.12s ease, color 0.12s ease;
+  height: 32px;
+  border-radius: 8px;
 }
 
 .kb-tab:hover {
@@ -1869,20 +1886,9 @@ onBeforeUnmount(() => {
 }
 
 .kb-tab.is-active {
-  background: var(--ob-surface, #ffffff);
-  color: var(--ob-text, #222222);
-  font-weight: 500;
-}
-
-.kb-tab.is-active::after {
-  content: '';
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--ob-blue, #2563eb);
+  background: var(--ob-surface-soft);
+  color: var(--ob-text-strong);
+  font-weight: 600;
 }
 
 .kb-tab-title {
@@ -1907,8 +1913,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 20px;
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -1927,8 +1933,8 @@ onBeforeUnmount(() => {
   opacity: 0.68;
 }
 
-.kb-tab-close:hover {
-  opacity: 1 !important;
+.kb-tab .kb-tab-close:is(:hover, :focus-visible) {
+  opacity: 1;
   background: var(--ob-hover, rgba(127, 127, 127, 0.18));
 }
 
@@ -1965,7 +1971,7 @@ onBeforeUnmount(() => {
 .kb-welcome-card h2 {
   margin: 0 0 8px;
   font-size: 20px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .kb-welcome-card p {
@@ -1979,6 +1985,7 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: center;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 /* Context Menu & Search Results */
@@ -1986,21 +1993,26 @@ onBeforeUnmount(() => {
   padding: 4px;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
 }
 
 .kb-ctx-menu button {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
   padding: 0 10px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 7px;
   background: transparent;
   color: var(--ob-text, #222222);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
   text-align: left;
+  min-height: 34px;
+  flex: none;
+  transition: background-color .14s ease;
 }
 
 .kb-ctx-menu button:hover {
@@ -2030,13 +2042,17 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ob-text, #222222);
   text-align: left;
   cursor: pointer;
+  overflow-wrap: anywhere;
+  flex: none;
+  min-width: 0;
+  transition: background-color .14s ease;
 }
 
 .kb-search-hit.is-selected,
@@ -2049,7 +2065,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -2058,25 +2074,39 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .kb-search-hit-head small {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ob-text-muted, #8c959f);
   font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 42%;
 }
 
 .kb-search-hit-snippet {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ob-text-subtle, #6e7781);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  line-height: 1.6;
+}
+
+.kb-search-hit-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-notes-page button:focus-visible, .kb-ctx-menu button:focus-visible, .kb-search-hit:focus-visible {
+  outline: 2px solid var(--ob-focus);
+  outline-offset: -2px;
 }
 
 .is-spinning {
@@ -2088,11 +2118,13 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 760px), (any-pointer: coarse) {
+  .kb-ctx-menu button { min-height: 40px; }
   .kb-tree-row {
-    min-height: 42px;
+    --kb-indent: clamp(4px, 7% - 13px, 15px);
+    min-height: 44px;
   }
   .kb-row-main {
-    height: 42px;
+    height: 44px;
     font-size: 14px;
   }
   .kb-row-chevron,
@@ -2108,15 +2140,23 @@ onBeforeUnmount(() => {
     display: flex;
   }
   .kb-row-act {
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 38px;
   }
   .kb-tree-filter {
-    height: 36px;
-    margin: 4px 10px 6px;
+    height: 40px;
+    margin: 10px 14px 8px;
   }
   .kb-tree-filter input {
     font-size: 16px;
   }
+}
+@media (max-width: 760px) {
+  .kb-tree-filter input::-webkit-search-cancel-button { display: none; }
+  .kb-filter-clear { flex: none; width: 38px; height: 38px; margin-right: -9px; }
+  .kb-tree-empty-actions .el-button { min-height: 38px; margin: 0; font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kb-notes-page :is(button, .kb-row-chevron svg, .kb-tree-row, .kb-tab, .kb-tree-filter), .kb-ctx-menu button, .kb-search-hit { transition: none; }
 }
 </style>

@@ -5,10 +5,12 @@ import { catalogKey, referenceKey } from './codec.js';
 import { applyActivityReadVersions } from '../conversationActivity.js';
 import { serverDirectory, serverItem, serverReferencesOffered } from './servers.js';
 
-export const referenceCatalog = shallowReactive({items:[],ready:false,connected:false,stale:false,includeArchived:false,epoch:'',seq:0,version:null,treeStatus:null,activityReadVersions:new Map(),conversationContentLimit:0,referenceSizes:new Map(),pinyinReady:false});
+export const referenceCatalog = shallowReactive({items:[],ready:false,connected:false,connection:'idle',retryAt:0,syncing:false,stale:false,includeArchived:false,epoch:'',seq:0,version:null,treeStatus:null,activityReadVersions:new Map(),conversationContentLimit:0,referenceSizes:new Map(),pinyinReady:false});
 const records = new Map();
 let searchIndex = new Fuse([], {includeScore:true,threshold:0.32,ignoreLocation:true,keys:[{name:'normalized',weight:0.6},{name:'pinyin',weight:0.2},{name:'initials',weight:0.12},{name:'pathText',weight:0.08}]});
 let socket = null, timer = null, heartbeat = null, stopped = true, retry = 0, lastMessageAt = 0;
+let networkDown = false, pingAt = 0;
+const FOREGROUND_RETRY = 3000;
 let overviewSubscription = null, overviewSerial = 0;
 let scopeSync = null, scopeSyncTimer = null;
 function clearScopeSync() { clearTimeout(scopeSyncTimer); scopeSyncTimer = null; scopeSync = null; }
@@ -16,7 +18,7 @@ function waitForScope(current, includeArchived) {
   clearScopeSync();
   scopeSync = {socket: current, includeArchived};
   // Reconnect with backoff if a handshake/resync never produces its snapshot.
-  scopeSyncTimer = setTimeout(() => { if (socket === current && scopeSync?.socket === current) current.close(); }, 10000);
+  scopeSyncTimer = setTimeout(() => { if (socket === current && scopeSync?.socket === current) dropConnection(); }, 10000);
 }
 function sendOverviewSubscription() {
   if (socket?.readyState === 1 && overviewSubscription) socket.send(JSON.stringify({type:'conversation-overview',conversationUuid:overviewSubscription.uuid,subscriptionId:overviewSubscription.id}));
@@ -57,15 +59,30 @@ export function searchableItem(item) {
   const initials = pinyin ? (label.match(/[\p{Script=Han}]+|[^\p{Script=Han}]+/gu)||[]).map(part=>/\p{Script=Han}/u.test(part)?pinyin(part,{toneType:'none',type:'array'}).map(word=>word[0]).join(''):part).join('') : '';
   return {...item,normalized:normalizeQuery(label+' '+(item.name || '')+(item.searchText ? ' '+item.searchText : '')),pinyin:normalizeQuery(syllables.join('')).replace(/\s/g,''),initials:normalizeQuery(initials).replace(/\s/g,''),pathText:normalizeQuery(item.group)};
 }
+function updatedItem(row) {
+  const previous = records.get(row.key);
+  if (!previous || row.label !== previous.label || row.name !== previous.name ||
+      row.group !== previous.group || row.searchText !== previous.searchText) return searchableItem(row);
+  // Streaming revisions and character counts don't change the search forms.
+  const {normalized, pinyin, initials, pathText} = previous;
+  return {...row, normalized, pinyin, initials, pathText};
+}
 function rebuild() {
   referenceCatalog.items = [...records.values()];
   searchIndex.setCollection([...records.values()]);
 }
 export function acceptReferenceSizes(items=[],limit=0) {
   if (Number(limit)>0) referenceCatalog.conversationContentLimit=Number(limit);
-  const sizes=new Map(referenceCatalog.referenceSizes);
-  for (const item of items) if (Number.isFinite(item.bodyChars)) sizes.set(referenceKey({...item,mode:''}),item.bodyChars);
-  referenceCatalog.referenceSizes=sizes;
+  const current = referenceCatalog.referenceSizes;
+  let sizes = current;
+  for (const item of items) {
+    if (!Number.isFinite(item.bodyChars)) continue;
+    const key = referenceKey({...item,mode:''});
+    if (sizes.get(key) === item.bodyChars) continue;
+    if (sizes === current) sizes = new Map(current);
+    sizes.set(key,item.bodyChars);
+  }
+  if (sizes !== current) referenceCatalog.referenceSizes = sizes;
 }
 export function referenceBodyChars(ref) {
   if (Number.isFinite(ref.bodyChars)) return ref.bodyChars;
@@ -93,7 +110,7 @@ export function applyCatalogPacket(packet) {
     const affected = new Set([...(packet.removed || []), ...(packet.upserts || []).map(row=>row.key)]);
     if (affected.size) searchIndex.remove(item=>affected.has(item.key));
     for (const key of packet.removed || []) records.delete(key);
-    for (const row of packet.upserts || []) { const item=searchableItem(row); records.set(row.key,item); searchIndex.add(item); }
+    for (const row of packet.upserts || []) { const item=updatedItem(row); records.set(row.key,item); searchIndex.add(item); }
     referenceCatalog.seq = packet.seq; referenceCatalog.stale = false;
     if (affected.size) referenceCatalog.items = [...records.values()];
   } else return true;
@@ -180,21 +197,76 @@ export function includeArchivedReferences(value) {
   if (referenceCatalog.includeArchived===Boolean(value)) return;
   referenceCatalog.includeArchived=Boolean(value); referenceCatalog.stale=true; sendScope();
 }
-function connect() {
-  if (stopped || pageSession.blocked || typeof window==='undefined') return;
+function cancelRetry() {
+  clearTimeout(timer);
   timer = null;
+  referenceCatalog.retryAt = 0;
+}
+function disconnected(code) {
+  cancelRetry();
+  clearScopeSync();
+  socket = null;
+  Object.assign(referenceCatalog, {connected:false, syncing:false, stale:true});
+  if (code === 1008) {
+    stopReferenceCatalog({clear:true});
+    referenceCatalog.connection = 'expired';
+    return;
+  }
+  if (stopped || pageSession.blocked) return;
+  if (networkDown) {
+    referenceCatalog.connection = 'offline';
+    return;
+  }
+  const restarting = code === 1012 || referenceCatalog.connection === 'restarting';
+  const limit = document.visibilityState === 'hidden' ? 15000 : FOREGROUND_RETRY;
+  const delay = Math.min(limit, Math.round(800 * 2 ** Math.min(retry++,5) * (0.85 + Math.random() * 0.3)));
+  referenceCatalog.connection = restarting ? 'restarting' : 'retrying';
+  referenceCatalog.retryAt = Date.now() + delay;
+  timer = setTimeout(reconnectReferenceCatalog, delay);
+}
+function dropConnection(code) {
+  const old = socket;
+  disconnected(code);
+  old?.close();
+}
+function offline() {
+  if (stopped) return;
+  networkDown = true;
+  dropConnection();
+}
+function online() {
+  networkDown = false;
+  if (referenceCatalog.connection === 'offline') reconnectReferenceCatalog();
+}
+export function reconnectReferenceCatalog() {
+  if (stopped || pageSession.blocked || socket || referenceCatalog.connection === 'online') return;
+  if (referenceCatalog.connection === 'offline') referenceCatalog.connection = 'retrying';
+  connect();
+}
+function connect() {
+  if (stopped || socket || pageSession.blocked || typeof window === 'undefined') return;
+  cancelRetry();
   const initialScope = referenceCatalog.includeArchived;
-  const current = contextWebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/api/events/ws${initialScope?'?archived=1':''}`);
-  socket=current;
+  let current;
+  try {
+    current = contextWebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/api/events/ws${initialScope?'?archived=1':''}`);
+  } catch {
+    disconnected();
+    return;
+  }
+  socket = current;
+  lastMessageAt = Date.now();
+  pingAt = 0;
   current.onopen=()=>{
     if(socket!==current)return;
-    referenceCatalog.connected=true;lastMessageAt=Date.now();
+    referenceCatalog.syncing=true;lastMessageAt=Date.now();
     waitForScope(current, initialScope);sendOverviewSubscription();
   };
   current.onmessage=event=>{
     if(socket!==current)return;
-    lastMessageAt=Date.now();
+    lastMessageAt=Date.now();pingAt=0;
     let packet;try{packet=JSON.parse(event.data);}catch{return;}
+    if(packet.type==='reconnect'){dropConnection(1012);return;}
     if(packet.type==='conversation-overview'){applyConversationOverviewPacket(packet);return;}
     if(packet.type==='ping'){current.send(JSON.stringify({type:'ping'}));return;}
     if(packet.type==='resource-changed'){window.dispatchEvent(new CustomEvent('openbear:resource-changed',{detail:packet}));return;}
@@ -203,7 +275,12 @@ function connect() {
       // Only the response for the pending scope releases its single-flight gate.
       if (scopeSync && Boolean(packet.includeArchived) !== scopeSync.includeArchived) return;
       clearScopeSync();
-      if (applyCatalogPacket(packet)) retry = 0;
+      // A successful handshake alone says nothing about whether the new controller is ready.
+      if (applyCatalogPacket(packet)) {
+        retry = 0;
+        networkDown = false;
+        Object.assign(referenceCatalog, {connected:true, syncing:false, connection:'online'});
+      }
       else sendScope(); // An old scope completed; send the newest user choice once.
       return;
     }
@@ -211,28 +288,47 @@ function connect() {
     if(!applyCatalogPacket(packet))sendScope();
   };
   current.onerror=()=>{};
-  current.onclose=event=>{
-    if(socket!==current)return;
-    clearScopeSync();socket=null;referenceCatalog.connected=false;referenceCatalog.stale=true;
-    if(event.code===1008){stopReferenceCatalog({clear:true});return;}
-    if(!stopped)timer=setTimeout(connect,Math.min(15000,800*2**Math.min(retry++,5)*(0.85+Math.random()*0.3)));
-  };
+  current.onclose=event=>{if(socket===current)disconnected(event.code);};
 }
 function resume() {
   if (stopped || document.visibilityState==='hidden') return;
   if (socket?.readyState===1) sendScope();
-  else if(!socket && !timer)connect();
+  else if (!networkDown && (!timer || referenceCatalog.retryAt - Date.now() > FOREGROUND_RETRY)) connect();
+}
+function checkHeartbeat() {
+  if (!socket) return;
+  const now = Date.now(), idle = now - lastMessageAt;
+  if (socket.readyState === 0) {
+    if (idle >= 8000) dropConnection();
+    return;
+  }
+  if (socket.readyState !== 1 || scopeSync) return;
+  if (document.visibilityState === 'hidden') {
+    if (idle >= 65000) dropConnection();
+  } else if (pingAt && now - pingAt >= 8000) {
+    dropConnection();
+  } else if (!pingAt && idle >= 4000) {
+    pingAt = now;
+    socket.send(JSON.stringify({type:'ping'}));
+  }
 }
 onSessionEnd(() => stopReferenceCatalog({clear:true}));
 export function startReferenceCatalog() {
   if(!stopped || typeof window==='undefined')return;
-  stopped=false;retry=0;connect();
+  stopped=false;retry=0;networkDown=window.navigator?.onLine === false;
+  referenceCatalog.connection=networkDown?'offline':'connecting';
+  if (!networkDown) connect();
   window.addEventListener('pageshow',resume);document.addEventListener('visibilitychange',resume);
-  heartbeat=setInterval(()=>{if(socket?.readyState===1 && Date.now()-lastMessageAt>65000)socket.close();},15000);
+  window.addEventListener('offline',offline);window.addEventListener('online',online);
+  heartbeat=setInterval(checkHeartbeat,4000);
 }
 export function stopReferenceCatalog({clear=false}={}) {
-  stopped=true;clearTimeout(timer);timer=null;clearInterval(heartbeat);clearScopeSync();
-  const old=socket;socket=null;old?.close();referenceCatalog.connected=false;
-  if(typeof window!=='undefined'){window.removeEventListener('pageshow',resume);document.removeEventListener('visibilitychange',resume);}
+  stopped=true;cancelRetry();clearInterval(heartbeat);clearScopeSync();
+  const old=socket;socket=null;old?.close();
+  Object.assign(referenceCatalog,{connected:false,syncing:false,connection:'idle'});
+  if(typeof window!=='undefined'){
+    window.removeEventListener('pageshow',resume);document.removeEventListener('visibilitychange',resume);
+    window.removeEventListener('offline',offline);window.removeEventListener('online',online);
+  }
   if(clear){overviewSubscription=null;records.clear();rebuild();Object.assign(referenceCatalog,{ready:false,stale:false,epoch:'',seq:0,version:null,treeStatus:null,includeArchived:false,activityReadVersions:new Map(),conversationContentLimit:0,referenceSizes:new Map()});}
 }

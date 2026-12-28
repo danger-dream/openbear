@@ -128,8 +128,10 @@ func stunAddress(v []byte, txid [12]byte, xor bool) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(addr, port), true
 }
 
-// ddnsSTUN asks each server in turn until one tells the mapped address.
-func ddnsSTUN(ctx context.Context, servers []string, v6 bool, bindIface string) (netip.Addr, string, error) {
+// ddnsSTUN asks each server in turn until one tells the mapped address. own, when
+// set, tells whether an address is this machine's: one a server saw through a proxy
+// is passed over, and when every answer was, that is the error.
+func ddnsSTUN(ctx context.Context, servers []string, v6 bool, bindIface string, own func(netip.Addr) bool) (netip.Addr, string, error) {
 	d, err := ddnsDialer(bindIface, v6, true)
 	if err != nil {
 		return netip.Addr{}, "", err
@@ -138,21 +140,31 @@ func ddnsSTUN(ctx context.Context, servers []string, v6 bool, bindIface string) 
 	if v6 {
 		network = "udp6"
 	}
-	var last *ddnsError
+	var last, proxied *ddnsError
 	for _, server := range servers {
 		mapped, err := stunQuery(ctx, d, network, server)
 		if err == nil {
 			addr := mapped.Addr()
-			if ddnsUsable(addr, v6) {
+			switch {
+			case !ddnsUsable(addr, v6):
+				err = ddnsFail("parse_error", "the STUN answer has no usable "+ddnsFamilyName(v6)+" address")
+			case own != nil && !own(addr):
+				err = ddnsFail("proxied", addr.String())
+			default:
 				return addr, server, nil
 			}
-			err = ddnsFail("parse_error", "the STUN answer has no usable "+ddnsFamilyName(v6)+" address")
 		}
 		code, detail := ddnsCode(err)
 		last = ddnsFail(code, ddnsClip(server+": "+code+" "+detail))
+		if code == "proxied" {
+			proxied = last
+		}
 		if ctx.Err() != nil {
 			break
 		}
+	}
+	if proxied != nil {
+		return netip.Addr{}, "", proxied
 	}
 	if last == nil {
 		return netip.Addr{}, "", ddnsFail("no_address", "no STUN server")

@@ -66,13 +66,11 @@ async def web_env(tmp_path):
     for name in ("Read", "Bash"):
         tools.add(name, name, {"type": "object"}, builtin)
     server = WebAdminServer(_cfg(), db, bot, tools=tools)  # type: ignore[arg-type]
-    await server.ensure_secret_key()
     await ensure_builtin_workflows(server.agent_dao)
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
-        key = await server.get_secret_key()
-        start = await client.post("/api/auth/login/start", json={"secret": key})
+        start = await client.post("/api/auth/login/start", json={})
         req_uuid = (await start.json())["requestUuid"]
         await server.decide_login_request(req_uuid, approved=True, decided_by=123)
         approved = await client.post(f"/api/auth/login/consume/{req_uuid}")
@@ -357,7 +355,7 @@ async def test_web_login_consume_requires_browser_nonce(web_env):
     req_uuid = await web_env.server.create_login_request(
         ip="127.0.0.1",
         user_agent="pytest",
-        nonce_hash=_sha256("nonce-value"),
+        nonce_hash=_sha256("nonce-value"), code="K7M2",
     )
     await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=123)
 

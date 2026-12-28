@@ -1,6 +1,6 @@
 <script setup>
 import {computed, onBeforeUnmount, onMounted} from 'vue';
-import {Files, Hide, Select} from '@element-plus/icons-vue';
+import {Files, EyeOff as Hide, ListChecks as Select} from "@lucide/vue";
 import {useMessageVisibility} from './messageVisibility.js';
 const visibility = useMessageVisibility();
 const {mobileMenu, busy} = visibility;
@@ -49,7 +49,7 @@ function choose(action) {
 .visibility-sheet-actions button:disabled { opacity: .5; }
 .visibility-sheet-icon { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 11px; background: var(--el-fill-color-light); color: var(--ob-text-subtle); }
 .visibility-sheet-icon svg { width: 19px; height: 19px; }
-.visibility-sheet-actions strong { display: block; font-size: 14px; line-height: 22px; font-weight: 550; }
+.visibility-sheet-actions strong { display: block; font-size: 14px; line-height: 22px; font-weight: 600; }
 .visibility-sheet-actions small { display: block; margin-top: 2px; font-size: 11px; line-height: 17px; color: var(--el-text-color-secondary); }
 .visibility-sheet-count { margin-left: auto; flex: none; color: var(--el-text-color-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
 .visibility-sheet-select { margin-top: 4px; }

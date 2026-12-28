@@ -21,6 +21,7 @@ from app.browser.contract import ACTIONS, LOCAL_ACTIONS, SUMMARIES, Request, Ste
 from app.browser.worker import Worker, WorkerError
 from app.conversation_files import capture
 from app.interaction_data import explicit_authorization
+from app.runtime import work_device
 
 
 @dataclass
@@ -318,7 +319,16 @@ class BrowserService:
     async def _target_instance(self, req, ctx):
         """The browser a page-less request names: a server node, or the local one."""
         if req.params.get("node"):
-            found = await self.nodes.resolve(ctx, req.params["node"])
+            value = req.params["node"]
+            device = work_device.active_device()
+            frozen = device and value == device["serverId"]
+            if frozen and not device["online"]:
+                raise ValueError("work_device_offline")
+            found = await self.nodes.resolve(ctx, value)
+            # resolve also accepts names. Never substitute a namesake if the
+            # frozen ID lost its browser capability or vanished mid-turn.
+            if frozen and found["serverId"] != value:
+                raise ValueError("work_device_unavailable")
             return await self._node_instance(found["serverId"], found["node"])
         return await self._instance()
 
@@ -467,6 +477,18 @@ class BrowserService:
         return folder / (uuid.uuid4().hex + extension)
 
     async def call(self, args, ctx):
+        # Apply the turn default *before* the node/agent and local availability
+        # gates, keeping the original tool arguments intact for audit. Never
+        # retarget an existing page or an instance-level recovery command.
+        params = args.get("params", {})
+        if (args.get("action") == "page" and isinstance(params, dict)
+                # Parameters excludes null fields before applying the list default.
+                and params.get("op") in (None, "new", "list") and params.get("node") is None):
+            device = work_device.active_device()
+            if device and device["serverId"]:
+                if ctx.source != "web" or ctx.agent_key:
+                    return {"status": "error", "error": "node_browser_main_controller_only", "outcome": "not_started"}
+                args = {**args, "params": {**params, "node": device["serverId"]}}
         node = self._uses_node(args)
         # Status and describe still work when only server nodes offer a browser.
         overview = args.get("action") in {"status", "describe"} and self.nodes is not None and self.nodes.any_browser

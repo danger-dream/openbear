@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount } from 'vue';
+import { Plus } from '@lucide/vue';
 import draggable from 'vuedraggable';
 import { dragEdgeScroll } from '../dragEdgeScroll.js';
 import { mesh, save } from './meshStore.js';
@@ -113,7 +114,7 @@ onBeforeUnmount(() => stopEdgeScroll());
     <p v-if="needsBootstrap" class="mesh-cand-note">{{ codeText('mesh_entry_needs_bootstrap') }}</p>
     <p v-for="e in errorsAt(mesh.errors, `${base}.candidates`).concat(errorsAt(mesh.errors, base)).filter(e => !needsBootstrap || e !== codeText('mesh_entry_needs_bootstrap'))" :key="e" class="instance-error">{{ e }}</p>
     <div class="mesh-entries-foot">
-      <button type="button" class="ix-text-button mesh-add-line" :disabled="!relays.length || entry.candidates.length >= 8" @click="add">＋ 添加入口</button>
+      <button type="button" class="ix-text-button mesh-add-line" :disabled="!relays.length || entry.candidates.length >= 8" @click="add"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />添加入口</button>
       <span class="instance-muted mesh-hint">{{ phone ? '用箭头调整顺序' : '拖动把手或用箭头调整顺序' }}，排第一的是首选</span>
     </div>
   </section>

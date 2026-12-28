@@ -1,5 +1,8 @@
 <script setup>
-import { Box, Check, Delete, FolderOpened, MoreFilled, RefreshLeft } from "@element-plus/icons-vue";
+import {
+  Archive as Box, Check, Trash2 as Delete, FolderOpen as FolderOpened, Ellipsis as MoreFilled,
+  RotateCcw as RefreshLeft,
+} from "@lucide/vue";
 
 defineProps({
   count: { type: Number, default: 0 },
@@ -37,7 +40,7 @@ const emit = defineEmits(["select-scope", "select-automatic", "clear", "done", "
 </template>
 
 <style scoped>
-.selection-bar { display:flex; flex:none; flex-direction:column; gap:4px; margin:0 7px; padding:6px 4px 2px; border-top:1px solid var(--ob-border-soft); }
+.selection-bar { display:flex; flex:none; flex-direction:column; gap:4px; margin:0; padding:6px 0 2px; border-top:1px solid var(--ob-border-soft); }
 .selection-head { display:flex; min-width:0; align-items:center; gap:4px; }
 .selection-count { min-width:0; flex:1; overflow:hidden; color:var(--ob-text); font-size:12px; font-variant-numeric:tabular-nums; text-overflow:ellipsis; white-space:nowrap; }
 .selection-link,.selection-done,.selection-icon { display:inline-flex; min-height:26px; align-items:center; justify-content:center; padding:0 7px; border:0; border-radius:7px; background:transparent; color:var(--ob-text-subtle); font:inherit; font-size:12px; white-space:nowrap; cursor:pointer; }
@@ -52,7 +55,10 @@ const emit = defineEmits(["select-scope", "select-automatic", "clear", "done", "
 .selection-bar button:focus-visible { outline:2px solid var(--ob-blue); outline-offset:-2px; }
 .selection-bar button:disabled { opacity:.4; cursor:default; }
 @media (max-width:760px), (hover:none) and (pointer:coarse) {
-  .selection-link,.selection-done { min-height:44px; padding:0 10px; }
+  .selection-head { gap:2px; }
+  .selection-link,.selection-done { min-height:44px; padding:0 5px; }
+  .selection-actions button { padding-inline:1px; gap:2px; }
+  .selection-actions button span { white-space:normal; text-wrap:balance; }
   .selection-icon { width:44px; min-height:44px; }
   .selection-actions button { min-height:44px; }
 }

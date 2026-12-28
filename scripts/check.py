@@ -2,7 +2,7 @@
 """Run the tests this checkout's changes reach, and nothing else.
 
 Python tests are picked by pytest-testmon from the code each test executed; frontend
-tests by the files they import or read; Go packages by their sources and the packages
+and desktop Node tests by files they import or read; Go packages by their sources and the packages
 importing them. What passed is not run again until something it depends on changes.
 A failing test is rerun on a clean checkout of HEAD, to tell a failure this change made
 from one that was already there.
@@ -36,6 +36,11 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
+if __package__:
+    from . import check_client
+else:
+    import check_client
+
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 STATE = ROOT / ".check"
@@ -46,11 +51,11 @@ CPUS = os.cpu_count() or 4
 # A test phase running this long is stuck (the slowest test takes about 20 s): its process is
 # ended and xdist carries on with a new one, instead of the run waiting for the deadline.
 STALL_S = 150
-SCOPES = ("app", "prompts", "tests", "scripts", "web", "node", "gateway", "desktop", "pyproject.toml", "uv.lock", "benchmark-package", ".githooks", ".gitattributes")
+SCOPES = ("app", "prompts", "tests", "scripts", "web", "client", "node", "gateway", "desktop", "pyproject.toml", "uv.lock", "benchmark-package", ".githooks", ".gitattributes")
 GO_MODULES = ("node", "gateway", "desktop")
 VERSION_FILES = {"node/VERSION", "gateway/VERSION"}  # raised by every build, never a reason to test
 PY_DEPENDENCIES = {"pyproject.toml", "uv.lock"}
-VERSIONED = ("web/package.json", "web/package-lock.json", *sorted(PY_DEPENDENCIES))
+VERSIONED = ("web/package.json", "web/package-lock.json", *check_client.MANIFESTS, *sorted(PY_DEPENDENCIES))
 NODE_BUILD = ("node_binary", "newer_build", "_build_node", "./cmd/openbear-node")
 WEB_TEST = re.compile(r"(?:^|/)(?:[^/]*[.\-_]test|test-[^/]*|test)\.[cm]?js$")
 KEEP_LOGS = 15
@@ -79,13 +84,14 @@ def git(*args: str, cwd: Path = ROOT) -> str:
 
 def tracked() -> list[str]:
     names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *SCOPES).split("\0")
-    return sorted({n for n in names if n and not {"node_modules", "__pycache__"} & set(n.split("/")) and n not in VERSION_FILES})
+    return sorted({n for n in names if n and not {"node_modules", "__pycache__"} & set(n.split("/"))
+                   and n not in VERSION_FILES and not check_client.ignored(n)})
 
 
-def changed_since(ref: str) -> set[str]:
-    names = set(git("diff", "--name-only", "-z", ref, "--", *SCOPES).split("\0"))
-    names |= set(git("ls-files", "-z", "--others", "--exclude-standard", "--", *SCOPES).split("\0"))
-    names = {n for n in names if n and "__pycache__" not in n and n not in VERSION_FILES}
+def changed_since(ref: str, scopes: tuple[str, ...] = SCOPES) -> set[str]:
+    names = set(git("diff", "--name-only", "-z", ref, "--", *scopes).split("\0"))
+    names |= set(git("ls-files", "-z", "--others", "--exclude-standard", "--", *scopes).split("\0"))
+    names = {n for n in names if n and "__pycache__" not in n and n not in VERSION_FILES and not check_client.ignored(n)}
     for rel in [n for n in names if n.endswith(".py") or n in VERSIONED]:
         before = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=ROOT, capture_output=True)
         if before.returncode == 0 and _digest(rel, before.stdout) == digest(rel):
@@ -119,6 +125,12 @@ def _digest(rel: str, data: bytes) -> str:
             doc = json.loads(data)
             doc.pop("version", None)
             doc.get("packages", {}).get("", {}).pop("version", None)
+            # check.py runs each reviewed entry directly. Adding one to the npm
+            # chain (e.g. surface) doesn't change the other contracts' inputs.
+            if rel == "client/package.json" and isinstance(scripts := doc.get("scripts"), dict):
+                chain = scripts.get("test")
+                if isinstance(chain, str) and all(c.strip() in check_client.TEST_COMMANDS for c in chain.split("&&")):
+                    scripts.pop("test")
             data = json.dumps(doc, sort_keys=True).encode()
         except ValueError:
             pass
@@ -130,6 +142,8 @@ def _digest(rel: str, data: bytes) -> str:
 def kind(rel: str) -> str:
     if rel.startswith("web/"):
         return "web"
+    if rel.startswith("client/"):
+        return "client"
     if rel.split("/", 1)[0] in GO_MODULES:
         return "go"
     return "py" if rel.endswith(".py") else "data"
@@ -184,7 +198,8 @@ def _resolve(spec: str, origin: Path) -> str | None:
     for ext in ("", ".js", ".mjs", ".vue", ".ts", ".css", ".json", "/index.js", "/index.vue"):
         candidate = Path(str(base) + ext)
         if candidate.is_file():
-            return _inside(candidate, WEB)
+            found = _inside(candidate, WEB) or _inside(candidate, ROOT / "client")
+            return found if found and not check_client.ignored(found) else None
     return None
 
 
@@ -204,12 +219,14 @@ def _resolve_folder(prefix: str, origin: Path) -> str | None:
 
 
 class WebGraph:
-    """Which files each frontend test imports or reads, followed through imports."""
+    """Files each Web or desktop contract imports or reads, including cross-project edges."""
 
     def __init__(self, files: list[str], current: dict[str, str]):
         self.current = current
         self.files = [f for f in files if f.startswith("web/")]
-        self.tests = sorted(f for f in self.files if f.startswith("web/src/") and WEB_TEST.search(f) and (ROOT / f).is_file())
+        self.tests = sorted(f for f in files if (f in check_client.TESTS or (f.startswith("web/src/") and WEB_TEST.search(f)))
+                            and (ROOT / f).is_file())
+        self.desktop = check_client.desktop_inputs(ROOT, self.files)
         self._parsed: dict[str, tuple[set[str], set[str]]] = {}
         self._deps: dict[str, set[str]] = {}
 
@@ -224,7 +241,9 @@ class WebGraph:
                 text = ""
             for pattern in IMPORTS:
                 imports.update(t for m in pattern.finditer(text) if (t := _resolve(m.group(2), path)))
-            reads.update(t for m in LITERAL.finditer(text) if (t := _resolve_literal(m.group(2), path)))
+            if rel.startswith("web/"):
+                reads.update(t for m in LITERAL.finditer(text) if (t := _resolve_literal(m.group(2), path)))
+            check_client.add_edges(rel, text, imports, reads, self.desktop)
             if WEB_TEST.search(rel):
                 if SCANS.search(text):
                     reads.update(f for f in self.files if f.startswith("web/src/") and not WEB_TEST.search(f))
@@ -245,7 +264,8 @@ class WebGraph:
                 imports, more = self._parse(rel)
                 stack.extend(imports - seen)
                 reads |= more
-            self._deps[test] = seen | reads | {"web/package.json", "web/package-lock.json"}
+            manifests = check_client.MANIFESTS if test in check_client.TESTS else ("web/package.json", "web/package-lock.json")
+            self._deps[test] = seen | reads | set(manifests)
         return self._deps[test]
 
     def fingerprint(self, test: str) -> str:
@@ -322,6 +342,10 @@ class Plan:
     extra: dict[str, str] = field(default_factory=dict)      # python test file -> why
     web: dict[str, str] = field(default_factory=dict)        # web test -> why
     web_done: int = 0                                         # reached, but already passed as things are
+    client: dict[str, str] = field(default_factory=dict)     # standalone desktop contracts -> why
+    client_done: int = 0
+    client_full_done: int = 0
+    manual: list[str] = field(default_factory=list)          # not a plain Node test
     full: bool = False
     full_done: int = 0                                        # --full: files earlier runs of this round finished
     go: dict[str, list[str]] = field(default_factory=dict)   # module -> import paths
@@ -329,7 +353,7 @@ class Plan:
     data_tests: dict[str, list[str]] = field(default_factory=dict)
 
     def empty(self) -> bool:
-        return not (self.python or self.extra or self.web or any(self.go.values()))
+        return not (self.python or self.extra or self.web or self.client or any(self.go.values()))
 
 
 def make_plan(args, state: dict, current: dict[str, str], web: WebGraph, py: PyIndex) -> Plan:
@@ -338,14 +362,18 @@ def make_plan(args, state: dict, current: dict[str, str], web: WebGraph, py: PyI
         changed = changed_since(args.base)
     else:
         changed = {f for f in set(current) | set(snapshot) if current.get(f, "") != snapshot.get(f, "")}
+        # A snapshot from before client/ was tracked must not schedule every desktop test.
+        if snapshot and not any(f.startswith("client/") for f in snapshot) and any(f.startswith("client/") for f in current):
+            changed = {f for f in changed if not f.startswith("client/")} | changed_since(args.base, ("client",))
     plan = Plan(first=snapshot is None, changed=changed)
-    by_kind = {k: sorted(f for f in changed if kind(f) == k) for k in ("py", "data", "web", "go")}
+    by_kind = {k: sorted(f for f in changed if kind(f) == k) for k in ("py", "data", "web", "client", "go")}
     plan.testmon_new = not (STATE / "testmondata").exists()
     plan.python = bool(args.full or by_kind["py"] or changed & PY_DEPENDENCIES or plan.testmon_new)
 
     if args.full:
         plan.full = True
-        plan.web = {t: "--full" for t in web.tests}
+        plan.web = {t: "--full" for t in web.tests if t.startswith("web/")}
+        plan.client = {t: "--full" for t in web.tests if t in check_client.TESTS}
         for module in GO_MODULES:
             if (ROOT / module / "go.mod").is_file():
                 plan.go[module] = ["./..."]
@@ -361,19 +389,33 @@ def make_plan(args, state: dict, current: dict[str, str], web: WebGraph, py: PyI
         for t in tests:
             plan.extra.setdefault(t, f"引用了 {rel}")
 
-    changed_web, passed = set(by_kind["web"]), state.get("web_passed", {})
-    if changed_web:
+    # Both JS lanes use the same path-keyed cache. A shared input is settled only
+    # after *both* the Web tests and the standalone desktop contracts have passed.
+    changed_js, passed = set(by_kind["web"] + by_kind["client"]), state.get("web_passed", {})
+    if changed_js:
+        # A staged deletion is no longer in ls-files, but still changes the signed set.
+        if web.tests:
+            web.desktop.update(f for f in changed_js if f.startswith(check_client.DESKTOP_DIRS))
         reached = set()
         for test in web.tests:
-            hit = sorted(web.deps(test) & changed_web)
+            hit = sorted(web.deps(test) & changed_js)
             if not hit:
                 continue
             reached.update(hit)
+            client = test in check_client.TESTS
             if web.fingerprint(test) in passed.get(test, ()):
-                plan.web_done += 1
+                if client:
+                    plan.client_done += 1
+                else:
+                    plan.web_done += 1
             else:
-                plan.web[test] = hit[0] if len(hit) == 1 else f"{hit[0]} 等 {len(hit)} 个"
-        plan.uncovered += [f for f in sorted(changed_web - reached) if (ROOT / f).is_file()]
+                selected = plan.client if client else plan.web
+                selected[test] = hit[0] if len(hit) == 1 else f"{hit[0]} 等 {len(hit)} 个"
+        for rel in sorted(changed_js - reached):
+            if rel.startswith(("client/test/", "client/src/", "client/ui/", "client/extension/", "client/pair/", "client/runtime/")):
+                plan.manual.append(rel)
+            elif (ROOT / rel).is_file():
+                plan.uncovered.append(rel)
 
     for module in GO_MODULES:
         files = [f for f in by_kind["go"] if f.startswith(module + "/")]
@@ -464,13 +506,16 @@ def resume_full(plan: Plan, state: dict, current: dict[str, str]) -> tuple[dict,
     if "web" in carried:
         plan.web = {t: why for t, why in plan.web.items() if t not in carried["web"].units}
         plan.full_done = len(carried["web"].units)
+    if "client" in carried:
+        plan.client = {t: why for t, why in plan.client.items() if t not in carried["client"].units}
+        plan.client_full_done = len(carried["client"].units)
     return round_, carried
 
 
 def keep_round(state: dict, round_: dict, lanes: dict[str, Lane]) -> None:
     """Record what this run of the round finished; a finished round is dropped, so the next --full starts over."""
     for name, lane in lanes.items():
-        if name == "web" or (lane.complete and not lane.error):
+        if name in ("web", "client") or (lane.complete and not lane.error):
             round_["lanes"][name] = lane_record(lane)
     if all(lane.complete and not lane.error and not lane.left for lane in lanes.values()):
         state.pop(FULL_ROUND, None)
@@ -481,7 +526,7 @@ def keep_round(state: dict, round_: dict, lanes: dict[str, Lane]) -> None:
 def merge_web(before: Lane, now: Lane | None) -> Lane:
     if now is None:
         return before
-    merged = Lane("web", complete=now.complete, error=now.error, left=now.left, passed=before.passed + now.passed,
+    merged = Lane(before.name, complete=now.complete, error=now.error, left=now.left, passed=before.passed + now.passed,
                   skipped=before.skipped + now.skipped, seconds=before.seconds + now.seconds,
                   failures=before.failures + now.failures, stuck=before.stuck + now.stuck,
                   unit_seconds={**before.unit_seconds, **now.unit_seconds})
@@ -738,6 +783,43 @@ def run_web(tests: list[str], logs: Path, deadline: float, concurrency: int, roo
     return lane
 
 
+def run_client(tests: list[str], logs: Path, deadline: float, root: Path | None = None) -> Lane:
+    """One assertion script per process; no node:test reporter or npm lifecycle hooks."""
+    lane = Lane("client")
+    folder = logs / "client"
+    folder.mkdir(exist_ok=True)
+    start = time.monotonic()
+    cwd = (root or ROOT) / "client"
+    for test in tests:
+        began = time.monotonic()
+        if began >= deadline - 1:
+            break
+        entry = test.removeprefix("client/")
+        if test not in check_client.TESTS or (cwd / entry).is_symlink():
+            lane.error = f"不允许按普通 Node 契约运行：{test}"
+            break
+        log = folder / f"{Path(test).name}.log"
+        try:
+            code = run(["node", entry], cwd, base_env(), log, deadline)
+        except OSError as exc:
+            lane.error = f"{test} 启动失败：{exc}"
+            break
+        if code is None:
+            break
+        lane.units.add(test)
+        lane.unit_seconds[test] = time.monotonic() - began
+        if code:
+            lane.failed_units.add(test)
+            lane.failures.append(Failure("client", test, f"{test}（退出码 {code}）", _tail(log, 24), test))
+        else:
+            lane.passed += 1
+            lane.passed_keys.add(test)
+    lane.left = len(tests) - len(lane.units)
+    lane.complete = not lane.left
+    lane.seconds = time.monotonic() - start
+    return lane
+
+
 def run_go(module: str, packages: list[str], logs: Path, deadline: float, root: Path = ROOT, tag: str = "go",
            flags: tuple[str, ...] = ()) -> Lane:
     lane = Lane(f"go:{module}")
@@ -807,8 +889,9 @@ def rerun_alone(lanes: list[Lane], logs: Path, deadline: float) -> str:
             read_junit(out / f"{lane.name}.xml", again)
             for f in lane.failures:
                 f.verdict = "flaky" if f.key in again.passed_keys else f.verdict
-        elif lane.name == "web":
-            again = run_web(sorted(open_units[lane.name]), out, deadline, 1)
+        elif lane.name in ("web", "client"):
+            tests = sorted(open_units[lane.name])
+            again = run_client(tests, out, deadline) if lane.name == "client" else run_web(tests, out, deadline, 1)
             fine = again.units - again.failed_units
             lane.alone |= fine
             for f in lane.failures:
@@ -890,6 +973,15 @@ def compare_with_head(lanes: list[Lane], ref: str, logs: Path, deadline: float) 
             present |= {f.key for f in failures if f.lane == "web" and f.unit in lane.units}
             failing_there |= {f.key for f in lane.failures}
 
+        client_note = ""
+        client = {f.unit for f in failures if f.lane == "client" and (tree / f.unit).is_file()}
+        if client:
+            lane = run_client(sorted(client), out, deadline, root=tree)
+            present |= lane.units
+            failing_there |= lane.failed_units
+            if client - lane.units:
+                client_note = f"和 {ref} 对比时客户端契约未跑完，剩余未判定：{lane.error or '超时'}"
+
         for module in GO_MODULES:
             packages = sorted({f.unit for f in failures if f.lane == "go" and f.key.startswith(module + ":")})
             if packages and (tree / module / "go.mod").is_file():
@@ -900,8 +992,10 @@ def compare_with_head(lanes: list[Lane], ref: str, logs: Path, deadline: float) 
         for f in failures:
             if note and f.lane == "py" and f.key in ids:
                 continue
+            if f.lane == "client" and f.unit in client and f.unit not in present:
+                continue
             f.verdict = "old" if f.key in failing_there else "new" if f.key in present else "absent"
-        return note
+        return "\n".join(filter(None, (note, client_note)))
     except (subprocess.CalledProcessError, OSError) as exc:
         return f"没能和 {ref} 对比：{exc}"
     finally:
@@ -928,7 +1022,7 @@ def settle(plan: Plan, web: WebGraph, lanes: dict[str, Lane], passed: dict[str, 
             tests = set(plan.data_tests.get(rel, []))
             bad = {f.unit for f in extra.failures if f.verdict != "flaky"} if extra else set()
             ok = not tests or (extra is not None and extra.complete and not extra.error and not tests & bad)
-        elif k == "web":
+        elif k in ("web", "client"):
             ok = all(web.fingerprint(t) in passed.get(t, ()) for t in web.tests if rel in web.deps(t))
         else:
             module = rel.split("/", 1)[0]
@@ -938,10 +1032,19 @@ def settle(plan: Plan, web: WebGraph, lanes: dict[str, Lane], passed: dict[str, 
     return settled
 
 
+def client_notice(plan: Plan, limit: int | None = None) -> str:
+    if plan.manual:
+        extra = f" 等 {len(plan.manual)} 个" if limit and len(plan.manual) > limit else ""
+        return "以下客户端变更无普通 Node 契约覆盖，需另做 Electron 图形或平台验收：" + "、".join(plan.manual[:limit]) + extra
+    if any(f.startswith(check_client.DESKTOP_DIRS) or f == "client/src/surface.cjs" for f in plan.changed):
+        return "客户端 Node 契约不验证 Electron 图形交互，需另行验收"
+    return ""
+
+
 def report(plan: Plan, lanes: dict[str, Lane], notes: list[str], logs: Path, ref: str) -> int:
     out = []
-    counts = {k: sum(1 for f in plan.changed if kind(f) == k) for k in ("py", "web", "go", "data")}
-    names = {"py": "Python", "web": "前端", "go": "Go", "data": "其他"}
+    counts = {k: sum(1 for f in plan.changed if kind(f) == k) for k in ("py", "web", "client", "go", "data")}
+    names = {"py": "Python", "web": "前端", "client": "客户端", "go": "Go", "data": "其他"}
     since = f"相对 {ref} 的未提交改动（首次运行）" if plan.first else "自上次通过后的改动"
     out.append(f"{since}：" + "，".join(f"{names[k]} {n}" for k, n in counts.items() if n) if plan.changed else f"{since}：无")
     if plan.testmon_new:
@@ -971,14 +1074,21 @@ def report(plan: Plan, lanes: dict[str, Lane], notes: list[str], logs: Path, ref
         line("Python", lanes["python-extra"], f"另跑 {len(plan.extra)} 个文件（{reasons[:120]}）")
     for module in GO_MODULES:
         line("Go", lanes.get(f"go:{module}"), f"{module} {len(plan.go.get(module) or (['./...'] if plan.full else []))} 个包")
-    if lanes.get("web"):
-        done = f"，另有 {plan.web_done} 个已在当前内容下通过过" if plan.web_done else ""
-        done += f"，这一轮前面已跑完 {plan.full_done} 个" if plan.full_done else ""
-        line("前端", lanes["web"], f"选中 {len(plan.web)} 个文件{done}")
-        for test, why in sorted(plan.web.items())[:6]:
+    for name, label, tests, cached, carried in (
+        ("web", "前端", plan.web, plan.web_done, plan.full_done),
+        ("client", "客户端 Node ", plan.client, plan.client_done, plan.client_full_done),
+    ):
+        if name not in lanes:
+            continue
+        done = f"，另有 {cached} 个已在当前内容下通过过" if cached else ""
+        done += f"，这一轮前面已跑完 {carried} 个" if carried else ""
+        line(label, lanes[name], f"选中 {len(tests)} 个文件{done}")
+        for test, why in sorted(tests.items())[:6]:
             out.append(f"          {Path(test).name} ← {why}")
-        if len(plan.web) > 6:
-            out.append(f"          …… 另有 {len(plan.web) - 6} 个")
+        if len(tests) > 6:
+            out.append(f"          …… 另有 {len(tests) - 6} 个")
+    if notice := client_notice(plan, 8):
+        out.append(notice)
     if plan.uncovered:
         out.append("没有测试覆盖到：" + "、".join(plan.uncovered[:8]) + (f" 等 {len(plan.uncovered)} 个" if len(plan.uncovered) > 8 else ""))
 
@@ -1054,10 +1164,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Python 另跑 {test} ← {why}")
             for module, packages in plan.go.items():
                 print(f"Go {module}：{' '.join(packages)}")
-            for test, why in sorted(plan.web.items()):
-                print(f"前端 {test} ← {why}")
-            if plan.web_done:
-                print(f"前端另有 {plan.web_done} 个受影响的文件已在当前内容下通过过，不再跑")
+            for label, tests, cached in (("前端", plan.web, plan.web_done), ("客户端 Node", plan.client, plan.client_done)):
+                for test, why in sorted(tests.items()):
+                    print(f"{label} {test} ← {why}")
+                if cached:
+                    print(f"{label}另有 {cached} 个受影响的文件已在当前内容下通过过，不再跑")
+            if notice := client_notice(plan):
+                print(notice)
             if plan.uncovered:
                 print("没有测试覆盖到：" + "、".join(plan.uncovered))
             if plan.empty():
@@ -1067,7 +1180,12 @@ def main(argv: list[str] | None = None) -> int:
         # A test keeps the last few states it passed in, so changing a file back needs no rerun.
         passed = {t: [h] if isinstance(h, str) else h for t, h in state.get("web_passed", {}).items() if t in set(web.tests)}
         if plan.empty() and not args.full:
-            print(("自上次通过后没有改动" if not plan.changed else "改动碰到的测试都已在当前内容下通过过") + "，不需要跑测试")
+            if plan.manual:
+                print("没有需要自动运行的测试")
+            else:
+                print(("自上次通过后没有改动" if not plan.changed else "改动碰到的测试都已在当前内容下通过过") + "，不需要跑测试")
+            if notice := client_notice(plan):
+                print(notice)
             if plan.uncovered:
                 print("没有测试覆盖到：" + "、".join(plan.uncovered))
             settled = settle(plan, web, {}, passed)
@@ -1095,16 +1213,18 @@ def main(argv: list[str] | None = None) -> int:
             # The frontend runs after the backend, alone, so it takes every core (measured: 8 beat 4 by ~20%).
             steps.append(("web", lambda: run_web(sorted(plan.web), logs, stop, CPUS,
                                                  longest=state.get("web_seconds"))))
+        if plan.client:
+            steps.append(("client", lambda: run_client(sorted(plan.client), logs, stop)))
         for name, step in steps:
             if time.monotonic() >= stop - 5:
                 lanes[name] = Lane(name, complete=False, note="时间用完，这一项没来得及跑")
-                if name == "web":
-                    lanes[name].left = len(plan.web)
+                if name in ("web", "client"):
+                    lanes[name].left = len(plan.client if name == "client" else plan.web)
                 continue
             lanes[name] = step()
         for name, lane in carried.items():
-            if name == "web":
-                lanes["web"] = merge_web(lane, lanes.get("web"))
+            if name in ("web", "client"):
+                lanes[name] = merge_web(lane, lanes.get(name))
             elif name not in lanes:
                 lane.note = "这一轮前面已跑完，这次没有重跑"
                 lanes[name] = lane
@@ -1114,12 +1234,14 @@ def main(argv: list[str] | None = None) -> int:
             notes.append(rerun_alone(list(lanes.values()), logs, deadline))
             notes.append(compare_with_head(list(lanes.values()), args.base, logs, deadline))
 
-        lane = lanes.get("web")
-        if lane:
+        for name in ("web", "client"):
+            if not (lane := lanes.get(name)):
+                continue
             for test in (lane.units - lane.failed_units) | lane.alone:
                 now = web.fingerprint(test)
                 passed[test] = [now, *(h for h in passed.get(test, []) if h != now)][:5]
-            state["web_seconds"] = {**state.get("web_seconds", {}), **lane.unit_seconds}
+            if name == "web":
+                state["web_seconds"] = {**state.get("web_seconds", {}), **lane.unit_seconds}
         settled = settle(plan, web, lanes, passed)
         previous = state.get("snapshot") or {}
         snapshot = {f: sha for f, sha in current.items() if f not in plan.changed or f in settled}

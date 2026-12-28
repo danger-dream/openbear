@@ -117,7 +117,7 @@ defineExpose({busy});
     </div>
 
     <section class="dd-sec">
-      <h4>地址诊断<button v-if="r.source?.kind !== 'fixed'" type="button" class="ix-text-button dd-sec-action" :disabled="diagBusy" @click="diagnose"><RefreshCw :size="13" aria-hidden="true" />{{ diagBusy ? '诊断中…' : diag ? '重新诊断' : '诊断' }}</button></h4>
+      <h4>地址诊断<button v-if="r.source?.kind !== 'fixed'" type="button" class="ix-text-button dd-sec-action" :disabled="diagBusy" @click="diagnose"><RefreshCw aria-hidden="true" class="ob-action-icon" />{{ diagBusy ? '诊断中…' : diag ? '重新诊断' : '诊断' }}</button></h4>
       <div class="dd-note">{{ known }}</div>
       <template v-if="diag">
         <ul class="dd-diag">
@@ -159,7 +159,7 @@ defineExpose({busy});
         <span class="ob-grow" />
         <el-button :loading="busy === 'pause'" :disabled="Boolean(busy)" @click="toggle">{{ r.enabled === false ? '启用' : '停用' }}</el-button>
         <el-button :disabled="Boolean(busy)" @click="emit('edit')">编辑</el-button>
-        <el-button type="primary" :loading="busy === 'sync'" :disabled="Boolean(busy) || r.enabled === false" @click="sync"><RefreshCw v-if="busy !== 'sync'" :size="14" aria-hidden="true" class="dd-btn-icon" />立即同步</el-button>
+        <el-button type="primary" :loading="busy === 'sync'" :disabled="Boolean(busy) || r.enabled === false" @click="sync"><RefreshCw v-if="busy !== 'sync'" aria-hidden="true" class="ob-action-icon dd-btn-icon" />立即同步</el-button>
       </template>
     </div>
   </div>

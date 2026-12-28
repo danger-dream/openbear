@@ -1,4 +1,5 @@
 <script setup>
+import { Download, RefreshCw } from "@lucide/vue";
 import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import { installController } from "../pwa/bootstrap.js";
 import { httpsOrigin, installPresentation } from "../pwa/install.js";
@@ -34,9 +35,9 @@ function cancelAddress() {
 
 <template>
   <section class="h-full overflow-y-auto px-5 py-5 settings-ui install-page text-sm text-mactext">
-    <div class="mx-auto max-w-2xl space-y-4">
+    <div class="mx-auto max-w-3xl space-y-5">
       <header class="flex items-center gap-3">
-        <span class="h-12 w-12 shrink-0"><BearLogo /></span>
+        <span class="h-10 w-10 shrink-0"><BearLogo class="bear-logo-inline" /></span>
         <div>
           <h1 class="text-base font-semibold">安装应用 (PWA)</h1>
           <p class="mt-0.5 text-xs text-macsub">把自己的 OpenBear 放到桌面或主屏幕</p>
@@ -44,17 +45,17 @@ function cancelAddress() {
       </header>
 
       <div class="install-panel">
-        <dl class="space-y-3 text-xs">
+        <dl class="install-facts text-xs">
           <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-            <dt class="w-20 shrink-0 text-macsub">当前入口</dt>
+            <dt class="w-24 shrink-0 text-macsub">当前入口</dt>
             <dd class="min-w-0 break-all font-medium">{{ state.origin }}</dd>
           </div>
           <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-            <dt class="w-20 shrink-0 text-macsub">安全上下文</dt>
+            <dt class="w-24 shrink-0 text-macsub">安全上下文</dt>
             <dd>{{ state.secure ? '是（浏览器判定）' : '否' }}</dd>
           </div>
           <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-            <dt class="w-20 shrink-0 text-macsub">安装资源</dt>
+            <dt class="w-24 shrink-0 text-macsub">安装资源</dt>
             <dd>{{ resourceLabel }}</dd>
           </div>
         </dl>
@@ -66,8 +67,8 @@ function cancelAddress() {
           <p class="mt-2 text-xs leading-relaxed text-macsub">{{ presentation.detail }}</p>
         </div>
         <div class="mt-4 flex flex-wrap items-center gap-2">
-          <el-button v-if="presentation.kind === 'available' || presentation.kind === 'prompting'" type="primary" round :loading="presentation.kind === 'prompting'" @click="install">安装 OpenBear</el-button>
-          <el-button round :loading="state.resources === 'checking'" :disabled="presentation.kind === 'prompting'" @click="installController.check()">重新检查</el-button>
+          <el-button v-if="presentation.kind === 'available' || presentation.kind === 'prompting'" type="primary" round :loading="presentation.kind === 'prompting'" @click="install"><Download v-if="presentation.kind !== 'prompting'" class="ob-action-icon" aria-hidden="true" />安装 OpenBear</el-button>
+          <el-button round :loading="state.resources === 'checking'" :disabled="presentation.kind === 'prompting'" @click="installController.check()"><RefreshCw v-if="state.resources !== 'checking'" class="ob-action-icon" aria-hidden="true" />重新检查</el-button>
         </div>
       </div>
 
@@ -97,3 +98,8 @@ function cancelAddress() {
     </div>
   </section>
 </template>
+
+<style scoped>
+.install-facts > div + div { border-top: 1px solid var(--ob-border); padding-top: 12px; margin-top: 12px; }
+.install-facts dd { flex: 1 1 130px; min-width: 0; }
+</style>

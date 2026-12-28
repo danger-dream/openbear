@@ -1,8 +1,7 @@
 # ruff: noqa: F401
 """OpenBear 内置 Web 管理服务。
 
-Phase 4 已完成 Secret Key + Telegram 二次确认登录；Phase 5 在同一个
-轻量 aiohttp 管理台里接入会话历史浏览、详情、恢复与导出。
+主控使用 Telegram 确认登录，支持会话历史浏览、详情、恢复与导出。
 """
 from __future__ import annotations
 
@@ -129,7 +128,6 @@ log = get_logger("web_admin")
 
 _COOKIE = "openbear_web_session"
 _LOGIN_NONCE_COOKIE = "openbear_web_login_nonce"
-_STATE_WEB_SECRET = "web_secret_key"
 _LOGIN_FAIL_LIMIT = 5
 
 

@@ -1,6 +1,6 @@
 <script setup>
 import {computed, ref} from 'vue';
-import {Connection, ArrowRight} from '@element-plus/icons-vue';
+import {Network as Connection, ChevronRight as ArrowRight} from "@lucide/vue";
 import {time} from '../../components/cron/cronConfig.js';
 import CollabRequestDetail from './CollabRequestDetail.vue';
 import {collabStateTone, collabStatusLabel, OPEN_STATES, useCollabRequests} from './collabRequests.js';
@@ -66,7 +66,7 @@ function openSender() {
 
 <style scoped src="./eventMessageCard.css"></style>
 <style scoped>
-.collab-status{display:inline-flex;align-items:center;gap:4px;font-weight:650;color:var(--el-color-primary);}
+.collab-status{display:inline-flex;align-items:center;gap:4px;font-weight:600;color:var(--el-color-primary);}
 .collab-status.is-open::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;animation:collab-pulse 1.6s ease-in-out infinite;}
 .collab-envelope.tone-success{border-left-color:var(--ob-success);}.collab-envelope.tone-success .collab-status{color:var(--ob-success);}
 .collab-envelope.tone-warning{border-left-color:var(--ob-warning);}.collab-envelope.tone-warning .collab-status{color:var(--ob-warning);}
@@ -74,7 +74,7 @@ function openSender() {
 .collab-envelope.tone-muted{border-left-color:var(--ob-border-strong);}.collab-envelope.tone-muted .collab-status{color:var(--ob-text-muted);}
 .collab-dialog-head{display:grid;gap:4px;min-width:0;padding-right:28px;overflow-wrap:anywhere;}
 .collab-dialog-head strong{font-size:15px;}.collab-dialog-head span{font-size:12px;color:var(--ob-text-muted);}
-.collab-dialog-head em{font-style:normal;font-weight:650;}
+.collab-dialog-head em{font-style:normal;font-weight:600;}
 .collab-dialog-head .tone-success{color:var(--ob-success);}.collab-dialog-head .tone-warning{color:var(--ob-warning);}.collab-dialog-head .tone-danger{color:var(--ob-danger);}.collab-dialog-head .tone-info{color:var(--el-color-primary);}
 @keyframes collab-pulse{50%{opacity:.35;}}
 @media(prefers-reduced-motion:reduce){.collab-status.is-open::before{animation:none;}}

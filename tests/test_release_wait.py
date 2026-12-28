@@ -51,6 +51,52 @@ def test_wait_reports_each_outcome_with_its_own_exit_code(tmp_path, capsys):
     assert report["state"] == "completed" and report["url"] == "https://example.invalid/r" and not report["interrupted"]
 
 
+@pytest.mark.parametrize("kind", ["controller", "node", "client"])
+def test_wait_does_not_finish_before_local_development_commit(tmp_path, monkeypatch, kind):
+    from release_support import candidate, diagnostics
+    from release_support.common import ReleaseError
+
+    cls = {"controller": release.Runner, "node": release.load_component_release("node").NodeRunner,
+           "client": release.load_component_release("client").ClientRunner}[kind]
+    value = {"runId": RUN, "repo": str(tmp_path), "version": "1.0.1", "createdAt": time.time(),
+             "python": sys.executable, "published": True, "startsDevelopment": True}
+    writes = []
+
+    def develop(repo, state, command, versioning):
+        writes.append(versioning)
+        if len(writes) == 1:
+            raise ReleaseError("Published; uncommitted version files", code=2)
+        state.value["development"] = {"version": "1.0.2-dev.1", "commit": "fixture"}
+        return state.value["development"]
+
+    monkeypatch.setattr(candidate, "start_development", develop)
+    runner = cls(tmp_path, tmp_path, value, github=object())
+    attempt = tmp_path / "results/node-build/attempts/once/assets"
+    if kind == "node":
+        attempt.mkdir(parents=True)
+    with pytest.raises(ReleaseError, match="uncommitted"):
+        runner.finish_published()
+    saved = load(tmp_path / "state.json")
+    assert saved["published"] and not saved.get("completed") and "completedAt" not in saved
+    assert not load(tmp_path / "report.json")["completed"] and not attempt.exists()
+    assert release.wait_for(tmp_path, lambda: saved, 0) == 2
+
+    # Older controller/node runs persisted completion at cleanup, even on a paused dev bump.
+    old = {**saved, "completed": True, "completedAt": time.time()}
+    outcome = release.outcome(tmp_path, old)
+    assert outcome["state"] == "paused" and not outcome["completed"] and outcome["published"]
+    if kind == "controller":
+        summary = diagnostics.summary(tmp_path, old)
+        assert summary["status"] == "paused" and not summary["completed"] and summary["resume"]["needed"]
+        assert not summary["resume"]["requiresContainerCgroupApproval"]
+    resumed = cls(tmp_path, tmp_path, old, github=object())
+    resumed.finish_published()
+    final = load(tmp_path / "state.json")
+    assert final["completed"] and final["development"]["commit"] == "fixture" and "lastError" not in final
+    assert release.wait_for(tmp_path, lambda: final, 0) == 0 and len(writes) == 2
+    assert release.outcome(tmp_path, {"runId": RUN, "published": True, "completed": True})["state"] == "completed"
+
+
 def test_detach_returns_once_the_run_is_saved_and_wait_ends_when_its_process_does(tmp_path, monkeypatch, capsys):
     root = tmp_path / ".release-runs"
     fake = tmp_path / "fake_release.py"

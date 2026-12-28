@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"openbear/node/desktop/transport"
 )
 
 const (
@@ -29,12 +31,14 @@ var (
 )
 
 type message struct {
+	transport.Viewport
 	Metrics [5]string `json:"metrics"`
 	Type    string    `json:"t"`
 	Monitor *int      `json:"monitor"`
 	FPS     int       `json:"fps"`
 	Kbps    int       `json:"kbps"`
 	Height  int       `json:"height"`
+	Paused  *bool     `json:"paused"`
 	Audio   *bool     `json:"audio"`
 	Control *bool     `json:"control"`
 	X       *float64  `json:"x"`
@@ -161,12 +165,35 @@ func startOutput(ctx context.Context, stop context.CancelCauseFunc, w io.Writer)
 		if cause == io.EOF || cause == errPipe {
 			return
 		}
+		if cause == errRetrySoftware {
+			_ = status(ctx, object{"t": retrySoftware}).writeTo(w)
+			return
+		}
+		if cause == errRealOutput {
+			_ = status(ctx, object{"t": releaseVirtual}).writeTo(w)
+			return
+		}
+		if cause == errMissingDisplay {
+			_ = status(ctx, object{"t": requestDisplay}).writeTo(w)
+			return
+		}
 		if cause != errLocal {
 			_ = failure(ctx, cause.Error()).writeTo(w)
 		}
 		_ = status(ctx, object{"t": "stop"}).writeTo(w)
 	}()
 	return o
+}
+
+// trySend queues p unless the queue is full, for what the next packet of
+// its kind replaces anyway: it must not hold the session up.
+func (o *output) trySend(p packet) bool {
+	select {
+	case o.queue <- p:
+		return true
+	default:
+		return false
+	}
 }
 
 func (o *output) send(p packet, stop context.CancelCauseFunc) {

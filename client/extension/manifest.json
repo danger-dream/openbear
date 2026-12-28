@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "OpenBear · 标签页分享",
+  "version": "0.1.0",
+  "description": "用浏览器选择一个标签页在本机预览，或摘录当前页选中文字。核对后复制，手动粘贴到 OpenBear 会话。",
+  "icons": { "128": "icon.png" },
+  "action": {
+    "default_title": "为 OpenBear 分享标签页或摘录文字",
+    "default_icon": "icon.png",
+    "default_popup": "popup.html"
+  },
+  "permissions": ["activeTab", "scripting"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  }
+}

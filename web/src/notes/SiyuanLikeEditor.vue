@@ -1,4 +1,5 @@
 <script setup>
+import {shortcut} from '../desktopClient.js';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { Editor, EditorContent } from '@tiptap/vue-3';
 import { TextSelection } from '@tiptap/pm/state';
@@ -228,6 +229,12 @@ const saveStatusLabel = computed(() => {
   if (props.savingState === 'conflict') return '版本冲突，未保存';
   return '';
 });
+
+const saveBadgeClass = computed(() => ({
+  'is-saving': props.savingState === 'saving' || Boolean(uploadingLabel.value),
+  'is-dirty': props.savingState === 'dirty',
+  'is-error': props.savingState === 'error' || props.savingState === 'conflict',
+}));
 
 const filteredSlashCommands = computed(() => {
   const q = slash.value.query.trim().toLowerCase();
@@ -846,7 +853,7 @@ function triggerInlineMemo(fallbackAnchor = null) {
     return true;
   }
 
-  ElMessage.info('请先选中需要添加备注的文字（或按 Ctrl+Alt+M）');
+  ElMessage.info(shortcut('请先选中需要添加备注的文字（或按 Ctrl+Alt+M）'));
   return true;
 }
 
@@ -1752,13 +1759,9 @@ defineExpose({
 
       <div class="sy-topbar-actions">
         <span
-          v-if="uploadingLabel || saveStatusLabel"
+          v-if="!phone && (uploadingLabel || saveStatusLabel)"
           class="sy-save-badge"
-          :class="{
-            'is-saving': savingState === 'saving' || Boolean(uploadingLabel),
-            'is-dirty': savingState === 'dirty',
-            'is-error': savingState === 'error' || savingState === 'conflict',
-          }"
+          :class="saveBadgeClass"
           role="status"
         >
           {{ uploadingLabel || saveStatusLabel }}
@@ -2037,6 +2040,10 @@ defineExpose({
     <!-- Bottom statusbar (SiYuan style) -->
     <footer class="sy-statusbar">
       <span>{{ isReadonly ? '只读视图' : '输入 / 唤出块菜单 · 输入 @ 引用会话或资源' }}</span>
+      <!-- On phones a transient status must not displace the mode, lock or export buttons. -->
+      <span v-if="phone && (uploadingLabel || saveStatusLabel)" class="sy-save-badge" :class="saveBadgeClass" role="status">
+        {{ uploadingLabel || saveStatusLabel }}
+      </span>
       <div class="sy-statusbar-stats">
         <span>字符 {{ stats.chars.toLocaleString() }}</span>
         <span>字 {{ stats.words.toLocaleString() }}</span>
@@ -2098,7 +2105,7 @@ defineExpose({
         <button type="button" role="menuitem" @click="runBlockMenuAction('copy-md')">
           <Copy :size="13.5" />
           <span>复制 Markdown</span>
-          <kbd>Ctrl+C</kbd>
+          <kbd>{{ shortcut('Ctrl+C') }}</kbd>
         </button>
         <button type="button" role="menuitem" @click="runBlockMenuAction('copy-text')">
           <ClipboardCopy :size="13.5" />
@@ -2116,12 +2123,12 @@ defineExpose({
           <button type="button" role="menuitem" @click="runBlockMenuAction('cut')">
             <Scissors :size="13.5" />
             <span>剪切块</span>
-            <kbd>Ctrl+X</kbd>
+            <kbd>{{ shortcut('Ctrl+X') }}</kbd>
           </button>
           <button type="button" role="menuitem" @click="runBlockMenuAction('duplicate')">
             <FileCode2 :size="13.5" />
             <span>创建块副本</span>
-            <kbd>Ctrl+D</kbd>
+            <kbd>{{ shortcut('Ctrl+D') }}</kbd>
           </button>
           <hr />
           <button type="button" role="menuitem" @click="runBlockMenuAction('insert-before')">
@@ -2183,13 +2190,13 @@ defineExpose({
         <button type="button" class="sy-icon-btn is-active" @mousedown.prevent @click="applyLink">确定</button>
       </div>
       <div v-else class="sy-bubble-toolbar" role="toolbar" aria-label="选区格式">
-        <button type="button" :class="{ 'is-active': editor?.isActive('bold') }" title="粗体 (Ctrl+B)" @mousedown.prevent @click="editor?.chain().focus().toggleBold().run()"><Bold :size="14" /></button>
-        <button type="button" :class="{ 'is-active': editor?.isActive('italic') }" title="斜体 (Ctrl+I)" @mousedown.prevent @click="editor?.chain().focus().toggleItalic().run()"><Italic :size="14" /></button>
-        <button type="button" :class="{ 'is-active': editor?.isActive('underline') }" title="下划线 (Ctrl+U)" @mousedown.prevent @click="editor?.chain().focus().toggleUnderline().run()"><Underline :size="14" /></button>
+        <button type="button" :class="{ 'is-active': editor?.isActive('bold') }" :title="shortcut('粗体 (Ctrl+B)')" @mousedown.prevent @click="editor?.chain().focus().toggleBold().run()"><Bold :size="14" /></button>
+        <button type="button" :class="{ 'is-active': editor?.isActive('italic') }" :title="shortcut('斜体 (Ctrl+I)')" @mousedown.prevent @click="editor?.chain().focus().toggleItalic().run()"><Italic :size="14" /></button>
+        <button type="button" :class="{ 'is-active': editor?.isActive('underline') }" :title="shortcut('下划线 (Ctrl+U)')" @mousedown.prevent @click="editor?.chain().focus().toggleUnderline().run()"><Underline :size="14" /></button>
         <button type="button" :class="{ 'is-active': editor?.isActive('strike') }" title="删除线" @mousedown.prevent @click="editor?.chain().focus().toggleStrike().run()"><Strikethrough :size="14" /></button>
         <button type="button" :class="{ 'is-active': editor?.isActive('highlight') }" title="标记高亮" @mousedown.prevent @click="editor?.chain().focus().toggleHighlight().run()"><Highlighter :size="14" /></button>
-        <button type="button" :class="{ 'is-active': editor?.isActive('code') }" title="行内代码 (Ctrl+E)" @mousedown.prevent @click="editor?.chain().focus().toggleCode().run()"><Code :size="14" /></button>
-        <button type="button" :class="{ 'is-active': editor?.isActive('inlineMemo') }" title="备注 (Ctrl+Alt+M)" aria-label="备注" @mousedown.prevent @click="triggerInlineMemo()">
+        <button type="button" :class="{ 'is-active': editor?.isActive('code') }" :title="shortcut('行内代码 (Ctrl+E)')" @mousedown.prevent @click="editor?.chain().focus().toggleCode().run()"><Code :size="14" /></button>
+        <button type="button" :class="{ 'is-active': editor?.isActive('inlineMemo') }" :title="shortcut('备注 (Ctrl+Alt+M)')" aria-label="备注" @mousedown.prevent @click="triggerInlineMemo()">
           <svg viewBox="0 0 18 18" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.35">
             <circle cx="9" cy="9" r="6.8" stroke-dasharray="2.1 1.4" />
             <path d="M6.2 11.7V6.3L9 9.6l2.8-3.3v5.4" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" />

@@ -189,7 +189,7 @@ onBeforeUnmount(() => {
 	flex: 0 0 auto;
 	color: var(--ob-text-muted);
 	font-size: 9.5px;
-	font-weight: 650;
+	font-weight: 600;
 }
 
 .tool-argument-tag span {
@@ -200,7 +200,7 @@ onBeforeUnmount(() => {
 .tool-argument-tag.is-mono span,
 .tool-argument-row code,
 .tool-argument-row a {
-	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-family: var(--ob-font-mono);
 }
 
 .tool-argument-rows,
@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
 .tool-argument-block header span {
 	color: var(--ob-text-subtle);
 	font-size: 10px;
-	font-weight: 650;
+	font-weight: 600;
 }
 
 .tool-argument-row button,
@@ -391,7 +391,7 @@ onBeforeUnmount(() => {
 	background: transparent;
 	padding: 0;
 	color: var(--ob-text);
-	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-family: var(--ob-font-mono);
 	font-size: 11px;
 	line-height: 1.55;
 	tab-size: 4;

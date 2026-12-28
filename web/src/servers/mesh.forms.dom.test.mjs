@@ -207,7 +207,7 @@ test('rules: 所有网关网段 on both sides, with the rest, in the summary; th
     const h = await setup(t, {dark});
     const {page} = h;
     const panel = page.locator('.mesh-inspector-col');
-    await panel.getByRole('button', {name: '＋ 添加规则'}).click();
+    await panel.getByRole('button', {name: '添加规则', exact: true}).click();
     await panel.getByRole('combobox', {name: '来源：添加成员或标签'}).selectOption('members:berlin');
     await panel.getByRole('combobox', {name: '目标：添加成员或标签'}).selectOption('members:lax');
     // LAX is a gateway chosen as a machine: its networks are not in.
@@ -232,7 +232,7 @@ test('rules: 所有网关网段 on both sides, with the rest, in the summary; th
     await page.locator('.mesh-inspector-head > h2', {hasText: '网格'}).waitFor();
     assert.equal(await panel.getByRole('button', {name: '编辑第 1 条规则'}).innerText(), '允许 所有成员、所有网关网段 访问 所有网关网段、LAX、10.20.0.0/16 的 所有端口');
     // A side with only all gateway networks counts as chosen.
-    await panel.getByRole('button', {name: '＋ 添加规则'}).click();
+    await panel.getByRole('button', {name: '添加规则', exact: true}).click();
     await panel.getByText('还没有选，这条规则不会生效').first().waitFor();
     await panel.getByRole('checkbox', {name: '来源：所有网关网段'}).check();
     assert.equal(await panel.locator('.mesh-side').first().getByText('还没有选，这条规则不会生效').count(), 0);
@@ -283,7 +283,7 @@ test('phone, light and dark: tooltips by tap, tag suggestions, 16px inputs, rule
     // Rules in the overview sheet: both boxes on each side, the hint gone with all gateway networks.
     const p = await setup(t, {width: 390, height: 844, dark});
     await p.page.locator('.mesh-dock').getByRole('button', {name: '网格设置与访问规则'}).tap();
-    await p.page.locator('.mesh-overview-sheet').getByRole('button', {name: '＋ 添加规则'}).tap();
+    await p.page.locator('.mesh-overview-sheet').getByRole('button', {name: '添加规则', exact: true}).tap();
     const box2 = p.page.getByRole('checkbox', {name: '目标：所有网关网段'});
     await box2.waitFor();
     const ruleSheet = p.page.locator('.mesh-sheet', {has: box2});

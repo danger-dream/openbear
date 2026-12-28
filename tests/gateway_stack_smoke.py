@@ -170,7 +170,7 @@ async def provision(stack, client):
             password = secrets.token_urlsafe(24)
             child = stack.child(username, {"password": password})
             await ready(client, child["url"] + "/health", child["process"])
-            form = {"name": username, "serverId": "local", "managementUrl": child["url"], "workspacePath": "/srv/fixture",
+            form = {"name": username, "serverId": "local", "managementUrl": child["url"], "workspacePath": str(child["root"]),
                     "account": {"username": username, "password": password}, "models": {"mode": "later"},
                     "notifications": {"loginSuccess": True, "loginFailure": True, "health": False}}
             await service.save(123, form, adopt={k: child[k] for k in ("id", "managementKey", "businessKey")})

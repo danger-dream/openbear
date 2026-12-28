@@ -1,4 +1,4 @@
-/* Base mobile/popover launcher: six existing destinations, one quiet 3×2 grid.
+/* Mobile resource launcher: one quiet three-column grid.
    Typography is inherited from each original navigation surface. */
 .sidebar-resource-grid {
   display: grid;
@@ -64,119 +64,62 @@
   .sidebar-resource-grid > .sidebar-resource-tile { transition: none; }
 }
 
-/* =========================================================================
-   PC 桌面端专属：按角色入口数保持单排，保持会话树可用高度
-   ========================================================================= */
 .sidebar-desktop-nav.sidebar-resource-grid {
-  grid-template-columns: repeat(var(--sidebar-resource-columns, 6), minmax(0, 1fr));
-  gap: 2px;
-  border-radius: 12px;
-  padding: 3px;
-  margin-bottom: 6px;
-}
-
-.sidebar-desktop-nav > .sidebar-resource-tile {
-  min-height: 46px;
-  padding: 4px 1px;
-  gap: 6px;
-  border-radius: 6px;
-  font-size: 11px;
-}
-.sidebar-desktop-nav > .sidebar-resource-tile .sidebar-resource-icon {
-  width: 16px;
-  height: 16px;
-}
-.sidebar-desktop-nav > .sidebar-resource-tile:hover:not([aria-current='page']) {
-  background: var(--ob-chat-hover);
-  color: var(--ob-chat-text);
-}
-
-.sidebar-desktop-nav > .sidebar-resource-tile[aria-current='page'] {
-  background: var(--ob-chat-selected);
-  color: var(--ob-chat-text);
-  font-weight: 500;
-}
-
-.sidebar-desktop-nav > .sidebar-resource-tile[aria-current='page'] > .sidebar-resource-icon {
-  color: var(--ob-chat-text);
-}
-
-/* PC 桌面端「更多」：未固定的入口在上，已固定的在下，每行一个图钉开关 */
-.sidebar-more { display: flex; flex-direction: column; gap: 1px; padding: 5px; }
-.sidebar-more-caption { margin: 4px 8px 3px; color: var(--ob-chat-muted); font-size: 11px; }
-.sidebar-more-caption:not(:first-child) { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--ob-chat-line); }
-.sidebar-more-row { display: flex; align-items: center; gap: 2px; border-radius: 7px; }
-.sidebar-more-row:hover { background: var(--ob-chat-hover); }
-.sidebar-more-row.is-active { background: var(--ob-chat-selected); }
-.sidebar-more-go { display: flex; flex: 1; align-items: center; gap: 9px; min-width: 0; height: 32px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--ob-chat-text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
-.sidebar-more-go .el-icon { color: var(--ob-chat-subtle); }
-.sidebar-more-go[aria-current='page'] { font-weight: 500; }
-.sidebar-more-pin { display: grid; flex: none; place-items: center; width: 28px; height: 28px; margin-right: 2px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--ob-chat-subtle); cursor: pointer; }
-.sidebar-more-pin svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transform: rotate(35deg); }
-.sidebar-more-pin[aria-pressed='true'] { color: var(--ob-chat-text); }
-.sidebar-more-pin[aria-pressed='true'] svg { fill: currentColor; }
-.sidebar-more-pin:hover:not(:disabled) { background: var(--ob-chat-selected); color: var(--ob-chat-text); }
-.sidebar-more-pin:disabled { opacity: .3; cursor: not-allowed; }
-
-/* =========================================================================
-   PC 桌面端侧边栏底部工具条 (系统设置 + 多渠道健康状态)
-   ========================================================================= */
-.sidebar-desktop-footer {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 6px -12px -12px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--el-border-color-lighter, var(--ob-border));
-  background: rgb(var(--ob-surface-soft-rgb) / 0.015);
-  flex: 0 0 auto;
-}
-
-
-.sidebar-footer-settings {
-  display: inline-flex;
+  flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
-  border-radius: 7px;
-  border: 0;
-  background: transparent;
-  color: var(--el-text-color-regular);
-  font-size: 11px;
-  cursor: pointer;
-  transition: all .15s ease;
 }
-.sidebar-footer-settings:hover {
-  background: var(--el-fill-color);
-  color: var(--el-text-color-primary);
+.sidebar-desktop-nav > .sidebar-resource-tile {
+  position: relative;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  color: var(--ob-rail-text);
+  user-select: none;
+  -webkit-touch-callout: none;
 }
-.sidebar-footer-settings.is-active,
-.sidebar-footer-settings[aria-current='page'] {
+.sidebar-desktop-nav .sidebar-resource-icon { color: inherit; }
+.sidebar-desktop-nav .sidebar-resource-label,
+.rail-dragging .sidebar-resource-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.sidebar-desktop-nav > .sidebar-resource-tile[aria-current='page'] {
+  background: var(--ob-chat-panel);
+  box-shadow: var(--ob-shadow-panel), 0 0 0 1px var(--ob-border);
+}
+.sidebar-desktop-nav > .rail-placeholder {
+  opacity: .32;
   background: var(--ob-chat-selected);
+}
+.rail-dragging {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  background: var(--ob-chat-panel);
   color: var(--ob-chat-text);
-  font-weight: 600;
+  box-shadow: var(--ob-shadow-popover);
+}
+.sidebar-desktop-nav:has(.rail-placeholder) .sidebar-resource-tile { cursor: grabbing; }
+@media (min-width: 761px) and (max-height: 720px) {
+  .sidebar-desktop-nav.sidebar-resource-grid { gap: 2px; }
+}
+@media (min-width: 761px) and (max-height: 660px) {
+  .sidebar-desktop-nav > .sidebar-resource-tile { min-height: 32px; height: 32px; }
+}
+@media (max-width: 760px) {
+  .sidebar-desktop-nav > .sidebar-resource-tile { width: 44px; min-height: 44px; }
 }
 
-.sidebar-footer-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 6px;
-  border-radius: 6px;
-  font-size: 10px;
-  color: var(--ob-chat-muted);
-  user-select: none;
-}
 .status-indicator-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--ob-success);
   display: inline-block;
-}
-
-@media (max-width: 760px) {
-  .sidebar-desktop-footer {
-    display: none !important;
-  }
 }

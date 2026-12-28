@@ -202,11 +202,25 @@ test('servers page layout: Windows and macOS nodes, phone detail, file sheet and
     assert.equal(url.searchParams.get('path'), 'C:/backup.zip');
     await files.getByRole('button', {name: '关闭文件面板'}).click();
     await files.waitFor({state: 'hidden'});
+    await rdp.getByRole('button', {name: '文件', exact: true}).click();
+    await files.getByText('backup.zip').waitFor();
+    assert.equal(await files.getByRole('textbox', {name:'路径'}).inputValue(), 'C:\\');
+    await files.getByRole('button', {name:'关闭文件面板'}).click();
     await rdp.getByRole('button', {name: '断开并返回'}).click();
     const vnc = await showLegacy(h, 'srv-papa');
     await vnc.getByText('Papa-HK.T1 · VNC 屏幕共享').waitFor();
     await noOverflow(h.page);
     await shot(h.page, 'desktop-macos-vnc-auth');
+    await vnc.getByRole('button', {name:'文件', exact:true}).click();
+    await files.getByRole('button', {name:'打开设置并定位节点'}).waitFor();
+    assert.equal(await files.getByRole('textbox', {name:'路径'}).inputValue(), '/Users');
+    await h.page.route('**/api/servers/srv-papa/files/access-guide', r => r.fulfill({json:{ok:true, opened:true}}));
+    await files.getByRole('button', {name:'打开设置并定位节点'}).click();
+    await files.waitFor({state:'hidden', timeout:5000});
+    const retry = vnc.getByRole('button', {name:'重试打开 /Users'});
+    assert.equal(await retry.getAttribute('aria-expanded', {timeout:5000}), 'false');
+    await retry.click(); await files.getByRole('button', {name:'重试'}).waitFor();
+    await files.getByRole('button', {name:'关闭文件面板'}).click();
     await vnc.getByRole('button', {name: '断开并返回'}).click();
     await h.close();
   });
@@ -289,12 +303,31 @@ test('servers page layout: Windows and macOS nodes, phone detail, file sheet and
     const h = await setup(t, {width: 390, height: 844});
     await noOverflow(h.page);
     const heights = await h.page.locator('.pb-card').evaluateAll(cards => cards.map(c => Math.round(c.getBoundingClientRect().height)));
-    // Six rows of pairs at most, the measured ones with latency and loss: about a third of the screen.
-    assert.ok(heights.every(height => height <= 270), JSON.stringify(heights));
+    // The full price and status line plus six pairs, two strips and both rate traces
+    // must still fit in 40% of the viewport on a measured host with a group.
+    assert.ok(heights.every(height => height <= 336), JSON.stringify(heights));
+    const board = h.page.locator('.pb-stats');
+    assert.equal(await board.locator('.pb-stat:visible').count(), 2);
+    assert.ok(await board.locator('.pb-online').isVisible() && await board.locator('.pb-expiring').isVisible());
+    await board.getByRole('button', {name: '展开流量和账单'}).click();
+    assert.equal(await board.locator('.pb-stat:visible').count(), 6);
+    assert.equal(await board.locator('.pb-map g').count(), 4);
+    await board.getByRole('button', {name: '收起流量和账单'}).click();
+    const papa = h.page.locator('.pb-card').filter({hasText: 'Papa-HK.T1'});
+    assert.equal(await papa.locator('.pb-network [data-price]').innerText(), '¥37.79/月');
+    await papa.locator('.pb-spark:has(.is-rx)').waitFor();
+    assert.ok(await papa.locator('.pb-spark:has(.is-tx)').isVisible());
+    assert.ok((await papa.boundingBox()).height <= 336);
+    await h.page.locator('.pb').evaluate(el => el.closest('.sv-scroll').scrollTo(0, 0));
     await shot(h.page, 'phone-board');
     await h.page.getByRole('button', {name: '列表视图'}).click();
     const rows = await h.page.locator('.pl-row').evaluateAll(list => list.map(r => Math.round(r.getBoundingClientRect().height)));
-    assert.ok(rows.every(height => height <= 80), JSON.stringify(rows));
+    // Phone rows now include the live rates and price as well as the visual histories.
+    assert.ok(rows.every(height => height <= 180), JSON.stringify(rows));
+    const row = h.page.locator('.pl-row').filter({hasText: 'Papa-HK.T1'});
+    for (const selector of ['.pl-net', '.pl-price', '.pl-traffic .pl-used', '.pl-expiry', '[data-ping=latency] .pb-strip', '[data-ping=loss] .pb-strip', '.pl-sparks .pb-spark:has(.is-rx)', '.pl-sparks .pb-spark:has(.is-tx)']) {
+      assert.ok(await row.locator(selector).isVisible(), `visible on phone: ${selector}`);
+    }
     await noOverflow(h.page);
     await shot(h.page, 'phone-list');
     await h.page.locator('.pl-row').filter({hasText: 'Edge-SG.Game'}).click();

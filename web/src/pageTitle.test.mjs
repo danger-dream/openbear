@@ -16,6 +16,7 @@ test("navigation and settings pages use their visible page titles", () => {
   assert.equal(documentTitle({page: "settings", settingsSection: "channels"}), "渠道管理 - OpenBear");
   assert.equal(documentTitle({page: "settings", settingsSection: "templates"}), "提示词模板 - OpenBear");
   assert.equal(documentTitle({page: "settings", settingsSection: "sessions"}), "登录设备 - OpenBear");
+  assert.equal(documentTitle({page: "settings", settingsSection: "client"}), "客户端 - OpenBear");
   assert.equal(documentTitle({page: "login"}), "登录 - OpenBear");
   assert.equal(currentPageTitle({page: "unknown"}), "OpenBear");
   assert.equal(documentTitle({page: "unknown"}), "OpenBear");

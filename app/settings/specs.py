@@ -872,7 +872,7 @@ SPECS: dict[str, SettingSpec] = {
     "web.loginRequestTtlSeconds": _s(
         "web.loginRequestTtlSeconds",
         "登录确认有效期",
-        "Web 输入 Secret Key 后，等待管理通道二次确认的有效时间。",
+        "从网页发起登录到在 Telegram 中确认并返回网页完成登录的有效时间。",
         "int",
         "web",
         "需要重启",
@@ -883,7 +883,7 @@ SPECS: dict[str, SettingSpec] = {
     "web.failedLoginCooldownMinutes": _s(
         "web.failedLoginCooldownMinutes",
         "失败登录冷却",
-        "同一 IP 连续输错 Secret Key 后进入冷却的时间。",
+        "托管实例连续输错账号或密码后需要等待的时间。",
         "int",
         "web",
         "需要重启",

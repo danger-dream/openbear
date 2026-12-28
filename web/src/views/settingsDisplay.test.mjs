@@ -62,6 +62,41 @@ test('Webhook nullable settings start clean, retain null meaning, and leave zero
   assert.equal(r.run('isDirty(testSpec)'), false);
 });
 
+test('a masked scalar opens empty, blank input never writes and cancel clears the editor', async () => {
+  const r = runtime();
+  r.run(`testSpec = {path:'memory.accessKey', kind:'str', sensitive:true, title:'记忆访问密钥'};
+    specs.value = {[testSpec.path]: testSpec}; values.value = {[testSpec.path]:'••••'};
+    masked.value = {[testSpec.path]:true}; hydrateDraft(); beginEdit(testSpec)`);
+  assert.equal(r.run('editValue.value'), '');
+  assert.equal(await r.run('save(testSpec, "  ")'), false);
+  assert.equal(r.calls.length, 0);
+  assert.match(r.run('editError.value'), /留空/);
+  r.run('editValue.value = "unsaved"; editorOpen.value = false; finishEdit()');
+  assert.equal(r.run('editValue.value'), '');
+  assert.equal(r.run('displayedValue(testSpec)'), '••••');
+  assert.equal(r.run('isDirty(testSpec)'), false);
+});
+
+test('a failed dialog save retains its own draft; retry reloads the converted value and closes', async () => {
+  const r = runtime();
+  r.run(`const update = Api.updateSetting;
+    Api.updateSetting = async () => ({ok:false, error:'服务端限制'});
+    beginEdit(testSpec); editValue.value = '1.5'; hydrateDraft()`);
+  assert.equal(await r.run('save(testSpec, editValue.value)'), false);
+  assert.equal(r.run('editorOpen.value'), true);
+  assert.equal(r.run('editValue.value'), '1.5');
+  assert.equal(r.run('displayedValue(testSpec)'), '2MB');
+  assert.match(r.run('editError.value'), /服务端限制/);
+  assert.equal(r.run('savedNotice.value'), null);
+  r.run('Api.updateSetting = update');
+  assert.equal(await r.run('save(testSpec, editValue.value)'), true);
+  assert.deepEqual(r.calls, [{path:body.path, value:1572864}]);
+  assert.equal(r.run('editorOpen.value'), false);
+  assert.equal(r.run('displayedValue(testSpec)'), '1.5MB');
+  assert.equal(r.run('editError.value'), '');
+  assert.match(r.run('savedNotice.value.text'), /已保存/);
+});
+
 test('interpreter path comes from server and keeps its full tooltip value', () => {
   const r = runtime();
   r.run("webhookEnvironment.value = {runtimes:[{runtime:'python',path:'/opt/long-server-path/openbear/.venv/bin/python'}]}");

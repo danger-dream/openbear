@@ -176,6 +176,30 @@ def dial_target(target, transport, facts, host=''):
     return endpoint(transport, host, port), pins
 
 
+def stun_endpoints(doc, facts, limit=4, *, confirmed=None):
+    """Standard stun:host:port URLs for active mesh members with STUN enabled on a reachable UDP listener.
+    Online members come first so WebRTC gathers live candidates promptly. The best of each region
+    comes before a second of any: behind a proxy that sends traffic home and abroad different ways,
+    only a STUN server on the same side as a peer sees the port that peer will."""
+    live = [m for m in doc.get('members') or () if not m.get('removing') and m.get('stun') and m['listen'].get('udp') and not front_exits(facts, m['serverId'])]
+    scored = []
+    for m in live:
+        if confirmed is not None and m['serverId'] not in confirmed:
+            continue
+        host = endpoint_host(m, facts)
+        port = public_port(m, 'udp')
+        if not host or not port:
+            continue
+        f = facts.get(m['serverId']) or {}
+        scored.append((0 if f.get('online') else 1, m['serverId'], f'stun:{address(host, port)}', f.get('region') or ''))
+    scored.sort()
+    seen, first, rest = set(), [], []
+    for s in scored:
+        (rest if s[3] in seen else first).append(s)
+        seen.add(s[3])
+    return list(dict.fromkeys(s[2] for s in first + rest))[:limit]
+
+
 def reflectors(members, facts, first=(), exclude=None):
     """UDP addresses of the relays that can show a node its public address: public relays
     listening on UDP, except the node itself, those in first in its order, then the others
@@ -871,6 +895,7 @@ def _build(doc, facts, network_id, revision):
                      # Gateway subnets this node routes to: only those the rules let it reach or answer.
                      'gatewayRoutes': routes[sid],
                      **({'leaf': True} if leaf else {}),
+                     **({'stun': True} if m.get('stun') and self_listen.get('udp') else {}),
                      **({'takeover': [r for r, _, _ in taken[sid]]} if sid in taken else {})},
             'nodes': [nodes[other] for other in sorted(nodes) if other != sid],
             'links': sorted(links, key=lambda link: link['peer']),

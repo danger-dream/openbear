@@ -9,9 +9,11 @@ import (
 // a sequence number from the still-active encrypted stream.
 const pathProbe = "OBDesk/1 verify direct channel\n"
 
+const splitProbe = "OBDesk/1 verify split channels\n"
+
 type handoff struct {
 	code   string
-	resume chan sendFunc
+	resume chan packet
 }
 
 func directRoute(via string) bool {
@@ -22,7 +24,7 @@ func directRoute(via string) bool {
 // drains the opposite direction it can resume on either the candidate or the
 // original relay. Both directions keep the same strictly ordered AES boxes.
 func (s *call) handoff(ch chan<- handoff, via, code string) (string, bool) {
-	change := handoff{code: code, resume: make(chan sendFunc, 1)}
+	change := handoff{code: code, resume: make(chan packet, 1)}
 	timer := time.NewTimer(6 * time.Second)
 	defer timer.Stop()
 	select {
@@ -51,7 +53,7 @@ func (s *call) handoff(ch chan<- handoff, via, code string) (string, bool) {
 				return "", false
 			}
 			s.route.Store(v.via)
-			change.resume <- v.write
+			change.resume <- v
 			return v.via, true
 		}
 	}

@@ -1,29 +1,49 @@
 <script setup>
-import {computed} from "vue";
+import {computed, nextTick, ref, watch} from "vue";
+import {ChevronDown, Pin} from "@lucide/vue";
+import {useAdminPhone} from "../../adminViewport.js";
+import ConversationSheet from "./ConversationSheet.vue";
+import ConversationTitleMenu from "./ConversationTitleMenu.vue";
 import AnimatedConversationTitle from "../../components/AnimatedConversationTitle.vue";
-import {conversationPathText, fmtElapsedClockMs, headerDurationParts} from "./display.js";
+import {conversationPathText, fmtElapsedClockMs} from "./display.js";
 import {vElapsed} from "./elapsedDirective.js";
 
 const props = defineProps({
 	title: {type: String, default: ""},
 	titleIdentity: {type: String, default: ""},
+	titleMenu: {type: Object, default: null},
 	conversationPath: {type: String, default: ""},
 	running: {type: Boolean, default: false},
 	runStartedAt: {type: Number, default: 0},
 	status: {type: String, default: "就绪"},
-	contextDisplay: {type: String, default: "—"},
-	tokensText: {type: String, default: "0"},
-	tokensDetail: {type: String, default: ""},
-	cachePercentText: {type: String, default: "—"},
-	compactionCount: {type: Number, default: 0},
-	durationMs: {type: Number, default: 0},
-	costText: {type: String, default: "$0.0000"},
 });
+const emit = defineEmits(["open-usage"]);
 const pathText = computed(() => conversationPathText(props.conversationPath));
-const tokenValue = computed(() => props.tokensText.replace(/[KM]$/, ""));
-const tokenUnit = computed(() => props.tokensText.match(/[KM]$/)?.[0] || "");
-const durationParts = computed(() => headerDurationParts(props.durationMs));
 const runStatusText = computed(() => props.status && props.status !== "就绪" ? props.status : "运行中");
+const phone = useAdminPhone();
+const titleTrigger = ref(null), titleOpen = ref(false), desktopMenu = ref(null);
+const menuAvailable = computed(() => Boolean(props.titleIdentity && props.titleMenu));
+watch([phone, () => props.titleIdentity], () => { titleOpen.value = false; });
+watch(titleOpen, async (open, _, onCleanup) => {
+	if (!open) return;
+	let cancelled = false;
+	onCleanup(() => { cancelled = true; });
+	const ready = await props.titleMenu?.prepare(props.titleIdentity);
+	await nextTick();
+	if (cancelled || !titleOpen.value) return;
+	if (!ready) closeTitleMenu();
+	else desktopMenu.value?.focusFirst();
+});
+function closeTitleMenu() {
+	titleOpen.value = false;
+	if (!phone.value) titleTrigger.value?.focus({preventScroll: true});
+}
+async function chooseTitleAction(action) {
+	const uuid = props.titleIdentity;
+	closeTitleMenu();
+	await nextTick();
+	if (uuid === props.titleIdentity) props.titleMenu?.run(action, uuid, props.running);
+}
 </script>
 
 <template>
@@ -31,10 +51,17 @@ const runStatusText = computed(() => props.status && props.status !== "就绪" ?
 		<div class="header-mobile-navigation"><slot name="mobile-navigation"/></div>
 		<div class="header-identity min-w-0 flex flex-1 items-center gap-3 overflow-hidden">
 			<div class="header-title-stack min-w-0 flex-1 overflow-hidden leading-tight">
-				<div class="header-subtitle truncate" :title="pathText" :aria-label="`所在目录 ${pathText}`">{{ pathText }}</div>
+				<div class="header-subtitle truncate" :title="pathText" :aria-label="`所在目录 ${pathText}`">{{ pathText.replace(/^\//, '') }}</div>
+				<svg class="header-separator" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
 				<div class="header-title-row flex min-w-0 items-center gap-2">
 					<h1 class="header-title block max-w-full truncate" :title="props.title">
-						<AnimatedConversationTitle :text="props.title" :identity="props.titleIdentity" />
+						<button ref="titleTrigger" type="button" class="header-title-trigger" :disabled="!menuAvailable"
+						        :aria-label="`${props.title}，会话操作`" aria-haspopup="dialog" :aria-expanded="titleOpen"
+						        @click="phone && (titleOpen = true)" @keydown.esc.stop="closeTitleMenu">
+							<Pin v-if="props.titleMenu?.row?.pinned" :size="14" aria-hidden="true"/>
+							<AnimatedConversationTitle :text="props.title" :identity="props.titleIdentity" />
+							<ChevronDown v-if="menuAvailable" :size="14" aria-hidden="true"/>
+						</button>
 					</h1>
 				</div>
 				<Transition name="header-mobile-run">
@@ -47,165 +74,115 @@ const runStatusText = computed(() => props.status && props.status !== "就绪" ?
 				</Transition>
 			</div>
 		</div>
-		<dl class="header-metrics" aria-label="会话运行及累计统计">
-			<div class="header-metric">
-				<dt>运行状态</dt>
-				<dd>
-					<span class="header-status" :class="{'is-running': props.running}" role="status">
-						<i aria-hidden="true"></i>{{ props.running ? '运行中' : props.status }}
-					</span>
-					<span v-if="props.running" class="header-run-clock" title="本次运行耗时" v-elapsed="{ startAt: props.runStartedAt, active: props.running, format: 'clock', fallback: '00:00' }">
-						{{ props.runStartedAt ? fmtElapsedClockMs(Date.now() - props.runStartedAt) : '00:00' }}
-					</span>
-				</dd>
-			</div>
-			<div class="header-metric" :title="props.tokensDetail">
-				<dt>总 Tokens</dt>
-				<dd><span class="header-number">{{ tokenValue }}<span class="header-unit">{{ tokenUnit }}</span></span></dd>
-			</div>
-			<div class="header-metric" title="会话累计读缓存 Tokens / 累计完整输入 Tokens（含读缓存与写缓存）">
-				<dt>缓存命中</dt>
-				<dd><span class="header-number">{{ props.cachePercentText }}</span></dd>
-			</div>
-			<div class="header-metric" title="当前会话累计完成的上下文压缩次数">
-				<dt>已压缩</dt>
-				<dd><span class="header-number">{{ props.compactionCount }}<span class="header-unit">次</span></span></dd>
-			</div>
-			<div class="header-metric">
-				<dt>总耗时</dt>
-				<dd><span v-for="(part, index) in durationParts" :key="index" class="header-number">{{ part.value }}<span class="header-unit">{{ part.unit }}</span></span></dd>
-			</div>
-			<div class="header-metric">
-				<dt>总花费</dt>
-				<dd><span class="header-number">{{ props.costText }}</span></dd>
-			</div>
-		</dl>
+		<ConversationSheet v-if="phone" v-model="titleOpen" :title="props.title" panel-class="conversation-title-sheet">
+			<ConversationTitleMenu :menu="props.titleMenu" :running="props.running" @choose="chooseTitleAction"/>
+		</ConversationSheet>
+		<el-popover v-else-if="titleTrigger" v-model:visible="titleOpen" virtual-triggering :virtual-ref="titleTrigger"
+		            role="dialog" trigger="click" :trigger-keys="[]" placement="bottom-start" :show-arrow="false" :offset="4"
+		            :hide-after="0" :width="218" :persistent="false" popper-class="conversation-title-popover">
+			<ConversationTitleMenu ref="desktopMenu" :menu="props.titleMenu" :running="props.running" @choose="chooseTitleAction"
+			                       @keydown.esc.stop="closeTitleMenu"/>
+		</el-popover>
+		<el-tooltip :content="`${props.status} · 查看会话累计用量`" placement="bottom" :show-after="260" :enterable="false">
+			<button type="button" class="header-metrics" aria-haspopup="dialog" :aria-label="`运行状态：${props.status}，查看会话累计用量`" @click="emit('open-usage')">
+				<span class="header-status" :class="{'is-running': props.running, 'is-ready': ['就绪', '已连接'].includes(props.status)}" role="status">
+					<i aria-hidden="true"></i><span>{{ props.running ? '运行中' : props.status }}</span>
+				</span>
+				<span v-if="props.running" class="header-run-clock" v-elapsed="{ startAt: props.runStartedAt, active: props.running, format: 'clock', fallback: '00:00' }">
+					{{ props.runStartedAt ? fmtElapsedClockMs(Date.now() - props.runStartedAt) : '00:00' }}
+				</span>
+				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+			</button>
+		</el-tooltip>
+		<slot name="conversation-actions"/>
 		<div class="header-mobile-actions"><slot name="mobile-actions"/></div>
 	</header>
 </template>
 
 <style scoped>
-.header-mobile-navigation,
 .header-mobile-actions,
 .header-mobile-run { display: none; }
-
+.header-mobile-navigation { display: flex; flex: none; align-items: center; }
+.header-mobile-navigation:empty { display: none; }
 .console-header {
 	position: relative;
 	z-index: 26;
 	isolation: isolate;
 	display: flex;
-	min-height: 66px;
+	min-height: 56px;
 	flex-shrink: 0;
 	align-items: center;
-	justify-content: space-between;
-	gap: 28px;
-	border-bottom: 1px solid var(--ob-chat-line);
-	background: transparent;
+	gap: 12px;
+	padding: 0 20px;
 	color: var(--ob-chat-text);
-	padding: 12px 25px;
 }
-
 .console-header::before {
 	content: '';
 	position: absolute;
-	inset: 0 0 -18px;
+	inset: 0 0 -12px;
 	z-index: -1;
 	pointer-events: none;
-	background: rgb(var(--ob-surface-rgb) / .55);
-	-webkit-backdrop-filter: blur(24px) saturate(1.12);
-	backdrop-filter: blur(24px) saturate(1.12);
-	-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
-	mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
+	background: var(--ob-chat-bg);
+	-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
 }
-
-.header-subtitle {
-	color: var(--ob-chat-muted);
-	font-size: 10.5px;
-	font-weight: 400;
-	line-height: 16px;
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+	@media not (prefers-reduced-transparency: reduce) {
+		.console-header::before {
+			background: linear-gradient(to bottom, rgb(var(--ob-bg-rgb) / .82), rgb(var(--ob-bg-rgb) / .72) calc(100% - 30px), rgb(var(--ob-bg-rgb) / .32));
+			-webkit-backdrop-filter: blur(6px);
+			backdrop-filter: blur(6px);
+		}
+	}
 }
-
-.header-title { margin: 3px 0 0; font-size: 13px; font-weight: 500; line-height: 20px; }
-
-.header-metrics {
-	display: flex;
-	flex: none;
-	align-items: center;
-	gap: 16px;
-	margin: 0;
+.header-title-stack { display: flex; align-items: center; gap: 8px; }
+.header-title-row { overflow: hidden; }
+.header-subtitle { flex: none; max-width: 40%; color: var(--ob-text-subtle); font-size: 14px; line-height: 22px; }
+.header-separator, .header-metrics svg { flex: none; width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.6; fill: none; stroke-linecap: round; stroke-linejoin: round; color: var(--ob-text-muted); }
+.header-title { margin: 0; font-size: var(--ob-size-nav); font-weight: var(--ob-weight-title); line-height: var(--ob-line-body); }
+.header-title-trigger {
+	display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; min-height: 32px;
+	padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit;
+	cursor: pointer; text-align: left; touch-action: manipulation;
 }
-
-.header-metric {
-	min-width: 0;
-	padding-left: 16px;
-	border-left: 1px solid var(--ob-chat-line);
+.header-title-trigger svg { flex: none; color: var(--ob-text-subtle); stroke-width: 1.7; }
+.header-title-trigger[aria-expanded="true"] { background: var(--ob-surface-soft); }
+.header-title-trigger:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: -2px; }
+@media (hover: hover) { .header-title-trigger:hover:not(:disabled) { background: var(--ob-hover); } }
+.header-metrics, .header-status { display: flex; align-items: center; min-width: 0; gap: 6px; white-space: nowrap; }
+.header-metrics { flex: none; max-width: 24%; height: 32px; padding: 0 4px; color: var(--ob-text-subtle); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; border-radius: 8px; }
+.header-metrics:hover { background: var(--ob-hover); color: var(--ob-chat-text); }
+.header-metrics:focus-visible { outline: 2px solid var(--ob-focus); }
+.header-status span { overflow: hidden; text-overflow: ellipsis; }
+.header-status i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
+.header-status.is-running i, .header-status.is-ready i { background: var(--ob-success); }
+.header-status.is-running i { animation: header-run-pulse 1.6s ease-in-out infinite; }
+.header-run-clock { flex: none; }
+@container console (max-width: 660px) {
+	.console-header { padding-inline: 10px; gap: 6px; }
+	.header-subtitle, .header-separator { display: none; }
 }
-
-.header-metric:first-child { border-left: 0; padding-left: 0; }
-
-.header-metric dt {
-	margin: 0 0 3px;
-	color: var(--ob-chat-muted);
-	font-size: 9.5px;
-	font-weight: 400;
-	line-height: 15px;
-	white-space: nowrap;
-}
-
-.header-metric dd {
-	display: flex;
-	align-items: center;
-	gap: 7px;
-	margin: 0;
-	color: var(--ob-chat-text);
-	font-size: 12px;
-	font-weight: 400;
-	line-height: 19px;
-	font-variant-numeric: tabular-nums lining-nums;
-	white-space: nowrap;
-	letter-spacing: .01em;
-}
-
-.header-number { font-size: 12px; letter-spacing: 0; }
-.header-unit { margin-left: 1px; color: var(--ob-chat-muted); font-size: 10.5px; font-weight: 400; }
-
-.header-status {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	border-radius: 5px;
-	color: var(--ob-chat-muted);
-	font-size: 11.5px;
-	font-weight: 500;
-	line-height: 24px;
-}
-.header-status i { width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
-.header-status.is-running { padding: 0 7px; color: var(--ob-success); background: rgb(var(--ob-success-rgb) / .09); }
-.header-run-clock { color: var(--ob-chat-muted); font-size: 11px; font-weight: 400; letter-spacing: 0; }
-
-@media (min-width: 761px) and (max-width: 1120px) {
-	.console-header { gap: 20px; padding-inline: 18px; }
-	.header-metrics { gap: 12px; }
-	.header-metric { padding-left: 12px; }
-	.header-metric:first-child { padding-left: 0; }
+@container console (max-width: 480px) {
+	.header-status span, .header-metrics svg { display: none; }
 }
 
 @media (max-width: 760px) {
 	.console-header {
 		box-sizing: border-box;
-		height: calc(60px + env(safe-area-inset-top, 0px));
-		min-height: calc(60px + env(safe-area-inset-top, 0px));
-		gap: 5px;
+		height: calc(52px + env(safe-area-inset-top, 0px));
+		min-height: calc(52px + env(safe-area-inset-top, 0px));
+		gap: 2px;
 		padding: env(safe-area-inset-top, 0px) .5rem 0;
-		border-bottom-color: var(--ob-chat-line);
 	}
 
 	.header-mobile-navigation { display: flex; flex: 0 0 44px; }
 	.header-mobile-actions { display: flex; flex: 0 0 auto; }
-	.header-title-stack { position: relative; padding-right: 12px; }
-	.header-subtitle { display: none; }
+	.header-title-stack { display: block; position: relative; padding-right: 12px; min-height: 44px; align-content: center; }
+	.header-title-trigger { min-height: 22px; padding: 0; }
+	/* Extend the touch target over the run line without displacing the clock. */
+	.header-title-trigger::after { content: ''; position: absolute; inset: 0; }
+	.header-subtitle, .header-separator { display: none; }
 	.header-title-row { flex: 1; overflow: hidden; }
-	.header-title { margin-top: 0; }
 	/* Clock first: phase labels change length, the clock must not move with them. */
 	.header-mobile-run {
 		display: flex;
@@ -215,7 +192,7 @@ const runStatusText = computed(() => props.status && props.status !== "就绪" ?
 		margin-top: 1px;
 		overflow: hidden;
 		color: var(--ob-chat-muted);
-		font-size: 10.5px;
+		font-size: 11px;
 		line-height: 15px;
 		font-variant-numeric: tabular-nums lining-nums;
 		white-space: nowrap;
@@ -234,7 +211,7 @@ const runStatusText = computed(() => props.status && props.status !== "就绪" ?
 @keyframes header-run-pulse { 50% { opacity: .35; } }
 
 @media (prefers-reduced-motion: reduce) {
-	.header-mobile-run i { animation: none; }
+	.header-mobile-run i, .header-status.is-running i { animation: none; }
 	.header-mobile-run-enter-active,
 	.header-mobile-run-leave-active { transition: none; }
 }

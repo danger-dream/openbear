@@ -10,11 +10,14 @@ import (
 // Over UDP a link takes the network's MTU and the mesh's framing on each
 // machine's own network: an IP and UDP header, the datagram's preamble and
 // plane, WireGuard's header and tag, and its padding to 16 bytes. A machine
-// whose interface toward its UDP peers takes less, a VPS at 1400 say, cannot
-// send what the network lets through: its own packets, end to end and to its
-// neighbours, are held to what that interface takes, which the OS learns
-// from the mesh's routes and from "fragmentation needed" (tooBigLocal). What
-// it receives, and what it forwards for others, is not.
+// whose interface toward its UDP peers takes less, a VPS at 1400 or a VM on
+// a 1280-byte Docker network say, still sends its own packets up to the
+// network's MTU, as every node does, for what runs over the mesh to find
+// the same MTU everywhere: QUIC, for one, sends 1280-byte datagrams with DF
+// from its first packet. Past what the interface sends whole they leave in
+// IP fragments, which links send without DF (transport/socket_linux.go) and
+// link probes of the network MTU check get through (linkmtu.go); TCP keeps
+// to what goes whole (tcpMSS).
 
 // udpFraming is what a link over UDP adds past the IP header: the UDP
 // header, the preamble and plane, WireGuard's header and tag.
@@ -43,12 +46,17 @@ func udpLimit(mtu int, v6 bool) int {
 	return max(minOwnMTU, ((mtu-ip-udpFraming)&^15-e2eOverhead)&^15+e2eOverhead)
 }
 
-// ownMTU is the longest packet of this node's own that its links carry.
-func (c *Config) ownMTU() int {
-	if l := c.underlay.limit; l > 0 && l < c.Network.MTU {
-		return l
+// ownMTU is the longest packet of this node's own that its links carry:
+// the network's, whatever its interface takes.
+func (c *Config) ownMTU() int { return c.Network.MTU }
+
+// tcpMSS is the MSS TCP over the mesh keeps to on this node, 0 for none:
+// what goes out of its interface whole.
+func (c *Config) tcpMSS() int {
+	if l := c.underlay.limit; l > 0 && l < c.ownMTU() {
+		return l - e2eOverhead - 40
 	}
-	return c.Network.MTU
+	return 0
 }
 
 // defaultTargets stand for the peers that dial in over UDP: what goes back
@@ -97,11 +105,13 @@ func underlayFor(c *Config, mesh string) underlay {
 }
 
 // OwnMTUStatus is the interface, its MTU and the longest packet the OS may
-// send into the mesh.
+// send into the mesh; Whole the longest that goes out of the interface
+// without fragments, which TCP keeps to.
 type OwnMTUStatus struct {
 	Iface    string `json:"iface"`
 	IfaceMTU int    `json:"ifaceMtu"`
 	MTU      int    `json:"mtu"`
+	Whole    int    `json:"whole,omitempty"`
 }
 
 func udpPeerAddr(e string) (netip.AddrPort, bool) {
@@ -146,11 +156,13 @@ func interfaceOf(local netip.Addr) (string, int, bool) {
 	return "", 0, false
 }
 
-// describe is u for events, for a network of mtu: the longest packet the OS
-// may send into the mesh, this node's and the network's.
-func (u underlay) describe(mtu int) string {
+// describeUnderlay is c's underlay for events: past how many bytes this
+// node's own packets go in fragments, the network's MTU being what the OS
+// may send into the mesh.
+func (c *Config) describeUnderlay() string {
+	u, mtu := c.underlay, c.Network.MTU
 	if u.limit == 0 {
-		return fmt.Sprintf("none: this node's own packets up to the network's %d bytes", mtu-e2eOverhead)
+		return fmt.Sprintf("none: this node's own packets up to the network's %d bytes whole", mtu-e2eOverhead)
 	}
-	return fmt.Sprintf("%s %d: this node's own packets up to %d bytes, the network's %d", u.iface, u.mtu, u.limit-e2eOverhead, mtu-e2eOverhead)
+	return fmt.Sprintf("%s %d: this node's own packets past %d bytes in fragments and TCP within it, up to the network's %d", u.iface, u.mtu, u.limit-e2eOverhead, mtu-e2eOverhead)
 }

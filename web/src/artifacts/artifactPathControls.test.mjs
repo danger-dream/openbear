@@ -14,7 +14,7 @@ function nodes(input) {
 function prop(node, name) { return node.props?.find(item => item.name === name || item.arg?.content === name); }
 
 test("file and image controls expose copy only for shared paths while retaining independent downloads", () => {
-	for (const file of ["./ArtifactCard.vue", "./ArtifactImagePath.vue"]) {
+	for (const file of ["./ArtifactCard.vue", "./MediaActionMenu.vue"]) {
 		const elements = nodes(file).filter(node => node.type === 1);
 		const copy = elements.find(node => node.tag === "button" && prop(node, "title")?.value?.content === "复制工作区路径");
 		assert.ok(copy, file);

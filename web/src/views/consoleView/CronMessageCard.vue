@@ -1,6 +1,6 @@
 <script setup>
 import {computed, ref, watch} from 'vue';
-import {Timer, ArrowRight} from '@element-plus/icons-vue';
+import {Timer, ChevronRight as ArrowRight} from "@lucide/vue";
 import CronRunDialog from '../../components/cron/CronRunDialog.vue';
 import {scheduleText, time} from '../../components/cron/cronConfig.js';
 const props = defineProps({message: {type: Object, required: true}});

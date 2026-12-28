@@ -3,7 +3,6 @@
 package windesk
 
 import (
-	"bytes"
 	"context"
 	"runtime"
 	"sync/atomic"
@@ -14,8 +13,6 @@ import (
 	"golang.org/x/sys/windows"
 	"openbear/node/desktop/transport"
 )
-
-func bytesEqual(a, b []byte) bool { return bytes.Equal(a, b) }
 
 type gdiGrabber struct {
 	screen uintptr
@@ -91,15 +88,16 @@ func (g *gdiGrabber) Close() {
 }
 
 type liveControls struct {
-	forceIDR   chan struct{}
-	updateKbps chan int
-	frameSeq   *atomic.Uint64
+	software bool // a blocked driver must not be re-entered, even by recovery probes
+	forceIDR chan struct{}
+	frameSeq *atomic.Uint64
+	pointer  *pointerProbe
 }
 
 // captureVideoNative implements pure-Go DXGI Desktop Duplication (or GDI fallback)
 // + GPU VideoProcessor / CPU BGRA->NV12 + Media Foundation H.264 MFT (HW or SW),
 // with zero FFmpeg dependency, live ForceKeyFrame, live bitrate changes, and
-// 300ms static high-quality refresh.
+// bounded refinement after motion stops.
 func captureVideoNative(ctx context.Context, spec videoSpec, allowHW bool, ctrl liveControls, ch chan<- videoFrame) {
 	defer close(ch)
 	runtime.LockOSThread()
@@ -135,7 +133,7 @@ func captureVideoNative(ctx context.Context, spec videoSpec, allowHW bool, ctrl 
 		}
 	}
 
-	useDXGI := true
+	useDXGI := !ctrl.software
 	dxgiFailures := 0
 	for ctx.Err() == nil {
 		if runNativeLoop(ctx, spec, allowHW, useDXGI, ctrl, ch, waitUntil) {
@@ -162,9 +160,22 @@ func captureVideoNative(ctx context.Context, spec videoSpec, allowHW bool, ctrl 
 		case <-ctx.Done():
 			return
 		case <-time.After(150 * time.Millisecond):
-			useDXGI = true
+			useDXGI = !ctrl.software
 		}
 	}
+}
+
+// Keep the working software stream until duplication has actual pixels.
+func retryDuplication(spec videoSpec) *dxgiCapturer {
+	c, err := newDXGICapturer(spec.monitor, spec.width, spec.height)
+	if err != nil {
+		return nil
+	}
+	if c.AcquireFrame(8, false) != nil || !c.framePresented {
+		c.Close()
+		return nil
+	}
+	return c
 }
 
 func runNativeLoop(
@@ -179,14 +190,17 @@ func runNativeLoop(
 	var dxgi *dxgiCapturer
 	var gdiCap *gdiGrabber
 	var d3dDev *comObj
-	captureLabel := "GDI"
+	defer func() { gdiCap.Close() }()
 
+	defer func() {
+		if dxgi != nil {
+			dxgi.Close()
+		}
+	}()
 	if tryDXGI {
 		if c, err := newDXGICapturer(spec.monitor, spec.width, spec.height); err == nil {
 			dxgi = c
-			defer dxgi.Close()
 			d3dDev = dxgi.dev
-			captureLabel = "DXGI"
 		}
 	}
 	if dxgi == nil {
@@ -194,25 +208,30 @@ func runNativeLoop(
 		if gdiCap == nil {
 			return false
 		}
-		defer gdiCap.Close()
 	}
 
 	wantGPU := dxgi != nil && dxgi.hasGPUConverter() && allowHW
-	enc, err := newMFH264Encoder(spec.width, spec.height, spec.fps, spec.kbps, d3dDev, wantGPU)
+	enc, err := newMFH264Encoder(spec.width, spec.height, spec.fps, spec.targetKbps(), d3dDev, wantGPU)
 	if err != nil {
 		// Retry software MFT without D3D device if hardware MFT rejected configuration.
-		enc, err = newMFH264Encoder(spec.width, spec.height, spec.fps, spec.kbps, nil, false)
+		enc, err = newMFH264Encoder(spec.width, spec.height, spec.fps, spec.targetKbps(), nil, false)
 		if err != nil {
 			return false
 		}
 	}
-	defer enc.Close()
+	defer func() { enc.Close() }()
 
 	gpuPipeline := dxgi != nil && dxgi.hasGPUConverter() && enc.UsesGPUSurface()
-	encoderLabel := captureLabel + " · " + enc.name
-	if gpuPipeline {
-		encoderLabel = "DXGI-GPU · " + enc.name
+	var dxgiLabel, gdiLabel string
+	labels := func() {
+		suffix := " · " + enc.name
+		if gpuPipeline {
+			suffix = "-GPU" + suffix
+		}
+		dxgiLabel, gdiLabel = "DXGI"+suffix, "GDI"+suffix
 	}
+	labels()
+	encoderLabel := dxgiLabel
 
 	var nv12Buf []byte
 	if !gpuPipeline {
@@ -220,99 +239,107 @@ func runNativeLoop(
 	}
 
 	period := time.Second / time.Duration(max(spec.fps, 1))
+	var lastCurX, lastCurY int32
+	var hasLastCur bool
 	next := time.Now()
-	lastFrameStart := time.Time{}
 	hasFrame := false
-	lastChange := time.Now()
-	staticRefreshed := true
-	var prevGDI []byte
+	refine := 0
+	var probe desktopProbe
+	probe.retryAt = next.Add(2 * time.Second)
+	awaitingOutput := false
 	consecFailures := 0
-	dxgiInitialTimeouts := 0
+	idle := false
 	enc.ForceKeyFrame()
 
 	for ctx.Err() == nil {
-		// Drain live control channels before capturing the next frame.
+		if !idle && !waitUntil(next) {
+			return true
+		}
 		wantForceIDR := false
 		select {
 		case <-ctrl.forceIDR:
 			wantForceIDR = true
 		default:
 		}
-		for {
-			select {
-			case newKbps := <-ctrl.updateKbps:
-				enc.SetBitrate(newKbps)
-			default:
-				goto controlsDone
+		if rate := spec.targetKbps(); rate != enc.kbps {
+			if !enc.SetBitrate(rate) {
+				return false // Reopen with the requested rate if live changes are unsupported.
 			}
-		}
-	controlsDone:
-
-		if dxgi != nil && spec.fps >= 60 {
-			// Cap high-refresh (120/144Hz) monitors near 65-70fps so 60Hz displays never starve from timer jitter.
-			if !lastFrameStart.IsZero() {
-				if rem := 13500*time.Microsecond - time.Since(lastFrameStart); rem > time.Millisecond {
-					if !waitUntil(time.Now().Add(rem)) {
-						return true
-					}
-				}
-			}
-			lastFrameStart = time.Now()
-		} else {
-			if !waitUntil(next) {
-				return true
-			}
+			wantForceIDR = true
 		}
 
 		tCapStart := time.Now()
 		gotNew := false
-		if dxgi != nil {
-			// Use short timeout (4ms) at high FPS so we never lag behind the compositor.
-			timeoutMs := uint32(min(max(int(period/time.Millisecond)/2, 2), 8))
-			if wantForceIDR || (!staticRefreshed && time.Since(lastChange) >= 300*time.Millisecond) {
-				timeoutMs = 1
-			}
-			err := dxgi.AcquireFrame(timeoutMs, gpuPipeline)
-			if err == nil {
-				gotNew = true
-				lastChange = time.Now()
-				staticRefreshed = false
-				hasFrame = true
-				consecFailures = 0
-				dxgiInitialTimeouts = 0
-			} else if err == errDXGITimeout {
-				// On a completely static desktop DXGI waits until DWM draws a change.
-				// Seed frame 0 once via GDI without ever leaving the DXGI-GPU + NVENC pipeline.
-				if !hasFrame {
-					dxgiInitialTimeouts++
-					if dxgiInitialTimeouts >= 4 {
-						if g := newGDIGrabber(spec.monitor); g != nil {
-							if g.Grab(spec.showCursor()) {
-								if gpuPipeline && dxgi.UploadBGRA(g.bits, spec.Width*4) {
-									gotNew = true
-									hasFrame = true
-									lastChange = time.Now()
-									staticRefreshed = false
-								} else if !gpuPipeline {
-									bgraToNV12(g.bits, spec.Width, spec.Height, spec.Width*4, nv12Buf, spec.width, spec.height)
-									gotNew = false
-									hasFrame = true
-									wantForceIDR = true
-									lastChange = time.Now()
-									staticRefreshed = true
-								}
-							}
-							g.Close()
-						}
-						dxgiInitialTimeouts = 0
+		recovered := false
+		if dxgi == nil && !ctrl.software && probe.retry(tCapStart) {
+			dxgi = retryDuplication(spec)
+			recovered = dxgi != nil
+		}
+		if recovered {
+			wantForceIDR = true
+			if allowHW && dxgi.hasGPUConverter() {
+				replacement, err := newMFH264Encoder(spec.width, spec.height, spec.fps, spec.targetKbps(), dxgi.dev, true)
+				if err == nil {
+					enc.Close()
+					enc = replacement
+					gpuPipeline = enc.UsesGPUSurface()
+					if gpuPipeline {
+						dxgi.ctx.call(47, uintptr(unsafe.Pointer(dxgi.bgraTex)), uintptr(unsafe.Pointer(dxgi.staging)))
 					}
+					labels()
 				}
-			} else {
-				// ACCESS_LOST (e.g. UAC/Winlogon/resolution change): exit loop to rebuild/fallback.
+			}
+		}
+		useGDI := dxgi == nil
+		if dxgi != nil {
+			// Once motion stops, wait on DXGI itself, not the next frame tick.
+			// A pending refinement still has a deadline even without a new frame.
+			timeoutMs := captureTimeout(period, time.Until(next), idle, refine > 0, wantForceIDR)
+			if tCapStart.Before(probe.activeUntil) {
+				// GDI is pacing the stream. Poll for recovery without waiting twice.
+				timeoutMs = 0
+			}
+			var err error
+			if !recovered {
+				err = dxgi.AcquireFrame(timeoutMs, gpuPipeline)
+			}
+			if err == nil && ctrl.pointer != nil {
+				if x, y, on := cursorPos(spec.monitor); on {
+					moved := hasLastCur && (x != lastCurX || y != lastCurY)
+					lastCurX, lastCurY, hasLastCur = x, y, true
+					ctrl.pointer.observe(dxgi.framePresented, dxgi.pointerMoved, dxgi.pointerSeparate, moved)
+				}
+			}
+			if err != nil && err != errDXGITimeout {
 				return false
 			}
-		} else {
-			if !gdiCap.Grab(spec.showCursor()) {
+			now := time.Now()
+			if err == nil && dxgi.framePresented {
+				probe.presented(now)
+				gotNew = true
+				encoderLabel = dxgiLabel
+				consecFailures = 0
+				if idle {
+					next = now
+				}
+				idle = false
+			} else {
+				// Pointer-only notifications do not prove the image is updating.
+				idle = !now.Before(probe.activeUntil)
+				if !wantForceIDR && now.Before(next) {
+					continue
+				}
+				useGDI = probe.due(now, wantForceIDR)
+			}
+		}
+		if useGDI {
+			if gdiCap == nil {
+				gdiCap = newGDIGrabber(spec.monitor)
+			}
+			checkingDXGI := dxgi != nil && hasFrame && encoderLabel == dxgiLabel
+			if gdiCap == nil || !gdiCap.Grab(!checkingDXGI && spec.showCursor()) {
+				gdiCap.Close()
+				gdiCap = nil
 				consecFailures++
 				if consecFailures >= 3 {
 					return false
@@ -321,35 +348,24 @@ func runNativeLoop(
 				continue
 			}
 			consecFailures = 0
-			if !hasFrame || len(prevGDI) != len(gdiCap.bits) || !bytesEqual(prevGDI, gdiCap.bits) {
-				if len(prevGDI) != len(gdiCap.bits) {
-					prevGDI = make([]byte, len(gdiCap.bits))
-				}
-				copy(prevGDI, gdiCap.bits)
-				gotNew = true
-				lastChange = time.Now()
-				staticRefreshed = false
-				hasFrame = true
+			now := time.Now()
+			if checkingDXGI && len(probe.previous) == 0 {
+				dxgi.matchLast(&probe, gdiCap.bits, gpuPipeline)
+			}
+			gotNew = probe.sample(now, gdiCap.bits)
+			if !gotNew && !awaitingOutput && spec.mode != nil {
+				spec.mode.verified.Store(true)
+			}
+			idle = dxgi != nil && !now.Before(probe.activeUntil)
+			if gotNew {
+				encoderLabel = gdiLabel
 			}
 		}
+		hasFrame = hasFrame || gotNew
 		capUs := time.Since(tCapStart).Microseconds()
 
-		// Trigger one high-quality keyframe 300ms after the screen becomes static for crisp text.
-		hqRefresh := false
-		if !gotNew && hasFrame && !staticRefreshed && time.Since(lastChange) >= 300*time.Millisecond {
-			hqRefresh = true
-			staticRefreshed = true
-		}
-
-		if !gotNew && !wantForceIDR && !hqRefresh {
-			if dxgi == nil {
-				next = nextCapture(next, time.Now(), period)
-			}
-			continue
-		}
-
-		if !hasFrame {
-			if dxgi == nil {
+		if !hasFrame || (!gotNew && !wantForceIDR && refine == 0) {
+			if !idle {
 				next = nextCapture(next, time.Now(), period)
 			}
 			continue
@@ -358,10 +374,13 @@ func runNativeLoop(
 		tConvStart := time.Now()
 		if gotNew {
 			if gpuPipeline {
+				if useGDI && !dxgi.UploadBGRA(gdiCap.bits, spec.Width*4) {
+					return false
+				}
 				if err := dxgi.ConvertGPUNV12(); err != nil {
 					return false
 				}
-			} else if dxgi != nil {
+			} else if !useGDI {
 				if err := dxgi.ConvertCPUNV12(nv12Buf); err != nil {
 					return false
 				}
@@ -371,9 +390,7 @@ func runNativeLoop(
 		}
 		convUs := time.Since(tConvStart).Microseconds()
 
-		if hqRefresh {
-			enc.SetHighQualityRefresh(true)
-		} else if wantForceIDR {
+		if wantForceIDR {
 			enc.ForceKeyFrame()
 		}
 
@@ -386,13 +403,12 @@ func runNativeLoop(
 		}
 		encUs := time.Since(tEncStart).Microseconds()
 
-		if hqRefresh {
-			enc.SetHighQualityRefresh(false)
-		}
 		if err != nil {
 			return false
 		}
 
+		awaitingOutput = len(aus) == 0
+		refine = spec.refinement(refine, gotNew, wantForceIDR, aus)
 		for _, au := range aus {
 			seq := uint64(0)
 			if ctrl.frameSeq != nil {

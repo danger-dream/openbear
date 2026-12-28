@@ -32,21 +32,17 @@ function turnNavLabel(turn, index = 0) {
 <template>
 	<nav v-if="props.turns.length >= 3" class="turn-minimap" aria-label="对话快速导航">
 		<div ref="rail" class="turn-minimap-rail">
-			<el-tooltip
+			<!-- The adjoining list is the preview. A second popper would intercept row clicks. -->
+			<button
 				v-for="(turn, idx) in props.turns"
 				:key="`rail-${turn.id}`"
-				:content="turnNavLabel(turn, idx)"
-				placement="left"
-				:show-after="260"
-			>
-				<button
-					type="button"
-					class="turn-minimap-dot"
-					:class="{ active: props.activeTurnIndex === idx, running: turn.isLatest && props.running }"
-					:aria-label="turnNavLabel(turn, idx)"
-					@click.stop="emit('scroll-to-turn', idx)"
-				><span></span></button>
-			</el-tooltip>
+				type="button"
+				class="turn-minimap-dot"
+				:class="{ active: props.activeTurnIndex === idx, running: turn.isLatest && props.running }"
+				:aria-label="turnNavLabel(turn, idx)"
+				:aria-current="props.activeTurnIndex === idx ? 'true' : undefined"
+				@click.stop="emit('scroll-to-turn', idx)"
+			><span></span></button>
 		</div>
 		<div class="turn-minimap-popover">
 			<input v-if="props.turns.length > 8" v-model="filter" class="turn-nav-filter" type="search" placeholder="筛选轮次" aria-label="筛选对话轮次"/>
@@ -56,6 +52,7 @@ function turnNavLabel(turn, index = 0) {
 				:key="`nav-${turn.id}`"
 				type="button"
 				class="turn-nav-row"
+				:aria-current="props.activeTurnIndex === idx ? 'true' : undefined"
 				:class="{ active: props.activeTurnIndex === idx, running: turn.isLatest && props.running }"
 				@click.stop="emit('scroll-to-turn', idx)"
 			>
@@ -75,22 +72,21 @@ function turnNavLabel(turn, index = 0) {
 	display: flex;
 	align-items: center;
 	justify-content: flex-end;
-	padding-left: 2.25rem;
+	padding-left: 2px;
 	pointer-events: auto;
 	transition: right .24s cubic-bezier(.22, 1, .36, 1);
 }
 
 .turn-minimap-rail {
 	display: grid;
-	grid-auto-rows: .42rem;
-	gap: .22rem;
+	grid-auto-rows: 16px;
 	max-height: var(--console-float-minimap-max-height, calc(8 * .42rem + 7 * .22rem + .84rem));
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	scrollbar-width: none;
 	border-radius: 0;
 	background: transparent;
-	padding: .42rem .3rem;
+	padding: 0;
 	backdrop-filter: none;
 	box-shadow: none;
 }
@@ -101,8 +97,8 @@ function turnNavLabel(turn, index = 0) {
 
 .turn-minimap-dot {
 	display: grid;
-	width: 1.2rem;
-	height: .42rem;
+	width: 32px;
+	height: 16px;
 	place-items: center;
 	border: 0;
 	background: transparent;
@@ -112,7 +108,7 @@ function turnNavLabel(turn, index = 0) {
 
 .turn-minimap-dot span {
 	display: block;
-	width: .86rem;
+	width: 14px;
 	height: 2px;
 	border-radius: 999px;
 	background: var(--ob-text-muted);
@@ -125,9 +121,9 @@ function turnNavLabel(turn, index = 0) {
 }
 
 .turn-minimap-dot.active span {
-	width: 1.16rem;
+	width: 22px;
 	height: 3px;
-	background: var(--ob-text-muted);
+	background: var(--ob-chat-text);
 }
 
 .turn-minimap-dot.running span {
@@ -138,8 +134,8 @@ function turnNavLabel(turn, index = 0) {
 .turn-minimap-popover {
 	position: absolute;
 	top: 50%;
-	right: 1.95rem;
-	width: 18rem;
+	right: 32px;
+	width: min(18rem, calc(100vw - 64px));
 	max-height: min(28rem, 68vh);
 	overflow-y: auto;
 	transform: translate(4px, -50%) scale(.98);
@@ -199,14 +195,16 @@ function turnNavLabel(turn, index = 0) {
 	cursor: pointer;
 }
 
+.turn-minimap button:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: -2px; }
+
 .turn-nav-row:hover {
 	background: var(--ob-hover);
 	color: var(--ob-text-strong);
 }
 
 .turn-nav-row.active {
-	background: var(--ob-text-strong);
-	color: var(--ob-text-inverse);
+	background: var(--ob-chat-selected);
+	color: var(--ob-chat-text);
 }
 
 .turn-nav-row.running:not(.active) {
@@ -222,12 +220,12 @@ function turnNavLabel(turn, index = 0) {
 	background: var(--ob-surface-soft);
 	color: var(--ob-text-subtle);
 	font-size: 10px;
-	font-weight: 780;
+	font-weight: 600;
 }
 
 .turn-nav-row.active .turn-nav-index {
-	background: var(--ob-text-strong);
-	color: var(--ob-text-inverse);
+	background: var(--ob-chat-selected);
+	color: var(--ob-chat-text);
 }
 
 .turn-nav-title {
@@ -235,8 +233,12 @@ function turnNavLabel(turn, index = 0) {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: 12px;
-	font-weight: 560;
+	font-size: 13px;
+	font-weight: 400;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.turn-minimap, .turn-minimap-dot span, .turn-minimap-popover { transition: none; }
 }
 
 @media (max-width: 760px) {

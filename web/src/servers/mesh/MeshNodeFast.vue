@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { ChevronDown, ChevronRight, ChevronUp, Plus } from '@lucide/vue';
 import { bytes, noAutofill } from '../serverHelpers.js';
 import { mesh, save } from './meshStore.js';
 import { byAddress, errorsAt, FAST_DEFAULT_PORT, FAST_PATH_STATES, fastChannelText, fastListener, fastPathText, fastProtoText, fastSources, listenWarnings, msText, nameOf, portProblem } from './meshHelpers.js';
@@ -91,9 +92,9 @@ const refused = computed(() => {
     <MeshFr label="这台的快速端口">
       <button v-for="p in ports" :key="p.id" type="button" class="m3-rel" @click="editing = {id: p.id}">
         <span class="ob-grow"><b class="mono">{{ m.address ? `${m.address}:${p.port}` : `:${p.port}` }}</b> · {{ fastProtoText(p.proto) }} · {{ fastSources(p.src, members) }}
-          <span v-if="p.note" class="m3-faint"> · {{ p.note }}</span></span><span class="m3-chev">›</span></button>
+          <span v-if="p.note" class="m3-faint"> · {{ p.note }}</span></span><ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /></button>
       <span v-if="!ports.length" class="m3-faint">没有。这台跑着 ss2022 之类的服务时，可以把它的端口声明成快速端口。</span>
-      <div class="m3-ctl"><el-button size="small" @click="editing = {create: true, member: id}">＋ 在这台声明快速端口</el-button></div>
+      <div class="m3-ctl"><el-button size="small" @click="editing = {create: true, member: id}"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />在这台声明快速端口</el-button></div>
     </MeshFr>
 
     <MeshFr v-if="listening" label="快速中转监听端口" :auto="{value: String(customPort ? defaultPort : effectivePort), why: customPort || effectivePort === defaultPort ? `优先全局设置 ${defaultPort}` : '自动避开已用端口'}" :changed="Boolean(customPort)" restorable :errors="portErrors"
@@ -135,7 +136,7 @@ const refused = computed(() => {
             <span class="ob-dot" :data-tone="ch.ready ? 'ok' : ch.paths?.some(x => x.state === 'untested') ? 'warn' : 'bad'" aria-hidden="true"></span>
             <b>到 {{ nameOf(members, ch.dest) }}</b>
             <span class="m3-fast-user-now">{{ fastChannelText(members, ch) }}</span>
-            <span class="m3-chev">{{ unfolded === ch.dest ? '⌃' : '⌄' }}</span>
+            <ChevronUp v-if="unfolded === ch.dest" class="ob-action-icon m3-chev" aria-hidden="true" /><ChevronDown v-else class="ob-action-icon m3-chev" aria-hidden="true" />
           </button>
           <div v-if="unfolded === ch.dest" class="m3-fast-paths">
             <div v-for="(x, i) in ch.paths" :key="i" class="m3-fast-path">

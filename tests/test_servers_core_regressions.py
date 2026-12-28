@@ -425,7 +425,9 @@ async def test_c4_known_withdrawal_survives_newer_release_and_failed_recheck(tmp
         assert releases.withdrawn() == frozenset(result['withdrawn'])
 
 
-@pytest.mark.parametrize('state', ['404', 'draft', '503', 'bad-manifest', 'restored', 'restored-incompatible'])
+@pytest.mark.parametrize('state', [
+    '404', 'draft', '503', 'bad-manifest', 'missing-tag', 'wrong-tag', 'restored', 'restored-incompatible',
+])
 async def test_c4_release_evidence_is_required_to_clear_known_withdrawal(tmp_path, monkeypatch, state):
     monkeypatch.setattr(releases, '_cache', tmp_path)
     monkeypatch.setattr(releases, '_locks', {})
@@ -440,9 +442,14 @@ async def test_c4_release_evidence_is_required_to_clear_known_withdrawal(tmp_pat
         if '/releases/tags/' in path:
             if old and state in ('404', '503'):
                 return httpx.Response(int(state), json={})
-            return httpx.Response(200, json={'draft': old and state == 'draft', 'assets': [
+            row = {'tag_name': f'node-v{version}', 'draft': old and state == 'draft', 'prerelease': False, 'assets': [
                 {'name': n, 'browser_download_url': f'https://fake.invalid/assets/{version}/{n}'}
-                for n in ('manifest.json', name)]})
+                for n in ('manifest.json', name)]}
+            if old and state == 'missing-tag':
+                del row['tag_name']
+            elif old and state == 'wrong-tag':
+                row['tag_name'] = 'node-v1.0.2'
+            return httpx.Response(200, json=row)
         if path.endswith('/manifest.json'):
             manifest = {'schema': 1, 'version': version, 'protocol': releases.PROTOCOL[1],
                         'features': list(releases.REQUIRED_FEATURES),

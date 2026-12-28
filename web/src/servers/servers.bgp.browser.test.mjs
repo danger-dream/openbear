@@ -93,8 +93,11 @@ test('BGP 上游', {skip: !chromium, timeout: 300000}, async t => {
     await pop.locator('.bg-node[data-asn="4637"]').click();
     await stays();
     assert.match(await pop.locator('.bg-foot').innerText(), /AS4637 Telstra/, 'a click inside picks an AS, it does not close');
-    await h.page.mouse.click(700, 160);
+    // The board may have scrolled while moving the popover. Use a known outside target,
+    // not viewport coordinates that may now land on a card and open its detail.
+    await h.page.locator('.sv-tabs').getByRole('tab', {name: '探针'}).click();
     await pop.waitFor({state: 'hidden'});
+    assert.equal(await h.page.locator('.sv-detail:visible').count(), 0);
     await line('Papa-HK.T1').click();
     await stays();
     await line('Papa-HK.T1').click();

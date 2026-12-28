@@ -284,3 +284,31 @@ test('C06: a cleared conversation anchor never scrolls the next transcript', () 
   h.run('compensateTranscriptReflow()');
   assert.equal(next.scrollTop, 300);
 });
+
+test('returning focus from phone navigation cannot cancel a smooth jump before its first frame', async () => {
+  for (const from of [2500, 0]) {
+    const el = scroller(390, Array.from({length:4}, (_, index) => ({index, height:()=>800})));
+    el.scrollTop = from;
+    // Chromium cancels a pending scroll even on a scrollTop assignment to its current value.
+    let pending = null;
+    const sc = new Proxy(el, {set(target,prop,value) {
+      if (prop === 'scrollTop') pending = null;
+      return Reflect.set(target,prop,value);
+    }});
+    const h = harness(sc);
+    const target = el.querySelector('[data-turn-index="1"]');
+    target.scrollIntoView = ({behavior,block}) => {
+      assert.equal(behavior,'smooth');assert.equal(block,'start');
+      pending = target.getBoundingClientRect().top + el.scrollTop;
+    };
+    Object.assign(h.context, {nextTick:async()=>{}, unlockAutoScroll(){}, userScrollIntentAt:0,
+      componentMounted:true,loadRequestGeneration:1,props:{conversationUuid:'phone'}});
+    h.run(section('function captureMobileViewportAnchor()', '// Read every turn') + section('function scrollToTurnIndex(', 'function searchResultNode('));
+    h.run('scrollToTurnIndex(1)');
+    await h.run('restoreMobileViewportAnchor(captureMobileViewportAnchor())');
+    assert.equal(pending,800,'the highlight alone is insufficient: the browser must still have a destination');
+    el.scrollTop = pending;
+    assert.equal(target.getBoundingClientRect().top,0);
+    assert.equal(h.run('activeTurnIndex.value'),1);
+  }
+});

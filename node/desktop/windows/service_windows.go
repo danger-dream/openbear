@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -242,23 +243,29 @@ type managedSession struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	exe       string
-	inReader  *io.PipeReader
-	inWriter  *io.PipeWriter
-	outReader *io.PipeReader
-	outWriter *io.PipeWriter
-	outMu     sync.Mutex
+	dataDir      string
+	software     bool // one-way fallback for the lifetime of this share
+	closeDisplay func()
+	exe          string
+	inReader     *io.PipeReader
+	inWriter     *io.PipeWriter
+	outReader    *io.PipeReader
+	outWriter    *io.PipeWriter
+	outMu        sync.Mutex
 
 	mu            sync.Mutex
 	targetSession uint32
 	desktopName   string
 	lastConfig    []byte
+	paused        bool
+	writeMu       sync.Mutex
 	workerConn    net.Conn
 	workerProc    windows.Handle
 	switchCh      chan struct{}
+	done          chan struct{}
 }
 
-func newManagedSession(parent context.Context) (*managedSession, *transport.WorkerSession, error) {
+func newManagedSession(parent context.Context, dir string) (*managedSession, *transport.WorkerSession, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, nil, err
@@ -270,6 +277,7 @@ func newManagedSession(parent context.Context) (*managedSession, *transport.Work
 		ctx:    ctx,
 		cancel: cancel,
 
+		dataDir:     dir,
 		exe:         exe,
 		inReader:    ir,
 		inWriter:    iw,
@@ -277,6 +285,7 @@ func newManagedSession(parent context.Context) (*managedSession, *transport.Work
 		outWriter:   ow,
 		desktopName: "Default",
 		switchCh:    make(chan struct{}, 4),
+		done:        make(chan struct{}),
 	}
 	go ms.run()
 	ws := &transport.WorkerSession{
@@ -284,10 +293,15 @@ func newManagedSession(parent context.Context) (*managedSession, *transport.Work
 		Out: or,
 		Finish: func() {
 			cancel()
+			ms.closeWorkerConn()
 			_ = iw.Close()
 			_ = ir.Close()
 			_ = ow.Close()
 			_ = or.Close()
+			select {
+			case <-ms.done:
+			case <-time.After(2 * time.Second):
+			}
 		},
 	}
 	return ms, ws, nil
@@ -360,7 +374,9 @@ func (ms *managedSession) broadcastSessions() {
 func (ms *managedSession) run() {
 	defer func() {
 		ms.killActiveWorker()
+		ms.releaseDisplay()
 		_ = ms.outWriter.Close()
+		close(ms.done)
 	}()
 
 	go func() {
@@ -383,23 +399,30 @@ func (ms *managedSession) run() {
 		for scan.Scan() && ms.ctx.Err() == nil {
 			line := append([]byte(nil), scan.Bytes()...)
 			var m struct {
-				T    string `json:"t"`
-				Text string `json:"text"`
+				T      string `json:"t"`
+				Paused *bool  `json:"paused"`
 			}
 			if json.Unmarshal(line, &m) != nil {
 				continue
 			}
-			if m.T == "config" {
-				ms.mu.Lock()
-				ms.lastConfig = line
-				ms.mu.Unlock()
-			}
+			ms.writeMu.Lock()
 			ms.mu.Lock()
+			if m.T == "config" {
+				// A queued viewer/adaptation config may still name the unplugged
+				// monitor before the new worker can announce its only output.
+				if ms.closeDisplay != nil {
+					line = primaryConfig(line)
+				}
+				ms.lastConfig = line
+			} else if m.T == "pause" && m.Paused != nil {
+				ms.paused = *m.Paused
+			}
 			c := ms.workerConn
 			ms.mu.Unlock()
 			if c != nil {
 				_, _ = c.Write(append(line, '\n'))
 			}
+			ms.writeMu.Unlock()
 		}
 		ms.cancel()
 	}()
@@ -413,9 +436,40 @@ func (ms *managedSession) run() {
 		}
 		ms.mu.Unlock()
 
+		if console := windows.WTSGetActiveConsoleSessionId(); console != 0xffffffff && sid != console {
+			ms.releaseDisplay()
+		}
 		nextDesk := ms.runOneWorker(sid, desk)
 		if ms.ctx.Err() != nil {
 			return
+		}
+		if nextDesk == "stop" {
+			return
+		}
+		if nextDesk == retrySoftware {
+			if ms.software {
+				ms.sendJSON(object{"t": "error", "message": errCaptureTimeout.Error()})
+				ms.sendJSON(object{"t": "stop"})
+				return
+			}
+			ms.software = true
+			ms.sendJSON(object{"t": "displayProgress", "message": "桌面采集无响应，正在切换到软件采集…"})
+			continue
+		}
+		if nextDesk == releaseVirtual {
+			ms.sendJSON(object{"t": "displayProgress", "message": "已检测到其他显示器，正在恢复画面…"})
+			ms.releaseDisplay()
+			continue
+		}
+		if nextDesk == requestDisplay {
+			if err := ms.ensureDisplay(sid); err != nil {
+				if ms.ctx.Err() == nil {
+					ms.sendJSON(object{"t": "error", "message": err.Error()})
+					ms.sendJSON(object{"t": "stop"})
+				}
+				return
+			}
+			continue
 		}
 		if nextDesk != "" {
 			ms.mu.Lock()
@@ -433,6 +487,16 @@ func (ms *managedSession) run() {
 	}
 }
 
+func (ms *managedSession) closeWorkerConn() {
+	ms.mu.Lock()
+	c := ms.workerConn
+	ms.workerConn = nil
+	ms.mu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
+}
+
 func (ms *managedSession) killActiveWorker() {
 	ms.mu.Lock()
 	c := ms.workerConn
@@ -444,9 +508,30 @@ func (ms *managedSession) killActiveWorker() {
 		_ = c.Close()
 	}
 	if p != 0 {
-		_ = windows.TerminateProcess(p, 0)
+		// Let the worker restore system cursors and release held keys before forcing termination.
+		if st, _ := windows.WaitForSingleObject(p, 500); st != windows.WAIT_OBJECT_0 {
+			_ = windows.TerminateProcess(p, 0)
+		}
 		_ = windows.CloseHandle(p)
 	}
+}
+
+func (ms *managedSession) restoreDisplayIfNeeded(sessionID uint32, desktop string) {
+	if !cursorHiddenMarkerExists() && (!resolutionPending() || displayHeld()) {
+		return
+	}
+	tok, err := duplicateSystemTokenForSession(sessionID)
+	if err != nil {
+		return
+	}
+	defer tok.Close()
+	cmdLine := fmt.Sprintf(`"%s" desktop-worker --restore-display`, ms.exe)
+	proc, _, err := spawnProcessInSession(tok, `winsta0\`+desktop, cmdLine)
+	if err != nil {
+		return
+	}
+	_, _ = windows.WaitForSingleObject(proc, 2000)
+	_ = windows.CloseHandle(proc)
 }
 
 func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string {
@@ -464,6 +549,12 @@ func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string 
 		return ""
 	}
 	cmdLine := fmt.Sprintf(`"%s" desktop-worker --pipe %s --desktop %s`, ms.exe, pipeName, desktop)
+	if ms.closeDisplay != nil {
+		cmdLine += " --virtual"
+	}
+	if ms.software {
+		cmdLine += " --software"
+	}
 	log.Printf("spawning worker sid=%d desktop=%s", sessionID, desktop)
 	proc, pid, err := spawnProcessInSession(tok, `winsta0\`+desktop, cmdLine)
 	tok.Close()
@@ -480,7 +571,10 @@ func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string 
 	ms.mu.Lock()
 	ms.workerProc = proc
 	ms.mu.Unlock()
-	defer ms.killActiveWorker()
+	defer func() {
+		ms.killActiveWorker()
+		ms.restoreDisplayIfNeeded(sessionID, desktop)
+	}()
 
 	connCh := make(chan net.Conn, 1)
 	go func() {
@@ -507,14 +601,23 @@ func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string 
 		return ""
 	}
 
+	// Replay state in order when switching between the user and secure desktops.
+	ms.writeMu.Lock()
 	ms.mu.Lock()
 	ms.workerConn = conn
-	cfg := ms.lastConfig
+	cfg, paused := ms.lastConfig, ms.paused
 	ms.mu.Unlock()
-
+	if paused {
+		_, _ = io.WriteString(conn, "{\"t\":\"pause\",\"paused\":true}\n")
+	}
 	if len(cfg) > 0 {
 		_, _ = conn.Write(append(cfg, '\n'))
 	}
+	ms.writeMu.Unlock()
+
+	// Closing the pipe wakes both the read loop here and readCommands in the worker.
+	stopWatch := context.AfterFunc(ms.ctx, ms.closeWorkerConn)
+	defer stopWatch()
 
 	b := bufio.NewReaderSize(conn, 65536)
 	for ms.ctx.Err() == nil {
@@ -535,8 +638,17 @@ func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string 
 				T    string `json:"t"`
 				Name string `json:"name"`
 			}
-			if json.Unmarshal(payload, &ctrl) == nil && ctrl.T == "_desktop" && ctrl.Name != "" {
-				return ctrl.Name
+			if json.Unmarshal(payload, &ctrl) == nil {
+				if ctrl.T == "stop" {
+					ms.writeOutPacket(jsonKind, payload)
+					return "stop"
+				}
+				if ctrl.T == requestDisplay || ctrl.T == releaseVirtual || ctrl.T == retrySoftware {
+					return ctrl.T
+				}
+				if ctrl.T == "_desktop" && ctrl.Name != "" {
+					return ctrl.Name
+				}
 			}
 		}
 		ms.writeOutPacket(hdr[0], payload)
@@ -544,14 +656,20 @@ func (ms *managedSession) runOneWorker(sessionID uint32, desktop string) string 
 	return ""
 }
 
-func Options(_ string) transport.ServeOptions {
+func Options(config string) transport.ServeOptions {
+	if cursorHiddenMarkerExists() || resolutionPending() {
+		if exe, err := os.Executable(); err == nil {
+			ms := managedSession{exe: exe}
+			ms.restoreDisplayIfNeeded(windows.WTSGetActiveConsoleSessionId(), "Default")
+		}
+	}
 	var activeMu sync.Mutex
 	var activeMS *managedSession
 	hostName, _ := os.Hostname()
 	return transport.ServeOptions{
 		OpenSession: func(sctx context.Context, wantControl bool) (*transport.WorkerSession, bool, error) {
 			sctx2, scancel := context.WithCancel(sctx)
-			ms, ws, err := newManagedSession(sctx2)
+			ms, ws, err := newManagedSession(sctx2, filepath.Dir(config))
 			if err != nil {
 				scancel()
 				return nil, false, err

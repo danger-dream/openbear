@@ -101,7 +101,7 @@ defineExpose({open});
 </script>
 
 <template>
-	<el-tooltip content="会话资源" placement="left" :show-after="260">
+	<el-tooltip content="会话资源" placement="bottom" :show-after="260" :disabled="opened" :enterable="false">
 		<button type="button" class="resources-entry" aria-label="会话资源" aria-haspopup="dialog" :aria-expanded="opened" @click="open"><Files :size="17" :stroke-width="1.65"/></button>
 	</el-tooltip>
 	<el-drawer v-model="opened" :direction="phone ? 'btt' : 'rtl'" :size="phone ? 'calc(var(--mobile-viewport-height, 100dvh) - max(56px, env(safe-area-inset-top, 0px) + 40px))' : 'var(--resource-panel-width)'"
@@ -157,7 +157,7 @@ defineExpose({open});
 </template>
 
 <style scoped>
-.resources-entry { position: fixed; right: var(--console-float-rail-right); top: calc(var(--console-float-rail-top) + 2 * (var(--console-float-control-size) + var(--console-float-control-gap))); z-index: 32; display: grid; place-items: center; width: var(--console-float-control-size); height: var(--console-float-control-size); border: 1px solid transparent; border-radius: 7px; background: var(--ob-chat-bg); color: var(--ob-chat-subtle); }
+.resources-entry { display: grid; place-items: center; width: var(--console-float-control-size); height: var(--console-float-control-size); border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ob-text-subtle); cursor: pointer; transition: background .15s, color .15s; }
 .resources-entry:hover, .resources-entry[aria-expanded=true] { color: var(--ob-chat-text); background: var(--ob-chat-selected); }
 .resources-panel { display: flex; flex-direction: column; min-height: 0; flex: 1; color: var(--ob-text); }
 .resources-panel button, header, h3, .resource-search, .resource-filters, .resource-row, .resource-name, .resource-meta { display: flex; align-items: center; }
@@ -165,7 +165,7 @@ defineExpose({open});
 .resources-panel button:disabled { cursor: default; }
 button:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: -2px; }
 header { position: relative; padding: 15px 14px 12px var(--inset); gap: 8px; }
-h2 { color: var(--ob-text-strong); font-size: 18px; line-height: 1.5; font-weight: 600; }
+h2 { color: var(--ob-text-strong); font-size: 16px; line-height: 1.5; font-weight: 600; }
 small { font-size: 12px; font-weight: 400; color: var(--ob-text-subtle); font-variant-numeric: tabular-nums; }
 .icon { width: 32px; height: 32px; flex: none; color: var(--ob-text-subtle); }
 .close { margin-left: auto; }
@@ -177,10 +177,10 @@ small { font-size: 12px; font-weight: 400; color: var(--ob-text-subtle); font-va
 .resource-filters { gap: 3px; padding: 10px 0; }
 .resource-filters button { flex: 1; font-size: 13px; min-height: 32px; color: var(--ob-text-subtle); }
 .resource-filters button:first-child { flex: 1.4; }
-.resource-filters button[aria-pressed=true] { background: var(--ob-chat-selected); color: var(--ob-text-strong); font-weight: 550; }
+.resource-filters button[aria-pressed=true] { background: var(--ob-chat-selected); color: var(--ob-text-strong); font-weight: 600; }
 .resource-rows { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 calc(var(--inset) - 10px) 24px; scroll-padding-top: 40px; scrollbar-width: thin; }
 .resource-group + .resource-group { margin-top: 9px; border-top: 1px solid var(--ob-border); }
-h3 { position: sticky; top: 0; z-index: 1; padding: 13px 10px 7px; gap: 8px; font-size: 13px; line-height: 20px; font-weight: 550; color: var(--ob-text-subtle); background: var(--ob-surface); }
+h3 { position: sticky; top: 0; z-index: 1; padding: 13px 10px 7px; gap: 8px; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--ob-text-subtle); background: var(--ob-surface); }
 .resource-row { border-radius: 9px; padding: 0 4px 0 10px; gap: 6px; }
 .resource-open { flex: 1; min-width: 0; min-height: 60px; gap: 12px; text-align: left; }
 .resource-label { min-width: 0; flex: 1; }
@@ -223,10 +223,6 @@ h3 { position: sticky; top: 0; z-index: 1; padding: 13px 10px 7px; gap: 8px; fon
 
 <style>
 :root { --resource-panel-width: clamp(394px, 34vw, 472px); }
-@media (min-width: 761px) {
-	/* Leave the action column clear without changing the assistant's saved position. */
-	body:has(.resources-drawer .resources-panel):not(:has(.resource-reader, .resource-lightbox)) .assistant-ball:not(.is-dragging) { margin-right: var(--resource-panel-width); }
-}
 .resources-drawer.el-drawer { background: var(--ob-surface); }
 html .resources-drawer.el-drawer > .el-drawer__body { --inset: 21px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 0; }
 @media (max-width: 760px) {

@@ -160,10 +160,11 @@ test("switching conversations drops the previous conversation's tasks and ignore
 	}
 });
 
-function rules(source, selector) {
+function rules(source, selector, media = '') {
 	const declarations = {};
 	postcss.parse(parse(source).descriptor.styles.map(style => style.content).join("\n")).walkRules(rule => {
-		if (rule.parent?.type === "atrule" || !rule.selectors.includes(selector)) return;
+		if (!rule.selectors.includes(selector)) return;
+		if (rule.parent?.type === 'atrule' && (rule.parent.name !== 'media' || rule.parent.params !== media)) return;
 		rule.walkDecls(decl => { declarations[decl.prop] = decl.value; });
 	});
 	return declarations;
@@ -191,13 +192,20 @@ test("the progress line lives inside the composer box, so new output never scrol
 	assert.ok(composer.indexOf("<WorkItemsDock/>") < composer.indexOf('class="attachment-strip"'));
 	const dock = read("./WorkItemsDock.vue");
 	assert.match(dock, /<div v-if="focus" ref="root" class="wi-dock"/);
-	assert.match(dock, /max-height: 212px; overflow: auto;/);
+	const list = rules(dock, '.wi-dock-list');
+	assert.equal(list['max-height'], 'min(212px, 32dvh)');
+	assert.equal(list.overflow, 'auto');
+	const phone = rules(dock, '.wi-dock-list', '(max-width: 760px)');
+	assert.equal(phone['max-height'], 'min(212px, calc(var(--mobile-viewport-height, 100dvh) * .28))', 'the expanded list shrinks with the keyboard instead of covering the editor');
+	assert.equal(phone.overflow, 'auto');
+	assert.equal(phone['overscroll-behavior'], 'contain');
 	assert.match(dock, /\.wi-dock:not\(\.open\) \.wi-dock-open \{ display: none; \}/, "on a phone the folded line keeps only the essentials");
 });
 
-test("the entry sits at the top of the desktop rail and in the phone's conversation tools", () => {
+test("the entry sits in the desktop header and in the phone's conversation tools", () => {
 	const drawer = read("./WorkItemsDrawer.vue"), consoleSource = read("./ConsoleView.vue"), tools = read("./MobileConversationTools.vue");
-	assert.match(rules(drawer, ".work-items-entry-wrap").top, /- 3 \* \(var\(--console-float-control-size/);
+	assert.equal(rules(drawer, ".work-items-entry-wrap").position, "relative");
+	assert.match(consoleSource, /<template #conversation-actions>[\s\S]*<WorkItemsDrawer [\s\S]*<\/ConsoleHeader>/);
 	const template = parse(consoleSource).descriptor.template.content;
 	const rail = template.indexOf('class="console-controls"');
 	assert.ok(template.indexOf("<WorkItemsDrawer") > rail, "the desktop entry is part of the rail hidden on phones");

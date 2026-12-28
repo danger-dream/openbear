@@ -2,6 +2,7 @@ import "./browserCompatibility.js"; // API fallbacks must run before application
 import "./monaco-worker.js"; // 配置 Monaco worker，仍早于 monaco-editor 求值。
 import "./pwa/bootstrap.js"; // Capture install events before the app (including lazy Settings) starts.
 import { isInstalledMobile } from './pwa/install.js';
+import {native} from './native/index.js';
 import "./theme.js";
 import { createApp } from "vue";
 import { installGlobalComponents } from "virtual:openbear-global-components";
@@ -31,11 +32,24 @@ function showBoundary(message, retry = false) {
 window.addEventListener('openbear:session-ended', () => showBoundary('当前页面登录已失效或账号已切换，已停止请求并清理本页。请从登录页重新进入；不会自动切换身份或重发操作。'));
 async function start() {
   try {
+    if (window.location.pathname === '/inner-app-share') {
+      const {default: Guest} = await import('./innerApps/share/Guest.vue');
+      app = createApp(Guest);
+      installGlobalComponents(app);
+      app.mount('#app');
+      return;
+    }
     await initializePageSession();
     if (!pageSession.initialized) return;
     if (pageSession.blocked) { showBoundary('此页面或通知不属于当前登录，请从登录页重新进入。'); return; }
     const desktop = window.location.pathname === '/servers' && new URLSearchParams(window.location.search).has('desktop');
-    const {default: App} = desktop && !isInstalledMobile(window) ? await import('./servers/DesktopPage.vue') : await import('./App.vue');
+    const host = native();
+    const preferences = host.role === 'panel' && host.supports('panel.onRoute') && host.supports('panel.rendered');
+    if (preferences) {
+      document.documentElement.classList.add('obd', 'obd-preferences', host.platform === 'mac' ? 'obd-mac' : host.platform === 'windows' ? 'obd-win' : 'obd-linux');
+    }
+    const {default: App} = preferences ? await import('./views/DesktopSettings.vue')
+      : desktop && !isInstalledMobile(window) ? await import('./servers/DesktopPage.vue') : await import('./App.vue');
     if (pageSession.blocked) return;
     app = createApp(App);
     installGlobalComponents(app);

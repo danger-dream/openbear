@@ -2,7 +2,7 @@
 
 单人自托管的 Agent 控制台。日常对话、工具调用和任务在 Web 里完成；Telegram 提供登录确认、运维命令、交互作答和任务通知，也可通过回复任务通知继续原 Web 会话。
 
-[最新发行版](https://github.com/danger-dream/openbear/releases/latest)
+[主控最新版](https://github.com/danger-dream/openbear/releases/latest) · [桌面客户端（OBd）](#桌面客户端obd)
 
 ## 特性
 
@@ -20,6 +20,12 @@
 浏览器、管理与上报地址均允许 HTTP/HTTPS，HTTP 不会被代码强制升级，也不按是否私网限制。目标服务器装有在线节点时，主控访问网关和子实例的管理接口都经节点的加密通道在对方本机完成，网关管理接口只监听回环地址；与网关同机的子实例只绑定 `127.0.0.1`，异机时两台服务器须同在组网中、经组网地址访问。只有 SSH 的服务器维持“服务器地址 + 端口”。**部署建议**：跨不可信网络时优先使用 HTTPS 或已有可信隧道，避免明文传输密码与会话；主控入口与家人入口优先使用不同主机名/IP，端口不同不代表 Cookie 隔离。这些是部署建议，不是启动条件。选用 HTTPS 时仍正常验证证书；HTTP 下浏览器可能不提供 PWA、推送等原生能力，但不影响基本登录。
 
 部署、镜像来源、跨节点网络、凭证边界和重建注意事项见 [实例管理文档](docs/instances.md)。
+
+### 节点离线安装与 BearDesk
+
+在「服务器设置 → 接入 → 节点程序 → 管理离线包」检查目标平台是否可离线使用。有公网的主控检查版本后会自动准备安装包；完全隔离的主控可以导入同一节点版本的 `manifest.json` 和原名程序文件，每次选择一个平台。主控没有该版清单时，需要从独立可信来源核对清单的 SHA-256，不能只凭待导入的文件信任它。开启自动更新后，导入的合格版本也可用于自动更新。节点只需能连接主控接入点；浏览器远控仍需 HTTPS 或 localhost。
+
+Windows x64 节点的 BearDesk 在控制模式下确认没有活动显示输出时，会按需使用 Amyuni Technologies 的 USB Mobile Monitor Virtual Display 签名驱动。临时屏幕随会话撤销，驱动包保留在系统驱动库。驱动[许可声明](node/desktop/windows/vdd/LICENSE)提及可能显示广告页，可运行 `openbear-node license` 查看。系统缺少可信证书或策略不允许安装时不会绕过校验，可接入实体显示器，或在确认不会打断他人后选择 RDP。
 
 ### Telegram 任务续聊
 
@@ -126,14 +132,25 @@ OPENBEAR_SKIP_FIREWALL=1 bash -c '
 
 ## 第一次登录
 
-安装结束会打印内网地址、外网地址和访问密钥。
+安装结束会打印内网地址和外网地址。
 
 1. 用 Admin 账号给 Bot 发 `/start`
 2. 打开打印出来的地址
-3. 粘贴访问密钥
-4. 回 Telegram 点确认
+3. 点击「通过 Telegram 登录」
+4. 核对网页和 Telegram 上的四位确认码，一致后在 Telegram 点「确认登录」，返回原浏览器即可。无需输入确认码。
+
+如果不是你本人发起的登录，或确认码不一致，请拒绝。每分钟同一 IP 最多申请 3 次，主控总计最多 10 次。
 
 Telegram 用户 ID 不是 Bot Token，也不是 `@用户名`。可在 Telegram 里找 `@userinfobot` 查询。
+
+## 桌面客户端（OBd）
+
+先安装并登录主控。在网页版「设置 → 客户端」下载对应平台的安装包、`core.asar` 和配套校验文件。也可从左侧「版本与更新 → 下载桌面客户端」获取安装包，或查看 [GitHub 客户端发行记录](https://github.com/danger-dream/openbear/releases?q=client-v)。主控、节点和桌面客户端分别发布，`latest` 只指向主控。没有公开的 `client-v` 发行版时，暂时没有可下载安装包。
+
+- Windows x64 选 `.exe`，Apple 芯片 Mac 选 `.dmg`。Linux 按 x64 或 ARM64 选择 Debian / Ubuntu 的 `.deb`、RPM 系的 `.rpm` 或可直接运行的 `.AppImage`（需添加可执行权限）。
+- 首次使用请选择**安装包**。新版可能只包含核心更新，安装包版本可以低于最新核心版本；`core.asar`、源码压缩包和节点程序都不是安装包。
+- macOS 版采用无开发者身份的本地签名，未经 Apple 公证。首次打开时系统可能拦截。请先核实来源和文件完整性，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+- 打开 OBd 后输入可信的主控 HTTPS 地址，用 Telegram 确认登录。聊天和更新客户端不需要开启「主机」或关联电脑；仅在需要主控管理这台电脑时才同意关联。后续默认后台下载核心，下次启动启用。详见 [客户端使用说明](https://github.com/danger-dream/openbear/blob/main/client/README.md)。
 
 ## 安装为应用（PWA）
 

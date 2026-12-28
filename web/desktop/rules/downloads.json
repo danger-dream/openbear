@@ -1,0 +1,15 @@
+{
+  "historyLimit": 100,
+  "save": {
+    "title": "保存文件",
+    "directory": "ask",
+    "name": "suggested",
+    "conflict": "system"
+  },
+  "clear": {
+    "title": "OpenBear Desktop",
+    "message": "清空下载记录？",
+    "detail": "只清除这台电脑上的记录，不会删除文件或取消正在进行的下载。",
+    "buttons": ["取消", "清空记录"]
+  }
+}

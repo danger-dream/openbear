@@ -21,7 +21,7 @@ for (const width of [320, 1280]) test(`${width}px tool selection and cancellatio
   const backend = createMcpBackend(), {writes} = backend;
   const {page, unmount} = await openPage(t, McpView, {url: '/__test', width, height: 844, handler: backend.handle});
   await page.locator('.mcp-card').waitFor();
-  await page.getByRole('button', {name: '查看详情 →', exact: true}).click();
+  await page.getByRole('button', {name: '查看详情', exact: true}).click();
   const section = page.getByRole('region', {name: '工具启停'});
   await section.waitFor();
   assert.equal(await section.locator('.mcp-selection-row').count(), 170);
@@ -52,7 +52,7 @@ test('older backend still supports its original MCP switches without calling new
   const backend = createMcpBackend({legacy: true}), {calls} = backend;
   const {page, unmount} = await openPage(t, McpView, {url: '/__test', width: 390, height: 844, handler: backend.handle});
   await page.locator('.mcp-card').waitFor();
-  await page.getByRole('button', {name: '查看详情 →', exact: true}).click();
+  await page.getByRole('button', {name: '查看详情', exact: true}).click();
   await page.locator('.mcp-drawer .el-switch').first().waitFor();
   assert.equal(await page.getByRole('region', {name: '工具启停'}).count(), 0);
   await page.locator('.mcp-drawer .el-switch').first().click();

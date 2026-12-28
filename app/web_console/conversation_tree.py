@@ -189,13 +189,23 @@ class WebAdminConversationTreeMixin:
         effective, _sources = self._tree_effective_run_defaults_from_map(folder_uuid, folders)
         return effective
 
-    async def _tree_run_property_payload(self, owner: int, folder_id: str, body: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
+    async def _tree_run_property_payload(self, owner: int, folder_id: str, body: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None, Any]:
         temporary = folder_id == _TEMPORARY_PROPERTIES_ID
+        binding = ...  # Omitted differs from an explicit reset to inherited.
         if temporary and "workspaceDir" in body:
             raise web.HTTPBadRequest(text="temporary_workspace_not_supported")
-        if "runDefaults" not in body and not temporary:
+        if 'workDevice' in body:
+            from app.web_console.work_device import folder_binding
+            if 'workspaceDir' in body:
+                raise web.HTTPBadRequest(text='conflicting_work_directories')
+            binding = await folder_binding(self, owner, folder_id, body['workDevice'])
+            # Keep the legacy controller workspace (including prompt/snapshot impact)
+            # in sync for controller paths only. A remote path is never a local path.
+            if not binding or not binding.server_id:
+                body['workspaceDir'] = binding.cwd if binding else ''
+        if "runDefaults" not in body and "workspaceDir" in body and "workDevice" not in body and not temporary:
             workspace, prompt = self._tree_property_values(body)
-            return workspace, prompt, None  # Preserve new settings for legacy clients.
+            return workspace, prompt, None, binding  # Preserve new settings for legacy clients.
         folders = await self._tree_context_folders(owner)
         row = folders.get(folder_id)
         if row is None:
@@ -204,12 +214,12 @@ class WebAdminConversationTreeMixin:
             "workspaceDir": row.get("workspace_dir", ""), "promptMarkdown": row.get("prompt_markdown", ""), **body,
         })
         if "runDefaults" not in body:
-            return workspace, prompt, None
+            return workspace, prompt, None, binding
         raw = body["runDefaults"]
         if not isinstance(raw, dict) or set(raw) - _FOLDER_RUN_FIELDS:
             raise web.HTTPBadRequest(text="invalid_folder_run_defaults")
         if not raw:
-            return workspace, prompt, {}
+            return workspace, prompt, {}, binding
         inherited, _sources = self._tree_effective_run_defaults_from_map(str(row.get("parent_uuid") or ""), folders)
         base = self._apply_folder_run_defaults(self._web_system_run_defaults(), inherited)
         updates, error = self._validate_web_defaults_patch(raw, base)
@@ -224,7 +234,7 @@ class WebAdminConversationTreeMixin:
         normalized = self._normalize_web_run_defaults({**self._web_defaults_storage(base), **(updates or {})})
         # Validation may adjust dependent fields, but only explicit local keys
         # belong in storage. Do not accidentally freeze inherited defaults.
-        return workspace, prompt, {key: normalized[key] for key in raw}
+        return workspace, prompt, {key: normalized[key] for key in raw}, binding
 
     @staticmethod
     def _tree_descendants(folder_uuid: str, folders: dict[str, dict[str, Any]]) -> set[str]:
@@ -1239,8 +1249,10 @@ class WebAdminConversationTreeMixin:
         fallback = self._web_system_run_defaults()
         effective_run, sources = self._tree_effective_run_defaults_from_map(folder_id, folders)
         inherited_run, _inherited_sources = self._tree_effective_run_defaults_from_map(str(row.get("parent_uuid") or ""), folders)
+        from app.web_console.work_device import folder_settings
         return web.json_response({
             "ok": True,
+            **await folder_settings(self, owner, folder_id, row.get('parent_uuid')),
             "folderId": folder_id,
             "systemNode": "temporary" if folder_id == _TEMPORARY_PROPERTIES_ID else "",
             "hideFromRecent": bool(row.get("hide_from_recent")),
@@ -1265,7 +1277,7 @@ class WebAdminConversationTreeMixin:
                 "sourceFolderId": prompt_source,
                 "sourcePath": self._tree_folder_path_text(prompt_source, folders) if prompt_source else "未设置",
             },
-        })
+        }, headers={'Cache-Control': 'no-store'})
 
     async def _tree_conversation_rows(
         self,
@@ -1285,7 +1297,7 @@ class WebAdminConversationTreeMixin:
             where.append("COALESCE(folder_uuid,'') IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(sorted(folder_ids)))
         cur = await self.db.conn.execute(
-            f"""SELECT conversation_uuid,owner_chat_id,internal_chat_id,folder_uuid,
+            f"""SELECT conversation_uuid,owner_chat_id,internal_chat_id,folder_uuid,assistant,origin_kind,
                        archived_at,status,current_status,last_error
                 FROM web_conversations WHERE {' AND '.join(where)}""",
             tuple(params),
@@ -1303,6 +1315,7 @@ class WebAdminConversationTreeMixin:
         prompt_markdown: str | None = None,
         prompt_policy: dict | None = None,
         force_snapshot: bool = False,
+        device_binding=...,
     ) -> dict[str, Any]:
         folders_before = await self._tree_context_folders(owner_chat_id)
         folders_after = {key: dict(value) for key, value in folders_before.items()}
@@ -1317,10 +1330,16 @@ class WebAdminConversationTreeMixin:
             if prompt_policy is not None:
                 folders_after[item_id]['prompt_policy'] = prompt_policy
             candidates = {""} if item_id == _TEMPORARY_PROPERTIES_ID else self._tree_descendants(item_id, folders_before)
-        elif kind == "folder":
+        elif kind in {"folder", "delete"}:
             if item_id not in folders_after:
                 raise web.HTTPNotFound(text="folder_not_found")
-            folders_after[item_id]["parent_uuid"] = target_folder_id
+            if kind == "delete":
+                for folder in folders_after.values():
+                    if folder['parent_uuid'] == item_id:
+                        folder['parent_uuid'] = target_folder_id
+                del folders_after[item_id]
+            else:
+                folders_after[item_id]["parent_uuid"] = target_folder_id
             candidates = self._tree_descendants(item_id, folders_before)
         elif kind != "conversation":
             raise web.HTTPBadRequest(text="invalid_tree_item_kind")
@@ -1331,17 +1350,30 @@ class WebAdminConversationTreeMixin:
         candidate_rows = await self._tree_conversation_rows(
             owner_chat_id,
             conversation_uuid=item_id if kind == "conversation" else "",
-            folder_ids=candidates if kind in {"properties", "folder"} else None,
+            folder_ids=candidates if kind != 'conversation' else None,
         )
+        from app.web_console.work_device import summarize_changes, tree_device_changes
+        destinations = {}
         for row in candidate_rows:
-            folder_id = str(row.get("folder_uuid") or "")
+            old = str(row.get('folder_uuid') or '')
+            direct = kind == 'conversation' or (kind == 'delete' and old == item_id)
+            destinations[row['conversation_uuid']] = (old, target_folder_id if direct else old)
+        changes, workspaces = await tree_device_changes(self, owner_chat_id, candidate_rows, folders_before, folders_after,
+            destinations, edited_folder=item_id if kind == 'properties' else '', binding=device_binding)
+        for row in candidate_rows:
+            folder_id, new_folder = destinations[row['conversation_uuid']]
             old_values = self._tree_effective_from_map(folder_id, folders_before, str(getattr(self, "workspace_dir", "") or ""))[:2]
-            new_folder = target_folder_id if kind == "conversation" else folder_id
             new_values = self._tree_effective_from_map(new_folder, folders_after, str(getattr(self, "workspace_dir", "") or ""))[:2]
+            # A requested snapshot refresh is rendered before the move commits.
+            # Use the projected tool cwd, even when an explicit chat masks a folder.
+            old_cwd, new_cwd = workspaces.get(row['conversation_uuid'], (None, None))
+            old_values = (old_cwd or old_values[0], old_values[1])
+            new_values = (new_cwd or new_values[0], new_values[1])
             local = await self._local_conversation_prompt_policy(row['conversation_uuid'])
             old_policy = local if local['text'].strip() else folder_policy(folder_id, folders_before)[0]
             new_policy = local if local['text'].strip() else folder_policy(new_folder, folders_after)[0]
-            if old_values[0] == new_values[0] and old_policy == new_policy and not (force_snapshot and kind == "conversation"):
+            if (row['conversation_uuid'] not in changes and old_values[0] == new_values[0]
+                    and old_policy == new_policy and not (force_snapshot and kind == "conversation")):
                 owns_prompt = kind == 'properties' and not local['text'].strip() and folder_policy(new_folder, folders_after)[1] == item_id
                 frozen = await read_json(self.db.conn, snapshot_key(row['conversation_uuid'])) if owns_prompt else None
                 if frozen is None or policy(frozen) == new_policy:
@@ -1356,6 +1388,7 @@ class WebAdminConversationTreeMixin:
         return {
             "rows": changed,
             "affectedCount": len(changed),
+            **summarize_changes(changes.values()),
             "archivedCount": archived,
             "runningCount": running,
             "updatableCount": max(0, len(changed) - running),
@@ -1379,14 +1412,14 @@ class WebAdminConversationTreeMixin:
     async def handle_api_conversation_folder_properties_impact(self, request: web.Request) -> web.Response:
         session: WebSession = request[_WEB_SESSION_KEY]
         body = await self._json_body(request)
-        workspace, prompt, _run_defaults = await self._tree_run_property_payload(
+        workspace, prompt, _run_defaults, binding = await self._tree_run_property_payload(
             int(session.chat_id), str(request.match_info.get("folder_uuid") or ""), body,
         )
         value = await self._folder_policy_from_body(int(session.chat_id), str(request.match_info.get('folder_uuid') or ''), body, prompt)
         impact = await self._tree_change_impact(
             int(session.chat_id), kind="properties",
             item_id=str(request.match_info.get("folder_uuid") or ""),
-            workspace_dir=workspace, prompt_markdown=prompt, prompt_policy=value,
+            workspace_dir=workspace, prompt_markdown=prompt, prompt_policy=value, device_binding=binding,
         )
         return web.json_response({"ok": True, **self._tree_public_impact(impact)})
 
@@ -1452,14 +1485,22 @@ class WebAdminConversationTreeMixin:
         if "hideFromRecent" in body and (not isinstance(body["hideFromRecent"], bool) or folder_id == _TEMPORARY_PROPERTIES_ID):
             raise web.HTTPBadRequest(text="invalid_hide_from_recent")
         async with self._conversation_tree_lock:
-            workspace, prompt, run_defaults = await self._tree_run_property_payload(owner, folder_id, body)
+            workspace, prompt, run_defaults, binding = await self._tree_run_property_payload(owner, folder_id, body)
             value = await self._folder_policy_from_body(owner, folder_id, body, prompt)
             impact = await self._tree_change_impact(
                 owner, kind="properties", item_id=folder_id,
-                workspace_dir=workspace, prompt_markdown=prompt, prompt_policy=value,
+                workspace_dir=workspace, prompt_markdown=prompt, prompt_policy=value, device_binding=binding,
             )
 
             async def mutate(conn: Any) -> None:
+                if 'workDevice' in body:
+                    from app.web_console.work_device import folder_binding
+                    await folder_binding(self, owner, folder_id, body['workDevice'], conn=conn)
+                elif 'workspaceDir' in body:
+                    # A legacy editor updates only the controller path. Never
+                    # replace a remote selection just because hosts are disabled.
+                    await conn.execute("""DELETE FROM web_work_devices WHERE owner_chat_id=? AND scope='folder'
+                        AND scope_uuid=? AND server_id='' AND cwd<>?""", (owner, folder_id, workspace))
                 await write_json(conn, folder_policy_key(owner, folder_id), {k: v for k, v in value.items() if k != 'text'})
                 if folder_id == _TEMPORARY_PROPERTIES_ID:
                     await conn.execute(
@@ -1493,7 +1534,11 @@ class WebAdminConversationTreeMixin:
             )
             folder_item = path_items[0] if path_items else None
         self._invalidate_tree_status(owner)
-        await self.audit("web.conversation_folder.properties", actor="web", chat_id=owner, ip=request.remote or "", detail={"folderId": folder_id, **result})
+        detail = {"folderId": folder_id, **result}
+        if 'workDevice' in body:
+            device = body['workDevice'] or {}
+            detail.update(serverId=device.get('serverId'), asSystem=device.get('asSystem', False))
+        await self.audit("web.conversation_folder.properties", actor="web", chat_id=owner, ip=request.remote or "", detail=detail)
         return web.json_response({"ok": True, **self._tree_public_impact(impact), **result, "folder": folder_item})
 
     async def _tree_validate_move_target(
@@ -1764,41 +1809,11 @@ class WebAdminConversationTreeMixin:
         )
         if (direct_children or direct_conversations) and "targetFolderId" not in body:
             return web.json_response({"ok": False, "error": "folder_not_empty", "childFolderCount": len(direct_children), "conversationCount": direct_conversations}, status=409)
-        # Reparenting children makes every conversation formerly below this node a
-        # candidate for inherited-value changes.
-        impacted_rows: list[dict[str, Any]] = []
-        folders_after = {key: dict(value) for key, value in folders.items()}
-        for child in direct_children:
-            folders_after[child]["parent_uuid"] = target
-        candidate_folder_ids = self._tree_descendants(folder_id, folders)
-        for conv in await self._tree_conversation_rows(owner, folder_ids=candidate_folder_ids):
-            conv_folder = str(conv.get("folder_uuid") or "")
-            if conv_folder == folder_id:
-                new_folder = target
-            elif folder_id in self._tree_folder_path(conv_folder, folders):
-                new_folder = conv_folder
-            else:
-                continue
-            old_values = self._tree_effective_from_map(conv_folder, folders, str(getattr(self, "workspace_dir", "") or ""))[:2]
-            new_values = self._tree_effective_from_map(new_folder, folders_after, str(getattr(self, "workspace_dir", "") or ""))[:2]
-            if old_values != new_values:
-                conv.update(old_values=old_values, new_values=new_values)
-                impacted_rows.append(conv)
-        running_count = 0
-        for conv in impacted_rows:
-            conv["running_now"] = await self._web_conversation_has_active_runtime(conv)
-            running_count += int(bool(conv["running_now"]))
-        impact = {
-            "rows": impacted_rows,
-            "affectedCount": len(impacted_rows),
-            "archivedCount": sum(1 for conv in impacted_rows if int(conv.get("archived_at") or 0) > 0),
-            "runningCount": running_count,
-            "updatableCount": len(impacted_rows) - running_count,
-            "cacheInvalidated": bool(impacted_rows),
-        }
-        if body.get("impactOnly") is True:
-            return web.json_response({"ok": True, **self._tree_public_impact(impact), "nonEmpty": bool(direct_children or direct_conversations)})
         async with self._conversation_tree_lock:
+            impact = await self._tree_change_impact(owner, kind='delete', item_id=folder_id, target_folder_id=target)
+            if body.get("impactOnly") is True:
+                return web.json_response({"ok": True, **self._tree_public_impact(impact), "nonEmpty": bool(direct_children or direct_conversations)})
+
             async def mutate(conn: Any) -> None:
                 await conn.execute(
                     "UPDATE web_conversation_folders SET parent_uuid=?, updated_at=? WHERE owner_chat_id=? AND parent_uuid=?",

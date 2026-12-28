@@ -63,7 +63,12 @@ test('unmount discards private preview result',async()=>{
 });
 test('menu respects running/local state and diff is rendered as text, never HTML',()=>{
   const tree=fs.readFileSync(new URL('./ConversationTree.vue',import.meta.url),'utf8');
-  assert.match(tree,/:disabled="menu\.row\?\.local \|\| running\(menu\.row\)" @click="runMenuAction\('refresh-prompt'\)"/);
+  assert.match(tree,/:disabled="conversationActionDisabled\('refresh-prompt', menu\.row\)" @click="runMenuAction\('refresh-prompt'\)"/);
+  const start=tree.indexOf('function conversationActionDisabled('), end=tree.indexOf('function runTitleAction(',start);
+  const disabled=vm.runInNewContext(`(${tree.slice(start,end)})`,{running:row=>row.running});
+  for (const [row,live,expected] of [[{running:false},false,false],[{local:true},false,true],[{running:true},false,true],[{},true,true]]) {
+    assert.equal(disabled('refresh-prompt',row,live),expected);
+  }
   assert.match(source,/<pre>\{\{ preview\.diff \}\}<\/pre>/);assert.doesNotMatch(source,/v-html|ElMessageBox/);
 });
 test('tool changes are listed by kind and long lists are shortened',()=>{

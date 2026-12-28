@@ -1,6 +1,6 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
-import { ArrowLeft, FolderOpened, FullScreen, Key, MoreFilled, RefreshRight, Setting } from '@element-plus/icons-vue';
+import { ArrowLeft, Ellipsis, FolderOpen, KeyRound, Maximize, Minus, Plus, RotateCw, Settings } from '@lucide/vue';
 import { installMobileViewport, MOBILE_VIEWPORT_QUERY } from '../mobileViewport.js';
 import DesktopPane from './DesktopPane.vue';
 import { platformOf } from './serverHelpers.js';
@@ -9,6 +9,9 @@ const DeskFiles = defineAsyncComponent(() => import('./beardesk/DeskFiles.vue'))
 const props = defineProps({item: {type: Object, required: true}, inApp: Boolean});
 const emit = defineEmits(['back', 'native']);
 const pane = ref(null), meta = ref({}), status = ref('connecting'), filesOpen = ref(false);
+const filePanel = ref(null);
+const fileRetry = computed(() => filePanel.value?.guidedPath ? `重试打开 ${filePanel.value.guidedPath}` : '');
+const filesVisible = computed(() => filesOpen.value && !fileRetry.value);
 const platform = computed(() => platformOf(props.item));
 const mac = computed(() => platform.value === 'darwin');
 const scaleLabel = computed(() => ({width: '铺满宽度', fit: '适应窗口', original: '原始尺寸', custom: '自定义'}[meta.value.scaleMode]));
@@ -26,6 +29,7 @@ onBeforeUnmount(() => { media.removeEventListener?.('change', update); stopViewp
 function openFiles() {
   // DeskFiles is teleported to body, outside DesktopPane's fullscreen container.
   if (document.fullscreenElement) pane.value.toggleFullscreen();
+  if (fileRetry.value) filePanel.value.retryAccess();
   filesOpen.value = true;
 }
 </script>
@@ -33,7 +37,7 @@ function openFiles() {
 <template>
   <section class="legacy-desktop tw-main servers-ui instance-ui" aria-label="远程桌面">
     <header class="tw-tabs">
-      <button type="button" class="tw-tool" title="断开并返回" aria-label="断开并返回" @click="emit('back')"><el-icon><ArrowLeft /></el-icon>返回</button>
+      <button type="button" class="tw-tool" title="断开并返回" aria-label="断开并返回" @click="emit('back')"><ArrowLeft class="ob-action-icon" aria-hidden="true" />返回</button>
       <div class="legacy-title" :title="item.name">
         <span class="tw-status" :data-status="status" role="status" :aria-label="statusLabel"></span>
         <strong>{{ item.name }}</strong>
@@ -42,7 +46,7 @@ function openFiles() {
       <button v-if="!phone" type="button" class="tw-tool" title="断开当前连接并切换为原生桌面" @click="emit('native')">切换为原生桌面</button>
       <template v-if="!phone">
         <span class="tw-font" role="group" aria-label="画面缩放">
-          <button type="button" class="tw-tool" title="缩小画面" aria-label="缩小画面" @click="pane.zoomBy(-15)">−</button>
+          <button type="button" class="tw-tool" title="缩小画面" aria-label="缩小画面" @click="pane.zoomBy(-15)"><Minus class="ob-action-icon" aria-hidden="true" /></button>
           <el-dropdown trigger="click" :teleported="false" @command="pane.setScaleMode($event)">
             <button type="button" class="tw-tool" title="切换画面缩放方式（Alt+滚轮也可缩放）">{{ scaleLabel }} {{ meta.zoomPct }}%</button>
             <template #dropdown>
@@ -56,11 +60,11 @@ function openFiles() {
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <button type="button" class="tw-tool" title="放大画面" aria-label="放大画面" @click="pane.zoomBy(15)">+</button>
+          <button type="button" class="tw-tool" title="放大画面" aria-label="放大画面" @click="pane.zoomBy(15)"><Plus class="ob-action-icon" aria-hidden="true" /></button>
         </span>
         <button v-if="!mac" type="button" class="tw-tool" title="让远程桌面分辨率匹配当前画布尺寸" @click="pane.matchResolution()">匹配分辨率</button>
         <el-dropdown trigger="click" :teleported="false" @command="pane.sendCombo($event)">
-          <button type="button" class="tw-tool" title="发送组合键"><el-icon><Key /></el-icon><span>组合键</span></button>
+          <button type="button" class="tw-tool" title="发送组合键"><KeyRound class="ob-action-icon" aria-hidden="true" /><span>组合键</span></button>
           <template #dropdown>
             <el-dropdown-menu v-if="mac">
               <el-dropdown-item command="spotlight">Command + Space（聚焦搜索）</el-dropdown-item>
@@ -81,14 +85,16 @@ function openFiles() {
         </el-dropdown>
         <button type="button" class="tw-tool" title="同步剪贴板与发送文本" @click="pane.openClipboard()">剪贴板</button>
       </template>
-      <button type="button" class="tw-tool" title="文件上传与下载" aria-label="文件" :aria-expanded="filesOpen" @click="openFiles"><el-icon><FolderOpened /></el-icon>文件</button>
+      <button type="button" class="tw-tool" :title="fileRetry || '文件上传与下载'" :aria-label="fileRetry || '文件'" :aria-expanded="filesVisible" @click="openFiles">
+        <RotateCw v-if="fileRetry" class="ob-action-icon" aria-hidden="true" /><FolderOpen v-else class="ob-action-icon" aria-hidden="true" />{{ fileRetry ? '重试' : '文件' }}
+      </button>
       <template v-if="!phone">
-        <button type="button" class="tw-tool" title="桌面账号、密码与端口设置" aria-label="连接设置" @click="pane.openSettings()"><el-icon><Setting /></el-icon></button>
-        <button type="button" class="tw-tool" :title="meta.isFullscreen ? '退出全屏 (Esc)' : '全屏显示'" :aria-label="meta.isFullscreen ? '退出全屏' : '全屏'" :aria-pressed="Boolean(meta.isFullscreen)" @click="pane.toggleFullscreen()"><el-icon><FullScreen /></el-icon></button>
-        <button type="button" class="tw-tool" title="重新连接远程桌面" aria-label="重新连接" @click="pane.reconnect()"><el-icon><RefreshRight /></el-icon></button>
+        <button type="button" class="tw-tool" title="桌面账号、密码与端口设置" aria-label="连接设置" @click="pane.openSettings()"><Settings class="ob-action-icon" aria-hidden="true" /></button>
+        <button type="button" class="tw-tool" :title="meta.isFullscreen ? '退出全屏 (Esc)' : '全屏显示'" :aria-label="meta.isFullscreen ? '退出全屏' : '全屏'" :aria-pressed="Boolean(meta.isFullscreen)" @click="pane.toggleFullscreen()"><Maximize class="ob-action-icon" aria-hidden="true" /></button>
+        <button type="button" class="tw-tool" title="重新连接远程桌面" aria-label="重新连接" @click="pane.reconnect()"><RotateCw class="ob-action-icon" aria-hidden="true" /></button>
       </template>
       <el-dropdown v-else trigger="click" placement="bottom-end" :teleported="false" max-height="calc(var(--mobile-viewport-height, 100dvh) - 72px - env(safe-area-inset-top, 0px))">
-        <button type="button" class="tw-tool" aria-label="更多桌面操作"><el-icon><MoreFilled /></el-icon></button>
+        <button type="button" class="tw-tool" aria-label="更多桌面操作"><Ellipsis class="ob-action-icon" aria-hidden="true" /></button>
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item @click="emit('native')">切换为原生桌面</el-dropdown-item>
@@ -111,7 +117,7 @@ function openFiles() {
       </el-dropdown>
     </header>
     <div class="tw-panes">
-      <DesktopPane ref="pane" :server-id="item.id" :server-name="item.name" :platform="platform" :active="!filesOpen" :phone="phone"
+      <DesktopPane ref="pane" :server-id="item.id" :server-name="item.name" :platform="platform" :active="!filesVisible" :phone="phone"
         @status="status = $event" @meta="meta = $event" />
     </div>
     <div v-if="phone" class="tw-keys" role="group" aria-label="远程桌面按键">
@@ -129,14 +135,14 @@ function openFiles() {
       <button type="button" class="legacy-combo" @pointerdown.prevent @click="pane.sendCombo(mac ? 'spotlight' : 'cad')">{{ mac ? '⌘+Space' : 'Ctrl+Alt+Del' }}</button>
       <button type="button" @pointerdown.prevent @click="pane.openClipboard()">剪贴板</button>
     </div>
-    <DeskFiles v-if="filesOpen" v-model="filesOpen" :server-id="item.id" :platform="platform" :phone="phone" />
+    <DeskFiles v-if="filesOpen" ref="filePanel" v-model="filesOpen" :server-id="item.id" :platform="platform" :phone="phone" />
   </section>
 </template>
 
 <style scoped>
 .legacy-desktop { position: fixed; inset: var(--mobile-viewport-top, 0px) 0 auto; height: var(--mobile-viewport-height, 100dvh); padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); }
-.tw-tabs { min-height: 44px; }
-.tw-tool { min-height: 32px; font-size: var(--ix-md); }
+.tw-tabs { min-height: 44px; background: var(--ob-surface); color: var(--ob-text-strong); }
+.tw-tool { min-height: 32px; font-size: var(--ix-md); border-radius: 8px; }
 .legacy-title { display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px; margin: 0 8px; }
 .legacy-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .legacy-title .instance-muted { flex: none; font-family: var(--ix-mono); }

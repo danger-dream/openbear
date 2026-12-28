@@ -1,0 +1,61 @@
+const assert=require('node:assert/strict');
+const {controllerOrigin,partitionFor,isControllerPage}=require('../src/policy.cjs');
+const {Login}=require('../src/login.cjs');
+const {accountPartition,resumePartition,openAccount}=require('../src/accounts.cjs');
+const {normalize}=require('../src/notices.cjs');
+const origin=controllerOrigin('ob.example.com/');
+assert.equal(origin,'https://ob.example.com');
+for (const bad of ['http://ob.example.com','https://user@ob.example.com','ftp://ob.example.com','https://ob.example.com/api','https://ob.example.com?x'])assert.throws(()=>controllerOrigin(bad));
+assert.notEqual(partitionFor(origin),partitionFor(origin+':99'));
+assert.notEqual(partitionFor(origin,123),partitionFor(origin,456));
+assert.notEqual(partitionFor(origin,123),partitionFor(origin+':99',123));
+assert.ok(isControllerPage(origin+'/chat',origin));
+for (const bad of ['file:///chat',origin+'.invalid/',origin+'/api/secrets','javascript:0'])assert.ok(!isControllerPage(bad,origin));
+assert.ok(!normalize({conversationUuid:'../',version:1,kind:'completed'}));
+assert.equal(normalize({conversationUuid:'a',version:1,kind:'completed'}).key,'a:result:1');
+async function check(){
+  const previous=await openAccount({origin,chatId:123},{});
+  assert.equal(accountPartition(previous,origin),partitionFor(origin));
+  const profile=previous[partitionFor(origin)];
+  profile.signedOut=true;
+  assert.equal(resumePartition(previous,origin),null);
+  const signedOut=new Login(()=>assert.fail('must not reuse a login after sign out'),address=>resumePartition(previous,address));
+  assert.ok((await signedOut.start(origin,false)).login);
+  profile.last=partitionFor(origin,456);
+  assert.equal(accountPartition(previous,origin),partitionFor(origin,456));
+  await assert.rejects(openAccount({origin,chatId:0},previous));
+  let consumed=0,approved=false;
+  const fake={async fetch(url,opts){
+    const path=new URL(url).pathname;
+    assert.equal(opts.redirect,'error');
+    if (path.endsWith('/session') && !consumed)return Response.json({ok:false},{status:401});
+    if (path.endsWith('/start'))return Response.json({requestUuid:'a',confirmCode:'AB23'});
+    if (path.endsWith('/status/a'))return Response.json({status:approved?'approved':'pending'});
+    if (path.endsWith('/consume/a')){consumed++;throw new Error('interrupted')}
+    return Response.json({ok:true,mode:'controller',chatId:123});
+  }};
+  const legacy=new Login(()=>({async fetch(url,opts){
+    if(!url.endsWith('/login/start'))return fake.fetch(url,opts);
+    return Response.json({ok:false,error:'bad_secret'},{status:403});
+  }}));
+  await assert.rejects(legacy.start(origin,true),/先.*升级主控/);
+  const login=new Login(()=>fake);
+  assert.equal((await login.start(origin,false)).login,true);
+  assert.equal((await login.start(origin,true)).code,'AB23');
+  assert.equal((await login.poll()).waiting,true);
+  approved=true;
+  assert.equal((await login.poll()).connected.chatId,123);
+  await assert.rejects(login.poll());
+  assert.equal(consumed,1);
+  const {desktopActivity}=await import('../../web/src/desktopActivity.js');
+  const log=[];
+  const update=desktopActivity(item=>log.push(item),()=>null);
+  const row={conversationUuid:'abc',activityVersion:1,activityUnread:true,activityState:'completed'};
+  const tick=()=>update({activityItems:[row]});
+  tick();tick();assert.equal(log.length,0);
+  row.running=true;row.activityPending=[{interactionId:'help'}];tick();tick();
+  row.running=false;row.activityVersion++;row.activityPending=[];tick();tick();
+  assert.deepEqual(log.map(v=>v.kind),['waiting','completed']);
+  console.log('客户端地址、登录、会话隔离及通知去重检查通过');
+}
+check().catch(e=>{console.error(e);process.exitCode=1});

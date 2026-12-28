@@ -14,7 +14,7 @@ test('mesh exit proxy: exits, groups, proxy ports, member settings, phone', {ski
     const {page} = h;
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await tab(page, '出口和代理').click();
-    await page.getByRole('button', {name: '＋ 添加出口'}).click();
+    await page.getByRole('button', {name: '添加出口', exact: true}).click();
     const dialog = page.locator('.mesh3-dialog');
     await dialog.getByRole('checkbox', {name: 'LAX'}).check();
     await dialog.getByRole('checkbox', {name: 'Berlin'}).check();
@@ -27,13 +27,13 @@ test('mesh exit proxy: exits, groups, proxy ports, member settings, phone', {ski
     assert.match(copied, /^socks5:\/\/lax:lax-pw@100\.96\.0\.\d+:1081$/);
     // One line per exit.
     for (const row of await page.locator('.m3-rows-exits .m3-row:not(.m3-row-head)').all()) assert.ok((await row.boundingBox()).height <= 48, 'an exit on one line');
-    await page.getByRole('button', {name: '＋ 新建出口组'}).click();
+    await page.getByRole('button', {name: '新建出口组', exact: true}).click();
     await dialog.getByRole('textbox', {name: '出口组名称'}).fill('家宽');
     await dialog.getByRole('textbox', {name: '出口组名称'}).press('Tab');
     await dialog.locator('.m3-picks').getByRole('checkbox', {name: 'LAX'}).click();
     await h.saved(d => d.exitGroups?.[0]?.name === '家宽' && d.exitGroups[0].members.join() === 'lax', 'a group');
     await dialog.getByRole('button', {name: '完成'}).click();
-    await page.getByRole('button', {name: '＋ 新建代理端口'}).click();
+    await page.getByRole('button', {name: '新建代理端口', exact: true}).click();
     await dialog.locator('.m3-node-select').first().click();
     await page.locator('.m3-node-pop:visible .el-select-dropdown__item', {hasText: 'Home'}).click();
     await dialog.getByRole('radio', {name: '一个出口组'}).click();
@@ -72,7 +72,7 @@ test('mesh exit proxy: exits, groups, proxy ports, member settings, phone', {ski
       const h = await setup(t, {width: 390, height: 844, dark, v3: true, init: () => {}});
       const {page} = h;
       await tab(page, '出口和代理').tap();
-      await page.getByRole('button', {name: '＋ 添加出口'}).tap();
+      await page.getByRole('button', {name: '添加出口', exact: true}).tap();
       const sheet = page.locator('.m3-dialog-body:visible');
       await sheet.getByRole('checkbox', {name: 'LAX'}).tap();
       await sheet.getByRole('button', {name: '添加 1 个出口'}).tap();

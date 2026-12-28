@@ -259,6 +259,32 @@ async def test_auto_method_is_chosen_by_diagnosis(env):  # noqa: F811
     assert (await e.ddns.diagnose(OWNER, sid, 'v6'))['recommend'] == 'nic'
 
 
+async def test_stun_probes_ask_the_servers_shared_stun_and_mark_a_server_abroad(env):  # noqa: F811
+    e = env
+    home, vps = await add_node(e), await add_node(e, 'VPS', region='US')
+    account = await add_account(e)
+    for n, sid in enumerate((home, vps)):
+        e.nodes.connect(sid)
+        e.nodes.probe[sid] = probe_result(stun='198.51.100.7')
+        await e.ddns.create_records(OWNER, {'serverId': sid, 'source': {'method': 'stun'}, 'rows': [
+            {'name': f'h{n}.example.com', 'type': 'A', 'accountId': account['id']}]})
+        await e.ddns.idle()
+    first = e.nodes.watched(home)[-1][0]
+    assert first['stun'] == ddns_module.model.DEFAULT_STUN and 'abroad' not in first
+    assert e.nodes.watched(vps)[-1][0]['abroad'] is True
+    await e.servers.save_settings({'stun': ['stun.example.net']}, OWNER)
+    await e.ddns.tick()
+    probe = e.nodes.watched(home)[-1][0]
+    assert probe['stun'] == ['stun.example.net:3478'] and probe['key'] != first['key']
+    await e.ddns.diagnose(OWNER, vps, 'v4')
+    asked = [c[2] for c in e.nodes.calls if c[1] == 'ddns.probe' and c[0] == vps][-1]
+    assert asked['stun'] == ['stun.example.net:3478'] and asked['abroad'] is True
+    calls = len(e.nodes.calls)
+    advance(e, ddns_module.STUN_S + 1)
+    await e.ddns.tick()
+    assert not [c for c in e.nodes.calls[calls:] if c[1] == 'ddns.watch'], 'an unchanged list is not sent again'
+
+
 async def test_auto_behind_a_proxy_that_splits_china_and_abroad(env):  # noqa: F811
     from app.ddns import model
     from tests.ddns.harness import T0
@@ -294,7 +320,7 @@ async def test_auto_behind_a_proxy_that_splits_china_and_abroad(env):  # noqa: F
     configs = {'home': {'links': [{'kind': 'relay', 'peer': abroad}]}, 'other': {'links': [{'kind': 'direct', 'peer': 'home'}]}}
 
     async def applied(owner):
-        return {'configs': configs}
+        return {'configs': configs, 'doc': {'members': []}}
     e.servers.mesh._applied = applied
     assert (await e.ddns.diagnose(OWNER, abroad, 'v4'))['recommend'] == 'url_intl'
     configs['home']['links'].append({'kind': 'direct', 'peer': abroad})
@@ -432,3 +458,60 @@ async def test_a_private_address_no_longer_allowed_is_not_written_again(env):  #
     # A public address is written as usual.
     await report(e, sid, key_of(e, sid), '198.51.100.9')
     assert api.values('home.example.com') == ['198.51.100.9'] and (await record(e, rid))['state'] == 'ok'
+
+
+async def test_first_probe_uses_live_settings_and_compatible_family(env, monkeypatch):  # noqa: F811
+    e = env
+    sid = await add_node(e)
+    e.nodes.connect(sid)
+    await e.servers.save_settings({'stun': ['backup.example.net']}, OWNER)
+    monkeypatch.setattr(e.servers.mesh, 'stun_servers', lambda owner: asyncio.sleep(0, result=['stun:198.51.100.10:3478']))
+    await e.ddns.tick()
+    for family, expected in [('v6', 'backup.example.net:3478'), ('v4', '198.51.100.10:3478')]:
+        await e.ddns.diagnose(OWNER, sid, family)
+        asked = [p for _, m, p in e.nodes.calls if m == 'ddns.probe' and 'stun' in p['methods']][-1]
+        assert asked['stun'] == [expected]
+    account = await add_account(e)
+    await e.ddns.create_records(OWNER, {'serverId': sid, 'source': {'method': 'stun'}, 'rows': [
+        {'accountId': account['id'], 'type': kind, 'name': 'dual.example.com'} for kind in ('A', 'AAAA')]})
+    await e.ddns.idle()
+    assert {p['family']: p['stun'] for p in e.nodes.watched(sid)[-1]} == {
+        'v4': ['198.51.100.10:3478'], 'v6': ['backup.example.net:3478']}
+
+
+async def test_stun_watch_retries_and_tracks_region_without_reconnect(env, monkeypatch):  # noqa: F811
+    e = env
+    sid = await add_node(e, region='CN')
+    e.nodes.connect(sid)
+    account = await add_account(e)
+    e.nodes.probe[sid] = probe_result(stun='198.51.100.7')
+    result = await e.ddns.create_records(OWNER, {'serverId': sid, 'source': {'method': 'stun'}, 'rows': [
+        {'accountId': account['id'], 'type': 'A', 'name': 'watch.example.com'}]})
+    await e.ddns.idle()
+    rid = result['records'][0]['id']
+    await e.ddns.tick()
+    original = e.nodes.watched(sid)[-1][0]
+    await report(e, sid, original['key'], '198.51.100.7')
+    await e.servers.save_settings({'stun': ['changed.example.net']}, OWNER)
+
+    async def timeout(*args):
+        raise TimeoutError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(e.servers.hub, 'call', timeout)
+        advance(e, 61)
+        await e.ddns.tick()
+    assert (await record(e, rid))['desired'] == '198.51.100.7'
+    advance(e, 61)
+    await e.ddns.tick()
+    changed = e.nodes.watched(sid)[-1][0]
+    assert changed['stun'] == ['changed.example.net:3478']
+    await e.servers.update(OWNER, sid, {'profile': {'region': 'US'}})
+    advance(e, 61)
+    await e.ddns.tick()
+    abroad = e.nodes.watched(sid)[-1][0]
+    assert abroad['abroad'] is True and abroad['key'] != changed['key']
+    await report(e, sid, changed['key'], '198.51.100.8')
+    assert (await record(e, rid))['desired'] == '198.51.100.7'
+    await report(e, sid, abroad['key'], '198.51.100.9')
+    assert (await record(e, rid))['desired'] == '198.51.100.9'

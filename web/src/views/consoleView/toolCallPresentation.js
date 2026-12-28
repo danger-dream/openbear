@@ -392,7 +392,12 @@ function serversSummary(data) {
 		}
 		case 'list': return join('查看服务器列表', p.group ? `“${text(p.group, 30)}”分组` : '');
 		case 'get': return `查看${on}的详情`;
-		case 'metrics': return join(`查看${on}的监控数据`, METRIC_RANGES[p.range || '1h'] || text(p.range));
+		case 'metrics': {
+			// A short caller description can identify the target even before the
+			// server-name lookup completes. Do not expose an unresolved server id.
+			const intent = text(p.description) || text(data.description) || purpose;
+			return intent || join(`查看${on}的监控数据`, METRIC_RANGES[p.range || '1h'] || text(p.range));
+		}
 		case 'exec': {
 			const command = firstLine(p.command);
 			return join(purpose || (command ? `执行 ${text(command, 80)}` : '执行命令'), `在${serverTargets(p)}上`);

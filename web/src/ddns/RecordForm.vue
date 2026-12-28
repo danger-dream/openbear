@@ -241,7 +241,7 @@ defineExpose({busy: saving});
     </section>
 
     <details class="dd-adv" :open="advanced" @toggle="advanced = $event.target.open">
-      <summary><ChevronRight :size="15" class="dd-adv-chev" aria-hidden="true" />高级选项<span class="instance-muted">（取 IP 方式、TTL、服务商选项、冲突与备用来源）</span></summary>
+      <summary><ChevronRight class="ob-action-icon dd-adv-chev" aria-hidden="true" />高级选项<span class="instance-muted">（取 IP 方式、TTL、服务商选项、冲突与备用来源）</span></summary>
       <div class="dd-adv-grid">
         <div class="dd-field dd-full">
           <span>取 IP 方式（IPv4）</span>

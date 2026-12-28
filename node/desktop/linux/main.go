@@ -52,6 +52,9 @@ func loadLinuxConfig(path string) (linuxConfig, error) {
 }
 
 func Worker(args []string) error {
+	if len(args) == 1 && args[0] == "--viewport" {
+		return guardDisplay()
+	}
 	flags := flag.NewFlagSet("desktop-worker", flag.ContinueOnError)
 	display := flags.String("display", "", "X11 display")
 	authority := flags.String("xauthority", "", "X11 authority file")
@@ -331,6 +334,16 @@ func Options(configPath string) transport.ServeOptions {
 	}
 }
 
+// FFmpeg needs a restart even for an ordinary keyframe request. The target
+// didn't change: preserve the drag/chord and keep accepting its real up events.
+func restartVideoInputs(reason string, ready bool, release func()) bool {
+	if reason == "idr" {
+		return ready
+	}
+	release()
+	return false
+}
+
 func runLinuxWorker(encoderPath string) {
 	ctx, stop := context.WithCancelCause(context.Background())
 	out := startWireOut(ctx, stop, os.Stdout)
@@ -376,9 +389,17 @@ func runLinuxWorker(encoderPath string) {
 	var audioCh chan []byte
 	var card *statsCard
 	var monIdx, outW, outH, curFPS, curKbps int
-	var control, audioOn, screenReady bool
+	var guard sizeGuard
+	defer guard.close()
+	var control, audioOn, screenReady, paused bool
 	var encoder string
 	audioCap := audioAvailable()
+	cursors := newCursorWatch(x)
+	var lastPointer pointer
+	var pointerSent bool
+	drawMouse := true
+	tick := time.NewTicker(cursorEvery)
+	defer tick.Stop()
 
 	defer func() {
 		if cancelVideo != nil {
@@ -403,17 +424,23 @@ func runLinuxWorker(encoderPath string) {
 			"encoder":  encoder,
 			"audio":    audioCap,
 			"control":  x.hasXTest,
+			"viewport": monitors[monIdx].output != 0,
 		}), stop)
 	}
 
-	startVideo := func() {
+	startVideo := func(reason string) {
+		screenReady = restartVideoInputs(reason, screenReady, x.ReleaseAll)
 		if cancelVideo != nil {
 			cancelVideo()
 		}
+		videoCh = nil
+		encoder = ""
+		if paused {
+			return
+		}
 		vctx, cancelVideo = context.WithCancel(ctx)
 		videoCh = make(chan videoEvent, 1)
-		encoder = ""
-		go captureLinuxVideo(vctx, encoderPath, x, monitors[monIdx], outW, outH, curFPS, curKbps, &frameSeq, videoCh)
+		go captureLinuxVideo(vctx, encoderPath, x, monitors[monIdx], outW, outH, curFPS, curKbps, drawMouse, &frameSeq, videoCh)
 	}
 
 	startAudio := func(enable bool) {
@@ -423,7 +450,7 @@ func runLinuxWorker(encoderPath string) {
 		}
 		audioCh = nil
 		audioOn = enable
-		if enable && audioCap {
+		if enable && audioCap && !paused {
 			actx, cancelAudio = context.WithCancel(ctx)
 			audioCh = make(chan []byte, 4)
 			go captureLinuxAudio(actx, audioCh)
@@ -436,8 +463,31 @@ func runLinuxWorker(encoderPath string) {
 			break
 		case <-x.stopSharing:
 			stop(errors.New("本机已停止共享"))
+		case <-tick.C:
+			if cursors == nil || encoder == "" {
+				continue
+			}
+			p, ok := cursors.read(monitors[monIdx])
+			// Only x11grab draws the pointer into the image.
+			p.Drawn = drawMouse && strings.HasPrefix(encoder, "X11-SHM")
+			if ok && (!pointerSent || p != lastPointer) && out.trySend(cursorPacket(vctx, p, lastPointer, !pointerSent)) {
+				lastPointer, pointerSent = p, true
+			}
 		case m := <-cmds:
 			switch m.Type {
+			case "disconnect":
+				guard.hold()
+				out.send(statusPacket(ctx, object{"t": "disconnectAck"}), stop)
+			case "pause":
+				if m.Paused == nil || paused == *m.Paused {
+					continue
+				}
+				paused = *m.Paused
+				pointerSent = false
+				if curFPS != 0 {
+					startAudio(audioOn)
+					startVideo(m.Type)
+				}
 			case "metrics":
 				if card != nil {
 					card.draw(x.conn, monitors[monIdx], m.Metrics, outW, outH)
@@ -448,9 +498,27 @@ func runLinuxWorker(encoderPath string) {
 					continue
 				}
 				idx := *m.Monitor
+				nextControl := *m.Control && x.hasXTest
+				selected := monitors[idx].output
+				req := sizeRequest{}
+				if nextControl {
+					req = sizeRequest{Output: selected, Viewport: m.Viewport}
+				}
+				resized := guard.update(req)
+				if resized {
+					monitors = x.Monitors()
+					idx = 0
+					for i, mon := range monitors {
+						if mon.output == selected {
+							idx = i
+							break
+						}
+					}
+				}
 				w, h := monitors[idx].scaledSize(m.Height)
-				changed := videoCh == nil || idx != monIdx || w != outW || h != outH || m.FPS != curFPS || m.Kbps != curKbps
-				if changed || !*m.Control {
+				// The image shows the pointer only to a viewer watching.
+				changed := resized || videoCh == nil || idx != monIdx || w != outW || h != outH || m.FPS != curFPS || m.Kbps != curKbps || drawMouse == nextControl
+				if !changed && !*m.Control {
 					x.ReleaseAll()
 				}
 				monIdx, outW, outH, curFPS, curKbps = idx, w, h, m.FPS, m.Kbps
@@ -462,21 +530,21 @@ func runLinuxWorker(encoderPath string) {
 					}
 				}
 				card.draw(x.conn, monitors[idx], m.Metrics, w, h)
-				control = *m.Control && x.hasXTest
+				control = nextControl
+				drawMouse = !control
 				if *m.Audio != audioOn {
 					startAudio(*m.Audio)
 				}
 				if changed {
-					screenReady = false
-					startVideo()
+					startVideo(m.Type)
 				} else {
 					sendDisplay()
 				}
 			case "release":
 				x.ReleaseAll()
 			case "idr":
-				if videoCh != nil {
-					startVideo()
+				if videoCh != nil && screenReady && encoder != "" {
+					startVideo(m.Type)
 				}
 			default:
 				if !control || !screenReady || !m.validInput() {
@@ -518,7 +586,7 @@ func runLinuxWorker(encoderPath string) {
 					curFPS = min(curFPS, 20)
 					curKbps = min(curKbps, 2800)
 					out.send(errorPacket(ctx, "视频编码异常，已自动降至 720p / 20 fps 重试"), stop)
-					startVideo()
+					startVideo("failure")
 					continue
 				}
 				stop(errors.New("X11 视频采集或 libx264 编码失败，请检查 DISPLAY 与 ffmpeg"))

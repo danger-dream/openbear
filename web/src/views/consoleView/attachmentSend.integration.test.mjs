@@ -8,6 +8,7 @@ import {parse} from '@vue/compiler-sfc';
 import {baseParse} from '@vue/compiler-dom';
 import {createOutboundSendTracker, restoreOutboundDraft, waitForSocketOpen, probeSocket} from './outboundSend.js';
 import {conversationWsUrl} from '../../api.js';
+import {workDeviceError} from '../../workDevice.js';
 import {extensionDraft, forgetExtensionDraft} from './extensionDrafts.js';
 
 const source = fs.readFileSync(new URL('./ConsoleView.vue', import.meta.url), 'utf8');
@@ -46,6 +47,7 @@ function harness() {
     saveDraftStore:next => {context.draftByConversation.value = next;},
     activeConversationUuid:{get value(){return props.conversationUuid;}}, isLocalConversation:{get value(){return props.conversationUuid.startsWith('local:');}},
     outboundSends:createOutboundSendTracker(), restoreOutboundDraft, waitForSocketOpen, probeSocket,
+    workDevicePicker:{value:null}, workDeviceError,
     crypto:{randomUUID:()=> 'request-A'},
     composer:{value:{getReferenceOrder:()=> []}}, referencesInText:()=>[],referenceCatalog:{ready:true,connected:true},
     localAttachmentPayload:()=>[], noteVisibleOutput:noop, clearActiveRun:noop, lockAutoScroll:noop, closeComposerMenus:noop, adjustComposerHeight:noop,
@@ -132,6 +134,8 @@ for (const fail of [false,true]) test(`real send/switch keep upload in A and nev
 
 test('navigation before async preparation resolves still uploads and sends exclusively to A', async()=>{
   const {context:c,props,uploads,upload,sockets}=harness();
+  const deviceA={serverId:'node-A',cwd:'/project-A',asSystem:false,enrolledAtMs:1};
+  c.workDevicePicker.value={captureForSend:()=>props.conversationUuid==='A' ? deviceA : {serverId:'',cwd:'/project-B',asSystem:false}};
   const scroll=deferred();c.scrollBottom=()=>scroll.promise;
   const sending=vm.runInContext('send()',c);
   props.conversationUuid='B';await vm.runInContext('switchConversation("B","A")',c);
@@ -142,6 +146,7 @@ test('navigation before async preparation resolves still uploads and sends exclu
   upload.resolve([{uploadId:'upload-A'}]);await sending;
   assert.match(sockets[0].url,/\/A\/ws\?afterFrameSeq=91&bootstrap=incremental/);
   assert.equal(sockets[0].sent.at(-1).text,'message A');
+  assert.deepEqual(sockets[0].sent.at(-1).expectedWorkDevice,deviceA);
   sockets[0].ack();
 });
 

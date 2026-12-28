@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { ArrowDown, ArrowUp, Close, Expand, Fold, FolderOpened, Hide, Monitor, MoreFilled, Plus, Search, View } from '@element-plus/icons-vue';
+import { ArrowDown, ArrowUp, Ellipsis, Eye, EyeOff, FolderOpen, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from '@lucide/vue';
 import { MOBILE_VIEWPORT_QUERY } from '../mobileViewport.js';
 import DesktopLink from './DesktopLink.vue';
 import TerminalPane from './TerminalPane.vue';
@@ -146,8 +146,8 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', update); observer
   <div class="tw" :class="{'has-sessions': sessions.length, 'is-folded': sideHidden}">
     <aside v-if="!phone || !sessions.length" v-show="!sideHidden" class="tw-side" aria-label="可连接的服务器">
       <div class="tw-side-head">
-        <label class="tw-search"><el-icon><Search /></el-icon><input v-bind="noAutofill" v-model="query" type="search" class="tw-search-input" placeholder="搜索服务器" aria-label="搜索服务器" /></label>
-        <button type="button" class="ix-icon-button" :aria-pressed="privacy" :title="privacy ? '显示完整 IP' : '隐藏 IP'" :aria-label="privacy ? '显示完整 IP' : '隐藏 IP'" @click="privacy = !privacy"><el-icon><View v-if="privacy" /><Hide v-else /></el-icon></button>
+        <label class="tw-search"><Search class="ob-action-icon" aria-hidden="true" /><input v-bind="noAutofill" v-model="query" type="search" class="tw-search-input" placeholder="搜索服务器" aria-label="搜索服务器" /></label>
+        <button type="button" class="ix-icon-button" :aria-pressed="privacy" :title="privacy ? '显示完整 IP' : '隐藏 IP'" :aria-label="privacy ? '显示完整 IP' : '隐藏 IP'" @click="privacy = !privacy"><Eye v-if="privacy" class="ob-action-icon" aria-hidden="true" /><EyeOff v-else class="ob-action-icon" aria-hidden="true" /></button>
       </div>
       <div class="tw-list">
         <p v-if="!servers.length" class="instance-empty">还没有安装节点的服务器</p>
@@ -177,13 +177,13 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', update); observer
     <section v-if="sessions.length" class="tw-main">
       <div class="tw-tabs" role="tablist" aria-label="终端会话">
         <button v-if="!phone" type="button" class="tw-tool tw-fold" :title="folded ? '展开服务器列表' : '收起服务器列表'" :aria-label="folded ? '展开服务器列表' : '收起服务器列表'"
-          :aria-expanded="!folded" @click="folded = !folded"><el-icon><Expand v-if="folded" /><Fold v-else /></el-icon></button>
+          :aria-expanded="!folded" @click="folded = !folded"><PanelLeftOpen v-if="folded" class="ob-action-icon" aria-hidden="true" /><PanelLeftClose v-else class="ob-action-icon" aria-hidden="true" /></button>
         <div class="tw-tab-scroll">
           <el-dropdown v-for="session in sessions" :key="session.key" trigger="contextmenu" @command="tabCommand($event, session.key)">
             <div class="tw-tab" role="tab" :aria-selected="active === session.key" tabindex="0" @click="active = session.key" @keydown.enter="active = session.key" @mousedown.middle.prevent="close(session.key)">
               <span class="tw-status" :data-status="session.status" aria-hidden="true"></span>
               <span class="tw-tab-name">{{ nameOf(session.serverId) }}</span>
-              <button type="button" class="tw-tab-close" :aria-label="`关闭 ${nameOf(session.serverId)} 的终端`" @click.stop="close(session.key)"><el-icon><Close /></el-icon></button>
+              <button type="button" class="tw-tab-close" :aria-label="`关闭 ${nameOf(session.serverId)} 的终端`" @click.stop="close(session.key)"><X class="ob-action-icon" aria-hidden="true" /></button>
             </div>
             <template #dropdown>
               <el-dropdown-menu>
@@ -196,18 +196,18 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', update); observer
             </template>
           </el-dropdown>
         </div>
-        <button v-if="phone" type="button" class="tw-tool" aria-label="打开新的终端或桌面" @click="picker = true"><el-icon><Plus /></el-icon></button>
+        <button v-if="phone" type="button" class="tw-tool" aria-label="打开新的终端或桌面" @click="picker = true"><Plus class="ob-action-icon" aria-hidden="true" /></button>
         <template v-if="!phone">
-          <DesktopLink v-if="currentServerCanDesktop" :item="serverOf(current.serverId)" class="tw-tool" title="打开这台服务器的远程桌面"><el-icon><Monitor /></el-icon><span>查看桌面</span></DesktopLink>
-          <button type="button" class="tw-tool" title="搜索输出（Ctrl+Shift+F）" aria-label="搜索输出" :aria-pressed="finding" @click="finding ? closeSearch() : openSearch()"><el-icon><Search /></el-icon></button>
-          <button type="button" class="tw-tool" title="这台服务器的文件" aria-label="文件" :aria-pressed="filesShown" :disabled="!current" @click="tool('files')"><el-icon><FolderOpened /></el-icon></button>
+          <DesktopLink v-if="currentServerCanDesktop" :item="serverOf(current.serverId)" class="tw-tool" title="打开这台服务器的远程桌面"><Monitor class="ob-action-icon" aria-hidden="true" /><span>查看桌面</span></DesktopLink>
+          <button type="button" class="tw-tool" title="搜索输出（Ctrl+Shift+F）" aria-label="搜索输出" :aria-pressed="finding" @click="finding ? closeSearch() : openSearch()"><Search class="ob-action-icon" aria-hidden="true" /></button>
+          <button type="button" class="tw-tool" title="这台服务器的文件" aria-label="文件" :aria-pressed="filesShown" :disabled="!current" @click="tool('files')"><FolderOpen class="ob-action-icon" aria-hidden="true" /></button>
           <span class="tw-font" role="group" aria-label="字号"><button type="button" class="tw-tool" title="缩小字号" aria-label="缩小字号" :disabled="fontSize <= 10" @click="font(-1)">A−</button><button type="button" class="tw-tool" title="放大字号" aria-label="放大字号" :disabled="fontSize >= 20" @click="font(1)">A+</button></span>
           <button type="button" class="tw-tool" @click="tool('clear')">清屏</button>
           <button type="button" class="tw-tool" @click="tool('batch')">批量执行</button>
         </template>
         <button type="button" class="tw-tool" :aria-pressed="commands" @click="commands = !commands">常用命令</button>
         <el-dropdown v-if="phone" trigger="click" @command="tool">
-          <button type="button" class="tw-tool" aria-label="更多终端操作"><el-icon><MoreFilled /></el-icon></button>
+          <button type="button" class="tw-tool" aria-label="更多终端操作"><Ellipsis class="ob-action-icon" aria-hidden="true" /></button>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item v-if="currentServerCanDesktop" command="open-desktop">查看桌面</el-dropdown-item>
@@ -225,9 +225,9 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', update); observer
         <input v-bind="noAutofill" ref="finder" v-model="needle" type="search" class="tw-find-input" :class="{'is-missed': missed}" placeholder="搜索终端输出" aria-label="搜索终端输出"
           @input="find()" @keydown.enter.exact.prevent="find()" @keydown.shift.enter.prevent="find(true)" @keydown.esc.prevent="closeSearch" />
         <span v-if="missed" class="instance-muted">没有找到</span>
-        <button type="button" class="tw-tool" title="上一个" aria-label="上一个" @click="find(true)"><el-icon><ArrowUp /></el-icon></button>
-        <button type="button" class="tw-tool" title="下一个" aria-label="下一个" @click="find()"><el-icon><ArrowDown /></el-icon></button>
-        <button type="button" class="tw-tool" title="关闭搜索" aria-label="关闭搜索" @click="closeSearch"><el-icon><Close /></el-icon></button>
+        <button type="button" class="tw-tool" title="上一个" aria-label="上一个" @click="find(true)"><ArrowUp class="ob-action-icon" aria-hidden="true" /></button>
+        <button type="button" class="tw-tool" title="下一个" aria-label="下一个" @click="find()"><ArrowDown class="ob-action-icon" aria-hidden="true" /></button>
+        <button type="button" class="tw-tool" title="关闭搜索" aria-label="关闭搜索" @click="closeSearch"><X class="ob-action-icon" aria-hidden="true" /></button>
       </div>
       <div ref="body" class="tw-body" :data-dock="dock" :style="filesShown ? {'--tw-dock': clampDock() + 'px'} : null">
         <div class="tw-panes">
@@ -241,7 +241,7 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', update); observer
           <header class="tw-files-head">
             <span class="tw-files-title">文件 · {{ current ? nameOf(current.serverId) : '' }}</span>
             <button v-if="roomy" type="button" class="tw-tool" :title="dock === 'right' ? '把文件面板放到终端下方' : '把文件面板放到终端右侧'" @click="moveDock">{{ dock === 'right' ? '放到下方' : '放到右侧' }}</button>
-            <button type="button" class="tw-tool" title="关闭文件面板" aria-label="关闭文件面板" @click="files[current.key] = false"><el-icon><Close /></el-icon></button>
+            <button type="button" class="tw-tool" title="关闭文件面板" aria-label="关闭文件面板" @click="files[current.key] = false"><X class="ob-action-icon" aria-hidden="true" /></button>
           </header>
           <template v-for="session in sessions" :key="session.key">
             <FileBrowser v-if="files[session.key] !== undefined" v-show="active === session.key && files[session.key]" :server-id="session.serverId"

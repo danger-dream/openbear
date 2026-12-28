@@ -3,26 +3,45 @@ package windesk
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+
+	"openbear/node/desktop/transport"
+)
+
+const retrySoftware = "_retrySoftware"
+
+var (
+	errRetrySoftware  = errors.New("硬件采集未能停止，需要切换到软件采集")
+	errCaptureTimeout = errors.New("桌面采集无响应，请检查显示器或显卡驱动后重新连接")
 )
 
 // A single event loop owns configuration, key/button state and the active
 // stream generations. Live IDR and bitrate changes take effect without restarting the encoder.
 type session struct {
-	monitors   []monitor
-	in         inputs
-	mode       func(bool)
-	metrics    func(videoSpec, [5]string)
-	clipboard  func(context.Context, message) (string, error)
-	video      func(context.Context, videoSpec, bool, chan<- videoFrame)
-	forceIDR   func()
-	setBitrate func(kbps int)
-	audio      func(context.Context, bool, chan<- audioEvent)
+	monitors    []monitor
+	software    bool
+	hold, adopt func()
+	resize      func(monitor, transport.Viewport, func()) ([]monitor, monitor)
+	in          inputs
+	mode        func(bool)
+	metrics     func(videoSpec, [5]string)
+	clipboard   func(context.Context, message) (string, error)
+	video       func(context.Context, videoSpec, bool, chan<- videoFrame)
+	forceIDR    func()
+	audio       func(context.Context, bool, chan<- audioEvent)
+	// cursor reads the system pointer on a monitor for the viewer; hide
+	// takes the system's own pointer out of sight while the viewer drives a
+	// desktop whose captured image carries it (embedded, pointer.go).
+	cursor   func(monitor) (pointer, bool)
+	hide     func(bool)
+	embedded func() bool
 }
 
 func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, commands <-chan message, out *output) {
 	var spec videoSpec
-	mode := new(captureMode)
+	var viewport transport.Viewport
+	var mode *captureMode
 	var index int
 	var video chan videoFrame
 	var videoDone chan struct{}
@@ -30,19 +49,23 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 	var vctx, actx context.Context
 	var cancelVideo, cancelAudio context.CancelFunc
 	var encoder string
-	var control, screenReady, audioOn, audioCap, audioProbed, software bool
-	var lastInputError time.Time
+	var control, screenReady, audioOn, audioCap, audioProbed, paused bool
+	var lastInputError, lastProgress, requested time.Time
+	var lastPointer pointer
+	var pointerSent, hidden bool
+	tick := time.NewTicker(cursorEvery)
+	defer tick.Stop()
 	defer func() {
+		if hidden {
+			s.hide(false)
+		}
 		if cancelVideo != nil {
 			cancelVideo()
 		}
-		if videoDone != nil {
-			<-videoDone
-		}
+		s.in.release()
 		if cancelAudio != nil {
 			cancelAudio()
 		}
-		s.in.release()
 	}()
 	send := func(p packet) { out.send(p, stop) }
 	display := func() {
@@ -50,9 +73,9 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 			return
 		}
 		send(status(vctx, object{"t": "display", "monitors": s.monitors, "monitor": index,
-			"width": spec.width, "height": spec.height, "encoder": encoder, "audio": audioCap, "control": true}))
+			"width": spec.width, "height": spec.height, "encoder": encoder, "audio": audioCap, "control": true, "viewport": s.resize != nil}))
 	}
-	startVideo := func() {
+	stopVideo := func() {
 		if cancelVideo != nil {
 			cancelVideo()
 		}
@@ -61,7 +84,25 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 			select {
 			case <-videoDone:
 			case <-time.After(1500 * time.Millisecond):
+				// A native driver call cannot be cancelled. Let the service replace
+				// this worker rather than accumulating blocked encoder threads.
+				if s.software {
+					stop(errCaptureTimeout)
+				} else {
+					stop(errRetrySoftware)
+				}
 			}
+		}
+		videoDone = nil
+		video = nil
+		encoder = ""
+	}
+	startVideo := func(software bool) {
+		s.in.release()
+		screenReady, pointerSent = false, false
+		stopVideo()
+		if paused || ctx.Err() != nil {
+			return
 		}
 		vctx, cancelVideo = context.WithCancel(ctx)
 		video = make(chan videoFrame, 1)
@@ -69,12 +110,22 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 		videoDone = doneCh
 		encoder = ""
 		localSpec := spec
-		localSoft := software
-		localCh := video
+		s.software = software
+		localCh, localCtx := video, vctx
+		lastProgress, requested = time.Now(), time.Time{}
+		mode.verified.Store(false)
 		go func() {
 			defer close(doneCh)
-			s.video(vctx, localSpec, localSoft, localCh)
+			s.video(localCtx, localSpec, software, localCh)
 		}()
+	}
+	requestFrame := func() {
+		if video != nil && s.forceIDR != nil {
+			if requested.IsZero() && screenReady {
+				requested = time.Now()
+			}
+			s.forceIDR()
+		}
 	}
 	startAudio := func(enabled bool) {
 		if s.audio == nil {
@@ -83,8 +134,12 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 		if cancelAudio != nil {
 			cancelAudio()
 		}
-		actx, cancelAudio = context.WithCancel(ctx)
 		audioOn = enabled
+		audio = nil
+		if paused {
+			return
+		}
+		actx, cancelAudio = context.WithCancel(ctx)
 		audioProbed = false
 		audio = make(chan audioEvent, 4)
 		go s.audio(actx, audioOn, audio)
@@ -93,11 +148,64 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 		select {
 		case <-ctx.Done():
 			return
+		case now := <-tick.C:
+			if video != nil {
+				if screenReady && mode.verified.Swap(false) {
+					lastProgress = now
+				}
+				switch {
+				case !requested.IsZero() && now.Sub(requested) >= 1500*time.Millisecond,
+					!screenReady && now.Sub(lastProgress) >= 5*time.Second:
+					if s.software {
+						s.in.release()
+						stop(errCaptureTimeout)
+						return
+					}
+					startVideo(true)
+					continue
+				case screenReady && requested.IsZero() && now.Sub(lastProgress) >= 2*time.Second:
+					requestFrame()
+				}
+			}
+			if s.hide != nil && s.embedded != nil {
+				if want := control && screenReady && s.embedded(); want != hidden {
+					s.hide(want)
+					hidden = want
+				}
+			}
+			if s.cursor == nil || encoder == "" {
+				continue
+			}
+			p, ok := s.cursor(spec.monitor)
+			// Watching, GDI draws the pointer into the image, and so does the
+			// system where it has no hardware cursor.
+			p.Drawn = !control && (strings.HasPrefix(encoder, "GDI") || (s.embedded != nil && s.embedded()))
+			if ok && (!pointerSent || p != lastPointer) {
+				if out.trySend(cursorPacket(vctx, p, lastPointer, !pointerSent)) {
+					lastPointer, pointerSent = p, true
+				}
+			}
 		case m := <-commands:
 			if ctx.Err() != nil {
 				return
 			}
 			switch m.Type {
+			case "disconnect":
+				if s.hold != nil {
+					s.hold()
+				}
+				send(status(ctx, object{"t": "disconnectAck"}))
+			case "pause":
+				if m.Paused == nil || paused == *m.Paused {
+					continue
+				}
+				paused = *m.Paused
+				screenReady, pointerSent = false, false
+				s.in.release()
+				if mode != nil {
+					startAudio(audioOn)
+					startVideo(s.software)
+				}
 			case "metrics":
 				if s.metrics != nil && video != nil {
 					s.metrics(spec, m.Metrics)
@@ -108,12 +216,45 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 					return
 				}
 				idx := *m.Monitor
+				target := m.Viewport
+				if !*m.Control || !target.Valid() {
+					target = transport.Viewport{}
+				}
+				first := mode == nil && s.adopt != nil
+				if first {
+					s.adopt()
+				}
+				if s.resize != nil && (first || target != viewport || idx != index && target.Valid()) {
+					viewport = target
+					selected := s.monitors[idx]
+					list, virtual := s.resize(selected, target, func() {
+						if video == nil {
+							return
+						}
+						s.in.release()
+						stopVideo()
+						video = nil
+					})
+					if len(list) != 0 && virtual.Width > 0 && virtual.Height > 0 {
+						s.monitors, s.in.virtual = list, virtual
+						idx = 0
+						for i, mon := range list {
+							if mon.Name == selected.Name {
+								idx = i
+								break
+							}
+						}
+					}
+				}
 				next := newVideoSpec(s.monitors[idx], m)
-				next.mode = mode
-				mode.control.Store(*m.Control)
 				newScreen := video == nil || index != idx
 				geomOrFpsChanged := newScreen || next.width != spec.width || next.height != spec.height || next.fps != spec.fps
-				kbpsChanged := next.kbps != spec.kbps
+				if geomOrFpsChanged {
+					mode = new(captureMode)
+				}
+				next.mode = mode
+				mode.control.Store(*m.Control)
+				mode.kbps.Store(int32(next.kbps))
 				if geomOrFpsChanged || !*m.Control {
 					s.in.release()
 				}
@@ -132,19 +273,14 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 					if newScreen {
 						screenReady = false
 					}
-					startVideo()
+					startVideo(s.software)
 				} else {
-					if kbpsChanged && s.setBitrate != nil {
-						s.setBitrate(next.kbps)
-					}
 					display()
 				}
 			case "release":
 				s.in.release()
 			case "idr":
-				if encoder != "" && s.forceIDR != nil {
-					s.forceIDR()
-				}
+				requestFrame()
 			default:
 				if !control || !screenReady {
 					continue
@@ -177,6 +313,7 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 				return
 			}
 			screenReady = true
+			lastProgress, requested = time.Now(), time.Time{}
 			if encoder != f.encoder {
 				encoder = f.encoder
 				display()

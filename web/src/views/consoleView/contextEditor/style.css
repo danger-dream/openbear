@@ -1,4 +1,5 @@
-.context-editor-entry { position: fixed; top: calc(var(--console-float-rail-top,48% - 3.25rem) + var(--console-float-control-size,30px) + var(--console-float-control-gap,8px)); right: var(--console-float-rail-right,1.15rem); z-index: 32; display: grid; place-items: center; width: var(--console-float-control-size,30px); height: var(--console-float-control-size,30px); padding: 0; border: 1px solid transparent; border-radius: 7px; background: var(--ob-chat-bg); color: var(--ob-chat-subtle); cursor: pointer; }
+.context-editor-entry { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; font-size: 13px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--ob-chat-bg); color: var(--ob-chat-subtle); cursor: pointer; }
+.context-editor-entry[aria-disabled=true] { opacity: .55; cursor: not-allowed; }
 .context-editor-entry:hover, .context-editor-entry:focus-visible { background: var(--ob-chat-hover); color: var(--ob-chat-text); }
 .context-editor-entry:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
 .context-editor-entry svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
@@ -57,7 +58,7 @@
 .context-editor .ce-message-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .context-editor .ce-message-tags { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .context-editor .ce-badge-error { font-size: 10px; line-height: 1.4; padding: 0 4px; border-radius: 4px; background: var(--ob-danger-soft); color: var(--ob-danger); font-weight: 500; }
-.context-editor .ce-role { font-size: 11px; font-weight: 550; }
+.context-editor .ce-role { font-size: 11px; font-weight: 600; }
 .context-editor .ce-role.tool { color: var(--ob-chat-subtle); }
 .context-editor .ce-snippet { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-top: 2px; }
 .context-editor .ce-selection { display: flex; gap: 7px; align-items: center; border-top: 1px solid var(--ob-chat-line); padding: 8px 0; flex: none; }
@@ -91,7 +92,7 @@
 .ce-surface .ce-table .ce-count { width: 58px; text-align: center; color: var(--ob-chat-subtle); }
 .ce-surface .ce-table .ce-row-actions { width: 126px; white-space: nowrap; text-align: right; padding-inline: 9px; }
 .ce-surface .ce-row-actions button { padding: 3px 7px; font-size: 11px; margin-left: 4px; }
-.ce-surface .ce-name-link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; border: 0; padding: 2px 0; background: transparent; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; font-weight: 550; text-align: left; }
+.ce-surface .ce-name-link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; border: 0; padding: 2px 0; background: transparent; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; font-weight: 600; text-align: left; }
 .ce-surface .ce-name-link:hover { text-decoration: underline; }
 .ce-surface .ce-ellipsis, .ce-surface .ce-call-id { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ob-chat-subtle); }
 .ce-surface .ce-message-meta { flex: none; display: flex; align-items: flex-end; gap: 12px; margin-bottom: 14px; }

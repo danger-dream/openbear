@@ -52,6 +52,7 @@ func (a *Agent) desktopMgr() *desktopManager {
 			}
 			return meshLocalAddresses(links, a.meshNode().meshPrefixes())
 		}
+		opts.Front = func() bool { return a.config().Front }
 		a.desktop = &desktopManager{options: opts, host: transport.NewHost(opts), config: a.ConfigPath, endpointAddr: desktopLocalAddr, migrate: migrateDesktop}
 	})
 	return a.desktop

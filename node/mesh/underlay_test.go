@@ -1,8 +1,11 @@
 package mesh
 
 import (
+	"bytes"
+	"encoding/binary"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 func TestUDPLimitLeavesTheFramingAndPadding(t *testing.T) {
@@ -36,18 +39,23 @@ func TestUDPLimitLeavesTheFramingAndPadding(t *testing.T) {
 	}
 }
 
-func TestOwnMTUIsTheNetworksUnlessTheInterfaceTakesLess(t *testing.T) {
-	c := &Config{Network: Network{MTU: 1400}}
-	if c.ownMTU() != 1400 {
-		t.Fatalf("no underlay: %d", c.ownMTU())
-	}
-	c.underlay = underlay{iface: "eth0", mtu: 1400, limit: 1316}
-	if c.ownMTU() != 1316 {
-		t.Fatalf("eth0 at 1400: %d", c.ownMTU())
-	}
-	c.Network.MTU = 1280
-	if c.ownMTU() != 1280 {
-		t.Fatalf("a network below the limit: %d", c.ownMTU())
+// A node sends its own packets up to the network's MTU whatever its
+// interface takes, while TCP keeps to what that interface sends whole.
+func TestOwnMTUIsTheNetworksAndTCPWhatGoesWhole(t *testing.T) {
+	for _, tc := range []struct{ network, iface, mss int }{
+		{1392, 1500, 0},
+		{1392, 1460, 1288},
+		{1392, 1400, 1224},
+		{1392, 1280, 1096}, // a VM on a 1280-byte Docker network
+		{1280, 1200, 1016},
+	} {
+		c := &Config{Network: Network{MTU: tc.network}}
+		if l := udpLimit(tc.iface, false); l < tc.network {
+			c.underlay = underlay{iface: "eth0", mtu: tc.iface, limit: l}
+		}
+		if own, mss := c.ownMTU(), c.tcpMSS(); own != tc.network || mss != tc.mss {
+			t.Errorf("network %d, eth0 %d: own %d, MSS %d; want %d, %d", tc.network, tc.iface, own, mss, tc.network, tc.mss)
+		}
 	}
 }
 
@@ -90,10 +98,113 @@ func TestUnderlayOnlyCountsUDPPeersAndShortInterfaces(t *testing.T) {
 }
 
 func TestUnderlayDescribesItForEvents(t *testing.T) {
-	if got := (underlay{iface: "eth0", mtu: 1400, limit: 1316}).describe(1400); got != "eth0 1400: this node's own packets up to 1264 bytes, the network's 1348" {
+	c := &Config{Network: Network{MTU: 1392}, underlay: underlay{iface: "Ethernet", mtu: 1280, limit: 1188}}
+	if got := c.describeUnderlay(); got != "Ethernet 1280: this node's own packets past 1136 bytes in fragments and TCP within it, up to the network's 1340" {
 		t.Fatal(got)
 	}
-	if got := (underlay{}).describe(1400); got != "none: this node's own packets up to the network's 1348 bytes" {
+	c.underlay = underlay{}
+	if got := c.describeUnderlay(); got != "none: this node's own packets up to the network's 1340 bytes whole" {
 		t.Fatal(got)
+	}
+}
+
+// syn is a TCP SYN, or SYN-ACK, offering mss after pad no-ops, with a valid
+// checksum.
+func syn(src, dst netip.Addr, sport, dport, mss uint16, pad int, ack bool) []byte {
+	opts := append(bytes.Repeat([]byte{1}, pad), 2, 4, byte(mss>>8), byte(mss), 4, 2)
+	for len(opts)%4 != 0 {
+		opts = append(opts, 0)
+	}
+	l4 := ports(sport, dport, 20+len(opts))
+	l4[12] = byte((20+len(opts))/4) << 4
+	l4[13] = 0x02
+	if ack {
+		l4[13] |= 0x10
+	}
+	copy(l4[20:], opts)
+	b := packet(src, dst, protoTCP, 64, 1, 0, false, l4)
+	binary.BigEndian.PutUint16(b[36:38], tcpSum(b))
+	return b
+}
+
+// tcpSum is the checksum over b's TCP segment and pseudo-header: 0 for a
+// valid one, the checksum to set for one whose field is 0.
+func tcpSum(b []byte) uint16 {
+	seg := b[20:]
+	pseudo := append(append([]byte(nil), b[12:20]...), 0, protoTCP, byte(len(seg)>>8), byte(len(seg)))
+	return checksum(append(pseudo, seg...))
+}
+
+// synMSS is the MSS b offers, 0 for none.
+func synMSS(b []byte) int {
+	tcp := b[20:]
+	for i := 20; i+3 < int(tcp[12]>>4)*4; {
+		switch tcp[i] {
+		case 0:
+			return 0
+		case 1:
+			i++
+		case 2:
+			return int(binary.BigEndian.Uint16(tcp[i+2:]))
+		default:
+			i += int(tcp[i+1])
+		}
+	}
+	return 0
+}
+
+func TestClampMSS(t *testing.T) {
+	a, z := netip.MustParseAddr("100.96.0.11"), netip.MustParseAddr("100.96.0.12")
+	// The value at an even offset, at an odd one across two checksum words,
+	// and past three no-ops.
+	for _, pad := range []int{0, 1, 3} {
+		b := syn(a, z, 40000, 80, 1300, pad, pad == 1)
+		clampMSS(b, 1096)
+		if synMSS(b) != 1096 || tcpSum(b) != 0 {
+			t.Errorf("pad %d: MSS %d, checksum %#x", pad, synMSS(b), tcpSum(b))
+		}
+	}
+	for name, b := range map[string][]byte{
+		"an MSS below":  syn(a, z, 40000, 80, 1000, 0, false),
+		"not a SYN":     func() []byte { b := syn(a, z, 40000, 80, 1300, 0, false); b[33] = 0x10; return b }(),
+		"a fragment":    func() []byte { b := syn(a, z, 40000, 80, 1300, 0, false); b[6] = 0x20; return b }(),
+		"not TCP":       packet(a, z, protoUDP, 64, 1, 0, false, ports(40000, 80, 40)),
+		"short options": func() []byte { b := syn(a, z, 40000, 80, 1300, 0, false); b[32] = 5 << 4; return b }(),
+	} {
+		was := append([]byte(nil), b...)
+		clampMSS(b, 1096)
+		if !bytes.Equal(b, was) {
+			t.Errorf("%s changed", name)
+		}
+	}
+}
+
+// With an MSS set, SYNs the OS sends into the mesh and those the mesh hands
+// it offer no more; without one they go as they are.
+func TestSYNsOfTheOSKeepToWhatGoesWhole(t *testing.T) {
+	mt, ct, s, self := largeTUN(t, false, nil)
+	z := netip.MustParseAddr("100.96.0.12")
+	send := func(mss uint16) []byte {
+		t.Helper()
+		ct.Outbound <- syn(self, z, 40000, 80, mss, 0, false)
+		var got []byte
+		waitLarge(t, func() bool { got = s.tryDequeue(); return got != nil })
+		return got
+	}
+	if got := send(1300); synMSS(got) != 1300 {
+		t.Fatalf("no MSS set: %d", synMSS(got))
+	}
+	mt.mss.Store(1096)
+	if got := send(1240); synMSS(got) != 1096 || tcpSum(got) != 0 {
+		t.Fatalf("from the OS: MSS %d, checksum %#x", synMSS(got), tcpSum(got))
+	}
+	go mt.deliverInner([][]byte{syn(z, self, 80, 40000, 1300, 1, true)}, 0)
+	select {
+	case got := <-ct.Inbound:
+		if synMSS(got) != 1096 || tcpSum(got) != 0 {
+			t.Fatalf("to the OS: MSS %d, checksum %#x", synMSS(got), tcpSum(got))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the SYN-ACK did not reach the OS")
 	}
 }

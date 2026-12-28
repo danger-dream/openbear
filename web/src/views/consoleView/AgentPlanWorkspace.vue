@@ -1,7 +1,7 @@
 <script setup>
 import {computed, nextTick, onBeforeUnmount, ref, watch} from "vue";
 import {ElTooltip} from "element-plus";
-import {Check, Clock, Loading, Refresh, Warning} from "@element-plus/icons-vue";
+import {Check, Clock, LoaderCircle as Loading, RefreshCw as Refresh, CircleAlert as Warning} from "@lucide/vue";
 import AgentProcessActivity from "./AgentProcessActivity.vue";
 import {agentStepActivityLines, buildAgentPlanView, initialAgentLaunch, preferredAgentPlanVersion} from "./agentPlanPresentation.js";
 
@@ -355,7 +355,7 @@ function selectRelevantStep(check) {
 .plan-sidebar { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; border-right: 1px solid var(--line); background: rgb(var(--ob-surface-soft-rgb) / 0.72); padding: 14px 10px 16px; scrollbar-color: var(--ob-scrollbar) transparent; scrollbar-width: thin; }
 .plan-caption { padding: 0 7px 10px; }
 .plan-caption-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.plan-caption strong { display: block; font-size: 12px; font-weight: 650; }
+.plan-caption strong { display: block; font-size: 12px; font-weight: 600; }
 .plan-caption p { margin: 4px 0 0; color: var(--tertiary); font-size: 10.5px; line-height: 1.45; }
 .plan-caption button { display: grid; width: 23px; height: 23px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--tertiary); cursor: pointer; }
 .plan-caption button:hover { background: var(--ob-hover); color: var(--secondary); }
@@ -384,11 +384,11 @@ function selectRelevantStep(check) {
 .step-button.is-current .step-number { border-color: rgb(var(--ob-blue-rgb) / 0.32); background: var(--ob-surface); color: var(--blue); box-shadow: 0 0 0 3px rgb(var(--ob-blue-rgb) / 0.09); }
 .step-running-icon { animation: step-icon-spin 1s linear infinite; }
 .step-text { min-width: 0; }
-.step-text strong { display: block; overflow: hidden; color: var(--ink); font-size: 11.5px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.step-text strong { display: block; overflow: hidden; color: var(--ink); font-size: 11.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .step-button.is-current .step-text strong { color: var(--ob-blue); font-weight: 700; }
 .step-meta { display: flex; min-width: 0; align-items: center; gap: 5px; margin-top: 3px; color: var(--tertiary); font-size: 9.5px; }
 .step-meta > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-status { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; border: 1px solid var(--ob-border); border-radius: 999px; background: rgb(var(--ob-surface-soft-rgb) / 0.07); padding: 1px 5px; color: var(--ob-text-subtle); font-size: 9px; font-weight: 650; line-height: 1.35; }
+.step-status { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; border: 1px solid var(--ob-border); border-radius: 999px; background: rgb(var(--ob-surface-soft-rgb) / 0.07); padding: 1px 5px; color: var(--ob-text-subtle); font-size: 9px; font-weight: 600; line-height: 1.35; }
 .step-status.tone-success { border-color: rgb(var(--ob-success-rgb) / 0.15); background: rgb(var(--ob-success-rgb) / 0.08); color: var(--green); }
 .step-status.tone-active { border-color: rgb(var(--ob-blue-rgb) / 0.2); background: rgb(var(--ob-blue-rgb) / 0.11); color: var(--ob-blue); }
 .step-status.tone-danger { border-color: rgb(var(--ob-danger-rgb) / 0.16); background: rgb(var(--ob-danger-rgb) / 0.07); color: var(--red); }
@@ -408,17 +408,17 @@ function selectRelevantStep(check) {
 }
 
 .version-switcher { display: grid; gap: 5px; margin: 13px 7px 0; border-top: 1px solid var(--line); padding-top: 10px; }
-.version-switcher label { color: var(--secondary); font-size: 10px; font-weight: 650; }
+.version-switcher label { color: var(--secondary); font-size: 10px; font-weight: 600; }
 .version-switcher select { width: 100%; min-width: 0; border: 1px solid var(--line-strong); border-radius: 7px; outline: none; background: var(--ob-surface); padding: 6px 24px 6px 7px; color: var(--ink); font: inherit; font-size: 10px; cursor: pointer; }
 .version-switcher select:focus { border-color: rgb(var(--ob-blue-rgb) / 0.55); box-shadow: 0 0 0 2px rgb(var(--ob-blue-rgb) / 0.1); }
 .version-switcher small { overflow: hidden; color: var(--tertiary); font-size: 9px; line-height: 1.4; text-overflow: ellipsis; }
 
 .plan-inspector { width: 100%; max-width: 100%; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 18px 20px 22px; scrollbar-color: var(--ob-scrollbar) transparent; scrollbar-width: thin; }
 .inspector-content, .criterion, .criterion-copy, .evidence-list, .deliverable, .deliverable > div { max-width: 100%; min-width: 0; }
-.inspector-kicker { color: var(--blue); font-size: 10px; font-weight: 680; letter-spacing: .06em; text-transform: uppercase; }
+.inspector-kicker { color: var(--blue); font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 .inspector-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-top: 4px; }
 .inspector-title-row h2 { min-width: 0; overflow-wrap: anywhere; margin: 0; color: var(--ink); font-size: 19px; font-weight: 700; letter-spacing: -.025em; }
-.done-label { display: inline-flex; align-items: center; gap: 4px; color: var(--secondary); font-size: 11px; font-weight: 620; white-space: nowrap; }
+.done-label { display: inline-flex; align-items: center; gap: 4px; color: var(--secondary); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .done-label svg { width: 12px; }
 .done-label.tone-success { color: var(--green); }
 .done-label.tone-active { color: var(--blue); }
@@ -427,7 +427,7 @@ function selectRelevantStep(check) {
 
 .step-detail-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; margin-bottom: 16px; }
 .info-cell { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: rgb(var(--ob-surface-rgb) / 0.72); padding: 9px 10px; }
-.info-cell span { display: block; color: var(--tertiary); font-size: 10px; font-weight: 620; }
+.info-cell span { display: block; color: var(--tertiary); font-size: 10px; font-weight: 600; }
 .info-cell p { margin: 4px 0 0; color: var(--ob-text); font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
 .method-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .method-text.is-expanded { display: block; overflow: visible; -webkit-line-clamp: unset; }
@@ -439,7 +439,7 @@ function selectRelevantStep(check) {
 .step-activity-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: rgb(var(--ob-surface-rgb) / 0.72); padding: 9px 10px 10px; }
 .step-activity-card > header { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 5px; }
 .step-activity-card > header > div { display: grid; min-width: 0; gap: 2px; }
-.step-activity-card > header strong { color: var(--ob-text); font-size: 10px; font-weight: 650; }
+.step-activity-card > header strong { color: var(--ob-text); font-size: 10px; font-weight: 600; }
 .step-activity-card > header span { overflow: hidden; color: var(--tertiary); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
 .step-activity-card > header em { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; color: var(--tertiary); font-size: 9.5px; font-style: normal; }
 .step-activity-card > header em svg { width: 11px; }
@@ -451,7 +451,7 @@ function selectRelevantStep(check) {
 .blocker-note strong { font-size: 11px; }
 .blocker-note p { margin: 2px 0 0; font-size: 10.5px; line-height: 1.45; }
 
-.section-label { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 7px; color: var(--ob-text); font-size: 11.5px; font-weight: 650; }
+.section-label { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 7px; color: var(--ob-text); font-size: 11.5px; font-weight: 600; }
 .section-label span:last-child { color: var(--tertiary); font-size: 10px; font-weight: 500; }
 .criterion { border-top: 1px solid var(--line); padding: 10px 0; }
 .criterion-head { display: flex; gap: 9px; align-items: flex-start; }
@@ -460,18 +460,18 @@ function selectRelevantStep(check) {
 .criterion-check.tone-active { background: var(--blue-soft); color: var(--blue); }
 .criterion-check.tone-danger { background: var(--ob-danger-soft); color: var(--red); }
 .criterion-check svg { width: 11px; }
-.criterion-copy strong { display: block; color: var(--ink); font-size: 12px; font-weight: 620; line-height: 1.45; overflow-wrap: anywhere; word-break: break-word; }
+.criterion-copy strong { display: block; color: var(--ink); font-size: 12px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; word-break: break-word; }
 .criterion-copy p { margin: 4px 0 0; color: var(--secondary); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
 .evidence-list { display: grid; gap: 6px; margin: 7px 0 0 28px; }
 .evidence { width: 100%; max-width: 100%; min-width: 0; overflow: hidden; border: 1px solid rgb(var(--ob-blue-rgb) / 0.14); border-radius: 9px; background: var(--blue-soft); padding: 8px 10px; }
 .evidence-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.evidence-kind { border-radius: 999px; background: rgb(var(--ob-blue-rgb) / 0.09); padding: 2px 6px; color: var(--ob-blue); font-size: 9.5px; font-weight: 650; }
+.evidence-kind { border-radius: 999px; background: rgb(var(--ob-blue-rgb) / 0.09); padding: 2px 6px; color: var(--ob-blue); font-size: 9.5px; font-weight: 600; }
 .evidence-info { flex: 0 0 auto; border-bottom: 1px dotted var(--ob-blue); color: var(--ob-blue); font-size: 9.5px; cursor: help; }
-.evidence-summary { margin: 6px 0 0; color: var(--ob-blue); font-size: 10.5px; font-weight: 560; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
+.evidence-summary { margin: 6px 0 0; color: var(--ob-blue); font-size: 10.5px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
 .evidence-tooltip { max-width: 360px; }
 .evidence-tooltip strong { display: block; color: var(--ob-text); font-size: 11px; }
 .evidence-tooltip p { margin: 4px 0 0; color: var(--ob-text); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
-.evidence-tooltip code { display: block; margin-top: 6px; color: var(--ob-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; overflow-wrap: anywhere; word-break: break-all; }
+.evidence-tooltip code { display: block; margin-top: 6px; color: var(--ob-text-muted); font-family: var(--ob-font-mono); font-size: 9.5px; overflow-wrap: anywhere; word-break: break-all; }
 .evidence-missing { display: flex; align-items: center; gap: 5px; margin: 7px 0 0 28px; color: var(--orange); font-size: 10px; }
 .evidence-missing svg { width: 11px; }
 .step-times { display: flex; justify-content: space-between; gap: 10px; margin-top: 7px; color: var(--tertiary); font-size: 9.5px; }
@@ -484,7 +484,7 @@ function selectRelevantStep(check) {
 .completion-item.done > span:first-child { color: var(--green); }
 .completion-item svg { width: 13px; }
 .completion-item > span:last-child { display: grid; min-width: 0; gap: 2px; }
-.completion-item strong { color: var(--ob-text); font-size: 10.5px; font-weight: 560; overflow-wrap: anywhere; word-break: break-word; }
+.completion-item strong { color: var(--ob-text); font-size: 10.5px; font-weight: 600; overflow-wrap: anywhere; word-break: break-word; }
 .completion-item small { color: var(--tertiary); font-size: 9.5px; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word; }
 .decision-note { display: flex; gap: 8px; margin-top: 13px; border-top: 1px solid var(--line); padding-top: 12px; color: var(--secondary); }
 .decision-note > svg { width: 13px; flex: 0 0 auto; color: var(--green); }

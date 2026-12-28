@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
+from dataclasses import replace
 from pathlib import PosixPath
 from types import SimpleNamespace
 
@@ -13,7 +15,10 @@ import pytest
 from app.browser.remote import RemoteCDP, RemoteWorker
 from app.browser.service import BrowserService
 from app.browser.worker import WorkerError
+from app.runtime import work_device
 from app.servers.browser import NodeBrowsers
+from app.tools.base import ToolRegistry
+from app.tools.browser import register_browser_tool
 from tests.test_browser_native import config, ctx
 
 
@@ -80,6 +85,72 @@ class Node:
             result = {"configure": {"configured": True}, "prepare": {"ready": True, "url": "about:blank"}}.get(action, {"ok": action})
             return {"ok": True, "result": {"result": result}}
         raise AssertionError(method)
+
+
+async def test_work_device_browser_goes_through_the_registered_handler(tmp_path, monkeypatch):
+    service, link = node_service(tmp_path, Node())  # no local browser enabled
+    registry = ToolRegistry()
+    register_browser_tool(registry, service)
+    target = {"serverId": "srv-1", "online": True, "name": "not the browser name"}
+    context = replace(ctx(), work_device=work_device.TurnDevice(target, "stamp"))
+
+    async def checked(device, caller):
+        assert device is caller.work_device and caller.conversation_uuid == context.conversation_uuid
+        return "" if device.target["online"] else "work_device_offline"
+
+    monkeypatch.setattr(work_device, "_remote_error", checked)
+    monkeypatch.setattr(Nodes, "resolve", NodeBrowsers.resolve)
+
+    async def call(args, caller=context):
+        return json.loads(await registry.dispatch("Browser", json.dumps(args), context=caller))
+
+    new = {"action": "page", "params": {"op": "new"}}
+    opened = await call(new)
+    assert opened["node"] == "web-1" and opened["ready"]
+    assert work_device.active_device() is None
+    for params in [{}, {"op": None}, {"op": "list"}, {"op": None, "node": None}]:
+        result = await call({"action": "page", "params": params})
+        assert result["node"] == "web-1" and result["pages"][0]["page"] == opened["page"]
+    assert (await call(new, ctx()))["error"] == "browser_disabled"
+    original_calls = len(link.calls)
+    for child in (replace(context, agent_session_uuid="agent"), replace(context, task_uuid="task")):
+        denied = await registry.dispatch_outcome("Browser", json.dumps(new), context=child)
+        assert denied.status == "denied" and denied.effect_state == "not_started"
+    # Changing the default must neither move a page nor break explicit node selection.
+    other = replace(context, work_device=work_device.TurnDevice({"serverId": "srv-2", "online": False}, "stamp2"))
+    snapshot = {"action": "snapshot", "page": opened["page"]}
+    assert (await call(new, other))["error"] == "work_device_offline"
+    assert (await call(snapshot, replace(other, conversation_uuid="b")))["error"].startswith("page_not_owned")
+    assert len(link.calls) == original_calls
+    assert (await call(snapshot, other))["status"] == "ok"
+    assert (await call({"action": "page", "params": {"op": "new", "node": "web-1"}}, other))["node"] == "web-1"
+    assert (await call({"action": "page", "params": {"op": "new", "node": "unknown"}}, other))["error"].startswith("node_browser_not_found")
+
+
+async def test_work_device_cannot_retarget_a_namesake_or_use_the_local_browser(tmp_path, monkeypatch):
+    service, link = node_service(tmp_path, Node())
+    monkeypatch.setattr(Nodes, "resolve", NodeBrowsers.resolve)
+    args = {"action": "page", "params": {"op": "new"}}
+    target = {"serverId": "web-1", "online": True}  # matches a name but NOT the server ID
+    monkeypatch.setattr(work_device, "active_device", lambda: target)
+    assert (await service.call(args, ctx()))["error"] == "work_device_unavailable"
+    target.update(serverId="srv-1", online=False)
+    assert (await service.call(args, ctx()))["error"] == "work_device_offline"
+    explicit = {"action": "page", "params": {"op": "new", "node": "srv-1"}}
+    assert (await service.call(explicit, ctx()))["error"] == "work_device_offline"
+    target.update(serverId="", online=True)
+    assert (await service.call(args, ctx()))["error"] == "browser_disabled"
+    assert not link.calls and not service.instances and args["params"] == {"op": "new"}
+    target.update(serverId="srv-1")
+    for caller in (replace(ctx(), source="chat"), replace(ctx(), agent_key="child"), replace(ctx(), task_uuid="task")):
+        assert (await service.call(args, caller))["error"] == "node_browser_main_controller_only"
+
+    async def registration_changed(method, params):
+        raise PermissionError("work_device_registration_changed")
+
+    link.handler = registration_changed
+    result = await service.call(args, ctx())
+    assert result["error"] == "work_device_registration_changed" and result["outcome"] == "not_started"
 
 
 async def test_a_node_browser_that_is_not_ready_says_why(tmp_path):

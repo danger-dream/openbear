@@ -148,6 +148,40 @@ test('connectNative stops immediately on server {t:error, message, code} without
   handle.close();
 });
 
+test('a session the controller reports ended reconnects instead of stopping, while a takeover stops it', async () => {
+  const { created, createSocket } = fakeSocketFactory();
+  const states = [];
+  const ticket = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
+  const nonce = 'nonce-test-02';
+  const handle = connectNative({ serverId: 'srv-1', rtc: false, createSocket, onState: s => states.push(s) });
+  await Promise.resolve();
+  created[0].fireOpen();
+  created[0].fireMessage(JSON.stringify({ t: 'hello', ticket, nonce, rtc: false }));
+  await new Promise(r => setTimeout(r, 30));
+  created[0].fireMessage(JSON.stringify({ t: 'error', code: 'ended', message: '远程桌面会话已结束或设备已离线。' }));
+  assert.equal(created[0].closed, true);
+  assert.equal(states.at(-1).state, 'connecting');
+  await new Promise(r => setTimeout(r, 1100));
+  assert.equal(created.length, 2, 'a new session is opened');
+
+  const sock = created[1];
+  sock.fireOpen();
+  sock.fireMessage(JSON.stringify({ t: 'hello', ticket, nonce, rtc: false }));
+  await new Promise(r => setTimeout(r, 30));
+  const serverSeal = await makePeerCrypto(ticket, nonce, 'out');
+  const replaced = enc.encode(JSON.stringify({ t: 'error', code: 'replaced', message: '已在别的窗口打开了这台设备的远程桌面，这里的连接已断开。' }));
+  const pkt = new Uint8Array(1 + replaced.length);
+  pkt[0] = 3;
+  pkt.set(replaced, 1);
+  sock.fireMessage((await serverSeal(pkt)).buffer);
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(states.at(-1).state, 'error');
+  assert.equal(states.at(-1).code, 'replaced');
+  await new Promise(r => setTimeout(r, 1100));
+  assert.equal(created.length, 2, 'no reconnect after a takeover');
+  handle.close();
+});
+
 test('createFrameCadence deduplicates multiple paints within a single display refresh cycle', () => {
   const callbacks = [];
   const cadence = createFrameCadence({

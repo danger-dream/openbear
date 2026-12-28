@@ -115,8 +115,10 @@ func (b *Bind) Reconfigure(opt Options) error {
 		r.wg.Add(1)
 		go b.accept(r, l)
 	}
+	var oldTurn *turnConn
 	if changeUDP {
 		if oldUDP != nil {
+			oldTurn = oldUDP.detachTURN()
 			oldUDP.Close()
 			r.socketBytes -= oldUDP.buffers
 		}
@@ -138,6 +140,10 @@ func (b *Bind) Reconfigure(opt Options) error {
 		}
 	}
 	b.mu.Unlock()
+	// TURN setup and teardown stay outside b.mu so hot-path mesh packets never wait on Pion.
+	if oldTurn != nil {
+		oldTurn.Close()
+	}
 	for _, l := range removed {
 		<-l.done
 	}
@@ -146,6 +152,11 @@ func (b *Bind) Reconfigure(opt Options) error {
 	}
 	if changeUDP && oldUDP != nil {
 		<-oldUDP.done
+	}
+	if !changeUDP && oldUDP != nil {
+		oldUDP.configureTURN(opt)
+	} else if changeUDP && nextUDP != nil {
+		nextUDP.configureTURN(opt)
 	}
 	return nil
 }

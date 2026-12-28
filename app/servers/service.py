@@ -28,7 +28,7 @@ from app import versioning
 from app.ddns.service import Ddns
 from app.instances.contracts import InstanceError
 from app.instances.servers import LOCAL, _ssh
-from app.servers import compat, desktop_components, geo, install, releases, remote
+from app.servers import compat, desktop_components, geo, install, node_packages, releases, remote
 from app.servers import files as file_ops
 from app.servers import front as fronts
 from app.servers import ip_quality
@@ -38,6 +38,7 @@ from app.servers import reminders as reminder_rules
 from app.servers.bench import Benchmarks
 from app.servers.bgp import Bgp
 from app.servers.checks import DOMESTIC, clean_switches, server_region
+from app.servers.client_management import ClientManagement
 from app.servers.front import Fronts
 from app.servers.ip_intel import IpIntel
 from app.servers.route import RouteChecks, retier, without_hops
@@ -61,6 +62,7 @@ from app.servers.onboarding import (
 from app.servers.reminders import Reminders
 from app.servers.schema import migrate
 from app.servers.transfers import Transfers
+from app.update.client import ClientUpdates
 from app.webhooks.repository import many, one
 
 log = logging.getLogger(__name__)
@@ -292,6 +294,59 @@ def node_url(raw):
     return value
 
 
+_STUN_ENTRY = re.compile(r'^(?:stun:)?(\[[0-9a-fA-F:.]{2,45}\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::(\d{1,5}))?$')
+# What asks STUN (remote desktop, dynamic DNS) asks at most this many: a node's dynamic DNS probe takes no more.
+MAX_STUN = 4
+DEFAULT_STUN = ('stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302')
+
+
+def clean_stun_servers(raw):
+    """Normalize the STUN servers the user entered to stun:host:port (default port 3478); empty list means automatic."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_STUN:
+        raise InstanceError('invalid_stun_servers')
+    out = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise InstanceError('invalid_stun_servers')
+        text = item.strip()
+        if not text:
+            continue
+        m = _STUN_ENTRY.fullmatch(text)
+        if not m:
+            raise InstanceError('invalid_stun_servers')
+        host, port_s = m.group(1), m.group(2)
+        if host.startswith('['):
+            try:
+                ipaddress.ip_address(host[1:-1])
+            except ValueError:
+                raise InstanceError('invalid_stun_servers') from None
+        port = int(port_s) if port_s else 3478
+        if not 1 <= port <= 65535:
+            raise InstanceError('invalid_stun_servers')
+        url = f'stun:{host}:{port}'
+        if url not in out:
+            out.append(url)
+    return out
+
+
+def stun_for_family(urls, family):
+    # DNS names resolve on the probing node, not necessarily on the controller's network.
+    result = []
+    for url in urls:
+        host = url.removeprefix('stun:').rpartition(':')[0].strip('[]')
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            if (ip.version == 6) != (family == 'v6'):
+                continue
+        result.append(url)
+    return result
+
+
 class ServerService:
     def __init__(self, db, host, instances):
         self.db, self.host, self.instances = db, host, instances
@@ -326,9 +381,12 @@ class ServerService:
         self.desktop = DesktopManager(self)
         self.components = desktop_components.Components(self)
         self.removals = Removals(self)
+        self.client_updates = ClientUpdates(Path(db.path).expanduser().parent / 'client-bin', self.prerelease)
+        self.clients = ClientManagement(self)
         # Node updates under way, relays updating one at a time, and builds that would not
         # go onto a node automatically: (server id, sha256) -> when it last failed.
         self.node_updates = set()
+        self.node_downloads = {}  # server -> (binary name, running node's User-Agent, requested digest)
         self.auto_dispatch = {}
         self.relay_updates = asyncio.Lock()
         # owner -> the last 全部更新 from the page (start_node_updates).
@@ -357,6 +415,7 @@ class ServerService:
         await self.bench.start()
         releases.configure(Path(self.db.path).expanduser().parent / 'node-bin', prerelease=self.prerelease)
         if not os.environ.get('PYTEST_CURRENT_TEST') and os.environ.get('OPENBEAR_DISABLE_UPDATE_CHECK') != '1':
+            self.spawn(self.client_updates.loop())
             self.spawn(releases.loop(self.servers_enabled))
             self.spawn(self._auto_update_loop())
         if not os.environ.get('PYTEST_CURRENT_TEST'):
@@ -408,10 +467,12 @@ class ServerService:
     async def node_release(self, *, check=False, follow=True):
         if check:
             await releases.check()
+            self.spawn(releases.prefetch())
         elif follow:
             await self.follow_prerelease()
         built, last = install.manifest(), releases.state()
-        return {'ok': True, 'release': {'version': built.get('version', ''), 'source': built.get('source', ''), 'available': bool(built.get('binaries')),
+        imported = built.get('source') == 'github' and (releases.cache_dir(built['version']) / 'offline.json').is_file()
+        return {'ok': True, 'release': {'offlinePackages': True, 'imported': imported, 'version': built.get('version', ''), 'source': built.get('source', ''), 'available': bool(built.get('binaries')),
                                         'latest': last.get('latest', ''), 'incompatible': last.get('incompatible', ''), 'lacking': last.get('lacking', ''),
                                         'checkedAtMs': last.get('checkedAtMs', 0), 'error': last.get('error', ''),
                                         'prerelease': self.prerelease(), 'autoUpdate': self.auto_update_enabled(), 'localProblem': install.local_problem(),
@@ -461,7 +522,22 @@ class ServerService:
                 'reminders': reminder_rules.clean({}, value.get('reminders')), 'checks': clean_switches({}, value.get('checks')),
                 'frontPort': value.get('frontPort') or fronts.DEFAULT_PORT, 'retention': clean_retention({}, value.get('retention')),
                 'latency': latencies.clean_settings({}, value.get('latency')),
-                'ipcheckDays': value['ipcheckDays'] if value.get('ipcheckDays') in ip_quality.EVERY_DAYS else 7}
+                'ipcheckDays': value['ipcheckDays'] if value.get('ipcheckDays') in ip_quality.EVERY_DAYS else 7,
+                'stun': value.get('stun') if isinstance(value.get('stun'), list) else []}
+
+    async def stun_servers(self, owner, *, mesh=None, family=None):
+        """The STUN servers remote desktop and dynamic DNS ask, as stun:host:port: the mesh members
+        serving STUN, else the ones the user entered, else public ones."""
+        if mesh is None:
+            mesh = await self.mesh.stun_servers(owner)
+        if family:
+            mesh = stun_for_family(mesh, family)
+        if mesh:
+            return list(mesh)[:MAX_STUN]
+        custom = (await self.settings())['stun']
+        if family:
+            custom = stun_for_family(custom, family)
+        return list(custom or DEFAULT_STUN)[:MAX_STUN]
 
     async def _metrics_settings(self, settings):
         if self.metrics.conn is None:
@@ -474,7 +550,7 @@ class ServerService:
         """settings with meshAccess, the built-in access point over the mesh, what latency targets there are, and
         what IP 情报 reads with (worked out, not stored)."""
         return {**(value or await self.settings()), 'meshAccess': (await self.mesh.access(owner))[0], 'latencyCatalog': self.latency.view(),
-                'ipIntel': await self.intel.view(owner)}
+                'ipIntel': await self.intel.view(owner), 'meshStun': await self.mesh.stun_servers(owner)}
 
     async def mesh_point(self, owner, server_id):
         """The mesh access point as resolve() takes it for one server, or None when it cannot use it now."""
@@ -505,7 +581,7 @@ class ServerService:
                 raise
 
     async def _save_settings(self, data, owner=None):
-        if not isinstance(data, dict) or set(data) - {'accessPoints', 'defaultAccess', 'timezone', 'reminders', 'checks', 'frontPort', 'retention', 'latency', 'ipIntel', 'ipcheckDays'}:
+        if not isinstance(data, dict) or set(data) - {'accessPoints', 'defaultAccess', 'timezone', 'reminders', 'checks', 'frontPort', 'retention', 'latency', 'ipIntel', 'ipcheckDays', 'stun'}:
             raise InstanceError('invalid_server_settings')
         intel = data.get('ipIntel')
         if intel is not None and (not isinstance(intel, dict) or set(intel) - {'httpblKey'}):
@@ -542,6 +618,8 @@ class ServerService:
             if data['ipcheckDays'] not in ip_quality.EVERY_DAYS or type(data['ipcheckDays']) is not int:
                 raise InstanceError('invalid_ipcheck_days')
             value['ipcheckDays'] = data['ipcheckDays']
+        if 'stun' in data:
+            value['stun'] = clean_stun_servers(data['stun'])
         # Kept in the vault, not the settings: written first, so a bad key leaves the rest unsaved too.
         if intel and 'httpblKey' in intel:
             await self.intel.save_httpbl_key(intel['httpblKey'])
@@ -657,6 +735,8 @@ class ServerService:
                        for key in ('unlock', 'route')},
                     'endpoint': session.endpoint if session else '', 'onBackup': bool(session and session.on_backup),
                     'joinPending': await self._join_view(node['owner'], stored.get('joinPending'))}
+            if stored.get('client') and (client := self.clients.view(node, stored)):
+                view['client'] = client
         if fronts.is_front(prof):
             # A front's addresses are its exits' accesses (primary, backup), whatever the access points.
             points = [await self.front.point(e, settings['frontPort']) for e in fronts.exits(prof)]
@@ -702,6 +782,7 @@ class ServerService:
         if include_checks:
             view_settings['latencyCatalog'] = self.latency.view()
             view_settings['ipIntel'] = await self.intel.view(owner)
+            view_settings['meshStun'] = await self.mesh.stun_servers(owner)
         return {'ok': True, 'items': items, 'settings': view_settings,
                 'node': (await self.node_release(follow=False))['release']}
 
@@ -1141,9 +1222,34 @@ class ServerService:
             if source == 'auto':
                 self.auto_dispatch.pop(server_id, None)
 
+    def legacy_download(self, name, agent):
+        # N-1 sends no digest, only openbear-node/<running version>. This is
+        # a selection hint, not authorization. Never guess on conflicting pins.
+        pins = {sha for file, ua, sha in self.node_downloads.values() if name == file and agent == ua}
+        return pins.pop() if len(pins) == 1 else ''
+
+    async def _send_update(self, owner, server_id, session, name, build):
+        if self.hub.sessions.get(server_id) is not session or not node_packages.allowed(build):
+            raise InstanceError('node_package_changed', 409)
+        meta = build['binaries'][name]
+        self.node_downloads[server_id] = (name, 'openbear-node/' + session.version, meta['sha256'])
+        try:
+            return await self._node_call(owner, server_id, 'update', {'version': build['version'], 'name': name,
+                                         'sha256': meta['sha256'], 'size': meta['bytes']}, timeout=330)
+        finally:
+            self.node_downloads.pop(server_id, None)
+
     async def _update_node(self, owner, server_id, session, source, downgrade=False):
-        built = await self.ensure_builds()
+        preferred = await self.ensure_builds()
         name = install.binary_name(install.platform_of(session.info), session.info.get('arch', ''))
+        built, _ = await asyncio.to_thread(node_packages.resolve, preferred, name)
+        if built and built['version'] != preferred['version'] and not versioning.newer(built['version'], session.version):
+            # Never substitute an older build for a specific downgrade, or for
+            # a repair at the current version. Try the exact release instead.
+            if (preferred['source'] != 'github' or not releases.has_link(preferred['version'], name)
+                    or not await releases.fetch(name)):
+                raise InstanceError('node_backup_too_old', 503)
+            built = preferred
         binary = (built.get('binaries') or {}).get(name)
         if not binary:
             raise InstanceError('node_binary_missing', 503)
@@ -1152,15 +1258,28 @@ class ServerService:
             return {'ok': True, 'changed': False, 'state': status['state'], 'from': session.version, 'to': built['version'], 'build': short_build(session.build),
                     **({'downgrade': True} if status['downgrade'] else {})}
         # The node downloads it from here; a release binary is fetched from GitHub first.
-        if not await install.fetch_binary(name):
+        if not await install.fetch_binary(name, binary['sha256']):
             raise InstanceError('node_download_failed', 503)
         if source == 'auto':
             if self._desktop_busy(server_id, session):
                 return {'ok': True, 'changed': False, 'state': 'busy'}
             self.auto_dispatch[server_id] = session
         started = now_ms()
-        result = await self._node_call(owner, server_id, 'update', {'version': built['version'], 'name': name, 'sha256': binary['sha256'],
-                                                                    'size': binary['bytes']}, timeout=330)
+        try:
+            result = await self._send_update(owner, server_id, session, name, built)
+        except InstanceError as exc:
+            # A proxy may strip the N-1 User-Agent, or parallel nodes may share
+            # it. Retry once only after a definite rejection and a verified switch
+            # from the fallback to this very request's original preferred file.
+            if (exc.error != 'checksum_mismatch' or built == preferred or preferred != install.manifest()
+                    or name not in preferred['binaries'] or preferred['binaries'][name]['sha256'] == binary['sha256']
+                    or not await asyncio.to_thread(node_packages.stored, preferred, name)):
+                raise
+            status = update_state(preferred, node_facts(session), releases.withdrawn())
+            if not self._wanted(status, downgrade) or status['downgrade']:
+                raise
+            binary = preferred['binaries'][name]
+            result = await self._send_update(owner, server_id, session, name, preferred)
         changed = bool(result.get('changed'))
         confirmed = await self._confirm_build(server_id, session, binary['sha256']) if changed else True
         what = f"{result.get('from', '')} → {result.get('to', '')}" if result.get('from') != result.get('to') else f"{result.get('to', '')} 的新构建"
@@ -1424,6 +1543,8 @@ class ServerService:
         if stored.get('uninstallPending'):
             self.removals.connected(row['owner'], session, stored['uninstallPending'])
             return
+        if stored.get('client'):
+            self.clients.resume(row['owner'], server_id, stored['client'])
         # 自动更新节点: one that was offline when its update came catches up now.
         self._auto_soon(server_id)
         # A new server, or a new address that may be served or routed differently: checked at once.
@@ -1572,13 +1693,23 @@ class ServerService:
         return await self.commands(owner)
 
     # ----- calls through a node -----
-    async def _node_call(self, owner, server_id, method, params, *, timeout=60):
-        node = await one(self.db.conn, 'SELECT public_key,enrolled_ms FROM server_nodes WHERE server_id=? AND owner=?', (server_id, owner))
+    async def _node_call(self, owner, server_id, method, params, *, timeout=60, guard=None):
+        fields = '*' if guard else 'public_key,enrolled_ms'
+        node = await one(self.db.conn, f'SELECT {fields} FROM server_nodes WHERE server_id=? AND owner=?', (server_id, owner))
         if not node:
             raise InstanceError('node_not_enrolled', 404)
         self.removals.check(server_id, node, self.hub.sessions.get(server_id))
         if method == 'update' and server_id in self.auto_dispatch and self._desktop_busy(server_id, self.auto_dispatch[server_id]):
             raise InstanceError('desktop_busy', 409)
+        if guard:
+            guard(node)
+        # Reserve the same live session NodeHub will send to, after the database
+        # await. No yield between this check and the automatic updater's busy flag.
+        desktop = self.hub.sessions.get(server_id) if method == 'desktop.userExec' else None
+        if desktop:
+            if server_id in self.auto_dispatch:
+                raise InstanceError('desktop_busy', 409)
+            desktop.desktop_users = getattr(desktop, 'desktop_users', 0) + 1
         try:
             reply = await self.hub.call(server_id, method, params, timeout)
         except LookupError:
@@ -1587,6 +1718,9 @@ class ServerService:
             error = InstanceError('node_connection_lost', 502)
             error.effect_state = 'unknown'
             raise error from None
+        finally:
+            if desktop:
+                desktop.desktop_users -= 1
         if not reply.get('ok'):
             error = str(reply.get('error') or 'node_error')[:60]
             raise InstanceError(error, {'not_found': 404, 'permission_denied': 403, 'capability_disabled': 403}.get(error, 409))

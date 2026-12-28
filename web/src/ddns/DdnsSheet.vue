@@ -1,6 +1,6 @@
 <script setup>
+import { X } from '@lucide/vue';
 import { ElMessageBox } from 'element-plus';
-import { Close } from '@element-plus/icons-vue';
 import MeshSheet from '../servers/mesh/MeshSheet.vue';
 import '../servers/mesh/mesh.css';
 
@@ -40,7 +40,7 @@ async function guard(done) {
     class="instance-ui servers-ui dd-ui dd-drawer" @update:model-value="v => emit('update:modelValue', v)" @closed="emit('closed')">
     <header class="dd-drawer-head">
       <div class="dd-drawer-title"><slot name="title"><h2>{{ title }}</h2></slot><p v-if="sub" class="dd-sub">{{ sub }}</p></div>
-      <button type="button" class="ix-icon-button dd-close" aria-label="关闭" @click="hide"><el-icon><Close /></el-icon></button>
+      <button type="button" class="ix-icon-button dd-close" aria-label="关闭" @click="hide"><X class="ob-action-icon" aria-hidden="true" /></button>
     </header>
     <div class="dd-drawer-body dd-surface"><slot /></div>
   </el-drawer>

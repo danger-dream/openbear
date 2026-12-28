@@ -115,13 +115,19 @@ X-OpenBear-Gateway-Session-Hash: <sha256(UpstreamID UTF-8)的小写64位hex>
 
 ## 外部回调
 
-唯一匿名入口为 `/i/{instanceId}/webhook/...`，去掉 `/i/{instanceId}` 后，只允许当前应用的：
+外部回调入口为 `/i/{instanceId}/webhook/...`，去掉 `/i/{instanceId}` 后，只允许当前应用的：
 
 - POST `/webhook/{endpointId}`
 - GET/HEAD `/webhook/{endpointId}/events/{eventId}`（HEAD 对应现有 GET 路由的标准行为）
 - POST `/webhook/attempts/{attemptId}/telemetry`
 
 保留原 Authorization、签名头、请求体、query，不附加业务 key、不转发 Cookie；最终仍由子实例验证原 Webhook 凭证。停用实例不可接收新回调。不要将普通业务 base URL 改为 `/i` 前缀。
+
+## 内应用结果分享
+
+网关在已登录的 `/api/inner-apps` 请求上通知实例使用 `/i/{instanceId}` 前缀。生成结果链接时密钥保留在 `#` 后，不发送到 URL 查询、访问日志或其他实例。需要网关和受管实例均支持此功能；不完整时不创建链接。旧版无实例前缀的网关链接不能判断归属，需由分享者重新创建。直连链接不变。
+
+访客仅可 GET/HEAD 读取该前缀下的 `/inner-app-share`、`/inner-app-share.js`、`/inner-app-share.css`，以及 POST `/api/inner-app-guest` 打开快照和核实有效期。使用独立的访客页面，不转发登录凭据，不授予业务身份或开放实例静态目录。有效期、撤销和访客会话由对应实例核对；实例停用后不再转发。
 
 ## 持久性、限额与上报
 

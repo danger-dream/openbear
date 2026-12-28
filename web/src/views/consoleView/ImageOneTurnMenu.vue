@@ -1,4 +1,5 @@
 <script setup>
+import {X} from "@lucide/vue";
 import {computed, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import {IMAGE_ONE_TURN_ROWS, imageOneTurnLabel, normalizeImageOneTurn} from "./imageOneTurn.js";
 
@@ -94,7 +95,7 @@ function sheetClosed() { sheetClosing.value = false; sheetOffset.value = 0; }
 				<header class="iot-head iot-sheet-head" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="dragCancel">
 					<div class="iot-grip" aria-hidden="true"></div>
 					<span class="iot-title">图片只看一轮</span><span class="iot-note">{{ note }}</span>
-					<button type="button" class="iot-close" aria-label="关闭图片只看一轮" @click="open = false">×</button>
+					<button type="button" class="iot-close" aria-label="关闭图片只看一轮" @click="open = false"><X class="ob-action-icon" aria-hidden="true"/></button>
 				</header>
 				<ul class="iot-list">
 					<li v-for="row in rows" :key="row.key" class="iot-row" :class="{'is-sub': row.sub, 'is-first-sub': row.key === 'includeUser', 'is-disabled': row.sub && !setting.enabled}">

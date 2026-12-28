@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
+import { ChevronRight, Plus } from '@lucide/vue';
 import { mesh } from './meshStore.js';
 import { cidr, errorsUnder, ipv4, mutualRule, rowButton, ruleWords } from './meshHelpers.js';
 import { lanAccess as lanIn } from './meshNetworks.js';
@@ -47,7 +48,7 @@ const instances = computed(() => (mesh.data?.autoRules || []).length);
 </script>
 <template>
   <section class="m3-pane" aria-label="访问规则">
-    <header class="m3-pane-head"><h2>访问规则</h2><span class="ob-grow" /><el-button type="primary" @click="emit('new')">＋ 新建规则</el-button></header>
+    <header class="m3-pane-head"><h2>访问规则</h2><span class="ob-grow" /><el-button type="primary" @click="emit('new')"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建规则</el-button></header>
     <p class="m3-lead">组网默认谁都不通，靠规则放行。每条规则是一句话：<b>谁</b>可以访问<b>谁</b>，允许什么。规则只放行、不禁止，所以顺序不影响结果。</p>
     <div class="m3-box m3-preview">
       <h3 class="m3-sec-h">预览
@@ -55,10 +56,10 @@ const instances = computed(() => (mesh.data?.autoRules || []).length);
         <small>选一个节点或一个局域网，看它能访问什么、谁能访问它</small></h3>
       <div class="m3-preview-cols">
         <div><div class="m3-faint">它能访问</div>
-          <div v-for="r in preview.to" :key="r.id" class="m3-rel" v-bind="rowButton(() => emit('edit', r.id))"><span class="ob-grow"><MeshSideNames v-if="r.side" :side="r.side" :nets="r.nets" :members="members" /><template v-else>它们之间互相访问</template> · {{ r.what }}<span v-if="r.part.length" class="m3-faint"> · 仅其中 <span class="mono">{{ r.part.join('、') }}</span></span><small v-if="r.note" class="m3-faint m3-block">{{ r.note }}</small></span><span class="m3-chev">›</span></div>
+          <div v-for="r in preview.to" :key="r.id" class="m3-rel" v-bind="rowButton(() => emit('edit', r.id))"><span class="ob-grow"><MeshSideNames v-if="r.side" :side="r.side" :nets="r.nets" :members="members" /><template v-else>它们之间互相访问</template> · {{ r.what }}<span v-if="r.part.length" class="m3-faint"> · 仅其中 <span class="mono">{{ r.part.join('、') }}</span></span><small v-if="r.note" class="m3-faint m3-block">{{ r.note }}</small></span><ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /></div>
           <p v-if="!preview.to.length" class="ob-warn">什么都访问不了</p></div>
         <div><div class="m3-faint">谁能访问它</div>
-          <div v-for="r in preview.by" :key="r.id" class="m3-rel" v-bind="rowButton(() => emit('edit', r.id))"><span class="ob-grow"><MeshSideNames :side="r.side" :nets="r.nets" :members="members" /> · {{ r.what }}<span v-if="r.part.length" class="m3-faint"> · 仅其中 <span class="mono">{{ r.part.join('、') }}</span></span><small v-if="r.note" class="m3-faint m3-block">{{ r.note }}</small></span><span class="m3-chev">›</span></div>
+          <div v-for="r in preview.by" :key="r.id" class="m3-rel" v-bind="rowButton(() => emit('edit', r.id))"><span class="ob-grow"><MeshSideNames :side="r.side" :nets="r.nets" :members="members" /> · {{ r.what }}<span v-if="r.part.length" class="m3-faint"> · 仅其中 <span class="mono">{{ r.part.join('、') }}</span></span><small v-if="r.note" class="m3-faint m3-block">{{ r.note }}</small></span><ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /></div>
           <p v-if="!preview.by.length" class="m3-faint">谁都访问不了它</p></div>
       </div>
     </div>

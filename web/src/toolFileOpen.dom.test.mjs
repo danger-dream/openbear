@@ -21,6 +21,11 @@ for (const width of [1440, 390]) test(`${width}px: a file tool row opens its fil
   const work = page.getByRole('button', {name: /已工作/});
   await work.waitFor({state: 'visible'});
   await work.click();
+  const group = page.locator('.work-group-toggle');
+  await group.waitFor({state: 'visible'});
+  assert.equal(await group.getAttribute('aria-expanded'), 'false');
+  assert.equal(await readRow.count(), 0, 'the turn opens to summaries, not tool details');
+  await group.click();
   await readRow.waitFor({state: 'visible'});
   assert.equal(await bashRow.locator('.process-file-open').count(), 0, 'non-file tools get no button');
   assert.equal(await readRow.locator('.process-file-open').count(), 1);

@@ -34,6 +34,7 @@ from app.llm.client import HTTPClient
 from app.llm.error_payloads import error_event, read_error
 from app.llm.events import StreamEvent, ToolCall, Usage
 from app.llm.image_limits import prepare_image_payload
+from app.llm.image_work import has_images, run_image_work
 from app.llm.multimodal import for_model_media, to_openai_responses_content
 from app.llm.tool_arguments import is_valid_tool_arguments_json, safe_tool_arguments_json
 from app.llm.tool_input import ToolInputTracker
@@ -291,8 +292,8 @@ class OpenAIResponsesBackend(LLMBackend):
     ) -> AsyncIterator[StreamEvent]:
         sid = opts.get("session_id")
         _, fast_headers = fast_request_parts(opts.get("fast_request"))
-        payload = self.build_payload(
-            messages,
+        payload = await run_image_work(
+            has_images(messages), self.build_payload, messages,
             model=model,
             system=system,
             tools=tools,
@@ -312,7 +313,26 @@ class OpenAIResponsesBackend(LLMBackend):
         unindexed_items: dict[str, dict[str, Any]] = {}
         item_indices: dict[str, int] = {}
         index_ids: dict[int, str] = {}
+        phases: dict[str, str] = {}
         emitted_text: dict[tuple[str, int], str] = {}
+
+        last_text_item = ""
+
+        def remember_phase(item: dict, key: str) -> None:
+            phase = item.get("phase")
+            if item.get("type") == "message" and phase in ("commentary", "final_answer"):
+                phases[key] = phase
+
+        def content_event(key: tuple[str, int], text: str) -> StreamEvent:
+            nonlocal last_text_item
+            details = {}
+            if key[0] in phases:
+                details["answerPhase"] = phases[key[0]]
+            if last_text_item and last_text_item != key[0] and (last_text_item in phases or key[0] in phases):
+                details["answerStart"] = True
+            last_text_item = key[0]
+            return StreamEvent(kind="content", text=text, details=details)
+
         text_snapshots: dict[tuple[str, int], tuple[int, str]] = {}
         terminal_output: list[dict[str, Any]] | None = None
         encrypted_reasoning: dict[str, str] = {}
@@ -402,14 +422,14 @@ class OpenAIResponsesBackend(LLMBackend):
                 if isinstance(text, str):
                     if t.endswith(".delta"):
                         emitted_text[key] = emitted_text.get(key, "") + text
-                        yield StreamEvent(kind="content", text=text)
+                        yield content_event(key, text)
                     else:
                         position = oi if type(oi) is int else item_indices.get(item_id)
                         text_snapshots[key] = (position if position is not None else 0, text)
                         if position is not None:
                             tail = missing_suffix(key, position, text)
                             if tail:
-                                yield StreamEvent(kind="content", text=tail)
+                                yield content_event(key, tail)
             elif t == "response.reasoning_summary_text.delta":
                 yield StreamEvent(kind="reasoning", text=data.get("delta", ""))
             elif t in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}:
@@ -433,6 +453,13 @@ class OpenAIResponsesBackend(LLMBackend):
                             index_ids[output_index] = item_id
                     else:
                         output_index = item_indices.get(item_id)
+                    phase_key = item_id or f"index:{output_index}"
+                    previous_phase = phases.get(phase_key)
+                    remember_phase(item, phase_key)
+                    # A done-only phase must arrive before tool input seals the text.
+                    if (phase_key == last_text_item and phase_key in phases
+                            and phases[phase_key] != previous_phase):
+                        yield StreamEvent(kind="answer_phase", details={"answerPhase": phases[phase_key]})
                     if item.get("type") == "function_call":
                         progress = tool_input.update(
                             item_id or f"index:{output_index}", name=str(item.get("name") or ""),
@@ -465,7 +492,7 @@ class OpenAIResponsesBackend(LLMBackend):
                                 if output_index is not None:
                                     tail = missing_suffix(key, output_index, full)
                                     if tail:
-                                        yield StreamEvent(kind="content", text=tail)
+                                        yield content_event(key, tail)
                     if output_index is not None:
                         indexed_items[output_index] = dict(item)
                         if item_id:
@@ -498,6 +525,7 @@ class OpenAIResponsesBackend(LLMBackend):
             if item.get("type") != "message":
                 continue
             item_id = str(item.get("id") or index_ids.get(index) or f"index:{index}")
+            remember_phase(item, item_id)
             for content_index, part in enumerate(item.get("content") or []):
                 if not isinstance(part, dict) or part.get("type") not in {"output_text", "refusal"}:
                     continue
@@ -512,7 +540,7 @@ class OpenAIResponsesBackend(LLMBackend):
                 # Only a single output part makes their anonymous delta unambiguous.
                 already = emitted_text.get(("index:None", key[1]), "")
             if full.startswith(already) and len(full) > len(already):
-                yield StreamEvent(kind="content", text=full[len(already):])
+                yield content_event(key, full[len(already):])
         if opts.get("native_continuation") and output_items:
             yield StreamEvent(kind="native_output_item", native_output_items=output_items)
         for item in output_items:
@@ -538,7 +566,15 @@ class OpenAIResponsesBackend(LLMBackend):
             # recovery driver. Unfinished calls were never emitted. Record EOF as
             # interruption, not a successful response, without reissuing those tools.
             raise OpenBearLLMError("Responses 流提前结束：未收到响应终态", retryable=True, protocol="responses")
-        yield StreamEvent(kind="finish", finish_reason=stop, details=dict(provider_billing))
+        details = dict(provider_billing)
+        # Some relays supply the phase only with the terminal message snapshot.
+        if last_text_item in phases:
+            details["answerPhase"] = phases[last_text_item]
+        elif len(total_messages := [item for item in output_items if item.get("type") == "message"]) == 1:
+            phase = total_messages[0].get("phase")
+            if phase in ("commentary", "final_answer"):
+                details["answerPhase"] = phase
+        yield StreamEvent(kind="finish", finish_reason=stop, details=details)
 
     async def complete(
         self, messages: list[Message], *, model: str, system: str = "",
@@ -546,8 +582,8 @@ class OpenAIResponsesBackend(LLMBackend):
     ) -> AgentResult:
         sid = opts.get("session_id")
         _, fast_headers = fast_request_parts(opts.get("fast_request"))
-        payload = self.build_payload(
-            messages,
+        payload = await run_image_work(
+            has_images(messages), self.build_payload, messages,
             model=model,
             system=system,
             tools=tools,

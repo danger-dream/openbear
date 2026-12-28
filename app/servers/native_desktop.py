@@ -17,7 +17,7 @@ from aiohttp import WSMsgType, web
 
 from app.instances.contracts import InstanceError
 from app.servers.desktop import _StreamSink, now_ms
-from app.servers.hub import TUNNEL_FEATURE
+from app.servers.hub import TUNNEL_FEATURE, handshake_source
 from app.servers.mesh_config import is_lan
 from app.webhooks.repository import one
 
@@ -27,6 +27,8 @@ HEADER = struct.Struct('!BI')
 SIGNAL_LIMIT = 130 << 10
 MEDIA_LIMIT = (12 << 20) + 64
 REVALIDATE_SECONDS = 3
+# An SDP line offering a server-reflexive candidate: the address a STUN server saw.
+SRFLX = re.compile(r'a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ srflx(?: |$)', re.IGNORECASE)
 MESSAGES = {
     'not_ready': '原生桌面尚未就绪，请检查桌面状态后重新连接。',
     'denied': '原生桌面会话启动失败，请检查系统权限或重试。',
@@ -67,12 +69,19 @@ def _endpoint(url, pin, hosts):
     return bool(m and m[1] in hosts and 1024 <= int(m[2]) <= 65535)
 
 
-def _hello(msg, mesh, lan=()):
+def _hello(msg, mesh, lan=(), stun=(), turn=()):
     result = {'t': 'hello', 'rtc': msg.get('rtc') is True}
     for key in ('ticket', 'nonce'):
         if not isinstance(msg.get(key), str) or not re.fullmatch('[a-zA-Z0-9_-]{43}', msg[key]):
             raise ValueError('invalid pairing')
         result[key] = msg[key]
+    for feature in ('split', 'trickle', 'goodbye'):
+        if msg.get(feature) is True:
+            result[feature] = True
+    if stun:
+        result['stun'] = list(stun)
+    if turn:
+        result['turn'] = list(turn)
     if mesh and _endpoint(msg.get('mesh'), msg.get('pin'), (mesh,)):
         result.update(mesh=msg['mesh'], pin=msg['pin'])
     if msg.get('handoff') is True:
@@ -104,16 +113,93 @@ async def _read(sink, paired):
     return kind, data
 
 
-async def _bridge(ws, terminal, sink, mesh, authorized, lan=()):
+def _public(*addresses):
+    """The global addresses among addresses."""
+    out = set()
+    for a in addresses:
+        with contextlib.suppress(ValueError, TypeError):
+            ip = ipaddress.ip_address(str(a).strip('[]'))
+            if ip.is_global:
+                out.add(ip)
+    return frozenset(out)
+
+
+def _node_addresses(service, sid, node):
+    """The public addresses a node is known to have: what its echo lookups found, and the one every
+    observer of its mesh reachability check saw."""
+    status = ((getattr(service.mesh, 'status', None) or {}).get(sid) or {}).get('status') or {}
+    reach = status.get('reachability') or {}
+    seen = reach.get('publicAddr', '').rpartition(':')[0] if reach.get('consistent') is True and isinstance(reach.get('publicAddr'), str) else ''
+    return _public((node.info or {}).get('ipv4'), seen)
+
+
+def _drop_proxied(sdp, known):
+    """(sdp, dropped): sdp without the IPv4 server-reflexive candidates a proxy answered for. When
+    one of them is a known address, the others went to STUN through a proxy and go; when none is,
+    which is true is unknown and all stay. IPv6 ones all stay: a machine sends from rotating
+    temporary addresses, so one it was seen at before says nothing of the others."""
+    lines = sdp.split('\n')
+    found = []
+    for i, line in enumerate(lines):
+        m = SRFLX.match(line.rstrip('\r'))
+        if m:
+            with contextlib.suppress(ValueError):
+                ip = ipaddress.ip_address(m[1])
+                if ip.version == 4:
+                    found.append((i, ip))
+    drop = {i: ip for i, ip in found if ip not in known} if any(ip in known for _, ip in found) else {}
+    if not drop:
+        return sdp, []
+    return '\n'.join(line for i, line in enumerate(lines) if i not in drop), sorted({str(ip) for ip in drop.values()})
+
+
+class _Candidates:
+    """One ICE generation, one direction. Hold only suspect proxy replies until
+    a known address wins or gathering ends; host and TURN go straight through."""
+    def __init__(self, known):
+        self.known = {str(ip) for ip in known if ip.version == 4}
+        self.pending = []
+        self.matched = False
+        self.remaining = 64
+
+    def take(self, msg):
+        text = msg.get('candidate')
+        if not self.remaining or not isinstance(text, str) or len(text) > 1024:
+            return []
+        self.remaining -= 1
+        if not text:
+            self.remaining = 0
+            return [*self.pending, '']
+        if not re.fullmatch(r'candidate:[!-~]+ 1 (?:udp|tcp) [0-9]+ [!-~]+ [0-9]+ typ (?:srflx|relay|host|prflx)(?: [ -~]*)?', text, re.I):
+            return []
+        m = SRFLX.match('a=' + text)
+        if self.known and m and ':' not in m[1]:
+            if m[1] not in self.known:
+                if not self.matched:
+                    self.pending.append(text)
+                return []
+            self.matched = True
+            self.pending.clear()
+        return [text]
+
+
+async def _bridge(ws, terminal, sink, mesh, authorized, lan=(), stun=(), known=(frozenset(), frozenset()), turn=()):
+    """known: the public addresses of the browser and of the node, which their WebRTC offers are
+    checked against (_drop_proxied)."""
     paired = False
+    features = {}
+    generation = None
+    streams = ()
     sending = asyncio.Lock()
+    # attempt -> the browser addresses its offer lost, told with the answer.
+    dropped = {}
 
     async def send(kind, data):
         async with sending:
             await _send(terminal, kind, data)
 
     async def from_desktop():
-        nonlocal paired
+        nonlocal paired, features
         while True:
             kind, data = await _read(sink, paired)
             if kind == 2:
@@ -129,19 +215,32 @@ async def _bridge(ws, terminal, sink, mesh, authorized, lan=()):
                     return 'invalid'
                 if not await authorized():
                     return 'expired'
-                await ws.send_json(_hello(msg, mesh, lan))
+                features = _hello(msg, mesh, lan, stun, turn)
+                await ws.send_json(features)
                 paired = True
+            elif msg['t'] == 'goodbye' and features.get('goodbye'):
+                await ws.send_json({'t': 'goodbye'})
+                return 'closed'
+            elif msg['t'] == 'candidate':
+                if streams and type(msg.get('attempt')) is int and msg['attempt'] == generation:
+                    for candidate in streams[1].take(msg):
+                        await ws.send_json({'t': 'candidate', 'candidate': candidate, 'attempt': generation})
             elif msg['t'] == 'skip' or (msg['t'] == 'answer' and isinstance(msg.get('sdp'), str)):
                 reply = {'t': msg['t']}
+                attempt = msg.get('attempt') if type(msg.get('attempt')) is int else None
                 if msg['t'] == 'answer':
-                    reply['sdp'] = msg['sdp']
-                if type(msg.get('attempt')) is int:
-                    reply['attempt'] = msg['attempt']
+                    reply['sdp'], remote = _drop_proxied(msg['sdp'], known[1])
+                    ignored = {k: v for k, v in (('local', dropped.pop(attempt, [])), ('remote', remote)) if v}
+                    if ignored:
+                        reply['ignored'] = ignored
+                if attempt is not None:
+                    reply['attempt'] = attempt
                 await ws.send_json(reply)
             else:
                 return 'invalid'
 
     async def from_browser():
+        nonlocal generation, streams
         async for message in ws:
             if message.type == WSMsgType.BINARY and paired:
                 if not 29 <= len(message.data) <= SIGNAL_LIMIT:
@@ -151,9 +250,36 @@ async def _bridge(ws, terminal, sink, mesh, authorized, lan=()):
                 msg = _signal(message.data)
                 if msg['t'] == 'ping':
                     continue
+                if paired and msg['t'] == 'goodbye' and features.get('goodbye'):
+                    await send(1, b'{"t":"goodbye"}')
+                    continue
+                if paired and msg['t'] == 'candidate':
+                    if streams and type(msg.get('attempt')) is int and msg['attempt'] == generation:
+                        for candidate in streams[0].take(msg):
+                            await send(1, json.dumps({'t': 'candidate', 'candidate': candidate, 'attempt': generation}).encode())
+                    continue
                 if not paired or msg['t'] != 'offer' or not isinstance(msg.get('sdp'), str):
                     return 'invalid'
-                await send(1, message.data.encode())
+                sdp, local = _drop_proxied(msg['sdp'], known[0])
+                attempt = msg.get('attempt') if type(msg.get('attempt')) is int else None
+                dropped.clear()
+                if local:
+                    dropped[attempt] = local
+                offer = {'t': 'offer', 'sdp': sdp}
+                if attempt is not None:
+                    if not 0 <= attempt <= 2**53 - 1:
+                        return 'invalid'
+                    offer['attempt'] = attempt
+                generation, streams = attempt, ()
+                if features.get('split') and msg.get('split') is True:
+                    offer['split'] = True
+                if attempt and features.get('trickle') and msg.get('trickle') is True:
+                    streams = tuple(_Candidates(side) for side in known)
+                    offer['trickle'] = True
+                raw = json.dumps(offer, separators=(',', ':')).encode()
+                if len(raw) > SIGNAL_LIMIT:
+                    return 'invalid'
+                await send(1, raw)
             else:
                 return 'closed'
         return 'closed'
@@ -229,12 +355,23 @@ async def native_ws(request, host, service, owner, owner_of):
                                      (owner, sid, now_ms(), (request.remote or '')[:64]))
             log_id = cur.lastrowid
         lan = _lan_hosts(node.desktop_lan, mesh)
-        request_data = {'t': 'open', 'control': msg['control'], 'origin': origin, 'mesh': mesh}
+        source = handshake_source(request)
+        if node.front:
+            stun, turn = await service.stun_servers(owner), []
+        else:
+            locale = request.headers.get('Accept-Language', '').split(',')[0].split(';')[0]
+            mesh_stun, turn = await service.mesh.desktop_ice(owner, sid, lan, source, locale.rpartition('-')[2])
+            stun = await service.stun_servers(owner, mesh=mesh_stun)
+        # A front reaches nothing beyond its exits: it asks no STUN server (the browser still does).
+        request_data = {'t': 'open', 'control': msg['control'], 'origin': origin, 'mesh': mesh, 'stun': [] if node.front else stun}
+        if turn:
+            request_data['turn'] = [{k: item[k] for k in ('urls', 'username', 'credential')} for item in turn]
         if lan:
             request_data['lan'] = lan
         await _send(terminal, 1, json.dumps(request_data).encode())
         await ws.send_json({'t': 'waiting'})
-        return await _bridge(ws, terminal, sink, mesh, authorized, lan)
+        known = (_public(source), _node_addresses(service, sid, node))
+        return await _bridge(ws, terminal, sink, mesh, authorized, lan, stun, known, turn)
 
     try:
         reason = await run()

@@ -12,7 +12,7 @@ import {deriveOperationRunState, projectOperationMessages, reduceOperationFrame,
 import {contextMeter, conversationWorkChunks, finalAnswerIndices, isInlineProcess, lastAnswerIndex, reasoningDuration, workDurationLabel, WORK_MOTION} from './conversationWork.js';
 
 // Execute the real Vue components in memory, without a browser/layout engine.
-const files = ['ConversationWorkBlock.vue', 'ConversationProcessEvent.vue', 'ConversationRetryEvent.vue', 'WorkDisclosure.vue', 'ContextUsageMeter.vue', 'ConsoleToolEvent.vue', 'TurnList.vue', 'TurnEvent.vue', 'ModelOutputProgress.vue', 'MessageVisibilityAction.vue'];
+const files = ['ConversationWorkBlock.vue', 'ConversationWorkGroup.vue', 'ConversationProcessEvent.vue', 'ConversationRetryEvent.vue', 'WorkDisclosure.vue', 'ContextUsageMeter.vue', 'ConsoleToolEvent.vue', 'TurnList.vue', 'TurnEvent.vue', 'ModelOutputProgress.vue', 'MessageVisibilityAction.vue'];
 const sources = Object.fromEntries(files.map(f => [f, fs.readFileSync(new URL(f, import.meta.url), 'utf8')]));
 const descriptors = Object.fromEntries(files.map(f => [f, parse(sources[f], {filename: f}).descriptor]));
 const compiled = Object.fromEntries(files.map(f => [f, compileScript(descriptors[f], {id: f, inlineTemplate: true}).content]));
@@ -102,6 +102,32 @@ test('loading older history keeps real per-row visibility menus linear, not one 
   }
 });
 
+test('an unrelated stream frame does not repaint old turns or freeze their actions', async t => {
+  const events = [answer('old', '上一轮')];
+  const operations = shallowRef(new Map([['old', {opId:'old', opType:'assistant_message'}]]));
+  const visibility = createMessageVisibility({conversationUuid:ref('stream'),operations,api:{}});
+  const first = {id:'settled', events};
+  const props = reactive({turns:[first,{id:'current',events:[tool()]}],running:true,controllerRunning:true,
+    detailKey:()=>'',isDetailOpen:()=>false,activeToolResultIndex:()=>0});
+  const updates = [];
+  const root = mount(t,'TurnList.vue',props,null,[[MESSAGE_VISIBILITY,visibility]],app => app.mixin({updated(){
+    if (this.$options.__name === 'ConversationWorkBlock') updates.push(this.$props.turn.id);
+  }}));
+  const old = find(root, 'turn-block');
+  assert.ok(find(old,'message-hide-action'));
+  operations.value = new Map([...operations.value, ['next',{opId:'next',opType:'tool'}]]);
+  props.turns = [first,{id:'current',events:[tool(),tool('next')]}];
+  await nextTick();
+  assert.deepEqual(updates,['current']);
+  visibility.startSelection(events[0]); await nextTick();
+  assert.ok(find(old,'visibility-selected'));
+  visibility.cancelSelection(); await nextTick();
+  operations.value = new Map([['old',{opId:'old',opType:'assistant_message',internal:true}]]);
+  await nextTick();
+  assert.equal(find(old,'message-hide-action'),undefined);
+  assert.equal(find(old,'visibility-selected'),undefined);
+});
+
 // Row count is not part of this contract (no paging/virtualization threshold):
 // one changed row among many, with an open older row that must survive.
 test('long real timeline updates only the changed process component and preserves an open old detail', async t => {
@@ -133,8 +159,11 @@ test('working -> complete folds only process; full final answer and manual re-ex
   const props = reactive({turn:{id:'one',events}, entries:conversationTimelineEntries(events), running:true, durationMs:413000});
   const root = mount(t, 'ConversationWorkBlock.vue', props, rowSlot);
   assert.equal(find(root,'work-heading'),undefined,'work duration and disclosure heading appear only after the run ends');
-  assert.doesNotMatch(text(root), /工作中|已工作/);
-  assert.match(text(root), /完整思考正文-END.*进度说明.*tool.*最终答复-END/);
+  assert.doesNotMatch(text(root), /工作中|已工作|OpenBear/);
+  assert.equal(find(root,'work-signature'),undefined);
+  assert.match(text(root), /完整思考正文-END.*进度说明.*读取 1 次.*最终答复-END/);
+  assert.equal(find(root,'work-group-toggle').props['aria-expanded'],false);
+  assert.equal(find(root,'work-stack'),undefined);
   const finalNode = walk(root).find(n => n.props['data-id'] === 'final');
   props.running = false; await nextTick(); await nextTick();
   assert.match(text(root), /已工作 6 分 53 秒/);
@@ -145,6 +174,57 @@ test('working -> complete folds only process; full final answer and manual re-ex
   assert.match(text(root), /完整思考正文-END.*进度说明/);
   props.entries = [...props.entries]; await nextTick();
   assert.equal(find(root,'work-heading').props['aria-expanded'],true, 'ordinary refresh cannot undo manual expansion');
+});
+
+test('a direct reply has no signature or empty header, and a duration alone stays non-interactive', async t => {
+  const events = [answer('direct', '直接答复')];
+  const props = reactive({turn:{events}, entries:conversationTimelineEntries(events), running:false, durationMs:0});
+  const root = mount(t, 'ConversationWorkBlock.vue', props, rowSlot);
+  assert.equal(find(root,'work-signature'),undefined);
+  assert.equal(find(root,'work-summary'),undefined);
+  assert.doesNotMatch(text(root), /OpenBear|已工作/);
+  assert.match(text(root), /直接答复/);
+  props.durationMs = 3000;
+  await nextTick();
+  assert.match(text(find(root,'work-summary')), /已工作 3 秒/);
+  assert.equal(find(root,'work-heading'),undefined);
+});
+
+test('a summary counts all batch calls without a failure badge and keeps waiting dots separate', async t => {
+  const batch={kind:'tool_group',id:'batch',events:[
+    {...tool('edits'),calls:[{name:'Edit'},{name:'EditBatch'}]},
+    {...tool('cmd'),calls:[{name:'Bash'}],operation:{status:'failed'}},
+  ]};
+  const pending={kind:'live_status',id:'wait',persistentRunIndicator:true};
+  const events=[answer('intro','先做对比。'),reasoning,batch,tool('read'),pending];
+  const props=reactive({turn:{events},entries:conversationTimelineEntries(events),running:true});
+  const root=mount(t,'ConversationWorkBlock.vue',props,rowSlot);
+  const toggle=find(root,'work-group-toggle');
+  assert.equal(toggle.props['aria-expanded'],true);
+  assert.equal(text(find(toggle,'work-group-label')),'修改 2 次，执行命令 1 次，读取 1 次');
+  assert.equal(text(toggle), '修改 2 次，执行命令 1 次，读取 1 次');
+  assert.equal(find(toggle,'work-group-chevron').props['aria-hidden'],'true');
+  toggle.props.onClick();await nextTick();
+  props.turn.events.splice(-1,0,tool('more'));props.entries=conversationTimelineEntries(props.turn.events);await nextTick();
+  assert.equal(find(root,'work-group-toggle'),toggle);
+  assert.equal(toggle.props['aria-expanded'],false);
+  assert.equal(find(root,'work-stack'),undefined);
+  assert.equal(text(toggle), '修改 2 次，执行命令 1 次，读取 2 次');
+  assert.match(text(root),/先做对比。.*读取 2 次.*wait/);
+});
+
+test('a delayed final frame closes the outer fold but does not hide an interrupted run without a result', async t => {
+  const events=[answer('progress','正在核对',{operation:{payload:{segmentBoundary:true}}}),tool()];
+  const props=reactive({turn:{events},entries:conversationTimelineEntries(events),running:true});
+  const root=mount(t,'ConversationWorkBlock.vue',props,rowSlot);
+  props.running=false;await nextTick();
+  assert.match(text(root),/正在核对/);
+  props.turn.events.push(answer('last','核对完成'));props.entries=conversationTimelineEntries(props.turn.events);await nextTick();
+  assert.equal(find(root,'work-heading').props['aria-expanded'],false);
+  assert.match(text(root),/核对完成/);assert.doesNotMatch(text(root),/正在核对/);
+  find(root,'work-heading').props.onClick();await nextTick();
+  assert.match(text(root),/正在核对.*读取 1 次.*核对完成/);
+  assert.equal(find(root,'work-group-toggle').props['aria-expanded'],false);
 });
 
 test('historical turns start collapsed, final result remains outside even with trailing tools', t => {
@@ -207,6 +287,79 @@ test('interactive, failure, retry and Agent entries retain exact positions outsi
   assert.equal(conversationWorkChunks([{event:completedAgent,index:0}],-1)[0].kind,'work','completed Agent work belongs to the same fold; active Agents remain visible');
 });
 
+test('streaming prose never enters a tool rail and the same node settles as the final answer', async t => {
+  const line=answer('stream','', {message:{content:'我会对比', live:true}});
+  const waiting={kind:'live_status',id:'dots',persistentRunIndicator:true};
+  const events=[tool(),reasoning,line,waiting];
+  const props=reactive({turn:{events},entries:conversationTimelineEntries(events),running:true});
+  const root=mount(t,'ConversationWorkBlock.vue',props,rowSlot);
+  const body=()=>walk(root).filter(n=>n.props['data-id']==='stream');
+  const original=body()[0];
+  assert.equal(original.closest('.work-stack'),null);
+  assert.equal(find(root,'work-group-toggle').props['aria-expanded'],false);
+  props.turn.events[2].message.content+='所有样本。';await nextTick();
+  assert.equal(text(original),'我会对比所有样本。');assert.equal(body().length,1);
+  props.turn.events[2].message.live=false;await nextTick();
+  assert.equal(original.closest('.work-stack'),null,'waiting dots do not turn prose into tool details');
+  props.turn.events.pop();props.entries=conversationTimelineEntries(props.turn.events);
+  props.running=false;await nextTick();await nextTick();
+  assert.equal(body()[0],original);assert.ok(original.closest('.work-exposed-stack'));
+  assert.equal(text(original),'我会对比所有样本。');
+  assert.equal(find(root,'work-stack'),undefined);
+});
+
+test('active Agents and interjections remain visible between independent groups', async t => {
+  const agent = {kind:'tool',id:'agent',calls:[{name:'AgentContinue'}],operation:{opType:'agent',status:'running'}};
+  const note = {kind:'live_status',id:'note',interruption:true,preview:'用户补充'};
+  const events = [tool('before'),agent,reasoning,note,tool('after'),answer('result','正文')];
+  const root = mount(t,'ConversationWorkBlock.vue',{turn:{events},entries:conversationTimelineEntries(events)},rowSlot);
+  const visible = () => walk(root).filter(n => n.props['data-id']).map(n => n.props['data-id']);
+  assert.deepEqual(visible(), ['agent','note','result']);
+  find(root,'work-heading').props.onClick(); await nextTick();
+  assert.deepEqual(visible(), ['agent','thought','note','result']);
+  const groups=walk(root).filter(n=>hasClass(n,'work-group-toggle'));
+  assert.equal(groups.length,2);
+  groups.forEach(n=>n.props.onClick());await nextTick();
+  assert.deepEqual(visible(), ['before','agent','thought','note','after','result']);
+  assert.deepEqual(walk(root).filter(n=>n.props['data-id']&&n.closest('.work-stack')).map(n=>n.props['data-id']),['before','after']);
+});
+
+test('interaction cards keep their position outside both the inner groups and the whole-turn fold', async t => {
+  const question={kind:'user_interaction',id:'choice',operation:{opType:'user_interaction',payload:{interaction:{action:'select',status:'pending'}}}};
+  const legacy={kind:'tool',id:'legacy',calls:[{name:'UserInteraction'}]};
+  const events=[tool('before'),question,reasoning,legacy,tool('after'),answer('result','最终答复')];
+  const props=reactive({turn:{events},entries:conversationTimelineEntries(events),running:true});
+  const root=mount(t,'ConversationWorkBlock.vue',props,rowSlot);
+  const visible=()=>walk(root).filter(n=>n.props['data-id']).map(n=>n.props['data-id']);
+  const choice=()=>walk(root).find(n=>n.props['data-id']==='choice');
+  const original=choice();
+  assert.deepEqual(visible(),['choice','thought','legacy','result']);
+  assert.equal(original.closest('.work-group'),null);
+  props.turn.events[1].operation.payload.interaction.status='answered';
+  props.running=false;await nextTick();await nextTick();
+  assert.deepEqual(visible(),['choice','legacy','result']);
+  assert.equal(choice(),original);
+  assert.match(text(root),/最终答复/);
+  find(root,'work-heading').props.onClick();await nextTick();
+  walk(root).filter(n=>hasClass(n,'work-group-toggle')).forEach(n=>n.props.onClick());await nextTick();
+  assert.deepEqual(visible(),['before','choice','thought','legacy','after','result']);
+  assert.equal(choice(),original);
+});
+
+test('an interjection can reveal all its lines and updates from queued to received in place', async t => {
+  const preview = '第一行\n'+'补充'.repeat(220)+'末尾';
+  const event = reactive({kind:'live_status',id:'note',interruption:true,queued:true,status:'排队中',preview});
+  const root = mount(t,'TurnEvent.vue',{event,turnId:'t',index:2,detailKey:()=>'',isDetailOpen:()=>false,activeToolResultIndex:()=>0});
+  const toggle = find(root,'user-interjection');
+  assert.equal(toggle.props['aria-expanded'],false);
+  toggle.props.onClick();await nextTick();
+  event.queued=false;event.status='插话已交给主会话';await nextTick();
+  assert.equal(find(root,'user-interjection'),toggle);
+  assert.equal(text(find(root,'interjection-text')),preview);
+  toggle.props.onClick();await nextTick();
+  assert.equal(find(root,'interjection-text'),undefined);
+});
+
 test('legacy combined reasoning/text splits presentation without mutating or duplicating answer content', () => {
   const event = answer('legacy','最终正文',{message:{content:'最终正文',reasoning:'旧版思考'}});
   const entries = conversationTimelineEntries([event]);
@@ -224,6 +377,8 @@ test('real TurnList obeys hidden operations and restores process visibility with
   const root = mount(t,'TurnList.vue',{turns:[{id:'turn',events}],running:true,controllerRunning:true,detailKey:()=>'',isDetailOpen:()=>false,activeToolResultIndex:()=>0},null,[[MESSAGE_VISIBILITY,visibility]]);
   assert.match(text(root),/VISIBLE-FINAL/); assert.doesNotMatch(text(root),/完整思考正文-END|读取/);
   hiddenIds.value = new Set(); await nextTick();
+  assert.ok(find(root,'work-group-toggle'));
+  find(root,'work-group-toggle').props.onClick();await nextTick();
   assert.match(text(root),/思考/); assert.match(text(root),/读取/);
 });
 
@@ -301,6 +456,40 @@ test('real TurnList displays streaming tool-input activity and restores dots whe
   assert.ok(find(root,'thinking-dots'));
 });
 
+test('a pending tool uses the same group as execution without counting preparation or duplicating the idle row', async t => {
+  const waiting = {kind:'live_status', id:'waiting', persistentRunIndicator:true, active:true};
+  const preparing = {...waiting, modelOutput:{toolNames:['Bash'], receivedBytes:1890, updatedAtMs:Date.now()}};
+  const bash = {kind:'tool', id:'bash', calls:[{name:'Bash', arguments:'{"command":"true"}'}], operation:{opType:'tool', status:'running'}};
+  const intro = [tool('read'), reasoning];
+  const props = reactive({turns:[{id:'turn', events:[...intro,waiting]}],running:true,controllerRunning:true,
+    detailKey:()=>'',isDetailOpen:()=>false,activeToolResultIndex:()=>0});
+  const root = mount(t,'TurnList.vue',props);
+  const update = async events => {props.turns=[{id:'turn',events}];await nextTick();};
+  const stack = find(root,'work-stack');
+  const pin = find(stack,'work-pin');
+  assert.ok(hasClass(pin,'is-visible'));
+  assert.ok(find(stack,'thinking-dots'));
+  await update([...intro,preparing]);
+  assert.equal(find(root,'work-stack'),stack);
+  assert.ok(find(stack,'model-output-progress'));
+  assert.equal(find(root,'thinking-dots'),undefined);
+  assert.equal(text(find(root,'work-group-label')),'读取 1 次');
+  await update([...intro,bash,waiting]);
+  assert.equal(find(root,'work-pin'),pin);
+  assert.equal(find(root,'model-output-progress'),undefined);
+  assert.equal(find(root,'thinking-dots'),undefined);
+  assert.ok(find(stack,'is-running'));
+  assert.match(text(find(root,'work-group-label')), /执行命令 1 次/);
+  const done = {...bash, operation:{...bash.operation,status:'completed'}};
+  await update([...intro,done,waiting]);
+  assert.equal(walk(root).filter(n=>hasClass(n,'thinking-dots')).length,1);
+  assert.ok(find(stack,'thinking-dots'));
+  await update([...intro,done]);
+  props.controllerRunning=false;props.running=false;await nextTick();
+  assert.equal(hasClass(pin,'is-visible'),false);
+  assert.equal(find(root,'thinking-dots'),undefined);
+});
+
 test('phase-end frames stop reasoning while parameter activity runs and survive snapshot reload', async t => {
   const now=Date.now();
   const run={opId:'run:r',opType:'run',turnUuid:'phase-turn',runRootTurnId:'phase-turn',displaySeq:1,lifecycle:'active',status:'running',createdAtMs:now-3000,payload:{}};
@@ -315,7 +504,7 @@ test('phase-end frames stop reasoning while parameter activity runs and survive 
   const props=reactive({turns:show([run,ended,status]),running:true,detailKey:()=>'',isDetailOpen:()=>false,activeToolResultIndex:()=>0});
   const root=mount(t,'TurnList.vue',props);
   assert.match(text(root),/正在生成文件内容/);
-  assert.match(text(root),/持续了 2 秒/);
+  assert.equal(text(find(root,'process-meta')), '2 秒');
   assert.doesNotMatch(text(root),/正在思考/);
   assert.equal(find(root,'reasoning-preview'),undefined);
   assert.equal(props.turns[0].events.find(e=>e.message?.reasoning).message.reasoning,'完整的旧思考');
@@ -477,7 +666,7 @@ for (const boundaryType of ['assistant_message','tool','model_retry']) test(`rea
     props.event=event();await nextTick();
     assert.equal(props.event.reasoningActive,false);
     assert.equal(reasoningDuration(props.event),10000);
-    assert.equal(text(find(root,'process-meta')),'· 持续了 10 秒');
+    assert.equal(text(find(root,'process-meta')),'10 秒');
     assert.equal(find(root,'work-status-sweep'),undefined);
   }
   op.status='completed';op.lifecycle='terminal';op.terminalAtMs=90000;op.payload.complete=true;
@@ -508,6 +697,7 @@ test('parameter-aware translations survive live operation projection and lightwe
     ['Memory', {resource:'entry',action:'get',ref:'openbear'}, '记忆读取 openbear 记忆内容'],
     ['Browser', {action:'page',params:{op:'new',url:'https://example.com'}}, '浏览器新建 example.com 页面'],
     ['Browser', {action:'snapshot'}, '浏览器查看页面内容快照'],
+    ['Servers', {action:'metrics',params:{description:'核对开发机晚高峰延迟',range:'7d'}}, '服务器核对开发机晚高峰延迟'],
     ['OpenBearControl', {action:'status'}, 'OpenBear 控制查看运行状态'],
   ]) {
     const raw = JSON.stringify(args);
@@ -521,6 +711,23 @@ test('parameter-aware translations survive live operation projection and lightwe
     assert.equal(text(find(root,'process-kind')) + text(find(root,'process-preview')),expected);
     assert.equal(find(root,'work-status-sweep'),undefined);
   }
+});
+
+test('resolving a server name refreshes the collapsed caption without replacing the event or its arguments', async t => {
+  const {rememberServerNames} = await import('./serverNames.js');
+  const {toolPreview} = await import('./display.js');
+  const serverId='caption-test-server';
+  const args=JSON.stringify({action:'metrics',params:{serverId,range:'7d'}});
+  const event={kind:'tool',calls:[{name:'Servers',previewArguments:args}],operation:{status:'completed'}};
+  rememberServerNames([{id:serverId,name:'旧名称'}]);
+  const root=mount(t,'ConversationProcessEvent.vue',{event});
+  assert.match(toolPreview(event),/旧名称/);
+  assert.match(text(find(root,'process-preview')),/旧名称/);
+  rememberServerNames([{id:serverId,name:'开发主机'}]);
+  await nextTick();
+  assert.match(toolPreview(event),/开发主机.*最近 7 天/);
+  assert.match(text(find(root,'process-preview')),/开发主机.*最近 7 天/);
+  assert.equal(event.calls[0].previewArguments,args);
 });
 
 // The list keeps a long call's arguments with every long string cut to its first 180 and last 60
@@ -563,6 +770,7 @@ test('sliding window process row shows before and after token estimates instead 
   const event=projectOperationMessages([op]).flatMap(m=>m.localTimeline||[]).find(e=>e.kind==='tool');
   const root=mount(t,'ConversationProcessEvent.vue',{event});
   assert.equal(text(find(root,'process-preview')),'200k → 32k · 0.7s');
+  assert.equal(find(root,'process-elapsed'),undefined,'duration is already part of the compression preview');
   assert.doesNotMatch(text(find(root,'process-copy')),/滑动窗口|Tokens|估算/);
   assert.doesNotMatch(text(find(root,'process-copy')),/移出|保留|164|完整记录/);
 });
@@ -749,13 +957,13 @@ test('disclosure keeps content through the height/fade animation, restores readi
   c.animate(el,false,()=>{done++;});
   assert.equal(done,0,'leaving content remains mounted until animation resolves');
   assert.equal(keyframes[0].height,'480px'); assert.equal(keyframes[1].height,'0px');
-  assert.equal(keyframes[1].opacity,0); assert.equal(timing.duration,260); assert.equal(el.style.overflow,'hidden');
+  assert.equal(keyframes[1].opacity,0); assert.equal(timing.duration,190); assert.equal(el.style.overflow,'hidden');
   const tick=callbacks.values().next().value; callbacks.clear(); tick(); assert.equal(restored,1);
   complete(); await Promise.resolve(); await Promise.resolve();
   assert.equal(done,1); assert.equal(callbacks.size,0); assert.equal(el.style.height,''); assert.ok(finished>0); assert.equal(cancelled,1);
   c.matchMedia=()=>({matches:true}); c.animate({style:{},scrollHeight:600,animate(){throw Error('reduced motion must not animate');}},false,()=>{done++;});
   assert.equal(done,2);
-  c.matchMedia=()=>({matches:false}); c.animate(el,true,()=>{done++;});
+  c.matchMedia=()=>({matches:false}); c.animate(el,true,()=>{done++;}); assert.equal(timing.duration,285);
   unmount.forEach(f=>f()); complete(); await Promise.resolve();
   assert.equal(done,2,'a cancelled/unmounted animation must not finish a replacement transition');
   assert.equal(callbacks.size,0);

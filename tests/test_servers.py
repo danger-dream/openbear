@@ -88,8 +88,9 @@ def shipped(tmp_path, monkeypatch):
     out = tmp_path / 'shipped'
     out.mkdir()
     names = ('openbear-node-linux-amd64', 'openbear-node-linux-arm64', 'openbear-node-darwin-arm64', 'openbear-node-windows-amd64.exe')
+    samples = (b'a node build', b'arm', b'mac', b'a windows node build')
     (out / 'manifest.json').write_text(json.dumps({'schema': 1, 'version': '1.0.0', 'protocol': 1, 'binaries': {
-        n: {'sha256': f'{i:064x}', 'bytes': 1} for i, n in enumerate(names, 1)}}))
+        n: {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)} for n, data in zip(names, samples)}}))
     monkeypatch.setattr(installer, 'BIN', out)
     return out
 
@@ -108,8 +109,7 @@ async def env(base_env, monkeypatch, shipped):  # noqa: F811
     e.app = TestClient(TestServer(e.server.make_app()))
     await e.app.start_server()
     e.url = str(e.app.make_url('')).rstrip('/')
-    key = await e.server.get_secret_key()
-    start = await e.app.post('/api/auth/login/start', json={'secret': key})
+    start = await e.app.post('/api/auth/login/start', json={})
     request_uuid = (await start.json())['requestUuid']
     await e.server.decide_login_request(request_uuid, approved=True, decided_by=123)
     consumed = await e.app.post(f'/api/auth/login/consume/{request_uuid}')
@@ -315,6 +315,7 @@ async def test_real_node_enrolls_executes_moves_files_and_updates(env, node_bina
     assert process.returncode is None and (e.tmp / f'openbear-node-{server_id}').read_bytes() == data  # same process, new program image
     assert not (await api(e, 'GET', f'/api/servers/{server_id}'))['item']['node']['updateAvailable']
     assert (await e.servers.exec(123, server_id, 'echo after-update'))['stdout'] == 'after-update\n'
+    assert not (e.tmp / f'openbear-node-{server_id}.previous-node').exists()
 
     await api(e, 'DELETE', f'/api/servers/{server_id}/node')
     await wait_for(lambda: _offline(e, server_id))
@@ -1053,9 +1054,10 @@ async def test_access_points_settings_and_install_commands(env):
     assert plain['access']['primary']['id'] == direct['id'] and plain['access']['backup'] is None
     cn = (await api(e, 'POST', '/api/servers', {'name': 'cn', 'profile': {'access': {'primary': relay['id'], 'backup': direct['id']}}}))['item']
     command = (await api(e, 'POST', f"/api/servers/{cn['id']}/enrollment"))['command']
-    assert command.startswith("curl -fsSL https://cn.example.com:20443/api/server-nodes/v1/install.sh | sh -s -- --url https://cn.example.com:20443 --code ")
-    assert command.endswith(f" --backup https://probe.example.com --node {cn['id']}")
-    assert (await api(e, 'POST', f"/api/servers/{plain['id']}/enrollment"))['command'].startswith('curl -fsSL https://probe.example.com/')
+    assert re.search(r"curl -fsSL 'https://cn\.example\.com:20443/api/server-nodes/v1/install\.sh\?builds=(?:[0-9a-f]{64},){2}[0-9a-f]{64}'", command)
+    assert ' | sh -s -- --url https://cn.example.com:20443 --code ' in command
+    assert command.endswith(f" --backup https://probe.example.com --node {cn['id']} )")
+    assert "curl -fsSL 'https://probe.example.com/" in (await api(e, 'POST', f"/api/servers/{plain['id']}/enrollment"))['command']
     assert node_url('http://10.0.0.1:18961') and node_url('http://localhost:1') and node_url('http://[::ffff:192.168.0.1]:1')
     # Only what the node itself accepts over plain http, and nothing a shell or PowerShell would read.
     for bad, code in (('http://192.0.2.1', 'node_url_requires_https'), ('http://169.254.169.254', 'node_url_requires_https'),

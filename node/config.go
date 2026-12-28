@@ -48,13 +48,17 @@ type BrowserConfig struct {
 }
 
 func LoadConfig(path string) (Config, error) {
-	var c Config
 	f, err := os.Open(path)
 	if err != nil {
-		return c, err
+		return Config{}, err
 	}
 	defer f.Close()
-	d := json.NewDecoder(io.LimitReader(f, 65537))
+	return decodeConfig(json.NewDecoder(io.LimitReader(f, 65537)))
+}
+
+func decodeConfig(d *json.Decoder) (Config, error) {
+	var c Config
+	var err error
 	d.DisallowUnknownFields()
 	if err = d.Decode(&c); err != nil {
 		return c, errors.New("invalid config JSON")

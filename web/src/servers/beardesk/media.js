@@ -81,7 +81,7 @@ export function inspectAccessUnit(au) {
   return idr && sps && pps ? sps : slice ? 'delta' : null;
 }
 
-function glSurface(canvas, present) {
+function glSurface(canvas, present, fallback) {
   const glCanvas = document.createElement('canvas');
   glCanvas.setAttribute('aria-hidden', 'true');
   glCanvas.className = 'bd-live-picture bd-live-gl';
@@ -144,16 +144,41 @@ function glSurface(canvas, present) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
   canvas.after(glCanvas);
-  const queue = [];
-  let raf = 0;
-  let skipped = 0;
-  let ended = false;
+  let pending = null, raf = 0, skipped = 0, ended = false;
+
+  function close() {
+    if (ended) return;
+    ended = true;
+    glCanvas.removeEventListener('webglcontextlost', lost);
+    cancelAnimationFrame(raf);
+    pending?.close();
+    pending = null;
+    glCanvas.remove();
+    if (!gl.isContextLost()) {
+      gl.deleteTexture(tex);
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  }
+  function fail(frame) {
+    if (ended) return;
+    pending = null;
+    close();
+    fallback(frame, skipped, true);
+  }
+  function lost(event) {
+    event.preventDefault();
+    fail(pending);
+  }
+  glCanvas.addEventListener('webglcontextlost', lost);
 
   function paint() {
     raf = 0;
-    if (ended || !queue.length) return;
-    const frame = queue.shift();
-    if (queue.length) raf = requestAnimationFrame(paint);
+    if (ended || !pending) return;
+    const frame = pending;
+    pending = null;
     try {
       const w = frame.displayWidth;
       const h = frame.displayHeight;
@@ -166,36 +191,26 @@ function glSurface(canvas, present) {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (gl.isContextLost()) return fail(frame);
       present(w, h, 1, frame.timestamp, (performance.now() - t0) * 1000, 'webgl');
-    } finally {
-      frame.close();
+    } catch {
+      return fail(frame);
     }
+    frame.close();
   }
 
   return {
     isGL: true,
-    push(frame) {
+    push(frame, immediate) {
       if (ended) { frame.close(); return; }
-      while (queue.length >= 2) {
-        queue.shift().close();
-        skipped++;
-      }
-      queue.push(frame);
-      if (!raf) raf = requestAnimationFrame(paint);
+      if (pending) { pending.close(); skipped++; }
+      pending = frame;
+      if (raf) return;
+      if (immediate) paint();
+      else raf = requestAnimationFrame(paint);
     },
     get skipped() { return skipped; },
-    close() {
-      ended = true;
-      cancelAnimationFrame(raf);
-      raf = 0;
-      while (queue.length) queue.shift().close();
-      gl.deleteTexture(tex);
-      gl.deleteProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      glCanvas.remove();
-    },
+    close,
   };
 }
 
@@ -359,13 +374,14 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
   const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
   const cadence = createFrameCadence();
   let decoder, codec, pending, raf = 0, deadline, failed = 0, software = false;
+  let starting = false;
   let lastRequest = -Infinity, timestamp = 0, received = 0, dropped = 0;
   const inflight = new Set();
   const timingByTs = new Map();
   const timingById = new Map();
   const timingHistory = [];
   if (typeof window !== 'undefined') window.__beardeskTiming = timingHistory;
-  let lastPaint = -Infinity, surface = null, useCanvas = false, slowPaints = 0;
+  let lastPaint = -Infinity, surface = null, useCanvas = false, triedGL = false, slowPaints = 0;
 
   function recordTiming(ts, renderUs, mode) {
     const info = timingByTs.get(ts);
@@ -407,20 +423,19 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     surface = null;
     useCanvas = true;
     dropped += skipped;
-    if (!frame) return keyframe();
+    if (!frame) {
+      lastRequest = -Infinity;
+      return keyframe();
+    }
     pending = frame;
     render(fresh ? 1 : 0);
   }
 
   function fastPath(frame) {
-    if (!highRate() || useCanvas) {
-      slowPaints = 0;
-      detach();
-      return false;
-    }
-    if (!surface && slowPaints === 0) {
-      const gls = glSurface(canvas, present);
-      if (gls) surface = gls;
+    if (useCanvas) return false;
+    if (!surface && !triedGL) {
+      triedGL = true;
+      try { surface = glSurface(canvas, present, fallback); } catch { useCanvas = true; }
     }
     if (surface?.isGL) {
       const w = frame.displayWidth;
@@ -428,12 +443,13 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
-        onSize(w, h);
       }
-      surface.push(frame);
+      // Only present() may report a new picture: a queued frame may still be
+      // superseded or cancelled. An isolated frame need not wait a refresh.
+      surface.push(frame, !inflight.size && !highRate());
       return true;
     }
-    if (slowPaints < 6) return false;
+    if (!highRate() || slowPaints < 6) return false;
     if (!surface) {
       surface = videoSurface(canvas, present, fallback);
       if (!surface) { useCanvas = true; return false; }
@@ -451,7 +467,6 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
-      onSize(w, h);
     }
     surface.push(frame);
     return true;
@@ -464,9 +479,12 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
   }
 
   function reset() {
+    if (document.hidden) cadence.reset();
+    if (surface?.isGL) triedGL = false;
     detach();
     const old = decoder;
     decoder = null;
+    starting = false;
     if (old && old.state !== 'closed') {
       try { old.close(); } catch {}
     }
@@ -484,8 +502,10 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
 
   function recover() {
     reset();
-    if (++failed >= 2) {
+    if (++failed === 2 && !software) {
       software = true;
+      warn('视频解码未能启动，正在尝试软件解码。');
+    } else if (failed === 3) {
       warn('H.264 解码异常，请降低画质或切换支持 H.264 的浏览器。');
     }
     keyframe();
@@ -511,7 +531,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
         canvas.height = h;
       }
       const start = performance.now();
-      context?.drawImage(frame, 0, 0, w, h);
+      context.drawImage(frame, 0, 0, w, h);
       lastPaint = performance.now();
       if (highRate()) {
         slowPaints = lastPaint - start >= 11.5 ? Math.min(6, slowPaints + 1) : Math.max(0, slowPaints - 1);
@@ -530,6 +550,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     const current = new VideoDecoder({
       output(frame) {
         if (current !== decoder) { frame.close(); return; }
+        starting = false;
         inflight.delete(frame.timestamp);
         if (fastPath(frame)) return;
         if (pending) {
@@ -553,6 +574,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
       error() { if (current === decoder) recover(); },
     });
     decoder = current;
+    starting = true;
     current.configure({
       codec,
       optimizeForLatency: true,
@@ -566,7 +588,11 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     const type = inspectAccessUnit(data);
     const now = performance.now() * 1000;
     const oldest = inflight.values().next().value;
-    if (inflight.size >= 16 || now - oldest > 180000 || (type && type !== 'delta' && inflight.size > 4 && now - oldest > 90000)) {
+    // Initializing the decoder can take longer than the playback latency budget.
+    // Keep the reference chain intact until the first output, but bound a hung start.
+    if (starting) {
+      if (inflight.size >= 64 || now - oldest > 1000000) recover();
+    } else if (inflight.size >= 16 || now - oldest > 180000 || (type && type !== 'delta' && inflight.size > 4 && now - oldest > 90000)) {
       reset();
     }
     if (!type || (!decoder && type === 'delta')) {
@@ -599,6 +625,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     },
     refresh() {
       reset();
+      triedGL = useCanvas = false;
       lastRequest = -Infinity;
       keyframe();
     },
@@ -606,7 +633,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
       reset();
       cadence.reset();
       received = dropped = failed = slowPaints = 0;
-      useCanvas = software = false;
+      triedGL = useCanvas = software = false;
       lastRequest = -Infinity;
       timingHistory.length = 0;
       canvas.width = canvas.height = 1;
@@ -617,7 +644,10 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
       const receivedFps = Math.round(received / dt);
       const { fps, rawFps, overwritten } = cadence.sample(dt);
       received = 0;
-      if (queue && performance.now() * 1000 - inflight.values().next().value > 1000000) reset();
+      if (queue && performance.now() * 1000 - inflight.values().next().value > 1000000) {
+        if (starting) recover();
+        else reset();
+      }
       if (!decoder) keyframe();
       return {
         queue,

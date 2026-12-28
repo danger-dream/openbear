@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.agent.transcript_repair import repair_tool_pairing
+from app.agents.controller_projection import project_history_message_for_controller
 from app.context.request_view import expanded_request_view
 from app.context.window import (
     WindowPolicy,
@@ -18,7 +19,7 @@ from app.context.window import (
     source_of,
 )
 from app.db.dao import MessageDAO
-from app.agents.controller_projection import project_history_message_for_controller
+from app.llm.image_work import has_images, run_image_work
 
 
 async def controller_restart_selection(
@@ -88,5 +89,8 @@ async def controller_restart_selection(
         return estimate_request(request_view(items), system=system, tools=tools or [],
                                 backend=backend, model=model, max_tokens=policy.max_output_tokens)
 
-    return select_window(candidates, estimate=estimate, target=policy.target(),
-                         input_ceiling=policy.threshold, active_run_root_turn_uuid=root).messages
+    selected = await run_image_work(
+        has_images(expanded), select_window, candidates, estimate=estimate, target=policy.target(),
+        input_ceiling=policy.threshold, active_run_root_turn_uuid=root,
+    )
+    return selected.messages

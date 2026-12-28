@@ -38,8 +38,17 @@ test('installed mobile desktop stays in the app and returns to the original serv
     await button('使用原生桌面').click();
     await page.getByText('37%').waitFor();
     assert.equal(await page.getByRole('progressbar').getAttribute('value'), '37');
+    let resume;
+    const waiting = new Promise(resolve => { resume = resolve; });
+    await page.route('**/beardesk/BearDesk.vue', async route => { await waiting; await route.continue(); });
     win.live.desktopStatus = {state: 'ready'};
     win.live.desktopReady = true;
+    try {
+      const loading = page.getByText('正在连接远程桌面…', {exact: true});
+      await loading.waitFor();
+      assert.ok(await loading.evaluate(el => el.getBoundingClientRect().top > innerHeight / 3));
+      assert.equal(native, 0);
+    } finally { resume(); }
     await page.getByText('无法连接原生桌面').waitFor();
     assert.ok(native > 0);
     await page.getByRole('button', {name: /改用.*RDP/}).click();
@@ -271,7 +280,16 @@ test('installed mobile desktop stays in the app and returns to the original serv
       await page.locator('[data-search-op-id="msg:m1"]').waitFor({timeout: 30000});
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('openbear:open-page', {detail: {path: '/servers'}})));
     } else {
+      let resume;
+      const waiting = new Promise(resolve => { resume = resolve; });
+      await page.route('**/servers/DesktopPage.vue', async route => { await waiting; await route.continue(); });
       await page.goto(home + '?desktop=srv-delta&protocol=rdp', {timeout: 30000});
+      try {
+        const loading = page.locator('.lazy-view-card').filter({hasText: '正在加载远程桌面'});
+        await loading.waitFor({timeout: 30000});
+        const box = await loading.boundingBox();
+        assert.ok(Math.abs(box.y + box.height / 2 - 422) < 4, 'cold desktop navigation should center the loading card');
+      } finally { resume(); }
       await page.locator('.desktop-status, .legacy-desktop').waitFor({timeout: 30000});
       assert.equal(await page.locator('.legacy-desktop').count(), 0);
       await page.getByText('使用 RDP 会挤掉当前登录用户', {exact: false}).waitFor();

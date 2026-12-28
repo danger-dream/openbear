@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
+import { Plus } from '@lucide/vue';
 import { flag, noAutofill } from '../serverHelpers.js';
 import { mesh } from './meshStore.js';
 import { isRelay, nodeState } from './meshHelpers.js';
@@ -41,7 +42,7 @@ function dragStart(event, row) {
               <span class="mesh-server-name">{{ row.name }}</span>
               <small v-if="busy(row.serverId)" class="mesh-server-note" data-tone="warn">安装中…</small>
               <small v-else-if="!row.ok" class="mesh-server-note">{{ row.reason || '不能加入' }}</small>
-              <span v-else-if="phone" class="mesh-server-add" aria-hidden="true">＋</span>
+              <Plus v-else-if="phone" class="ob-action-icon mesh-server-add" aria-hidden="true" />
             </button>
           </li>
         </ul>

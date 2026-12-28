@@ -12,6 +12,18 @@ const html = '<html><head><meta name="viewport" content="width=device-width,init
 const agentEntry = `import {createApp,h} from 'vue'; import '/src/style.css'; import '/src/dark-theme.css'; import AgentActivityList from '/src/views/consoleView/AgentActivityList.vue'; const yesterday=new Date(); yesterday.setDate(yesterday.getDate()-1); yesterday.setHours(10,15,20,0); const lines=[{key:'old-a',kind:'tool_call_started',ts:yesterday.getTime()/1000,toolName:'Read',detail:{name:'Read',arguments:'{\\"path\\":\\"/tmp/example\\"}',resultText:'实际结果'}},{key:'old-b',kind:'event',ts:yesterday.getTime()/1000+1,message:'已继续执行'}]; createApp({render:()=>h('main',{style:'padding:16px'},[h(AgentActivityList,{lines})])}).mount('#app');`;
 const agentHtml = '<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="app"></div><script type="module" src="/@id/__x00__virtual:agent-time-test"></script></body></html>';
 
+async function checkWorkHeading(page) {
+  const headings = page.locator('.conversation-work > .work-heading');
+  assert.equal(await headings.count(), 2);
+  for (const heading of await headings.all()) {
+    assert.match(await heading.innerText(), /已工作.*3 次调用/s);
+    assert.ok(await heading.evaluate(el => {
+      const row = el.getBoundingClientRect(), block = el.parentElement.getBoundingClientRect();
+      return el === el.parentElement.firstElementChild && Math.abs(row.left - block.left) < 1 && row.right <= block.right + 1;
+    }), 'the work control starts at the left edge of the reply without a signature');
+  }
+}
+
 function datedOperations(operations, timestamp, suffix, offset) {
   const turn = `turn-${suffix}`;
   return operations.map(op => ({...op, opId: `${op.opId}-${suffix}`, turnId: turn, turnUuid: turn,
@@ -77,6 +89,7 @@ test('conversation dates fit the actual desktop and phone layouts', {skip: !chro
     for (const dark of [false, true]) {
       await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), dark);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'page does not scroll sideways');
+      await checkWorkHeading(page);
       for (const selector of ['.user-message-meta', '.assistant-message-meta']) {
         const rows = await page.locator(selector).all();
         for (const row of rows) assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${selector} fits`);
@@ -84,6 +97,7 @@ test('conversation dates fit the actual desktop and phone layouts', {skip: !chro
     }
     if (!phone) {
       await page.getByRole('button', {name: /已工作/}).first().click();
+      await page.locator('.work-group-toggle').first().click();
       const badge = page.locator('.time-float-dated').first();
       await badge.locator('..').hover();
       const badgeBox = await badge.boundingBox();

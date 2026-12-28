@@ -1,8 +1,63 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { frontendMismatch } from "./versionSync.js";
+import { frontendMismatch, watchFrontendBuild } from "./versionSync.js";
 
 const current = {version: "0.1.2", buildId: "old"};
+
+function browserFixture() {
+  return {
+    document: {visibilityState: 'visible'},
+    setInterval(fn, ms) { this.tick = fn; this.interval = ms; return 1; },
+    clearInterval() { this.tick = null; },
+    setTimeout(fn, ms) { this.expire = fn; this.timeout = ms; return 2; },
+    clearTimeout() { this.expire = null; },
+  };
+}
+
+test('visible tabs check an uncached instance marker and confirm changes only once accepted', async () => {
+  const browser = browserFixture(), requests = [];
+  const first = '0123456789abcdef', next = 'fedcba9876543210';
+  let known = first, served = first, checks = 0;
+  browser.__OPENBEAR_ASSET_BASE__ = '/_i/node-a/';
+  browser.fetch = async (url, options) => {
+    requests.push([url, options.cache, options.redirect]);
+    if (!served) throw Error('offline');
+    return {ok: served !== 'missing', text: async () => served === 'missing' ? next : served};
+  };
+  const stop = watchFrontendBuild(() => known, () => { checks++; }, browser);
+  assert.equal(browser.interval, 5000);
+  browser.document.visibilityState = 'hidden';
+  await browser.tick(); assert.equal(requests.length, 0);
+  browser.document.visibilityState = 'visible';
+  for (served of [first, '', 'missing', '<html>login</html>']) await browser.tick();
+  assert.equal(checks, 0);
+  assert.deepEqual(requests[0], ['/_i/node-a/assets/build-id.txt', 'no-store', 'error']);
+  served = next;
+  await browser.tick(); await browser.tick();
+  assert.equal(checks, 2, 'a non-ready snapshot does not consume the update');
+  known = next;
+  await browser.tick(); assert.equal(checks, 2);
+  served = first;
+  await browser.tick(); assert.equal(checks, 3, 'rollback also needs confirmation');
+  stop(); assert.equal(browser.tick, null);
+});
+
+test('no concurrent probes or late version requests after timeout, backgrounding or teardown', async () => {
+  const browser = browserFixture();
+  let resolve, signal, probes = 0, checks = 0;
+  browser.fetch = (_, options) => {
+    signal = options.signal; probes++;
+    return new Promise(done => { resolve = () => done({ok:true, text:async () => '0123456789abcdef'}); });
+  };
+  const stop = watchFrontendBuild(() => 'fedcba9876543210', () => { checks++; }, browser);
+  const slow = browser.tick(); await browser.tick();
+  assert.equal(probes, 1); assert.ok(browser.timeout < browser.interval);
+  browser.expire(); assert.equal(signal.aborted, true); resolve(); await slow;
+  const hidden = browser.tick(); browser.document.visibilityState = 'hidden'; resolve(); await hidden;
+  browser.document.visibilityState = 'visible';
+  const last = browser.tick(); stop(); assert.equal(signal.aborted, true); resolve(); await last;
+  assert.equal(checks, 0); assert.equal(browser.expire, null);
+});
 test("build handshake detects same-version frontend rebuilds in any tab", () => {
   for (const requiresRestart of [true, false]) {
     for (const lastResult of [null, {status: "success", requiresRestart, acked: true}]) {

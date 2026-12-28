@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { makeSyntheticEnvScript } from '../testing/desktopStream.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -36,6 +37,10 @@ import '/src/servers/servers.css';
 import BearDesk from '/src/servers/beardesk/BearDesk.vue';
 
 const cfg = window.__bdCfg || {};
+if (cfg.client) {
+  window.__sizes = [];
+  window.obdDesktop = {reportSize: (...size) => window.__sizes.push(size)};
+}
 setThemeMode(cfg.dark ? 'dark' : 'light');
 
 const events = (window.__bdEvents = []);
@@ -60,207 +65,6 @@ app.use(ElementPlus);
 for (const [k, v] of Object.entries(Icons)) app.component(k, v);
 app.mount('#app');
 `;
-
-// Inject a synthetic WebCodecs VideoDecoder that renders an ordinary synthetic desktop canvas frame
-// (no real host, no credentials) plus a same-origin WebSocket mock implementing the BearDesk ticket handshake.
-function makeSyntheticEnvScript({ mode = 'ok', control = true, platform = 'windows', name = '设计工作站', errorMsg = '目标机器未开启原生桌面', errorCode = 'not_ready' }) {
-  return `
-  (() => {
-    const enc = new TextEncoder();
-    const dec = new TextDecoder();
-    const ticket = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
-    const nonce = 'synthetic-review-nonce';
-
-    async function makePeerCrypto(dir) {
-      const key = await crypto.subtle.importKey('raw', enc.encode(ticket), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-      const bits = await crypto.subtle.sign('HMAC', key, enc.encode('BearDesk/1/' + dir + '/' + nonce));
-      const encrypt = dir === 'out';
-      const aes = await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, [encrypt ? 'encrypt' : 'decrypt']);
-      let seq = 0n;
-      return async data => {
-        const iv = new Uint8Array(12);
-        new DataView(iv.buffer).setBigUint64(4, ++seq);
-        if (!encrypt) return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aes, data.subarray(12)));
-        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, data);
-        const out = new Uint8Array(12 + ct.byteLength);
-        out.set(iv); out.set(new Uint8Array(ct), 12);
-        return out;
-      };
-    }
-
-    function paintSyntheticDesktop(w, h, tick) {
-      const cv = document.createElement('canvas');
-      cv.width = w; cv.height = h;
-      const g = cv.getContext('2d');
-      const grad = g.createLinearGradient(0, 0, w, h);
-      grad.addColorStop(0, '#163547');
-      grad.addColorStop(0.55, '#27596f');
-      grad.addColorStop(1, '#3b7f82');
-      g.fillStyle = grad;
-      g.fillRect(0, 0, w, h);
-
-      // Top status bar
-      g.fillStyle = 'rgba(245, 249, 250, 0.92)';
-      g.fillRect(0, 0, w, 44);
-      g.fillStyle = '#182b33';
-      g.font = '600 20px sans-serif';
-      g.fillText(${JSON.stringify(name)} + ' · 合成普通桌面', 28, 29);
-      g.fillStyle = '#117f70';
-      g.fillText('已授权 · 帧 #' + tick, w - 210, 29);
-
-      // Synthetic document card
-      g.fillStyle = '#fffdf8';
-      g.beginPath();
-      g.roundRect(140, 120, 860, 560, 18);
-      g.fill();
-      g.fillStyle = '#ece9e1';
-      g.fillRect(140, 120, 860, 56);
-      g.fillStyle = '#ef7b6c'; g.beginPath(); g.arc(178, 148, 9, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#f0ba47'; g.beginPath(); g.arc(208, 148, 9, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#62ba78'; g.beginPath(); g.arc(238, 148, 9, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#243033';
-      g.font = '600 36px sans-serif';
-      g.fillText('BearDesk 独立页合成桌面', 190, 246);
-      g.fillStyle = '#5c6b6a';
-      g.font = '24px sans-serif';
-      g.fillText('仅用于离线浏览器交互与视觉验收，不连接真机', 190, 296);
-
-      // Animated motion indicator bar
-      const barX = 190 + ((tick * 36) % 520);
-      g.fillStyle = '#e5f2ee';
-      g.fillRect(190, 345, 720, 54);
-      g.fillStyle = '#117f70';
-      g.fillRect(barX, 345, 200, 54);
-      g.fillStyle = '#ffffff';
-      g.font = '600 22px monospace';
-      g.fillText('60Hz SYNC', barX + 36, 380);
-
-      // Right info panel
-      g.fillStyle = 'rgba(255,255,255,0.14)';
-      g.beginPath();
-      g.roundRect(1080, 120, 680, 560, 18);
-      g.fill();
-      g.fillStyle = '#edf7f5';
-      g.font = '600 28px sans-serif';
-      g.fillText('双向快捷键与文件面板已就绪', 1126, 194);
-      g.font = '22px sans-serif';
-      g.fillStyle = 'rgba(237,247,245,0.86)';
-      g.fillText('• 默认按授权直接进入控制', 1126, 256);
-      g.fillText('• 支持文件上传 / 拖拽上传 / 下载', 1126, 304);
-      g.fillText('• Win / Mac 复制粘贴撤销重做自动映射', 1126, 352);
-      g.fillText('• 竖屏可一键铺满高度', 1126, 400);
-
-      // Dock bar
-      g.fillStyle = 'rgba(255,255,255,0.22)';
-      g.beginPath();
-      g.roundRect(620, h - 110, 680, 82, 24);
-      g.fill();
-      const colors = ['#55b7f5', '#2ec97f', '#f4b942', '#eb6a5a', '#7c8ef5', '#344756'];
-      colors.forEach((c, i) => {
-        g.fillStyle = c;
-        g.beginPath();
-        g.roundRect(664 + i * 102, h - 94, 54, 54, 14);
-        g.fill();
-      });
-      return cv;
-    }
-
-    let frameTick = 0;
-    window.EncodedVideoChunk = class SyntheticChunk {
-      constructor(init) { Object.assign(this, init); }
-    };
-    window.VideoDecoder = class SyntheticDecoder {
-      constructor({ output }) {
-        this._output = output;
-        this.state = 'unconfigured';
-        this.decodeQueueSize = 0;
-      }
-      configure() { this.state = 'configured'; }
-      decode(chunk) {
-        const tick = ++frameTick;
-        queueMicrotask(() => {
-          if (this.state === 'closed') return;
-          const img = paintSyntheticDesktop(1920, 1080, tick);
-          img.displayWidth = 1920;
-          img.displayHeight = 1080;
-          img.timestamp = chunk.timestamp;
-          img.close = () => {};
-          this._output(img);
-        });
-      }
-      close() { this.state = 'closed'; }
-    };
-
-    const RealWS = window.WebSocket;
-    window.__bdSentHost = [];
-    window.WebSocket = class MockNativeWS {
-      constructor(url) {
-        if (!String(url).includes('/desktop/native')) return new RealWS(url);
-        this.url = url;
-        this.readyState = 1;
-        this.binaryType = '';
-        this._closed = false;
-        this._listeners = new Map();
-        queueMicrotask(() => this.onopen?.());
-      }
-      addEventListener(t, fn) {
-        const list = this._listeners.get(t) || [];
-        list.push(fn); this._listeners.set(t, list);
-      }
-      close() {
-        if (this._closed) return;
-        this._closed = true;
-        this.readyState = 3;
-        clearInterval(this._timer);
-      }
-      async send(data) {
-        if (typeof data === 'string') {
-          const msg = JSON.parse(data);
-          if (msg.t === 'open') {
-            if (${JSON.stringify(mode)} === 'error') {
-              queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ t: 'error', message: ${JSON.stringify(errorMsg)}, code: ${JSON.stringify(errorCode)} }) }));
-              return;
-            }
-            this._seal = await makePeerCrypto('out');
-            this._open = await makePeerCrypto('in');
-            this.onmessage?.({ data: JSON.stringify({ t: 'hello', ticket, nonce, rtc: false }) });
-          }
-          return;
-        }
-        if (!this._open || this._closed) return;
-        const plain = dec.decode(await this._open(new Uint8Array(data)));
-        if (plain === 'start') {
-          const sendJson = async obj => {
-            if (this._closed) return;
-            const raw = enc.encode(JSON.stringify(obj));
-            const pkt = new Uint8Array(1 + raw.length);
-            pkt[0] = 3; pkt.set(raw, 1);
-            this.onmessage?.({ data: (await this._seal(pkt)).buffer });
-          };
-          const sendFrame = async () => {
-            if (this._closed) return;
-            const idr = new Uint8Array([0,0,0,1,0x67,0x42,0xe0,0x1f,0,0,0,1,0x68,0xce,0x38,0x80,0,0,0,1,0x65,0x88]);
-            const pkt = new Uint8Array(1 + idr.length);
-            pkt[0] = 1; pkt.set(idr, 1);
-            this.onmessage?.({ data: (await this._seal(pkt)).buffer });
-          };
-          await sendJson({ t: 'policy', name: ${JSON.stringify(name)}, platform: ${JSON.stringify(platform)}, control: ${Boolean(control)} });
-          await sendJson({
-            t: 'display',
-            monitors: [{ name: '主显示器', width: 1920, height: 1080 }, { name: '扩展屏', width: 2560, height: 1440 }],
-            monitor: 0, width: 1920, height: 1080, encoder: 'Synthetic-H264', audio: true, control: ${Boolean(control)},
-          });
-          await sendJson({ t: 'stats', rtt: 4, kbps: 4200, fps: 30, dropped: 0 });
-          await sendFrame();
-          this._timer = setInterval(() => { void sendFrame(); }, 120);
-        } else {
-          try { window.__bdSentHost.push(JSON.parse(plain)); } catch {}
-        }
-      }
-    };
-  })();
-  `;
-}
 
 async function openScenario(browser, base, { width, height, dark = false, touch = false, cfg = {}, env = {} }) {
   const context = await browser.newContext({
@@ -339,6 +143,104 @@ test('BearDesk desktop & mobile (390px), light & dark, files, shortcuts, portrai
     assert.equal(ok, true, 'page should have no horizontal overflow');
   };
 
+  {
+    const {page, context} = await openScenario(browser, server.base, {
+      width: 1400, height: 900, cfg: {client: true, serverId: 'office'},
+      env: {viewport: true, monitorWidth: 2560, monitorHeight: 1440},
+    });
+    await page.waitForFunction(() => window.__sizes.length && window.__bdSentHost.some(m => m.t === 'config'));
+    assert.deepEqual(await page.evaluate(() => window.__sizes.at(-1).slice(0, 3)), ['native', 2560, 1440]);
+    await page.setViewportSize({width: 950, height: 700});
+    await page.waitForTimeout(650);
+    assert.ok(await page.evaluate(() => window.__bdSentHost.every(m => !m.viewportWidth && !m.viewportHeight)));
+    await page.locator('.bd-header .bd-scale select').selectOption('0.75');
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('.bd-header .bd-scale select')?.value === '0.75');
+    assert.equal(await page.evaluate(() => localStorage.getItem('openbear.beardesk.desktop')), null);
+    await page.evaluate(() => localStorage.setItem('openbear.obd.display.native.office', JSON.stringify({monitor: 7, height: 720})));
+    await page.reload();
+    await page.waitForFunction(() => window.__sizes.length && window.__bdSentHost.some(m => m.t === 'config'));
+    const first = await page.evaluate(() => window.__bdSentHost.find(m => m.t === 'config'));
+    assert.deepEqual([first.monitor, first.height, first.viewportWidth], [0, 720, undefined]);
+    await context.close();
+  }
+
+  // Profiles share an origin, not their controls. Hidden tabs send pause
+  // before their first config and catch up with a keyframe on resume.
+  {
+    const { page, context, errors } = await openScenario(browser, server.base, { width: 390, height: 844, env: { viewport: true } });
+    const config = () => page.evaluate(() => window.__bdSentHost.find(m => m.t === 'config'));
+    const ready = () => page.waitForFunction(() => window.__bdSentHost.some(m => m.t === 'config'));
+    await ready();
+    assert.ok((await config()).viewportWidth);
+    await page.getByRole('button', { name: '直点', exact: true }).click();
+    await page.getByRole('button', { name: '画面设置' }).click();
+    await page.getByRole('combobox', { name: '画质与码率' }).selectOption('9000');
+    await page.getByRole('combobox', { name: '视频分辨率上限' }).selectOption('720');
+    await page.getByRole('button', { name: '45', exact: true }).click();
+    await page.getByRole('button', { name: '远程分辨率跟随窗口' }).click();
+    await page.reload();
+    await ready();
+    const phone = await config();
+    assert.deepEqual([phone.kbps, phone.fps, phone.height, phone.viewportWidth], [9000, 45, 720, undefined]);
+    await page.getByRole('button', { name: '触控板', exact: true }).waitFor();
+    await page.setViewportSize({ width: 1480, height: 1000 });
+    await page.evaluate(() => localStorage.setItem('openbear.beardesk.desktop', JSON.stringify({ kbps: 9999, fps: '60', followWindow: 'no', height: -1 })));
+    await page.addInitScript(() => Object.defineProperty(document, 'hidden', { configurable: true, value: true }));
+    await page.reload();
+    await ready();
+    const desktop = await config();
+    assert.deepEqual([desktop.kbps, desktop.fps, desktop.height], [4500, 30, 1080]);
+    const sent = await page.evaluate(() => window.__bdSentHost.map(m => m.t));
+    assert.ok(sent.indexOf('pause') >= 0 && sent.indexOf('pause') < sent.indexOf('config'));
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForFunction(() => window.__bdSentHost.some(m => m.t === 'pause' && !m.paused) && window.__bdSentHost.some(m => m.t === 'idr'));
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  for (const [width, height, touch, dark] of [[1718, 1270, false, false], [390, 844, true, true]]) {
+    const { context, page, errors } = await openScenario(browser, server.base, {
+      width, height, touch, dark, env: { viewport: true },
+    });
+    const expectConfig = async (kbps, fps, cap) => {
+      await page.waitForFunction(([k, f, h]) => {
+        const c = window.__bdSentHost.filter(m => m.t === 'config').at(-1);
+        return c?.viewportWidth && c.kbps === k && c.fps === f && c.height === h;
+      }, [kbps, fps, cap], { timeout: 4000 });
+    };
+    await expectConfig(4500, 30, touch ? 1080 : 1440);
+    await page.getByRole('button', { name: '画面设置' }).click();
+    const cap = page.getByRole('combobox', { name: '视频分辨率上限' });
+    const quality = page.getByRole('combobox', { name: '画质与码率' });
+    await quality.selectOption('2000');
+    await expectConfig(2000, 30, 1080);
+    await quality.selectOption('9000');
+    await expectConfig(9000, 30, 1440);
+    await quality.selectOption('16000');
+    await expectConfig(16000, 30, 2160);
+    await page.getByRole('button', { name: '60', exact: true }).click();
+    await expectConfig(16000, 60, 2160);
+    await assertNoHorizontalOverflow(page);
+    await shot(page, `quality-${width}`);
+    await cap.selectOption('720');
+    await expectConfig(16000, 60, 720);
+    await quality.selectOption('4500');
+    await expectConfig(4500, 60, 720);
+    await cap.selectOption('0');
+    await expectConfig(4500, 60, touch ? 1080 : 1440);
+    await page.getByRole('button', { name: '30', exact: true }).click();
+    await page.getByRole('button', { name: '关闭面板' }).click();
+    await page.locator('.bd-footer button').first().click();
+    await page.getByText('4.5 Mbps · 30 fps', { exact: true }).waitFor({ timeout: 3000 });
+    await shot(page, `quality-status-${width}`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
   // 1. Desktop 1440x900 light: default control + shortcuts sheet (macOS target)
   {
     const { context, page, errors } = await openScenario(browser, server.base, {
@@ -391,6 +293,59 @@ test('BearDesk desktop & mobile (390px), light & dark, files, shortcuts, portrai
     await context.close();
   }
 
+  for (const [width, height, dark] of [[1260, 800, false], [390, 844, true], [320, 680, false]]) {
+    const touch = width < 760;
+    const {context, page, errors} = await openScenario(browser, server.base, {
+      width, height, touch, dark, cfg: {serverId:'mac-guide', platform:'darwin', files:true, name:'Mac mini'},
+      env:{mode:'ok', control:true, platform:'darwin', name:'Mac mini'},
+    });
+    page.setDefaultTimeout(8000);
+    const reads = [];
+    let granted = false, opened = 0;
+    await page.route('**/api/servers/mac-guide/files**', async route => {
+      const req = route.request(), url = new URL(req.url());
+      if (url.pathname.endsWith('/access-guide')) {
+        assert.equal(req.method(), 'POST');
+        assert.deepEqual(req.postDataJSON(), {});
+        opened++;
+        return route.fulfill(opened === 1 ? {status:409, json:{error:'desktop_session_locked'}} : {json:{ok:true,opened:true}});
+      }
+      const path = url.searchParams.get('path');
+      reads.push(path);
+      if (path.endsWith('/Downloads') && !granted) return route.fulfill({status:403, json:{error:'permission_denied'}});
+      const names = path === '/Users' ? ['guest'] : path.endsWith('/Downloads') ? ['Projects'] : ['Desktop', 'Documents', 'Downloads', 'Library'];
+      return route.fulfill({json:{ok:true, path, entries:names.map(name=>({name,type:'dir',dir:true,mode:'0755',mtime:1765800000}))}});
+    });
+    await page.waitForSelector('.bd-control-btn[aria-pressed="true"]');
+    const files = touch ? page.locator('.bd-touchbar button', {hasText:'文件'}) : page.locator('button[aria-label="文件"]');
+    await files.click();
+    const folder = name => page.locator('.fb-row').filter({hasText:name});
+    await folder('guest').click(); await folder('Downloads').click();
+    const guide = page.getByRole('button',{name:'打开设置并定位节点'});
+    await guide.waitFor(); assert.equal(opened,0);
+    await shot(page, `access-${width}`);
+    assert.ok(await page.locator('.fb-access').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await guide.click(); await page.getByText(/远端 Mac 已锁屏/).waitFor();
+    await guide.click(); await page.locator('.bdf-layer').waitFor({state:'hidden'});
+    const retry = page.getByRole('button', {name:'重试打开 /Users/guest/Downloads'});
+    await retry.waitFor();
+    assert.equal(await page.locator('.bdf-backdrop').isVisible(), false);
+    assert.ok(await page.evaluate(() => !document.elementFromPoint(innerWidth / 2, innerHeight / 2).closest('.bdf-layer')));
+    await shot(page, `resume-${width}`);
+    assert.ok(await retry.evaluate(el => document.elementFromPoint(el.getBoundingClientRect().x + 15, el.getBoundingClientRect().y + 15)?.closest('button') === el));
+    if (!touch) {
+      await page.mouse.move(360, 350); await page.mouse.down();
+      await page.mouse.move(730, 425, {steps:5}); await page.mouse.up();
+      await page.waitForFunction(() => window.__bdSentHost.some(m => m.t === 'button' && !m.down));
+      assert.deepEqual(await page.evaluate(() => window.__bdSentHost.filter(m => m.t === 'button').map(m => m.down)), [true, false]);
+    }
+    granted=true; await retry.click(); await folder('Projects').waitFor();
+    await page.locator('.bdf-close').click(); await files.click(); await folder('Projects').waitFor();
+    assert.deepEqual(reads, ['/Users','/Users/guest','/Users/guest/Downloads','/Users/guest/Downloads','/Users/guest/Downloads']);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
   // 3. Desktop error state: explicit legacy protocol button without silent switch
   {
     const { context, page, errors } = await openScenario(browser, server.base, {
@@ -427,6 +382,116 @@ test('BearDesk desktop & mobile (390px), light & dark, files, shortcuts, portrai
     assert.equal(scaleLabel, '铺高');
     await assertNoHorizontalOverflow(page);
     await shot(page, 'phone-light-filled');
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // A new node advertises resizing; older nodes above keep their local fit controls.
+  {
+    const { context, page, errors } = await openScenario(browser, server.base, {
+      width: 390, height: 844, touch: true, env: { viewport: true, frameWidth: 1440 },
+    });
+    const resized = () => page.evaluate(() => window.__bdSentHost.filter(m => m.t === 'config' && m.viewportWidth));
+    await page.waitForFunction(() => window.__bdSentHost.some(m => m.viewportWidth && m.viewportHeight > m.viewportWidth));
+    await page.waitForSelector('.bd-surface:not([hidden])');
+    assert.equal(await page.locator('.bd-phone-zoom .bd-scale span').textContent(), '随窗');
+    const wholeDesktop = () => page.locator('.bd-stage').evaluate(node => {
+      const stage = node.getBoundingClientRect();
+      const image = node.querySelector('.bd-surface').getBoundingClientRect();
+      const tip = node.querySelector('.bd-portrait-tip')?.getBoundingClientRect();
+      return image.width > 0 && image.height > 0 && image.left >= stage.left && image.top >= stage.top &&
+        image.right <= stage.right && image.bottom <= stage.bottom && (!tip || tip.top >= image.bottom);
+    });
+    assert.ok(await wholeDesktop());
+    await shot(page, 'phone-follow');
+    const cursor = page.locator('.bd-cursor');
+    await page.touchscreen.tap(150, 347);
+    assert.equal(await cursor.isVisible(), false);
+    const tipBox = await page.locator('.bd-portrait-btn').boundingBox();
+    const mode = page.locator('.bd-touchbar button').nth(1);
+    await mode.tap();
+    assert.equal(await cursor.isVisible(), true);
+    assert.equal(await page.locator('.bd-portrait-btn').count(), 0);
+    const cdp = await context.newCDPSession(page);
+    const touch = async (type, ...points) => {
+      await cdp.send('Input.dispatchTouchEvent', {type, touchPoints: points.map(([x, y], id) => ({id, x, y}))});
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    await page.evaluate(() => { window.__bdSentHost = []; });
+    const y = tipBox.y + tipBox.height / 2;
+    await touch('touchStart', [194, y]);
+    await touch('touchMove', [228, y]);
+    await touch('touchEnd');
+    await page.waitForFunction(() => window.__bdSentHost.some(m => m.t === 'move' && m.x > 0.5));
+    await touch('touchStart', [121, 97], [201, 97]);
+    await touch('touchMove', [121, 66], [201, 66]);
+    await touch('touchEnd');
+    await page.waitForFunction(() => window.__bdSentHost.some(m => m.t === 'wheel' && m.dy > 0));
+    await page.touchscreen.tap(95, 661);
+    await touch('touchStart', [95, 661]);
+    await touch('touchMove', [119, 640]);
+    await touch('touchEnd');
+    await page.waitForFunction(() => window.__bdSentHost.filter(m => m.t === 'button').length >= 4);
+    assert.deepEqual(await page.evaluate(() => window.__bdSentHost.filter(m => m.t === 'button').map(m => m.down)), [true, false, true, false]);
+    await shot(page, 'phone-pad');
+    await mode.tap();
+    assert.equal(await cursor.isVisible(), false);
+    const before = (await resized()).length;
+    await page.setViewportSize({ width: 680, height: 390 });
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.waitForFunction(() => window.__bdSentHost.some(m => m.viewportWidth > m.viewportHeight));
+    assert.equal((await resized()).length, before + 1);
+    assert.ok(await wholeDesktop());
+    const handle = page.getByRole('button', { name: '显示工具栏' });
+    assert.equal(await handle.isVisible(), true);
+    const stage = page.locator('.bd-stage');
+    const start = await stage.boundingBox();
+    assert.equal(start.height, 390);
+    const target = (await resized()).at(-1);
+    assert.deepEqual([target.viewportWidth, target.viewportHeight], [796, 400]);
+    assert.equal(await page.locator('.bd-header').isVisible(), false);
+    await shot(page, 'landscape-hidden');
+    await handle.tap();
+    assert.equal(await page.locator('.bd-header').isVisible(), true);
+    assert.deepEqual(await stage.boundingBox(), start);
+    await shot(page, 'landscape-overlay');
+    const sentCount = await page.evaluate(() => window.__bdSentHost.filter(m => m.t === 'button').length);
+    await page.touchscreen.tap(480, 160);
+    await handle.waitFor();
+    assert.equal(await page.evaluate(() => window.__bdSentHost.filter(m => m.t === 'button').length), sentCount);
+    assert.deepEqual(await stage.boundingBox(), start);
+    await handle.tap();
+    await mode.tap();
+    await page.getByRole('button', { name: '收起工具栏' }).tap();
+    await handle.waitFor();
+    const moveCount = () => page.evaluate(() => window.__bdSentHost.filter(m => m.t === 'move').length);
+    const beforeDrag = await moveCount();
+    await touch('touchStart', [51, 106]);
+    await touch('touchMove', [83, 110]);
+    await touch('touchEnd');
+    await touch('touchStart', [786, 120]);
+    await touch('touchMove', [760, 120]);
+    await touch('touchEnd');
+    assert.ok((await moveCount()) >= beforeDrag + 2);
+    await handle.tap();
+    await page.getByRole('button', { name: '键盘', exact: true }).tap();
+    await page.locator('.bd-modifiers').waitFor();
+    assert.equal(await page.locator('.bd-header').isVisible(), false);
+    await handle.tap();
+    await page.locator('.bd-modifiers').waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 1718, height: 1270 });
+    await page.waitForFunction(() => window.__bdSentHost.some(m => m.viewportWidth === 1718));
+    assert.ok(await wholeDesktop());
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: '仅看', exact: true }).click();
+    await page.waitForFunction(() => window.__bdSentHost.filter(m => m.t === 'config').at(-1)?.control === false);
+    assert.equal(await page.evaluate(() => window.__bdSentHost.filter(m => m.t === 'config').at(-1).viewportWidth), undefined);
+    await page.locator('.bd-control-btn').click();
+    await page.waitForFunction(() => window.__bdSentHost.filter(m => m.t === 'config').at(-1)?.viewportWidth);
+    await page.getByRole('button', { name: '画面设置' }).click();
+    await page.getByRole('button', { name: '远程分辨率跟随窗口' }).click();
+    await page.waitForFunction(() => !window.__bdSentHost.filter(m => m.t === 'config').at(-1)?.viewportWidth);
+    assert.equal(await page.locator('.bd-phone-zoom .bd-scale span').textContent(), '适应');
     assert.deepEqual(errors, []);
     await context.close();
   }

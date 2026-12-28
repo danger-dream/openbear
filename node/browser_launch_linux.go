@@ -110,15 +110,77 @@ func browserCanRun(exe string) bool {
 	}
 }
 
-// launchBrowser starts a headless browser connected through a pipe, so no
-// port is opened. A root node runs it as an unprivileged account to keep
-// Chrome's sandbox.
-func launchBrowser(ctx context.Context, exe, dir string) (*launched, error) {
-	credential, err := browserCredential(dir)
-	if err != nil {
-		return nil, err
+type browserDesktop struct {
+	credential *syscall.Credential
+	platform   string
+	env        []string
+}
+
+// Only a unique, local, unlocked logind seat is eligible. No xhost, socket
+// probing under /tmp, copied X cookies or imported process environments.
+func browserDisplay(s *obdLoginSession, run string) *browserDesktop {
+	if s == nil || s.Locked || s.account == nil {
+		return nil
 	}
-	profile, downloads, home := filepath.Join(dir, "profile"), filepath.Join(dir, "downloads"), filepath.Join(dir, "home")
+	cred, err := accountCredential(s.account)
+	if err != nil || cred.Gid == 0 || (os.Geteuid() != 0 && os.Geteuid() != int(cred.Uid)) {
+		return nil
+	}
+	var st unix.Stat_t
+	if unix.Lstat(run, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != cred.Uid || st.Mode&0o077 != 0 {
+		return nil
+	}
+	env := []string{"XDG_RUNTIME_DIR=" + run, "XDG_SESSION_TYPE=" + s.Kind}
+	switch s.Kind {
+	case "x11":
+		if !obdLocalDisplay.MatchString(s.display) {
+			return nil
+		}
+		// Only Chrome (already running as the login user) opens this file.
+		auth := filepath.Join(run, "gdm", "Xauthority")
+		if unix.Lstat(auth, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != cred.Uid {
+			auth = filepath.Join(s.Home, ".Xauthority")
+		}
+		env = append(env, "DISPLAY="+s.display, "XAUTHORITY="+auth)
+	case "wayland":
+		// Use only a login-owned compositor socket in the private runtime dir.
+		socket := ""
+		for _, name := range []string{"wayland-0", "wayland-1"} {
+			if unix.Lstat(filepath.Join(run, name), &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFSOCK && st.Uid == cred.Uid {
+				if socket != "" {
+					return nil // ambiguous compositor
+				}
+				socket = name
+			}
+		}
+		if socket == "" {
+			return nil
+		}
+		env = append(env, "WAYLAND_DISPLAY="+socket)
+	default:
+		return nil
+	}
+	return &browserDesktop{credential: cred, platform: s.Kind, env: env}
+}
+
+func linuxBrowserCommand(exe, dir string, desktop *browserDesktop) (*exec.Cmd, string, error) {
+	var credential *syscall.Credential
+	var err error
+	prefix := ""
+	if desktop == nil {
+		credential, err = browserCredential(dir)
+		if err != nil {
+			return nil, "", err
+		}
+	} else {
+		// A seat change must never hand another user's profile, HOME or
+		// downloads to this user, including the headless service's profile.
+		prefix = "desktop-" + strconv.Itoa(int(desktop.credential.Uid)) + "-"
+		if os.Geteuid() == 0 {
+			credential = desktop.credential
+		}
+	}
+	profile, downloads, home := filepath.Join(dir, prefix+"profile"), filepath.Join(dir, prefix+"downloads"), filepath.Join(dir, prefix+"home")
 	for _, d := range []string{profile, downloads, home} {
 		if credential != nil {
 			err = accountDir(dir, filepath.Base(d), int(credential.Uid), int(credential.Gid))
@@ -126,18 +188,48 @@ func launchBrowser(ctx context.Context, exe, dir string) (*launched, error) {
 			err = os.MkdirAll(d, 0o700)
 		}
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	if credential != nil {
+	if credential != nil && (desktop == nil || dir == browserDataDir(DefaultConfigPath)) {
 		os.Chmod(filepath.Dir(dir), 0o711)
 	}
-	uid := os.Geteuid()
-	if credential != nil {
-		uid = int(credential.Uid)
+	args := append(chromeArgs(profile, desktop == nil), "--remote-debugging-pipe")
+	env := []string{"HOME=" + home, "TMPDIR=" + home, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
+	if desktop != nil {
+		// Never force-release a desktop user's locks or kill a window.
+		args = append(args, "--ozone-platform="+desktop.platform, "--class=OpenBear-Browser", "--disable-sync", "--new-window", "about:blank")
+		env = append(env, desktop.env...)
+	} else {
+		uid := os.Geteuid()
+		if credential != nil {
+			uid = int(credential.Uid)
+		}
+		releaseProfile(profile, uid)
 	}
-	releaseProfile(profile, uid)
-	args := append(chromeArgs(profile, true), "--remote-debugging-pipe")
+	cmd := exec.Command(exe, args...)
+	cmd.Dir, cmd.Env = home, env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL, Credential: credential}
+	return cmd, downloads, nil
+}
+
+// A visible window and a display-less server use the same private pipe and
+// browser sandbox. An explicit service account keeps the old headless policy.
+func launchBrowser(ctx context.Context, exe, dir string) (*launched, error) {
+	var desktop *browserDesktop
+	if os.Getenv("OPENBEAR_BROWSER_USER") == "" {
+		if s, err := obdLogin(ctx); err == nil {
+			defer s.close()
+			desktop = browserDisplay(s, filepath.Join("/run/user", s.account.Uid))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cmd, downloads, err := linuxBrowserCommand(exe, dir, desktop)
+	if err != nil {
+		return nil, err
+	}
 	toBrowser, browserIn, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -157,12 +249,8 @@ func launchBrowser(ctx context.Context, exe, dir string) (*launched, error) {
 		}
 		return nil, err
 	}
-	cmd := exec.Command(exe, args...)
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
 	cmd.Stderr = errWrite
 	cmd.ExtraFiles = []*os.File{toBrowser, fromBrowser} // fd 3: commands in, fd 4: replies out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL, Credential: credential}
 	if err = cmd.Start(); err != nil {
 		for _, f := range []*os.File{toBrowser, browserIn, browserOut, fromBrowser, errRead, errWrite} {
 			f.Close()
@@ -187,7 +275,7 @@ func launchBrowser(ctx context.Context, exe, dir string) (*launched, error) {
 		browserOut.Close()
 	}
 	closer := closerFunc(func() error { browserIn.Close(); return browserOut.Close() })
-	return &launched{transport: browser.NewPipe(browserOut, browserIn, closer), downloads: downloads, headless: true, stop: stop, done: done,
+	return &launched{transport: browser.NewPipe(browserOut, browserIn, closer), downloads: downloads, headless: desktop == nil, stop: stop, done: done,
 		output: output.String}, nil
 }
 

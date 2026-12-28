@@ -1,7 +1,7 @@
 <script setup>
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch} from "vue";
 import {ElDialog} from "element-plus";
-import {ArrowLeft, Ellipsis} from '@lucide/vue';
+import {ArrowLeft, Ellipsis, Minus, Plus} from '@lucide/vue';
 import {Api} from '../api.js';
 import ConsoleMarkdown from "../views/consoleView/ConsoleMarkdown.vue";
 import ArtifactDownload from "./ArtifactDownload.vue";
@@ -106,7 +106,7 @@ async function loadSelected(force = false) {
 		const kind = artifactFormat(meta).kind;
 		// HTML execution is opt-in on first open; remember the user's mode per file/version.
 		saved = readingState(`${active.identity.key}:${meta.sha256 || ""}`, kind === "html" ? "source" : "preview");
-		mode.value = ["markdown", "html"].includes(kind) ? saved.mode : "source";
+		mode.value = selected.value.source ? "source" : ["markdown", "html"].includes(kind) ? saved.mode : "source";
 		wrap.value = saved.wrap;
 		if (["markdown", "html", "text", "code"].includes(kind)) {
 			const content = await loadArtifactText(active);
@@ -124,7 +124,7 @@ function show(event) {
 	if (!identity) return;
 	savePosition();
 	if (!opened.value) { opener = event.detail?.opener instanceof HTMLElement ? event.detail.opener : document.activeElement; maximized.value = false; }
-	selected.value = {identity, label: String(event.detail?.label || ""), snapshot: event.detail?.snapshot,
+	selected.value = {identity, source: event.detail?.source === true, label: String(event.detail?.label || ""), snapshot: event.detail?.snapshot,
 		resource: identity.resource ? event.detail?.resource : null};
 	record.value = artifactRecord(identity);
 	opened.value = true;
@@ -292,7 +292,7 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 			<span v-else-if="!diffAvailable || busy" class="artifact-preview-type">{{ busy ? '正在读取附件' : format.label }}</span>
 			<span v-if="format.sourceOnly" class="artifact-preview-source-note">仅显示源码，不执行内容</span>
 			<label v-if="['text', 'code'].includes(format.kind) || hasPreview && mode === 'source'" class="artifact-preview-wrap"><input v-model="wrap" type="checkbox" @change="savePosition">自动换行</label>
-			<div v-if="format.kind === 'image' && !busy" class="artifact-preview-zoom"><button type="button" aria-label="缩小图片" :disabled="imageLoading || imageFailed" @click="zoom(-.2)">−</button><button type="button" :disabled="imageLoading || imageFailed" @click="imageZoom = null">{{ imageZoom == null ? '适应窗口' : `${Math.round(imageZoom * 100)}%` }}</button><button type="button" aria-label="放大图片" :disabled="imageLoading || imageFailed" @click="zoom(.2)">＋</button><button type="button" aria-label="全屏手势看图" title="全屏手势看图" :disabled="imageLoading || imageFailed" @click="openImageFullscreen">全屏</button></div>
+			<div v-if="format.kind === 'image' && !busy" class="artifact-preview-zoom"><button type="button" aria-label="缩小图片" :disabled="imageLoading || imageFailed" @click="zoom(-.2)"><Minus class="ob-action-icon" aria-hidden="true"/></button><button type="button" :disabled="imageLoading || imageFailed" @click="imageZoom = null">{{ imageZoom == null ? '适应窗口' : `${Math.round(imageZoom * 100)}%` }}</button><button type="button" aria-label="放大图片" :disabled="imageLoading || imageFailed" @click="zoom(.2)"><Plus class="ob-action-icon" aria-hidden="true"/></button><button type="button" aria-label="全屏手势看图" title="全屏手势看图" :disabled="imageLoading || imageFailed" @click="openImageFullscreen">全屏</button></div>
 		</div>
 		<div ref="body" class="artifact-preview-body" :class="{'is-image': format.kind === 'image', 'is-media': isMedia, 'is-html': format.kind === 'html' && mode === 'preview' && !busy && !error}" :aria-busy="busy" @scroll="savePosition" @click="onContentClick">
 			<div v-if="busy" class="artifact-preview-empty" role="status"><span class="artifact-preview-spinner" aria-hidden="true"></span><strong>正在打开附件</strong><p>内容将在这里呈现，不会离开当前对话。</p></div>
@@ -335,20 +335,20 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 .artifact-preview-dialog.el-dialog.is-fullscreen { height: 100dvh; margin: 0; border-radius: 0; }
 .artifact-preview-dialog .el-dialog__header { flex: none; padding: 0; margin: 0; }
 .artifact-preview-dialog .el-dialog__body { display: flex; flex: 1; min-height: 0; flex-direction: column; padding: 0; color: var(--ob-text); }
-.artifact-preview-header { display: flex; align-items: center; gap: 12px; min-height: 82px; padding: 17px 23px; border-bottom: 1px solid var(--ob-border-soft); }
-.artifact-preview-mark { display: grid; place-items: center; flex: none; width: 38px; height: 43px; border-radius: 9px; background: var(--ob-surface-soft); color: var(--ob-blue); }
+.artifact-preview-header { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 12px 20px; border-bottom: 1px solid var(--ob-border-soft); }
+.artifact-preview-mark { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 9px; background: var(--ob-surface-soft); color: var(--ob-text-subtle); }
 .artifact-preview-mark svg { width: 23px; height: 23px; }
 .artifact-preview-heading { flex: 1; min-width: 0; }
-.artifact-preview-heading h2 { overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.6; font-weight: 660; color: var(--ob-text-strong); }
-.artifact-preview-heading p { overflow: hidden; margin: 3px 0 0; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 1.5; color: var(--ob-text-subtle); }
+.artifact-preview-heading h2 { overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.6; font-weight: 600; color: var(--ob-text-strong); }
+.artifact-preview-heading p { overflow: hidden; margin: 3px 0 0; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.5; color: var(--ob-text-subtle); }
 .artifact-preview-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 .artifact-preview-action { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 8px; background: transparent; color: var(--ob-text-subtle); cursor: pointer; }
 .artifact-preview-action svg { width: 18px; height: 18px; }
 .artifact-preview-action:hover { background: var(--ob-surface-soft); color: var(--ob-text-strong); }
-.artifact-preview-toolbar { display: flex; flex: none; align-items: center; gap: 12px; min-height: 49px; padding: 8px 24px; border-bottom: 1px solid var(--ob-border-soft); background: var(--ob-surface); }
-.artifact-preview-tabs { display: flex; padding: 3px; gap: 2px; border-radius: 8px; background: var(--ob-surface-soft); }
-.artifact-preview-tabs button { padding: 5px 12px; border: 0; border-radius: 5px; background: transparent; color: var(--ob-text-subtle); font-size: 11px; line-height: 1.4; cursor: pointer; }
-.artifact-preview-tabs button.active { color: var(--ob-text-strong); background: var(--ob-surface-raised); box-shadow: 0 1px 3px rgb(0 0 0 / 7%); }
+.artifact-preview-toolbar { display: flex; flex: none; align-items: center; gap: 12px; min-height: 46px; padding: 6px 20px; border-bottom: 1px solid var(--ob-border-soft); background: var(--ob-surface); }
+.artifact-preview-tabs { display: flex; gap: 2px; }
+.artifact-preview-tabs button { padding: 6px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.4; cursor: pointer; }
+.artifact-preview-tabs button.active { color: var(--ob-text-strong); background: var(--ob-chat-selected); font-weight: 600; }
 .artifact-preview-type { color: var(--ob-text-subtle); font-size: 11px; font-weight: 600; letter-spacing: .035em; }
 .artifact-preview-source-note { color: var(--ob-text-muted); font-size: 11px; }
 .artifact-preview-wrap { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--ob-text-subtle); font-size: 11px; cursor: pointer; }
@@ -360,15 +360,15 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 .artifact-preview-document { max-width: 880px; padding: 25px 38px 50px; margin: 0 auto; font-size: 14px; line-height: 1.85; overflow-wrap: anywhere; }
 .artifact-preview-document .bear-md > :first-child { margin-top: 0; }
 .artifact-preview-source { min-height: 100%; padding: 22px 28px 42px; }
-.artifact-preview-source pre { margin: 0; padding: 0; border: 0; white-space: pre; tab-size: 4; font: 12px/1.85 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ob-text); }
+.artifact-preview-source pre { margin: 0; padding: 0; border: 0; white-space: pre; tab-size: 4; font: 12px/1.85 var(--ob-font-mono); color: var(--ob-text); }
 .artifact-preview-source pre.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; }
 .artifact-preview-source code.hljs { padding: 0; background: transparent; font: inherit; }
 .artifact-preview-large-note { margin: 0 0 12px; color: var(--ob-text-muted); font-size: 11px; }
 .artifact-preview-empty { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; min-height: 100%; padding: 45px 30px; text-align: center; }
-.artifact-preview-empty strong { color: var(--ob-text-strong); font-size: 15px; font-weight: 580; }
+.artifact-preview-empty strong { color: var(--ob-text-strong); font-size: 15px; font-weight: 600; }
 .artifact-preview-empty p { max-width: 440px; margin: 0; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.8; }
 .artifact-preview-empty > button, .artifact-preview-empty > a { margin-top: 5px; padding: 8px 17px; border: 1px solid var(--ob-border); border-radius: 8px; background: var(--ob-surface-soft); color: var(--ob-blue); text-decoration: none; font-size: 12px; cursor: pointer; }
-.artifact-preview-file-type { padding: 8px 13px; border: 1px solid var(--ob-border); border-radius: 8px; font: 11px ui-monospace, monospace; letter-spacing: .06em; color: var(--ob-text-muted); }
+.artifact-preview-file-type { padding: 8px 13px; border: 1px solid var(--ob-border); border-radius: 8px; font: 11px var(--ob-font-mono); letter-spacing: .06em; color: var(--ob-text-muted); }
 .artifact-preview-spinner { width: 22px; height: 22px; border: 2px solid var(--ob-border-soft); border-top-color: var(--ob-blue); border-radius: 50%; animation: artifact-spin .8s linear infinite; }
 .artifact-preview-body.is-image { background: var(--ob-bg); }
 .artifact-preview-body.is-html { overflow: hidden; scrollbar-gutter: auto; }
@@ -383,7 +383,7 @@ onBeforeUnmount(() => { savePosition(); generation++; window.removeEventListener
 .artifact-preview-audio-stage { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 14px; min-height: 100%; padding: 40px 24px; box-sizing: border-box; text-align: center; }
 .artifact-preview-audio-mark { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 16px; background: var(--ob-violet-soft); color: var(--ob-violet); }
 .artifact-preview-audio-mark svg { width: 30px; height: 30px; }
-.artifact-preview-audio-stage strong { max-width: 100%; color: var(--ob-text-strong); font-size: 14px; font-weight: 580; overflow-wrap: anywhere; }
+.artifact-preview-audio-stage strong { max-width: 100%; color: var(--ob-text-strong); font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .artifact-preview-audio-stage .audio-player { width: min(560px, 100%); }
 .artifact-preview-image-status { position: absolute; padding: 7px 12px; border-radius: 6px; background: var(--ob-surface); color: var(--ob-text-subtle); font-size: 12px; }
 .artifact-preview-footer { display: flex; flex: none; justify-content: space-between; gap: 12px; padding: 10px 24px; border-top: 1px solid var(--ob-border-soft); color: var(--ob-text-muted); font-size: 10px; line-height: 1.4; }

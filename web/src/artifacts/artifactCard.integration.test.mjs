@@ -7,7 +7,7 @@ import {createRenderer, h, nextTick} from "vue";
 import {artifactFromUrl, artifactRecord, clearArtifactCache} from "./artifactFiles.js";
 
 const compiled = filename => compileScript(parse(readFileSync(new URL(filename, import.meta.url), "utf8"), {filename}).descriptor, {id: filename, inlineTemplate: true}).content;
-const source = {card: compiled("ArtifactCard.vue"), audio: compiled("AudioPlayer.vue")};
+const source = {card: compiled("ArtifactCard.vue"), audio: compiled("AudioPlayer.vue"), surface: compiled("MediaSurface.vue")};
 register(`data:text/javascript,${encodeURIComponent(`
  let component;
  export function initialize(source) { component = source; }
@@ -16,6 +16,8 @@ register(`data:text/javascript,${encodeURIComponent(`
   return next(specifier, context);
  }
  export function load(url, context, next) {
+  if (url.endsWith('/MediaSurface.vue')) return {format:'module',source:component.surface,shortCircuit:true};
+  if (url.endsWith('/MediaActionMenu.vue')) return {format:'module',source:'export default {render(){return null}}',shortCircuit:true};
   if (url.endsWith('/ArtifactCard.vue')) return {format:'module', source:component.card,shortCircuit:true};
   if (url.endsWith('/AudioPlayer.vue')) return {format:'module', source:component.audio,shortCircuit:true};
   return next(url, context);
@@ -107,7 +109,9 @@ for (const [ext, category] of [["pdf", "pdf"], ["docx", "document"], ["xlsx", "s
 
 test("playable audio plays in place outside the open button and falls back to download when the browser cannot decode it", async t => {
  const {root} = mount(t, metadata({fileName: "voice.mp3", mimeType: "audio/mpeg"}));
- assert.ok(find(root, "artifact-card--audio")); assert.ok(find(root, "has-player")); assert.match(text(root), /播放音频/);
+ assert.ok(find(root, "artifact-card--audio")); assert.ok(find(root, "has-player"));
+ assert.equal(find(root, "artifact-card-copy"), undefined);
+ assert.match(find(root, "media-more").props["aria-label"], /音频操作：测试附件/);
  const audio = walk(root).find(n => n.type === "audio");
  assert.equal(audio.props.src, href); assert.equal(audio.props.controls, undefined); assert.equal(audio.props.preload, "metadata");
  assert.match(find(root, "audio-player-toggle").props["aria-label"], /播放：测试附件/);
@@ -120,6 +124,8 @@ test("playable audio plays in place outside the open button and falls back to do
 test("playable video renders an inline player with controls outside the open button and still opens the preview from the card header", async t => {
  const {root} = mount(t, metadata({fileName: "clip.mp4", mimeType: "video/mp4"}));
  assert.ok(find(root, "artifact-card--video")); assert.ok(find(root, "has-thumbnail")); assert.ok(find(root, "has-player"));
+ assert.equal(find(root, "artifact-card-actions"), undefined);
+ assert.match(find(root, "media-more").props["aria-label"], /视频操作：测试附件/);
  const video = walk(root).find(n => n.type === "video");
  assert.equal(video.props.src, `${href}#t=0.1`); assert.equal(video.props.preload, "metadata");
  assert.equal(video.props.controls, ""); assert.equal(video.props.playsinline, "");
@@ -135,6 +141,29 @@ test("HTML has page/source affordance but does not embed executable content in t
  const {root} = mount(t, metadata({fileName: "page.html", mimeType: "text/html"}));
  assert.ok(find(root, "artifact-card--html")); assert.match(text(root), /页面 \/ 源码/);
  assert.equal(walk(root).some(n => ["img", "iframe", "script"].includes(n.type)), false);
+});
+
+test("desktop HTML opens an isolated window, keeping source, download and a fallback on the card", async t => {
+ const calls = [];
+ const content = '<!doctype html><button>试用</button>';
+ window.obd = {previewHtml: async (...args) => { calls.push(args); return calls.length === 1; }};
+ t.after(() => { delete window.obd; });
+ globalThis.fetch = async url => { assert.equal(url, identity.contentUrl); return new Response(content); };
+ const {root} = mount(t, metadata({fileName: 'demo.htm', mimeType: 'text/html'}));
+ assert.match(text(root), /新窗口打开/);
+ assert.equal(find(root, 'artifact-card-download').props.href, href+'?download=1');
+ const count = dispatched.length;
+ click(find(root, 'artifact-card-open'));
+ await new Promise(resolve => setImmediate(resolve));
+ assert.deepEqual(calls, [['demo.htm',content]]);
+ assert.equal(dispatched.length, count);
+ click(find(root, 'artifact-card-source'));
+ assert.equal(dispatched.at(-1).detail.source, true);
+ click(find(root, 'artifact-card-open'));
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(calls.length, 2);
+ assert.equal(dispatched.length, count + 2);
+ assert.equal(dispatched.at(-1).detail.href, identity.contentUrl);
 });
 
 test("offscreen cards stay lazy; metadata arrival updates the real type without remounting", async t => {

@@ -102,6 +102,28 @@ class Components:
             raise InstanceError('desktop_status_unknown', 502)
         return {'ok': True, 'sent': result.get('sent') is True}
 
+    async def file_guide(self, owner, sid):
+        from app.servers.desktop_user import user_info
+
+        await self.service.registry.get(owner, sid)
+        session = self._current(sid, manage=False)
+        if install.platform_of(session.info) != 'darwin':
+            raise InstanceError('desktop_platform_unsupported', 409)
+        if not {'desktop.user', 'fs.accessGuide'}.issubset(session.features):
+            raise InstanceError('node_update_required', 409)
+        # The owner needs this while controlling the Mac, not just on an idle desktop.
+        if session.desktop_changing or sid in self.service.node_updates:
+            raise InstanceError('desktop_busy', 409)
+        info = await user_info({'service': self.service, 'owner': owner, 'serverId': sid})
+        if not info or info['kind'] != 'aqua' or self._current(sid, manage=False) is not session:
+            raise InstanceError('desktop_session_changed', 409)
+        if info['locked']:
+            raise InstanceError('desktop_session_locked', 409)
+        result = await self.service._node_call(owner, sid, 'fs.accessGuide', {'session': info['session']}, timeout=15)
+        if self._current(sid, manage=False) is not session or result.get('opened') is not True:
+            raise InstanceError('file_access_guide_failed', 502)
+        return {'ok': True, 'opened': True}
+
     async def install(self, owner, sid, *, enable=False, automatic=False):
         await self.service.registry.get(owner, sid)
         session = self._current(sid)

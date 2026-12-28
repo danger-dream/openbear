@@ -131,7 +131,7 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', syncPhone); docum
           <span class="dd-prov-count">{{ countOf(a.id) }}</span>
         </button>
         <button type="button" class="dd-prov dd-prov-add" :disabled="!data" @click="sheet = 'account'; settingsFor = ''">
-          <span class="dd-logo is-all" aria-hidden="true"><Plus :size="14" /></span><span class="dd-prov-name">添加服务商</span><span></span>
+          <span class="dd-logo is-all" aria-hidden="true"><Plus class="ob-action-icon" aria-hidden="true" /></span><span class="dd-prov-name">添加服务商</span><span></span>
         </button>
       </nav>
 
@@ -143,20 +143,20 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', syncPhone); docum
           <span class="dd-zones">{{ (account.zones || []).length ? `可管理：${account.zones.join('、')}` : '还没有列出可管理的域' }}</span>
           <span class="ob-grow" />
           <el-button :loading="checking" @click="checkAccount">测试连接</el-button>
-          <button type="button" class="ix-icon-button dd-gear" title="服务商设置" aria-label="服务商设置" @click="openSettings(account.id)"><Settings :size="16" /></button>
+          <button type="button" class="ix-icon-button dd-gear" title="服务商设置" aria-label="服务商设置" @click="openSettings(account.id)"><Settings class="ob-action-icon" aria-hidden="true" /></button>
         </div>
         <div class="dd-toolbar">
-          <label class="dd-search"><Search :size="15" aria-hidden="true" /><input v-model="view.query" v-bind="noAutofill" type="search" placeholder="搜索域名、节点或 IP" aria-label="搜索" /></label>
+          <label class="dd-search"><Search aria-hidden="true" class="ob-action-icon" /><input v-model="view.query" v-bind="noAutofill" type="search" placeholder="搜索域名、节点或 IP" aria-label="搜索" /></label>
           <div class="sv-ranges" role="tablist" aria-label="按状态筛选">
             <button type="button" role="tab" :aria-selected="view.filter === 'all'" @click="view.filter = 'all'">全部</button>
             <button type="button" role="tab" :aria-selected="view.filter === 'issue'" @click="view.filter = 'issue'">需要关注</button>
           </div>
           <span v-if="view.server" class="dd-chip"><span class="sv-flag" aria-hidden="true">{{ flag(serverNode?.region) }}</span>{{ serverNode?.name || '已删除的节点' }}
-            <button type="button" class="dd-chip-x" aria-label="不再按这台机器筛选" @click="clearServer"><X :size="13" /></button></span>
+            <button type="button" class="dd-chip-x" aria-label="不再按这台机器筛选" @click="clearServer"><X class="ob-action-icon" aria-hidden="true" /></button></span>
           <span class="ob-grow" />
           <span class="dd-total">{{ shown.length }} 条</span>
           <span class="dd-actions">
-            <el-button type="primary" :disabled="!data" @click="openAdd()"><Plus :size="15" aria-hidden="true" class="dd-btn-icon" />添加解析</el-button>
+            <el-button type="primary" :disabled="!data" @click="openAdd()"><Plus aria-hidden="true" class="ob-action-icon dd-btn-icon" />添加解析</el-button>
           </span>
         </div>
         <div class="dd-table-wrap">
@@ -170,7 +170,7 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', syncPhone); docum
                 <td class="dd-c-src"><span class="dd-src-node">{{ sourceParts(r, nodes).node }}</span> <span class="dd-src-how">· {{ sourceParts(r, nodes).how }}</span></td>
                 <td class="dd-c-val"><span class="dd-mobile-src">{{ sourceParts(r, nodes).node }} · {{ sourceParts(r, nodes).how }} · </span><span class="mono">{{ currentValue(r) }}</span></td>
                 <td class="dd-c-state"><span class="ix-pill" :data-tone="stateTone(r.state)">{{ r.stateText || r.state }}</span></td>
-                <td class="dd-c-go" aria-hidden="true"><ChevronRight :size="15" /></td>
+                <td class="dd-c-go" aria-hidden="true"><ChevronRight class="ob-action-icon" aria-hidden="true" /></td>
               </tr>
             </tbody>
           </table>

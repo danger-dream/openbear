@@ -1,0 +1,91 @@
+{
+  "update": [
+    {"when":{"pending":true}, "text":"重启客户端以更新 · {pending}"},
+    {"when":{"skipped":false,"state":["available","mismatch","runtime"]}, "text":"有可用更新…"},
+    {"text":"版本与更新…"}
+  ],
+  "common": [
+    {"command":"show", "label":"显示 OpenBear"},
+    {"command":"downloads", "label":[
+      {"when":{"downloads":true}, "text":"下载 · {downloads} 项进行中"},
+      {"text":"下载记录…"}
+    ]},
+    {"command":"settings", "label":"客户端设置…"},
+    {"command":"about", "label":"{update}"},
+    "separator",
+    {"command":"pair", "label":[
+      {"when":{"deferred":true}, "text":"关联待核对 · 本次使用主控"},
+      {"when":{"device":true}, "text":"当前电脑 · {deviceName}"},
+      {"text":"关联这台电脑…"}
+    ], "enabled":{"connected":true,"deferred":false,"pairing":false,"device":false}},
+    {"command":"notices", "label":"桌面通知"},
+    {"command":"start", "label":"开机启动", "enabled":{"packaged":true}},
+    {"command":"extension", "label":"浏览器扩展目录"},
+    "separator",
+    {"command":"logout", "label":"退出登录", "enabled":{"connected":true,"pairing":false}},
+    {"command":"forget", "label":"解除客户端绑定…", "enabled":{"bound":true,"pairing":false}}
+  ],
+  "tray": [
+    "common", "separator",
+    {"label":"OpenBear Desktop {version}", "enabled":false},
+    {"command":"quit", "label":"退出客户端"}
+  ],
+  "application": [
+    {"label":"OpenBear", "items":[
+      {"command":"about", "label":"关于 OpenBear Desktop"},
+      "separator", "common", "separator",
+      {"system":"hide", "label":"隐藏 OpenBear"},
+      {"system":"hideOthers", "label":"隐藏其他应用"},
+      {"system":"unhide", "label":"全部显示"},
+      "separator", {"system":"quit", "label":"退出 OpenBear"}
+    ]},
+    {"system":"edit", "label":"编辑"},
+    {"label":"显示", "items":[
+      {"system":"resetZoom", "label":"实际大小"},
+      {"system":"zoomIn", "label":"放大"},
+      {"system":"zoomOut", "label":"缩小"},
+      "separator", {"system":"fullscreen", "label":"切换全屏"}
+    ]},
+    {"system":"window", "label":"窗口", "items":[
+      {"system":"minimize", "label":"最小化"},
+      {"system":"zoom", "label":"缩放"},
+      {"system":"close", "label":"关闭窗口"},
+      "separator", {"system":"front", "label":"前置全部窗口"}
+    ]}
+  ],
+  "edit": {
+    "labels": {"undo":"撤销", "redo":"重做", "cut":"剪切", "copy":"复制", "paste":"粘贴", "selectAll":"全选"},
+    "editor": ["undo", "redo", "separator", "cut", "copy", "paste", "separator", "selectAll"],
+    "selection": ["copy"]
+  },
+  "shortcuts": {
+    "defaults": {
+      "toggle": {"code":"Space", "primary":true, "shift":true, "label":"唤起或隐藏主窗口"},
+      "newChat": {"code":"KeyN", "primary":true, "label":"新会话"},
+      "settings": {"code":"Comma", "primary":true, "label":"打开客户端设置"}
+    },
+    "fixed": {
+      "downloads": {"code":"KeyJ", "primary":true},
+      "close": {"code":"KeyW", "primary":true},
+      "quit": {"code":"KeyQ", "primary":true}
+    },
+    "reserved": ["close", "quit"],
+    "global": {"command":"toggle", "pauseDuring":["remote","recording"]},
+    "window": [
+      {"key":"settings", "command":"settings", "macMenu":true},
+      {"key":"downloads", "command":"downloads", "macMenu":true},
+      {"key":"close", "command":"close"},
+      {"key":"quit", "command":"quit", "platform":"linux"}
+    ],
+    "messages": {
+      "occupied":"唤起快捷键已被占用或系统不支持，请换一个组合键。",
+      "unknown":"未知快捷键。",
+      "combination":"请按住 {modifiers}，再按字母、数字、空格、逗号、句号、斜杠或 F1–F12。",
+      "modifiers":"Ctrl 或 Alt",
+      "macModifiers":"⌘、⌃ 或 ⌥",
+      "reserved":"该组合键用于系统或客户端常用操作，请换一个。",
+      "conflict":"该组合键已用于「{label}」。",
+      "invalid":"无效的组合键。"
+    }
+  }
+}

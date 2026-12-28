@@ -501,6 +501,8 @@ class _WebStreamRenderer:
     ) -> None:
         self.live = live
         self._artifact_rewriter = artifact_rewriter
+        self.presentations: dict[str, dict[str, Any]] = {}
+        self._published_displays: set[str] = set()
         self._footer = ""
         self._closed = False
         self._terminal_emitted = False
@@ -512,6 +514,7 @@ class _WebStreamRenderer:
         # The loop supplies cumulative snapshots. Keep completed display phases
         # intact and show only their new suffix after a phase/retry boundary.
         self._output_phase = ""
+        self._answer_phase = self._answer_boundary = ""
         self._snapshot_text = self._snapshot_reasoning = ""
         self._text_prefix = self._reasoning_prefix = ""
         # Per model call: a later call may follow a tool that rewrote the file.
@@ -705,8 +708,31 @@ class _WebStreamRenderer:
     async def on_status(self, status: str) -> None:
         await self.emit({"type": "status", "status": status})
 
+    async def on_answer_phase(self, phase: str, *, new_message: bool) -> None:
+        if new_message and self._answer_phase != phase:
+            await self._finish_output_phase()
+        self._answer_phase = phase if phase in ("commentary", "final_answer") else ""
+
+    def set_answer_boundary(self, reason: str) -> None:
+        self._answer_boundary = reason
+
+    def _answer_identity(self, *, final: bool) -> dict[str, str]:
+        reason = self._answer_boundary
+        identity = {"answerSource": "runtime", "answerType": "final" if final else "progress"}
+        if reason in ("work_items", "collab_receipt", "steering", "agent_wait", "repair", "continue"):
+            identity["continuationReason"] = reason
+        if reason == "incomplete":
+            identity["answerType"] = "incomplete"
+        elif self._answer_phase:
+            identity["answerSource"] = "provider"
+            identity["answerType"] = "final" if self._answer_phase == "final_answer" else "progress"
+        elif reason in ("work_items", "collab_receipt"):
+            identity["answerType"] = "candidate"
+        return identity
+
     async def on_model_start(self, *, retry: bool = False) -> None:
         await self._finish_output_phase()
+        self._answer_phase = self._answer_boundary = ""
         self._streamed_links = {}
         if not retry:
             self._snapshot_text = self._snapshot_reasoning = ""
@@ -735,6 +761,7 @@ class _WebStreamRenderer:
 
     async def on_retry_state(self, state: dict[str, Any]) -> None:
         if state.get("active"):
+            self._answer_boundary = "incomplete"
             await self._finish_output_phase()
         if not state.get("quiet"):
             await self.emit({"type": "retry_wait", "retry": dict(state)})
@@ -870,11 +897,30 @@ class _WebStreamRenderer:
         ):
             await self._flush_delta()
 
+    async def publish_presentation(self, display: dict[str, Any], turn_uuid: str) -> bool:
+        key = display["displayId"]
+        if key in self._published_displays:
+            return True
+        event = await self.emit({"type": "presentation", "turnUuid": turn_uuid, "display": display})
+        if event and event.get("opId") == "presentation:" + key:
+            self._published_displays.add(key)
+            return True
+        return False
+
     async def finalize(self, full_text: str, reasoning: str = "") -> None:
+        identity = self._answer_identity(final=True)
+        final = identity["answerType"] == "final"
+        displays = [d for d in self.presentations.values() if d.get("displayId") not in self._published_displays] if final else []
+        text = self._unshown_suffix(full_text, self._text_prefix)
+        if displays and not text.strip():
+            text = "\n\n".join(item["summary"] for item in displays)
         await self.emit({
-            "type": "final", "text": self._unshown_suffix(full_text, self._text_prefix),
+            "type": "final", **identity, "text": text,
+            **({"presentations": displays} if displays else {}),
             "reasoning": self._unshown_suffix(reasoning, self._reasoning_prefix), "footer": self._footer,
         })
+        if final:
+            self.presentations.clear()
         self._output_phase = ""
 
     async def finalize_notice(self, note: str) -> None:
@@ -892,11 +938,13 @@ class _WebStreamRenderer:
 
     async def cut(self, *, segment_boundary: bool = True) -> None:
         await self.emit({
-            "type": "cut",
+            "type": "cut", **self._answer_identity(final=False),
             "text": self._unshown_suffix(self._snapshot_text, self._text_prefix),
             "reasoning": self._unshown_suffix(self._snapshot_reasoning, self._reasoning_prefix),
             "segmentBoundary": segment_boundary,
         })
+        if self._unshown_suffix(self._snapshot_text, self._text_prefix):
+            self._answer_phase = self._answer_boundary = ""
         self._text_prefix, self._reasoning_prefix = self._snapshot_text, self._snapshot_reasoning
         self._output_phase = ""
 

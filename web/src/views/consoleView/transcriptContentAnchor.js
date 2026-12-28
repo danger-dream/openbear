@@ -62,9 +62,11 @@ export function captureTranscriptContentAnchor(turn, viewport, previous = null) 
 	const targetY = viewport.top + Math.min(80, viewport.height * 0.12);
 	const walker = doc.createTreeWalker(root, 4); // NodeFilter.SHOW_TEXT
 	let nearest = null;
+	// Every live range is updated on every later DOM removal. One per text node
+	// would make a long table take seconds to filter until they are collected.
+	const range = doc.createRange();
 	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 		if (!String(node.textContent || "").trim()) continue;
-		const range = doc.createRange();
 		range.selectNodeContents(node);
 		for (const rect of range.getClientRects()) {
 			if (rect.height <= 0 || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;

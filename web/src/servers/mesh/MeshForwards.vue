@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { Plus } from '@lucide/vue';
 import { mesh } from './meshStore.js';
 import { errorsUnder, fastProtoText, forwardAllowText, forwardLineText, forwardState, forwardTargetText, nameOf, nodeState, rowButton } from './meshHelpers.js';
 import MeshForwardEdit from './MeshForwardEdit.vue';
@@ -20,7 +21,7 @@ const stateOf = f => forwardState(mesh.data, f);
 <template>
   <section class="m3-pane" aria-label="端口转发">
     <header class="m3-pane-head"><h2>端口转发</h2><span class="ob-grow" />
-      <el-button size="small" type="primary" :disabled="members.length < 1" @click="editing = {create: true}">＋ 新建端口转发</el-button></header>
+      <el-button size="small" type="primary" :disabled="members.length < 1" @click="editing = {create: true}"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建端口转发</el-button></header>
     <p class="m3-lead">在<b>入口节点</b>上开一个端口，连进来的客户端被转到<b>目标节点</b>能访问的地址，默认是目标自己的 127.0.0.1。
       可以选走<b>组网</b>（加密，更安全）或<b>快速通道</b>（更快），线路由组网自动选、自动换。专线入口机上不用再跑 realm。</p>
     <ul class="m3-rows m3-rows-forwards" :class="{'is-phone': phone}">

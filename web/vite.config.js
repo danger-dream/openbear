@@ -1,9 +1,12 @@
-import { defineConfig } from "vite";
+import { build, defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 import { createBuildInfo } from "./buildIdentity.mjs";
 import { precompress } from "./precompress.mjs";
 import { buildOutput } from "./buildOutput.mjs";
+import { createRequire } from 'node:module';
+const {desktopSurface} = createRequire(import.meta.url)('./desktopFiles.cjs');
 import { globalComponents } from "./globalComponents.mjs";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -25,13 +28,39 @@ export function manualChunk(id) {
   if (/\/node_modules\/(?:vue|element-plus)\//.test(id)) return "vendor";
 }
 
+// Gateway visitors have no application session. Keep their two public files
+// independent of the console bundle, its bootstrap and its private asset URLs.
+export async function buildGuest() {
+  const {output} = await build({
+    root: webRoot, configFile: false, publicDir: false, logLevel: "warn", plugins: [vue()],
+    build: {
+      write: false, target: browserTargets, cssTarget: browserTargets, cssCodeSplit: false,
+      rollupOptions: {
+        input: `${webRoot}src/innerApps/share/guestEntry.js`,
+        output: {inlineDynamicImports: true, entryFileNames: "guest.js", assetFileNames: "guest.[ext]"},
+      },
+    },
+  });
+  if (output.map(item => item.fileName).sort().join() !== "guest.css,guest.js") throw new Error("Expected a standalone visitor bundle");
+  return output;
+}
+
 const buildIdentity = {
   name: "openbear-build-identity",
   transformIndexHtml() {
     return [{tag: "meta", attrs: {name: "openbear-build", content: buildInfo.buildId}, injectTo: "head"}];
   },
-  generateBundle() {
+  async generateBundle() {
+    for (const asset of await buildGuest()) {
+      this.emitFile({type: "asset", fileName: `inner-apps/${asset.fileName}`, source: asset.type === "chunk" ? asset.code : asset.source});
+    }
+    // Source edits for built-in views must work in installations without web/src.
+    for (const name of ['breakdown', 'compare', 'trend', 'relation', 'chart', 'styles', 'localSdk']) {
+      this.emitFile({type: 'asset', fileName: `inner-apps/${name}.js`, source: readFileSync(`${webRoot}src/innerApps/render/${name}.js`)});
+    }
+    this.emitFile({type: 'asset', fileName: 'inner-apps/tableValues.js', source: readFileSync(`${webRoot}src/tableValues.js`)});
     this.emitFile({type: "asset", fileName: "build-info.json", source: JSON.stringify(buildInfo) + "\n"});
+    this.emitFile({type: "asset", fileName: "assets/build-id.txt", source: buildInfo.buildId});
   },
 };
 
@@ -139,7 +168,7 @@ export function renderBuiltUrl(filename, {hostType}) {
 }
 
 export default defineConfig({
-  plugins: [vue(), globalComponents({srcDir: fileURLToPath(new URL("./src", import.meta.url))}), texmathWithoutKatex, buildIdentity, noVncCompat, resourceKeys, preloadApp, precompress(), buildOutput],
+  plugins: [vue(), globalComponents({srcDir: fileURLToPath(new URL("./src", import.meta.url))}), texmathWithoutKatex, buildIdentity, noVncCompat, resourceKeys, preloadApp, desktopSurface(buildInfo), precompress(), buildOutput],
   experimental: { renderBuiltUrl },
   define: {
     __OPENBEAR_BUILD_ID__: JSON.stringify(buildInfo.buildId),

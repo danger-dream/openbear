@@ -50,6 +50,11 @@ def atomic_json(path: Path, value) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def run_completed(value: dict) -> bool:
+    """Older runs could save completed at cleanup, before a required local dev commit."""
+    return bool(value.get("completed") and (not value.get("startsDevelopment") or value.get("development")))
+
+
 def process_ticks(pid: int) -> str | None:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
@@ -61,7 +66,7 @@ def process_ticks(pid: int) -> str | None:
 def clean_environment() -> dict[str, str]:
     # Docker/test children never receive the publisher's GitHub credential.
     return {k: v for k, v in os.environ.items()
-            if k not in {"GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS"}
+            if k not in {"GH_TOKEN", "GITHUB_TOKEN", "OPENBEAR_CLIENT_SIGNING_KEY", "GIT_ASKPASS", "SSH_ASKPASS"}
             and not k.startswith(("GIT_CONFIG_", "GIT_TRACE"))}
 
 
@@ -163,18 +168,28 @@ class State:
         with self.lock:
             atomic_json(self.directory / "state.json", self.value)
 
-    def execute(self, name: str, inputs, operation, *, valid=None):
+    def execute(self, name: str, inputs, operation, *, valid=None, reuse_only=False):
         key = fingerprint(inputs)
         with self.lock:
             stages = self.value.setdefault("stages", {})
             prior = stages.get(name, {})
+            if reuse_only and prior.get("status") in ("paused", "running"):
+                # Older clients archived the acceptance before refusing a rebuild.
+                # Only its last success can qualify; never search for an older match.
+                history = self.value.get("attempts", {}).get(name, [])
+                prior = next((r for r in reversed(history) if r.get("status") == "passed"), {})
             if prior.get("status") == "passed" and prior.get("fingerprint") == key:
                 result = prior["result"]
                 if valid is None or valid(result):
-                    prior["lastReusedAt"] = time.time()
+                    if prior is not stages[name]:
+                        self.value["attempts"][name].append(stages[name])
+                        stages[name] = prior.copy()
+                    stages[name]["lastReusedAt"] = time.time()
                     self.save()
                     print(f"[{name}] reuse verified result", flush=True)
                     return result
+            if reuse_only:
+                raise ReleaseError(f"{name}: Cannot rebuild after publication has started; restore accepted evidence", code=2)
             attempt = {"status": "running", "fingerprint": key, "startedAt": time.time()}
             if prior:
                 self.value.setdefault("attempts", {}).setdefault(name, []).append(prior)

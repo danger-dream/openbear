@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenBear · 标签页分享</title>
+  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="share.css">
+  <script src="share.js" defer></script>
+</head>
+<body data-state="idle">
+  <header>
+    <img src="icon.png" width="30" height="30" alt="">
+    <strong>OpenBear</strong>
+    <span id="state" role="status">未分享</span>
+  </header>
+  <main>
+    <div id="empty">
+      <svg width="64" height="50" fill="none" viewBox="0 0 64 50" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="3" width="58" height="44" rx="6"/>
+        <path d="M4 15h56M11 15V9h17v6"/>
+        <path d="M22 31h20m-7-7 7 7-7 7" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <h1 id="heading">只分享一个浏览器标签页</h1>
+      <p id="detail">在浏览器选择器中选择标签页，而非窗口或整个屏幕。</p>
+    </div>
+    <video hidden muted autoplay playsinline disablepictureinpicture disableremoteplayback></video>
+    <canvas hidden width="0" height="0" aria-label="等待确认的单帧预览"></canvas>
+  </main>
+  <p id="hint" role="status">分享前请移开表单、密码和私人信息。仅在此窗口预览，无音频，不录制，不自动发送。</p>
+  <label id="review" hidden><input id="safe" type="checkbox"> 我已核对画面，确认不含隐私或凭证</label>
+  <footer>
+    <button id="close">关闭窗口</button>
+    <button id="stop" hidden>停止分享</button>
+    <button id="choose" class="primary">选择标签页</button>
+    <button id="freeze" class="primary" hidden>截取这一帧并停止</button>
+    <button id="confirm" class="primary" hidden>确认复制图片</button>
+  </footer>
+</body>
+</html>

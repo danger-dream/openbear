@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from app.runtime.work_device import check_device_session
 from app.servers import compat
 from app.servers.front import FEATURE as TUNNEL_FEATURE, clean_status as front_status
 from app.webhooks.repository import one
@@ -789,6 +790,8 @@ class NodeHub:
             session.front_access = front_status(data.get('frontAccess'))
             session.greeted = True
             await self.service.node_hello(session.server_id, session.info, session.caps, session.version)
+            if data.get('confirmBuild') is True and session.build and not session.incompatible:
+                await session.channel.send_json({'t': 'build.confirmed', 'build': session.build})
         elif kind == 'ddns':
             if not session.incompatible:
                 await self.service.ddns.observe(session.server_id, data.get('obs'))
@@ -813,6 +816,7 @@ class NodeHub:
         session = self.sessions.get(server_id)
         if not session:
             raise LookupError('node_offline')
+        check_device_session(server_id, session)
         # Refused as the node would refuse a call it does not know, without sending it; but a
         # node that is behind can still be updated, the way out (its call stays the same in every protocol).
         if session.incompatible and not (method == UPDATE_METHOD and session.incompatible == NODE_OUTDATED):
@@ -861,6 +865,7 @@ class NodeHub:
             raise LookupError('node_offline')
         if session.incompatible:
             raise PermissionError(session.incompatible)
+        check_device_session(server_id, session)
         if TUNNEL_FEATURE not in session.features or not session.caps.get('exec'):
             raise PermissionError('capability_disabled')
         if getattr(sink, 'desktop_stream', False) and server_id in self.service.auto_dispatch:

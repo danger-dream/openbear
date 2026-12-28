@@ -341,9 +341,9 @@ func TestProtocolSamplesCoverEveryOneOnce(t *testing.T) {
 		"call:fs.edit/failures", "call:fs.edit/not_text", "call:fs.list", "call:fs.read", "call:fs.read/missing", "call:fs.stat", "call:fs.write",
 		"call:fs.write/partial", "call:fs.writeSafe", "call:fs.writeSafe/exists", "call:job.list", "call:job.start", "call:job.status", "call:job.stop", "call:no.such.method", "call:ping",
 		"call:uninstall", "call:update", "enroll:error", "enroll:request", "enroll:response", "entry", "info", "job", "msg:auth", "msg:auth.params",
-		"msg:call", "msg:challenge", "msg:close", "msg:config", "msg:hello", "msg:reply", "msg:reply/error", "msg:report", "msg:term.ack",
+		"msg:call", "msg:challenge", "msg:close", "msg:config", "msg:hello", "msg:build.confirmed", "msg:reply", "msg:reply/error", "msg:report", "msg:term.ack",
 		"msg:term.close", "msg:term.closed", "msg:term.open", "msg:term.opened", "msg:term.resize", "msg:welcome", "refusal:capability_disabled",
-		"call:front.serve", "frontAccess", "msg:term.open/dial", "call:desktop.status", "call:desktop.guide"}
+		"call:front.serve", "frontAccess", "msg:term.open/dial", "call:desktop.status", "call:desktop.guide", "call:fs.accessGuide"}
 	sort.Strings(want)
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("samples changed: have %v\nchecked %v", names, want)
@@ -351,6 +351,7 @@ func TestProtocolSamplesCoverEveryOneOnce(t *testing.T) {
 }
 
 func TestProtocolSamplesHandshakeHelloAndReport(t *testing.T) {
+	mustMatch(t, "controller confirmation", map[string]any{"t": "build.confirmed", "build": fmt.Sprintf("%064x", 1)}, sample(t, "msg:build.confirmed", nil))
 	f := sampledFakeController(t)
 	f.welcome = func(base []byte, auth map[string]any) map[string]any {
 		bound := paramsBase(base, []byte(auth["params"].(string)))
@@ -405,6 +406,22 @@ func TestProtocolSamplesDecodeIntoTheNodesTypes(t *testing.T) {
 		}
 		decodeStrictly(t, name, m, &envelope{})
 	}
+}
+
+func TestProtocolSamplesFileAccessGuide(t *testing.T) {
+	s := sample(t, "call:fs.accessGuide", nil).(map[string]any)
+	var p obdRequest
+	decodeStrictly(t, "fs.accessGuide params", s["params"], &p)
+	if p.Session == "" || len(s["params"].(map[string]any)) != 1 {
+		t.Fatal("file access guide only accepts a desktop session")
+	}
+	// Check the receipt without opening System Settings on the test host.
+	job := obdJob{Method: "fs.accessGuide", Params: p}
+	result, err := job.result(obdReply{Done: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMatch(t, job.Method, result, s["result"])
 }
 
 func TestProtocolSamplesCalls(t *testing.T) {

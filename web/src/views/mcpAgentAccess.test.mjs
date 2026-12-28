@@ -23,9 +23,13 @@ function page(name, overrides = {}) {
     requests.push({method, args: clone(args)});
     return method in target ? target[method](...args) : Promise.resolve({ok: true, items: [], groups: []});
   }; }});
-  const context = vm.createContext({...Vue, onMounted: () => {}, defineEmits: () => () => {}, Api: api,
+  const context = vm.createContext({...Vue, onMounted: () => {}, defineProps: () => ({desktopSettings:false}), defineEmits: () => () => {}, Api: api,
     apiError: e => e.message, ElMessage: Object.fromEntries(['success', 'warning', 'error'].map(kind => [kind, text => notices.push({kind, text})])),
     ElMessageBox: {confirm: async () => {}, prompt: async () => ({})}});
+  if (name === 'RathAgents') {
+    const helpers = fs.readFileSync(new URL('./desktopAdmin/useAdminPage.js', import.meta.url), 'utf8');
+    vm.runInContext(helpers.replace(/^import .*;\n/gm, '').replaceAll('export function', 'function'), context);
+  }
   vm.runInContext(code, context);
   return {requests, notices, template: descriptor.template.content,
     run: code => vm.runInContext(code, context),

@@ -31,7 +31,7 @@ async function closePreview() {
       :aria-expanded="previewOpen"
       @click.stop="openPreview"
     >
-      <BearLogo />
+      <BearLogo class="bear-logo-inline" />
     </button>
     <ElImageViewer
       v-if="previewOpen"

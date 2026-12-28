@@ -253,7 +253,7 @@ func configureMFT(mft *comObj, name string, isHW bool, width, height, fps, kbps 
 		enc.setCodecBool(&codecAPIAVLowLatencyMode, true)
 		enc.setCodecUI4(&codecAPIAVEncMPVDefaultBPicCount, 0)
 		enc.setCodecUI4(&codecAPIAVEncMPVGOPSize, uint32(max(fps*2, 30)))
-		// Rate control mode: 0 = CBR (keeps bitrate strictly bounded on WLAN/WAN).
+		// CBR targets an average, not a fixed size for each frame.
 		enc.setCodecUI4(&codecAPIAVEncCommonRateControl, 0)
 		enc.setCodecUI4(&codecAPIAVEncCommonMeanBitRate, uint32(kbps*1000))
 		enc.setCodecUI4(&codecAPIAVEncCommonMaxBitRate, uint32(kbps*1100))
@@ -318,6 +318,14 @@ func (e *mfH264Encoder) setCodecBool(api *guid, val bool) uint32 {
 	return e.codecAPI.call(9, uintptr(unsafe.Pointer(api)), uintptr(unsafe.Pointer(&v)))
 }
 
+// Both media types must describe the NV12 samples supplied by the converters.
+func setDesktopColor(mt *comObj) {
+	mt.call(21, uintptr(unsafe.Pointer(&mfMTNominalRange)), 2)     // MFNominalRange_16_235
+	mt.call(21, uintptr(unsafe.Pointer(&mfMTYUVMatrix)), 1)        // MFVideoTransferMatrix_BT709
+	mt.call(21, uintptr(unsafe.Pointer(&mfMTVideoPrimaries)), 2)   // MFVideoPrimaries_BT709
+	mt.call(21, uintptr(unsafe.Pointer(&mfMTTransferFunction)), 5) // MFVideoTransFunc_709
+}
+
 func (e *mfH264Encoder) setOutputType(profile uint32) error {
 	var mt *comObj
 	hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt)))
@@ -333,6 +341,7 @@ func (e *mfH264Encoder) setOutputType(profile uint32) error {
 	mt.call(22, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(packUint64(uint32(e.width), uint32(e.height))))
 	mt.call(22, uintptr(unsafe.Pointer(&mfMTFrameRate)), uintptr(packUint64(uint32(e.fps), 1)))
 	mt.call(22, uintptr(unsafe.Pointer(&mfMTPixelAspectRatio)), uintptr(packUint64(1, 1)))
+	setDesktopColor(mt)
 	mt.call(21, uintptr(unsafe.Pointer(&mfMTMPEG2Profile)), uintptr(profile))
 
 	if r := e.mft.call(16, uintptr(e.outStreamID), uintptr(unsafe.Pointer(mt)), 0); int32(r) < 0 {
@@ -355,6 +364,7 @@ func (e *mfH264Encoder) setInputType() error {
 	mt.call(22, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(packUint64(uint32(e.width), uint32(e.height))))
 	mt.call(22, uintptr(unsafe.Pointer(&mfMTFrameRate)), uintptr(packUint64(uint32(e.fps), 1)))
 	mt.call(22, uintptr(unsafe.Pointer(&mfMTPixelAspectRatio)), uintptr(packUint64(1, 1)))
+	setDesktopColor(mt)
 
 	if r := e.mft.call(15, uintptr(e.inStreamID), uintptr(unsafe.Pointer(mt)), 0); int32(r) < 0 {
 		return fmt.Errorf("SetInputType(NV12): 0x%08x", r)
@@ -367,24 +377,15 @@ func (e *mfH264Encoder) ForceKeyFrame() {
 	e.setCodecUI4(&codecAPIAVEncVideoForceKeyFrame, 1)
 }
 
-func (e *mfH264Encoder) SetBitrate(kbps int) {
-	if kbps == e.kbps || kbps < 250 {
-		return
+func (e *mfH264Encoder) SetBitrate(kbps int) bool {
+	if kbps == e.kbps {
+		return true
+	}
+	if kbps < 250 || int32(e.setCodecUI4(&codecAPIAVEncCommonMeanBitRate, uint32(kbps*1000))) < 0 {
+		return false
 	}
 	e.kbps = kbps
-	e.setCodecUI4(&codecAPIAVEncCommonMeanBitRate, uint32(kbps*1000))
-	e.setCodecUI4(&codecAPIAVEncCommonMaxBitRate, uint32(kbps*1500))
-}
-
-func (e *mfH264Encoder) SetHighQualityRefresh(high bool) {
-	if high {
-		e.setCodecUI4(&codecAPIAVEncCommonQuality, 92)
-		e.setCodecUI4(&codecAPIAVEncCommonMeanBitRate, uint32(min(e.kbps*2, 24000)*1000))
-		e.ForceKeyFrame()
-	} else {
-		e.setCodecUI4(&codecAPIAVEncCommonQuality, 75)
-		e.setCodecUI4(&codecAPIAVEncCommonMeanBitRate, uint32(e.kbps*1000))
-	}
+	return true
 }
 
 func (e *mfH264Encoder) UsesGPUSurface() bool {

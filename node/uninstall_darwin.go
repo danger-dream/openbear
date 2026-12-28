@@ -38,17 +38,20 @@ func Uninstall(configPath string, fromCLI bool) error {
 	if managed && !service {
 		exec.Command("launchctl", "bootout", "system/"+launchLabel).Run()
 	}
-	err := os.Remove(configPath)
+	err := removeNodeConfig(configPath, DefaultConfigPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	os.RemoveAll(browserDataDir(configPath))
 	os.RemoveAll(jobsDir(configPath))
+	os.Remove(filepath.Join(filepath.Dir(configPath), "node.log"))
+	os.Remove(filepath.Join(filepath.Dir(configPath), "node.log.1"))
 	os.Remove(filepath.Dir(configPath)) // only when empty
 	if managed {
 		os.Remove(plistPath)
 	}
 	if exe, err := os.Executable(); err == nil && exe == InstalledBinary {
+		RemoveReplaced(exe)
 		os.Remove(exe)
 	}
 	if service {

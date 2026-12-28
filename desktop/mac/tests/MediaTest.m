@@ -27,11 +27,11 @@ static NSDictionary *hardwareOnly(CFDictionaryRef options) {
 enum { W = 1920, H = 1080, FPS = 30, FRAMES = 2 * FPS, KBPS = 4500 };
 static double nowMS(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
 
-// NV12 video-range color bars with a moving checkerboard and progress strip.
+// BT.709 video-range color bars with a moving checkerboard and progress strip.
 static CVPixelBufferRef pattern(int frame) {
     static const uint8_t yuv[8][3] = {
-        {235,128,128}, {210,16,146}, {170,166,16}, {145,54,34},
-        {106,202,222}, {81,90,240}, {41,240,110}, {16,128,128}
+        {235,128,128}, {219,16,138}, {188,154,16}, {173,42,26},
+        {78,214,230}, {63,102,240}, {32,240,118}, {16,128,128}
     };
     NSDictionary *attrs = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}};
     CVPixelBufferRef buffer = NULL;
@@ -115,6 +115,15 @@ static void testVideo(void) {
                         double received = nowMS();
                         CHECK(!status && sample && !(flags & kVTEncodeInfo_FrameDropped),
                               "frame %d: status=%d flags=%u", frame, (int)status, (unsigned)flags);
+                        if (!frame) {
+                            CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sample);
+                            NSDictionary *tags = (__bridge NSDictionary *)CMFormatDescriptionGetExtensions(fmt);
+                            for (NSString *key in @[(__bridge NSString *)kCMFormatDescriptionExtension_ColorPrimaries,
+                                                     (__bridge NSString *)kCMFormatDescriptionExtension_TransferFunction,
+                                                     (__bridge NSString *)kCMFormatDescriptionExtension_YCbCrMatrix]) {
+                                CHECK([tags[key] isEqual:@"ITU_R_709_2"], "missing BT.709 %s", key.UTF8String);
+                            }
+                        }
                         units[frame] = annexB(sample);
                         latency[frame] = nowMS() - sent;
                         packTime[frame] = latency[frame] - (received - sent);

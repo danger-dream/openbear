@@ -123,11 +123,9 @@ async def admin_env(tmp_path):
         llm_factory=FakeProbeFactory(),
         mcp_reload_hook=reload_mcp,
     )  # type: ignore[arg-type]
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
-    key = await server.get_secret_key()
-    start = await client.post("/api/auth/login/start", json={"secret": key})
+    start = await client.post("/api/auth/login/start", json={})
     req_uuid = (await start.json())["requestUuid"]
     await server.decide_login_request(req_uuid, approved=True, decided_by=123)
     approved = await client.post(f"/api/auth/login/consume/{req_uuid}")

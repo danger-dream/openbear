@@ -31,6 +31,14 @@ def test_only_desktop_sources_and_resources_are_in_the_candidate():
     assert not any(candidate.valid_path('desktop/' + path) for path in (
         'bin/openbear-desktop-windows-amd64.zip', 'mac/build/app', 'bin/manifest.json', 'mac/identity.p12', 'bin/data.go'))
     resources = root / 'node/desktop'
+    vdd = resources / 'windows/vdd'
+    assert (vdd / 'LICENSE').is_file() and candidate.valid_path('node/desktop/windows/vdd/LICENSE')
+    assert not candidate.valid_path('node/desktop/windows/vdd/other.zip')
+    driver = vdd / 'usbmmidd-x64.zip'
+    assert candidate.valid_path(driver.relative_to(root).as_posix())
+    assert hashlib.sha256(driver.read_bytes()).hexdigest() in (vdd.parent / 'driver_windows.go').read_text()
+    with zipfile.ZipFile(driver) as archive:
+        assert set(archive.namelist()) == {'usbmmIdd.inf', 'usbmmidd.cat', 'x64/usbmmIdd.dll'}
     for path in resources.glob('*/assets/*'):
         assert candidate.valid_path(path.relative_to(root).as_posix())
     for arch, machine in [('amd64', 62), ('arm64', 183)]:

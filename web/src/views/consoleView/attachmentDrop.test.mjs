@@ -33,7 +33,7 @@ function harness(t) {
 	vm.runInContext(source.slice(source.indexOf('const attachmentDragActive ='), source.indexOf('const warnedMemoryOnlyDraftIds =')), ctx);
 	const bindings = vm.runInContext('({attachmentDrop, attachmentDragActive, attachmentDropBlockedReason})', ctx);
 	return {...state, ...bindings, warnings, previews, persisted, focuses,
-		view: () => render({attachmentDrop: bindings.attachmentDrop, attachmentDragActive: bindings.attachmentDragActive.value, attachmentDropBlockedReason: bindings.attachmentDropBlockedReason.value}, []),
+		view: () => render({appWorkspace: null, overviewFloating: false, attachmentDrop: bindings.attachmentDrop, attachmentDragActive: bindings.attachmentDragActive.value, attachmentDropBlockedReason: bindings.attachmentDropBlockedReason.value}, []),
 	};
 }
 function drag(transfer = {}) {

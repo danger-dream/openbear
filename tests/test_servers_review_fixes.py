@@ -257,7 +257,8 @@ async def test_ordinary_node_update_does_not_stop_background_jobs():
 @pytest.mark.parametrize('errexit', [False, True])
 def test_front_command_preserves_failure_status_and_cleans_temp(monkeypatch, tmp_path, mode, expected, errexit):
     fixture = 'echo fixture-ran\nexit ' + ('7' if mode in ('installer', 'cleanup') else '0') + '\n'
-    monkeypatch.setattr(install, 'script', lambda: fixture)
+    monkeypatch.setattr(install, 'manifest', lambda: {})
+    monkeypatch.setattr(install, 'SCRIPT', fixture)
     command = install.front_command('https://unused.invalid', 'fixture-code', pin='ab' * 32)
     # curl is always shadowed: no test reaches the network or runs an installer.
     shell = ('curl() { '

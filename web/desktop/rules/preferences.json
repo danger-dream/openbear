@@ -1,0 +1,26 @@
+{
+  "defaults": {
+    "notices": true,
+    "start": false,
+    "background": false,
+    "closeMode": "hide",
+    "rememberMain": true,
+    "rememberAux": true,
+    "rememberDesktop": true,
+    "completed": true,
+    "failed": true,
+    "waiting": true,
+    "display": "cursor",
+    "position": "bottom-right",
+    "duration": 8500,
+    "appearance": null
+  },
+  "themes": ["light", "dark", "auto"],
+  "displayLabel": {"template":"{index} · {name} ({width} × {height})", "unnamed":"显示器"},
+  "options": {
+    "closeMode": [["hide", "隐藏到托盘", "隐藏主窗口"], ["quit", "退出客户端"]],
+    "display": [["cursor", "鼠标所在屏幕"], ["primary", "主显示器"], ["window", "主窗口所在屏幕"]],
+    "position": [["top-left", "左上角"], ["top-right", "右上角"], ["bottom-left", "左下角"], ["bottom-right", "右下角"]],
+    "duration": [[3000, "3 秒"], [5000, "5 秒"], [8500, "8.5 秒"], [15000, "15 秒"], [30000, "30 秒"]]
+  }
+}

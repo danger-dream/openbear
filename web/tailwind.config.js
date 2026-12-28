@@ -36,7 +36,9 @@ export default {
         'ob-border-strong': border('border-strong'),
       },
       fontFamily: {
-        sf: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Text"', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],
+        sf: ['var(--ob-font-ui)'],
+        sans: ['var(--ob-font-ui)'],
+        mono: ['var(--ob-font-mono)'],
       },
     },
   },

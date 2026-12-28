@@ -1,0 +1,7 @@
+{
+  "routes": ["/", "/chat", "/memory", "/secrets", "/docs", "/notes", "/skills", "/mcp", "/settings", "/statistics", "/webhooks", "/cron", "/instances", "/servers", "/ddns"],
+  "reuse": {"page": "url", "desktop": "session", "guest": "url", "file": "never"},
+  "returnToOpener": ["desktop"],
+  "viewer": {"bar": 38, "guest": "分享的应用", "file": "附件预览"},
+  "directoryTitle": "选择工作目录"
+}

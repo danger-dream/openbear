@@ -471,7 +471,7 @@ func (e *engine) applyLocked(next *Config, reconfigure bool) error {
 	prevUnderlay := e.cfg.underlay
 	next.underlay = underlayFor(next, e.name)
 	if next.underlay != prevUnderlay {
-		e.events.add("mtu.own", next.underlay.describe(next.Network.MTU))
+		e.events.add("mtu.own", next.describeUnderlay())
 	}
 	for _, p := range peers {
 		if p.Endpoint == "" {
@@ -542,6 +542,7 @@ func (e *engine) applyLocked(next *Config, reconfigure bool) error {
 	e.tun.mtu.Store(int32(next.Network.MTU))
 	large := next.largePackets()
 	e.tun.paths.configure(large, next.Network.MTU, next.ownMTU())
+	e.tun.mss.Store(int32(next.tcpMSS()))
 	r := routingFor(next, e.attach, peers, e.pins)
 	old := e.tun.route.Swap(r)
 	e.e2e.rerouted(old, r)

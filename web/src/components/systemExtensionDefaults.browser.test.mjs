@@ -92,6 +92,10 @@ test('the system extension default saves each switch and fits desktop and phone 
     for (const gap of gaps) assert.ok(gap >= 8, `switch ${gap}px from its text`);
     const hintLines = await page.evaluate(() => { const el = [...document.querySelectorAll('.system-extensions__text small')].at(-2); return Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)); });
     assert.ok(hintLines <= 2, `a long description is cut to two lines, got ${hintLines}`);
+    const hint = row('parrot').locator('small');
+    await hint.focus();
+    assert.ok(await hint.evaluate(el => el.scrollHeight <= el.clientHeight + 1), 'the complete hint is readable on focus');
+    await hint.blur();
     assert.deepEqual(errors, []);
   });
 });

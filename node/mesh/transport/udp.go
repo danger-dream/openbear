@@ -26,9 +26,18 @@ type udpSocket struct {
 	done   chan struct{}
 	// steer keeps it past a TUN proxy on Windows and macOS; nil elsewhere.
 	steer *bypass.UDP
+	turn  atomic.Pointer[turnConn]
 }
 
-func (u *udpSocket) Close() error { u.closed.Store(true); return u.UDPConn.Close() }
+func (u *udpSocket) detachTURN() *turnConn { return u.turn.Swap(nil) }
+
+func (u *udpSocket) Close() error {
+	u.closed.Store(true)
+	if c := u.detachTURN(); c != nil {
+		c.Close()
+	}
+	return u.UDPConn.Close()
+}
 
 // WriteToUDPAddrPort takes IPv4 in either form: without IPv6 the host gives
 // an IPv4-only socket, which refuses the IPv4-mapped form.
@@ -129,7 +138,11 @@ func (b *Bind) readDatagram(r *bindRun, u *udpSocket, buf []byte, addr netip.Add
 		b.reflect(u, buf[:n], addr)
 		return true
 	}
-	if isSTUN(buf[:n]) && b.stunReply(buf[:n], addr) {
+	if c := u.turn.Load(); c != nil && isTURN(buf) {
+		c.enqueue(buf, addr)
+		return true
+	}
+	if isSTUN(buf[:n]) && (b.serveSTUN(u, buf[:n], addr) || b.stunReply(buf[:n], addr)) {
 		return true
 	}
 	b.mu.Lock()
