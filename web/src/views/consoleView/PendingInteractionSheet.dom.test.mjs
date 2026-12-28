@@ -65,6 +65,14 @@ async function clickAction(label) {
 	await nextTick();
 }
 
+const overallToggle = () => document.querySelector(".pi-overall-toggle");
+
+async function toggleOverall() {
+	overallToggle().click();
+	await nextTick();
+	await nextTick();
+}
+
 const longProposalQuestionnaire = {
 	confirmationId: "q-long",
 	action: "questionnaire",
@@ -123,7 +131,8 @@ test("questionnaire with long proposal shows dedicated proposal tab, folds to do
 		await nextTick();
 		assert.equal(document.querySelector(".pi-opt").getAttribute("aria-pressed"), "true");
 
-		// Overall feedback never requires expanding an editor or answering every question.
+		// Overall feedback never requires answering every question.
+		await toggleOverall();
 		assert.equal(document.querySelector(".pi-overall-box .pi-feedback").disabled, true);
 		const overallInput = document.querySelector("[data-overall-reply-input]");
 		assert.ok(overallInput);
@@ -159,6 +168,7 @@ test("questionnaire with all required answered plus overall text offers both fee
 		await nextTick();
 
 		// Add overall note
+		await toggleOverall();
 		const overallInput = document.querySelector("[data-overall-reply-input]");
 		overallInput.value = "总体同意，优先照顾窄屏";
 		overallInput.dispatchEvent(new window.Event("input", {bubbles: true}));
@@ -174,6 +184,39 @@ test("questionnaire with all required answered plus overall text offers both fee
 		assert.equal(h.answers[0].payload.text, "总体同意，优先照顾窄屏");
 		assert.equal(h.answers[0].payload.answers[0].selectedValues[0], "stepper");
 		assert.equal(h.answers[0].payload.answers[1].text, "保持深浅主题一致");
+	} finally {
+		h.unmount();
+	}
+});
+
+test("overall feedback stays open beside a proposal, folds away beside questions, and a folded note is announced and still submitted", async () => {
+	const h = await mountSheet({items: [longProposalQuestionnaire]});
+	try {
+		assert.ok(proposalSelected());
+		assert.ok(document.querySelector("[data-overall-reply-input]"));
+		assert.equal(overallToggle(), null);
+
+		document.querySelector(".pi-mode-btn").click();
+		await nextTick();
+		assert.equal(document.querySelector(".pi-overall-box"), null);
+		assert.equal(overallToggle().textContent.trim(), "写总意见");
+		assert.equal(overallToggle().getAttribute("aria-expanded"), "false");
+
+		await toggleOverall();
+		assert.equal(document.activeElement, document.querySelector("[data-overall-reply-input]"));
+		assert.equal(overallToggle().getAttribute("aria-expanded"), "true");
+		await fill("[data-overall-reply-input]", "先做桌面端");
+		await toggleOverall();
+		assert.equal(document.querySelector(".pi-overall-box"), null);
+		assert.equal(overallToggle().textContent.trim(), "总意见已填");
+
+		document.querySelector(".pi-opt").click();
+		await fill('[data-q-note-input="q2"]', "无");
+		await clickAction("附带总说明提交");
+		assert.equal(h.answers[0].payload.text, "先做桌面端");
+
+		await toggleOverall();
+		assert.equal(document.querySelector("[data-overall-reply-input]").value, "先做桌面端");
 	} finally {
 		h.unmount();
 	}

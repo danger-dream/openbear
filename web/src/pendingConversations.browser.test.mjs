@@ -211,6 +211,8 @@ test('pending work entry and panel layout on desktop and phone', {skip:!chromium
     await page.keyboard.press('Enter');
     await page.keyboard.insertText('第二行');
     assert.equal(await reply.inputValue(), '补充条件\n第二行');
+    assert.equal(await sheet.locator('.pi-overall-box').count(), 0);
+    await sheet.locator('.pi-overall-toggle').click();
     assert.equal(await sheet.locator('[data-overall-reply-input]').inputValue(), '');
     assert.ok(await sheet.locator('.pi-overall-box .pi-feedback').isDisabled());
     assert.ok(!backend.writes.some(path => path.endsWith('/answer')));

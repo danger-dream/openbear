@@ -113,6 +113,9 @@ const singleQuestion = computed(() => action.value === "questionnaire" && !overv
 const progress = computed(() => qProgress(activeItem.value));
 const proposalReturnLabel = computed(() => !ui.value.listView && !ui.value.questionIndex && !progress.value.answered ? "开始答题" : "返回答题");
 const hasOverall = computed(() => Boolean(ui.value.overallText.trim()));
+// A proposal is answered as a whole, so its page always shows the field.
+const overallVisible = computed(() => action.value === "questionnaire" && (ui.value.proposalOpen || ui.value.overallOpen));
+const overallLabel = computed(() => ui.value.overallOpen ? "收起总意见" : hasOverall.value ? "总意见已填" : "写总意见");
 const hasNote = computed(() => hasSubmittedInteractionText(draft.value.text));
 const kindIcon = computed(() => {
 	if (toneOf(activeItem.value) === "danger" || activeItem.value?.sensitive) return ShieldAlert;
@@ -180,6 +183,7 @@ function ensureUiState(item) {
 		proposalOpen: actionOf(item) === "questionnaire" && hasLongQuestionnaireBody(item?.body),
 		answerScrollTop: 0,
 		overallText: "",
+		overallOpen: false,
 		secretVisible: false,
 	};
 	if (!id) return state;
@@ -517,6 +521,11 @@ function toggleProposal() {
 	if (!ui.value.proposalOpen) ui.value.answerScrollTop = answerRegion()?.scrollTop || 0;
 	ui.value.proposalOpen = !ui.value.proposalOpen;
 	scrollBody(ui.value.proposalOpen ? 0 : ui.value.answerScrollTop);
+}
+
+function toggleOverall() {
+	ui.value.overallOpen = !ui.value.overallOpen;
+	if (ui.value.overallOpen) nextTick(() => sheetEl.value?.querySelector("[data-overall-reply-input]")?.focus());
 }
 
 function isInsideHorizontalScroller(target, boundary) {
@@ -1070,7 +1079,7 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 					</div>
 				</div>
 
-				<div v-if="action === 'questionnaire'" :key="activeItem.confirmationId + '-overall'" class="pi-overall-box">
+				<div v-if="overallVisible" :key="activeItem.confirmationId + '-overall'" class="pi-overall-box">
 					<label class="pi-write-slot">
 						<SquarePen :size="15" aria-hidden="true"/>
 						<textarea v-fit-reply="ui.overallText" data-overall-reply-input aria-label="总意见" :value="ui.overallText" rows="1"
@@ -1089,6 +1098,10 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 						<div class="pi-foot-left">
 							<button type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)" @click="submitQuestionnaire(activeItem, 'cancel')">
 								{{ activeItem.cancelText || '暂不回答' }}
+							</button>
+							<button v-if="!ui.proposalOpen" type="button" class="pi-btn is-ghost pi-overall-toggle" :class="{'is-filled': hasOverall}"
+							        :aria-expanded="ui.overallOpen" @click="toggleOverall">
+								<SquarePen :size="15" aria-hidden="true"/>{{ overallLabel }}
 							</button>
 						</div>
 						<div class="pi-foot-right">
@@ -1699,6 +1712,8 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 }
 .pi-btn { min-height: 36px; border-radius: 10px; font-weight: 600; }
 .pi-btn.is-ghost { padding-inline: 2px; font-weight: 400; }
+.pi-foot-left { gap: 12px; }
+.pi-overall-toggle.is-filled { color: var(--pi-accent); font-weight: 600; }
 .pi-btn.is-secondary {
 	background: var(--ob-surface);
 	padding-inline: 16px;
@@ -1784,6 +1799,8 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	.pi-sheet .pi-feedback { padding-inline: 7px; }
 	.pi-overall-box { margin: 0 14px 11px; }
 	.pi-foot { padding: 11px 14px; gap: 3px; }
+	.pi-foot-left { gap: 9px; }
+	.pi-overall-toggle svg { display: none; }
 	.pi-sheet[data-kind="confirm"] .pi-foot-right .is-secondary { min-width: 101px; }
 	.pi-sheet[data-kind="confirm"] .pi-foot-right .pi-btn:last-child { min-width: 143px; }
 	.pi-foot-right {
