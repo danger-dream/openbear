@@ -1,6 +1,6 @@
 <script setup>
 import {nextTick, onBeforeUnmount, ref, watch} from 'vue';
-import {Search, Hide, View} from '@element-plus/icons-vue';
+import {Search, EyeOff as Hide, Eye as View} from "@lucide/vue";
 import {Api, apiError} from '../../api.js';
 
 const props = defineProps({conversationUuid: {type: String, default: ''}, open: {type: Boolean, default: false}});
@@ -73,23 +73,34 @@ function displayTime(value) { return value ? new Date(value).toLocaleString('zh-
 
 <style scoped>
 .conversation-search-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--ob-chat-text); }
-.search-field { display: flex; align-items: center; gap: 10px; border: 1px solid var(--ob-chat-line); border-radius: 9px; padding: 0 12px; background: var(--ob-chat-bg); }
-.search-field:focus-within { outline: 2px solid var(--ob-blue); outline-offset: 2px; }
+.search-field { display: flex; align-items: center; gap: 10px; border: 1px solid transparent; border-radius: 10px; padding: 0 12px; background: var(--ob-chat-bubble); }
+.search-field:focus-within { border-color: var(--ob-border-strong); background: var(--ob-chat-panel); outline: 2px solid var(--ob-focus); outline-offset: 1px; }
 .search-field svg { width: 17px; height: 17px; flex: none; color: var(--ob-chat-subtle); }
 .search-field input { width: 100%; min-width: 0; height: 44px; border: 0; outline: none; background: transparent; color: inherit; font-size: 16px; }
 .search-hidden { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; cursor: pointer; }
 .search-hidden input { width: 17px; height: 17px; accent-color: var(--ob-blue); }
 .search-hidden small { margin-left: auto; color: var(--ob-chat-subtle); font-size: 11px; }
 .search-hint { margin: 0 0 8px; color: var(--ob-chat-subtle); font-size: 11px; line-height: 1.6; }
-.search-results { flex: 1; overflow-y: auto; min-height: 0; }
+.search-results { flex: 1; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .search-info { padding: 24px 8px; text-align: center; color: var(--ob-chat-subtle); font-size: 13px; }
 .search-result { border-top: 1px solid var(--ob-chat-line); padding: 13px 2px; }
 .search-result-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ob-chat-subtle); font-size: 11px; }
-.search-result-meta span { color: var(--ob-chat-muted); font-weight: 600; }
+.search-result-meta span { color: var(--ob-chat-subtle); font-weight: 600; }
 .search-result-link { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 44px; margin-top: 4px; padding: 7px; border: 0; border-radius: 7px; background: transparent; color: var(--ob-chat-text); text-align: left; line-height: 1.55; font-size: 13px; overflow-wrap: anywhere; cursor: pointer; }
 .search-result-link:hover, .search-result-link:focus-visible { background: var(--ob-chat-selected); }
 .search-result-link svg { width: 15px; height: 15px; flex: none; }
 .search-preview { margin: 4px 7px 0; padding: 10px; border: 1px dashed var(--ob-chat-line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .search-preview small { display: block; margin-top: 8px; color: var(--ob-chat-subtle); font-size: 11px; }
 .search-more { width: 100%; min-height: 44px; border: 1px solid var(--ob-chat-line); border-radius: 8px; background: var(--ob-chat-bg); color: var(--ob-chat-text); cursor: pointer; }
+</style>
+
+<style>
+.conversation-search-drawer.el-drawer { background: var(--ob-chat-panel); }
+.conversation-search-drawer .el-drawer__header { align-items: center; margin: 0; padding: 12px 16px 4px; }
+.conversation-search-drawer .el-drawer__title { color: var(--ob-chat-text); font-size: 16px; font-weight: 600; }
+.conversation-search-drawer .el-drawer__close-btn { width: 44px; height: 44px; padding: 0; color: var(--ob-text-subtle); }
+.conversation-search-drawer .el-drawer__body { padding: 4px 16px max(16px, env(safe-area-inset-bottom, 0px)); }
+@media (min-width: 761px) and (pointer: fine) {
+	.conversation-search-drawer .search-field input { font-size: 14px; height: 36px; }
+}
 </style>

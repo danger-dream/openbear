@@ -113,7 +113,7 @@ test('App retains route behavior across management navigation/popstate and front
   const appSource = fs.readFileSync(new URL('./App.vue', import.meta.url), 'utf8');
   const between = (start, end) => { const a = appSource.indexOf(start), b = appSource.indexOf(end, a + start.length); assert.ok(a >= 0 && b > a); return appSource.slice(a, b); };
   const pushes = [], location = { pathname: '/chat', search: '?id=A', href: 'https://example.invalid/chat?id=A', reload() { pushes.push('reload'); } };
-  let confirmation = 'cancel'; const c = vm.createContext({ ...Vue, URL, URLSearchParams, location, isInstalledMobile,
+  let confirmation = 'cancel'; const c = vm.createContext({ ...Vue, URL, URLSearchParams, location, isInstalledMobile, desktopClient: false,
     window: { location, history: { pushState(_, __, path) { pushes.push(path); }, replaceState(_, __, path) { pushes.push(path); } } },
     ElMessageBox: { confirm: async () => { if (confirmation === 'cancel') throw 'cancel'; } },
     isLoginPath: false, sidebarOpen: Vue.ref(true), active: Vue.ref('console'), activeConversationUuid: Vue.ref('A'), memoryType: Vue.ref('identity'), settingsSection: Vue.ref('channels'), frontendRefreshRequired: Vue.ref(false),

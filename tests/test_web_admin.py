@@ -187,7 +187,6 @@ async def web_env(tmp_path, monkeypatch):
     # restore the class default explicitly; all others drain immediately.
     server._WEB_TASK_NOTIFICATION_IDLE_POLL_S = 0.005
     server._WEB_TASK_NOTIFICATION_DEBOUNCE_S = 0.001
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
@@ -265,8 +264,7 @@ async def test_web_admin_public_exports_and_route_baseline(web_env):
 
 
 async def _login_cookie(web_env) -> dict[str, str]:
-    key = await web_env.server.get_secret_key()
-    start = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    start = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid = (await start.json())["requestUuid"]
     await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=123)
     approved = await web_env.client.post(f"/api/auth/login/consume/{req_uuid}")
@@ -2234,13 +2232,19 @@ async def test_durable_rath_task_stats_merge_exact_usage_once(web_env):
     assert result.expert_tasks == 1
 
 
-async def test_secret_key_login_requires_telegram_confirmation(web_env):
-    key = await web_env.server.get_secret_key()
-    resp = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+async def test_keyless_login_requires_telegram_confirmation(web_env):
+    resp = await web_env.client.post("/api/auth/login/start", json={})
     assert resp.status == 200
     assert web_env.bot.sent
     start_data = await resp.json()
     req_uuid = start_data["requestUuid"]
+
+    code = start_data["confirmCode"]
+    assert len(code) == 4 and set(code) <= set("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
+    assert f"确认码：{code}" in web_env.bot.sent[-1].text
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=999) == "pending"
+    assert not await (await web_env.db.conn.execute("SELECT 1 FROM app_state WHERE key='web_secret_key'")).fetchone()
 
     wait = await web_env.client.get(f"/api/auth/login/status/{req_uuid}")
     assert (await wait.json())["status"] == "pending"
@@ -2261,8 +2265,7 @@ async def test_secret_key_login_requires_telegram_confirmation(web_env):
 
 
 async def test_auth_api_uses_documented_paths_and_no_legacy_session_alias(web_env):
-    key = await web_env.server.get_secret_key()
-    start = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    start = await web_env.client.post("/api/auth/login/start", json={})
     assert start.status == 200
     start_data = await start.json()
     req_uuid = start_data["requestUuid"]
@@ -2278,50 +2281,59 @@ async def test_auth_api_uses_documented_paths_and_no_legacy_session_alias(web_en
     assert (await web_env.client.get("/api/me", cookies={"openbear_web_session": cookie})).status == 404
 
 
-async def test_reset_secret_revokes_existing_sessions(web_env):
-    key = await web_env.server.get_secret_key()
-    resp = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+async def test_revoke_all_revokes_existing_sessions(web_env):
+    resp = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid = (await resp.json())["requestUuid"]
     await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=123)
     approved = await web_env.client.post(f"/api/auth/login/consume/{req_uuid}")
     session_cookie = approved.cookies["openbear_web_session"].value
     assert (await web_env.client.get("/api/auth/session", cookies={"openbear_web_session": session_cookie})).status == 200
 
-    old_key = key
-    new_key = await web_env.server.reset_secret_key(actor="test", chat_id=123)
-    assert new_key != old_key
+    assert await web_env.server.revoke_all_sessions(actor="telegram") == 1
     assert (await web_env.client.get("/api/auth/session", cookies={"openbear_web_session": session_cookie})).status == 401
 
 
-async def test_bad_secret_rate_limit_and_success_clears_failures(web_env):
-    key = await web_env.server.get_secret_key()
+async def test_telegram_approval_limits_are_atomic_and_expire(web_env, monkeypatch):
+    from app.web_console import auth_api
+    clock = [now_ts()]
+    monkeypatch.setattr(auth_api, "now_ts", lambda: clock[0])
 
-    bad = await web_env.client.post("/api/auth/login/start", json={"secret": "bad-1"})
-    assert bad.status == 403
-    ok = await web_env.client.post("/api/auth/login/start", json={"secret": key})
-    assert ok.status == 200
-    cur = await web_env.db.conn.execute("SELECT COUNT(*) AS n FROM web_login_failures")
-    row = await cur.fetchone()
-    assert row["n"] == 0
+    async def start(ip):
+        return await web_env.client.post("/api/auth/login/start", json={}, headers={"X-Forwarded-For": f"192.0.2.1, {ip}"})
 
-    for i in range(4):
-        resp = await web_env.client.post("/api/auth/login/start", json={"secret": f"bad-{i}"})
-        assert resp.status == 403
-    limited = await web_env.client.post("/api/auth/login/start", json={"secret": "bad-final"})
-    assert limited.status == 429
-    assert int(limited.headers["Retry-After"]) > 0
-    assert (await limited.json())["error"] == "rate_limited"
+    burst = await asyncio.gather(*(start("192.0.2.2") for _ in range(6)))
+    assert sorted(r.status for r in burst) == [200] * 3 + [429] * 3
+    assert len(web_env.bot.sent) == 3
+    clock[0] += 15
+    limited = await start("192.0.2.2")
+    assert limited.status == 429 and limited.headers["Retry-After"] == "45"
+    assert (await limited.json())["retryAfter"] == 45
+    burst = await asyncio.gather(*(start(f"192.0.2.{i}") for i in range(3, 12)))
+    assert sorted(r.status for r in burst) == [200] * 7 + [429] * 2
+    assert len(web_env.bot.sent) == 10
+    clock[0] += 45
+    assert (await start("192.0.2.2")).status == 200
 
-    still_limited = await web_env.client.post("/api/auth/login/start", json={"secret": key})
-    assert still_limited.status == 429
 
-    audit = await web_env.server._login_rate_limit_status("127.0.0.1")
-    assert audit["blocked"] is True
+async def test_login_unavailable_and_cross_origin_do_not_issue_nonce(web_env, monkeypatch):
+    start = "/api/auth/login/start"
+    assert (await web_env.client.post(start, json={}, headers={"Origin": "https://other.invalid"})).status == 403
+    assert (await web_env.client.post(start, data="{}")).status == 400
+    assert not web_env.bot.sent
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("not delivered")
+
+    monkeypatch.setattr(web_env.bot, "send_message", fail)
+    failed = await web_env.client.post(start, json={})
+    assert failed.status == 503 and not failed.cookies
+    assert (await failed.json())["error"] == "telegram_unavailable"
+    row = await (await web_env.db.conn.execute("SELECT status FROM web_login_requests")).fetchone()
+    assert row[0] == "expired"
 
 
 async def test_pending_login_reject_and_expired_status(web_env):
-    key = await web_env.server.get_secret_key()
-    resp = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    resp = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid = (await resp.json())["requestUuid"]
 
     status = await web_env.server.decide_login_request(req_uuid, approved=False, decided_by=123)
@@ -2332,7 +2344,7 @@ async def test_pending_login_reject_and_expired_status(web_env):
     assert rejected.status == 403
     assert (await rejected.json())["status"] == "rejected"
 
-    resp2 = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    resp2 = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid2 = (await resp2.json())["requestUuid"]
     await web_env.db.conn.execute(
         "UPDATE web_login_requests SET expires_at=? WHERE request_uuid=?",
@@ -2360,8 +2372,7 @@ async def test_logout_revokes_current_web_session(web_env):
 
 
 async def _login_cookie(web_env) -> str:
-    key = await web_env.server.get_secret_key()
-    resp = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    resp = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid = (await resp.json())["requestUuid"]
     await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=123)
     approved = await web_env.client.post(f"/api/auth/login/consume/{req_uuid}")
@@ -8630,7 +8641,6 @@ async def test_vue_static_entry_requires_auth_but_login_assets_are_public(tmp_pa
     (dist / "index.html").write_text("<div id='app'>OpenBear Vue Shell</div>", encoding="utf-8")
     (dist / "assets" / "app.js").write_text("window.__openbear=1", encoding="utf-8")
     server._web_dist_dir = lambda: dist  # type: ignore[method-assign]
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
@@ -8668,7 +8678,6 @@ async def test_only_content_hashed_assets_are_cached_for_good(tmp_path):
                  "manifest-dark.webmanifest", "monaco-language.js", "app.js"):
         (dist / "assets" / name).write_text("x", encoding="utf-8")
     server._web_dist_dir = lambda: dist  # type: ignore[method-assign]
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:

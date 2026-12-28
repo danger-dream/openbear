@@ -14,10 +14,17 @@ import (
 
 func stagingPath(exe string) string { return exe + ".new" }
 
-func replaceExecutable(next, exe string) error { return os.Rename(next, exe) }
+func replacedPath(exe string) string { return exe + ".previous-node" }
 
-// RemoveReplaced deletes what an update left behind; only Windows leaves anything.
-func RemoveReplaced(string) {}
+func replaceExecutable(next, exe string) error {
+	old := replacedPath(exe)
+	if err := os.Link(exe, old); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return os.Rename(next, exe)
+}
+
+func RemoveReplaced(exe string) { os.Remove(replacedPath(exe)) }
 
 // protectDir is a no-op: the directory is created 0700.
 func protectDir(string) error { return nil }

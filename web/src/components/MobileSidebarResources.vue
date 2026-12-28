@@ -1,6 +1,6 @@
 <script setup>
 import {onBeforeUnmount, onMounted, ref, watch} from "vue";
-import {ArrowUp, Grid} from "@element-plus/icons-vue";
+import {ChevronUp as ArrowUp, LayoutGrid as Grid} from "@lucide/vue";
 import "./sidebarResources.css";
 
 const props = defineProps({
@@ -48,10 +48,10 @@ onBeforeUnmount(() => media?.removeEventListener("change", updateMedia));
 </template>
 
 <style scoped>
-.mobile-sidebar-resources { flex: 0 0 auto; margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--ob-chat-line); }
-.sidebar-resources-entry { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 8px; border: 0; border-radius: 9px; background: transparent; color: var(--el-text-color-regular); font-size: 13px; cursor: pointer; }
+.mobile-sidebar-resources { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; padding-top: 4px; border-top: 1px solid var(--ob-chat-line); }
+.sidebar-resources-entry { display: flex; flex: 1; align-items: center; gap: 6px; white-space: nowrap; height: 44px; padding: 0 5px; border: 0; border-radius: 9px; background: transparent; color: var(--el-text-color-regular); font-size: 13px; cursor: pointer; }
 .sidebar-resources-entry svg { flex: none; width: 17px; height: 17px; color: var(--el-text-color-secondary); }
-.sidebar-resources-entry .resources-caret { width: 12px; height: 12px; margin-left: auto; transition: transform .15s ease; }
+.sidebar-resources-entry .resources-caret { width: 12px; height: 12px; transition: transform .15s ease; }
 .resources-caret.is-open { transform: rotate(180deg); }
 .sidebar-resources-grid { max-height: calc(var(--mobile-viewport-height, 100dvh) - 100px); overflow-y: auto; overscroll-behavior: contain; font-size: 13px; line-height: 20px; }
 .sidebar-resources-entry:hover { background: var(--el-fill-color-light); color: var(--el-text-color-primary); }

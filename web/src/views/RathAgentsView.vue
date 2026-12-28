@@ -1,10 +1,21 @@
 <script setup>
+import { Bot, Brain, Clock, Play, Plus, Power, RefreshCw, SquarePen, Trash2, Wrench } from "@lucide/vue";
 import MobileAdminSummary from "../components/MobileAdminSummary.vue";
-import { computed, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
+import {authMode} from '../authMode.js';
+import AdminPage from './desktopAdmin/AdminPage.vue';
+import PresetList from './desktopAdmin/PresetList.vue';
+import PresetEditor from './desktopAdmin/PresetEditor.vue';
+import {useAdminPage, useDraftGuard} from './desktopAdmin/useAdminPage.js';
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Api, apiError } from "../api";
 import { mobileSelectOptions } from "../mobileSelect.js";
 
+const props = defineProps({desktopSettings: {type: Boolean, default: false}});
+const {panel, active} = useAdminPage(refresh, props.desktopSettings);
+const loadError = ref('');
+const cooperation = ref(null);
+let listRequest = 0, cooperationRequest = 0;
 const loading = ref(false);
 const agents = ref([]);
 const options = ref({ models: [], tools: [], thinkLevels: ["", "off", "low", "medium", "high"], currentModel: "", primaryModel: "" });
@@ -13,6 +24,10 @@ const editing = ref(null);
 const showDisabled = ref(true);
 const saving = ref(false);
 const editingBaseline = ref(null);
+if (props.desktopSettings) useDraftGuard(() => drawerOpen.value && (
+  editing.value.systemPrompt !== editingBaseline.value.systemPrompt ||
+  JSON.stringify(fullPayload()) !== JSON.stringify(editingBaseline.value)
+));
 const optionsLoading = ref(false);
 let optionsRequest = 0;
 const toolGroups = computed(() => {
@@ -26,13 +41,14 @@ const toolGroups = computed(() => {
 });
 const unavailableSelected = computed(() => normalizeTools(editing.value?.toolAllowlist).filter(name => !(options.value.tools || []).some(tool => tool.name === name)));
 async function loadOptions() {
+  if (!active.value) return;
   const request = ++optionsRequest;
   optionsLoading.value = true;
   try {
     const data = okOrThrow(await Api.rathOptions());
     if (request === optionsRequest) options.value = { ...options.value, ...data };
   } catch {
-    if (request === optionsRequest) ElMessage.warning("工具目录刷新失败，已保留当前选择。");
+    if (active.value && request === optionsRequest) ElMessage.warning("工具目录刷新失败，已保留当前选择。");
   } finally { if (request === optionsRequest) optionsLoading.value = false; }
 }
 
@@ -162,9 +178,13 @@ async function run(action, success = "已完成") {
   loading.value = true;
   try {
     const ret = await action();
-    if (success) ElMessage.success(success);
+    if (active.value && success) ElMessage.success(success);
     return ret;
   } catch (error) {
+    if (props.desktopSettings) {
+      if (active.value) ElMessage.error(apiError(error) === 'controller_runtime_required' ? '已启用 Agent 计划审批，请从会话中指派任务，由主控审核计划。' : apiError(error));
+      return null;
+    }
     ElMessage.error(apiError(error));
     throw error;
   } finally {
@@ -172,18 +192,35 @@ async function run(action, success = "已完成") {
   }
 }
 
+async function loadCooperation() {
+  if (!active.value || authMode.value !== 'controller') return;
+  const id = ++cooperationRequest;
+  try {
+    const {values} = okOrThrow(await Api.settings());
+    if (id === cooperationRequest) cooperation.value = {enabled: values?.['rath.enabled'], limit: values?.['rath.maxConcurrentTasks']};
+  } catch { if (id === cooperationRequest) cooperation.value = null; }
+}
+function refresh() {
+  if (props.desktopSettings) void loadCooperation();
+  return load();
+}
 async function load() {
+  if (!active.value) return;
+  const id = ++listRequest;
+  loadError.value = '';
   loading.value = true;
   try {
     const [, ag] = await Promise.all([
       loadOptions(),
-      Api.rathAgents({ disabled: showDisabled.value ? 1 : 0 }),
+      Api.rathAgents({ disabled: props.desktopSettings || showDisabled.value ? 1 : 0 }),
     ]);
-    agents.value = items(ag);
+    if (id === listRequest) agents.value = items(props.desktopSettings ? okOrThrow(ag) : ag);
   } catch (error) {
-    ElMessage.error(apiError(error));
+    if (id !== listRequest) return;
+    if (props.desktopSettings) loadError.value = `预设刷新失败：${apiError(error)}`;
+    else ElMessage.error(apiError(error));
   } finally {
-    loading.value = false;
+    if (id === listRequest) loading.value = false;
   }
 }
 
@@ -205,8 +242,9 @@ function openEdit(row = null) {
     toolAllowlist: [],
     enabled: true,
   };
-  syncEditingModelCapabilities({ resetThinking: false });
-  editingBaseline.value = row ? fullPayload() : null;
+  if (props.desktopSettings) editing.value.thinkLevel ??= '';
+  else syncEditingModelCapabilities({ resetThinking: false });
+  editingBaseline.value = row || props.desktopSettings ? fullPayload() : null;
   drawerOpen.value = true;
   void loadOptions();
 }
@@ -226,14 +264,14 @@ function fullPayload() {
 
 function payload() {
   const current = fullPayload();
-  if (!editingBaseline.value) return current;
+  if (!editing.value.id || !editingBaseline.value) return current;
   const changed = Object.fromEntries(Object.entries(current).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(editingBaseline.value[key])));
   if ("toolAllowlist" in changed) changed.expectedToolAllowlist = [...editingBaseline.value.toolAllowlist];
   return changed;
 }
 
 async function save() {
-  if (saving.value) return;
+  if (!active.value || saving.value) return;
   if (!editing.value?.name?.trim()) {
     ElMessage.warning("Agent 名称不能为空");
     return;
@@ -244,17 +282,20 @@ async function save() {
     if (editing.value.id) okOrThrow(await Api.updateRathAgent(editing.value.id, data));
     else okOrThrow(await Api.createRathAgent(data));
     drawerOpen.value = false;
-    ElMessage.success("Agent 已保存");
+    if (active.value) ElMessage.success("Agent 已保存");
     await load();
   } catch (error) {
     const code = error?.response?.data?.error;
-    ElMessage.error(code === "agent_tool_allowlist_conflict" ? "工具上限已被其他操作修改，草稿未覆盖，请重新打开预设后确认。" : code === "agent_tool_not_available" ? "有新增工具当前不可委派，选择已保留，请刷新目录后确认。" : apiError(error));
+    if (active.value) ElMessage.error(code === "agent_tool_allowlist_conflict" ? "工具上限已被其他操作修改，草稿未覆盖，请重新打开预设后确认。" : code === "agent_tool_not_available" ? "有新增工具当前不可委派，选择已保留，请刷新目录后确认。" : apiError(error));
     await loadOptions();
   } finally { saving.value = false; }
 }
 
 async function remove(row) {
   await ElMessageBox.confirm(`删除 Agent「${row.name}」？历史任务不会删除。`, "确认删除", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" });
+  await removeConfirmed(row);
+}
+async function removeConfirmed(row) {
   await run(async () => {
     okOrThrow(await Api.deleteRathAgent(row.id));
     await load();
@@ -280,70 +321,83 @@ async function trial(row) {
       inputValidator: (v) => String(v || "").trim() ? true : "任务不能为空",
     },
   );
-  await run(async () => {
+  await runTrial(row, value);
+}
+async function runTrial(row, value) {
+  return run(async () => {
     const ret = okOrThrow(await Api.trialRathAgent(row.id, String(value || "").trim()));
-    ElMessage.success(`试运行已启动：${ret.taskUuid}`);
+    if (active.value) ElMessage.success(`试运行已启动：${ret.taskUuid}`);
     await load();
+    return ret;
   }, "");
 }
-
-onMounted(load);
 </script>
 
 <template>
-  <div class="admin-page agents-page settings-ui h-full flex flex-col" v-loading="loading">
+  <AdminPage v-if="desktopSettings" ref="panel" class="settings-ui" title="Agent 预设" :busy="loading" :error="loadError" @refresh="refresh">
+    <template #primary>
+      <button class="obd-button primary" type="button" :disabled="loading" @click="openEdit()"><Plus class="ob-action-icon" aria-hidden="true"/>新建预设</button>
+    </template>
+    <PresetList v-model:show-disabled="showDisabled" :agents="agents" :active="active" :busy="loading" :cooperation="cooperation"
+      :start-trial="runTrial" @toggle="toggle" @edit="openEdit" @remove="removeConfirmed" @limit-saved="loadCooperation"/>
+    <PresetEditor v-if="active && editing" v-model="editing" :open="drawerOpen" :saving="saving" :models="options.models"
+      :levels="editingThinkLevels" :default-level="editingDefaultThinkLevel" :presets="AGENT_PROMPT_PRESETS" :groups="toolGroups"
+      :unavailable="unavailableSelected" :loading="optionsLoading" @change-model="onEditingModelChanged" @preset="applyPromptPreset"
+      @refresh="loadOptions" @close="drawerOpen = false" @save="save"/>
+  </AdminPage>
+  <div v-else class="admin-page agents-page settings-ui h-full flex flex-col" v-loading="loading">
     <header class="settings-page-header h-14 shrink-0 flex items-center justify-between px-6 border-b border-macborder bg-ob-surface/70 backdrop-blur">
       <div class="admin-heading flex items-center gap-2">
-        <h1 class="text-base font-semibold">Agent Presets</h1>
-        <span class="text-xs text-macsub">system prompt 与适用场景</span>
+        <h1 class="text-base font-semibold">Agent 预设</h1>
+        <span class="text-xs text-macsub">系统提示词与适用场景</span>
       </div>
       <div class="flex items-center gap-2">
         <el-checkbox v-model="showDisabled" size="small" @change="load">显示停用</el-checkbox>
-        <el-button :icon="'Refresh'" circle @click="load" title="刷新" />
-        <el-button type="primary" :icon="'Plus'" round @click="openEdit(null)">新建 Preset</el-button>
+        <el-button :icon="RefreshCw" circle aria-label="刷新" @click="load" title="刷新" />
+        <el-button type="primary" :icon="Plus" round @click="openEdit(null)">新建预设</el-button>
       </div>
     </header>
 
     <div class="admin-desktop-only admin-stats grid grid-cols-1 md:grid-cols-4 gap-3 px-6 pt-5 shrink-0">
-      <div class="mac-panel px-4 py-3"><div class="text-[11px] text-macsub">Preset 总数</div><div class="text-lg font-semibold">{{ visibleAgents.length }}</div></div>
-      <div class="mac-panel px-4 py-3"><div class="text-[11px] text-macsub">当前显示</div><div class="text-lg font-semibold">{{ visibleAgents.length }}</div></div>
-      <div class="mac-panel px-4 py-3"><div class="text-[11px] text-macsub">启用中</div><div class="text-lg font-semibold">{{ enabledAgents.length }}</div></div>
-      <div class="mac-panel px-4 py-3"><div class="text-[11px] text-macsub">默认 Worker</div><div class="text-lg font-semibold">general-purpose</div></div>
+      <div class="mac-panel px-4 py-3"><div class="text-xs text-macsub">预设总数</div><div class="text-lg font-semibold">{{ visibleAgents.length }}</div></div>
+      <div class="mac-panel px-4 py-3"><div class="text-xs text-macsub">当前显示</div><div class="text-lg font-semibold">{{ visibleAgents.length }}</div></div>
+      <div class="mac-panel px-4 py-3"><div class="text-xs text-macsub">启用中</div><div class="text-lg font-semibold">{{ enabledAgents.length }}</div></div>
+      <div class="mac-panel px-4 py-3"><div class="text-xs text-macsub">默认 Worker</div><div class="text-lg font-semibold">general-purpose</div></div>
     </div>
 
-    <MobileAdminSummary :items="[{ label: 'Preset 总数', value: visibleAgents.length }, { label: '当前显示', value: visibleAgents.length }, { label: '启用中', value: enabledAgents.length }, { label: '默认 Worker', value: 'general-purpose' }]">当前 {{ visibleAgents.length }} · 启用 {{ enabledAgents.length }}</MobileAdminSummary>
+    <MobileAdminSummary :items="[{ label: '预设总数', value: visibleAgents.length }, { label: '当前显示', value: visibleAgents.length }, { label: '启用中', value: enabledAgents.length }, { label: '默认 Worker', value: 'general-purpose' }]">当前 {{ visibleAgents.length }} · 启用 {{ enabledAgents.length }}</MobileAdminSummary>
 
     <div class="admin-list flex-1 min-h-0 overflow-y-auto p-6">
-      <div v-if="!visibleAgents.length" class="text-center text-macsub py-16 text-sm">暂无 Preset</div>
-      <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+      <div v-if="!visibleAgents.length" class="text-center text-macsub py-16 text-sm">暂无预设</div>
+      <div class="agent-grid grid gap-3">
         <article v-for="row in visibleAgents" :key="row.id" class="agent-card mac-panel mac-shadow p-4">
-          <div class="flex items-start justify-between gap-3">
+          <div class="flex flex-col items-stretch justify-between gap-3">
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                <el-tag :type="row.enabled ? 'success' : 'info'" round>{{ row.enabled ? '✅ 启用' : '停用' }}</el-tag>
-                <h2 class="font-semibold text-[15px] truncate">{{ row.name }}</h2>
-                <span class="text-[11px] text-macsub truncate">{{ row.agent_key }}</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <el-tag :type="row.enabled ? 'success' : 'info'" round>{{ row.enabled ? '启用' : '停用' }}</el-tag>
+                <h2 class="font-semibold text-[15px] break-words">{{ row.name }}</h2>
+                <span class="text-xs text-macsub break-all">{{ row.agent_key }}</span>
               </div>
               <p class="mt-2 text-sm text-mactext/80 line-clamp-2">{{ row.description || '暂无描述' }}</p>
-              <div class="mt-3 flex flex-wrap gap-2 text-[11px] text-macsub">
-                <span class="px-2 py-0.5 rounded-full bg-ob-soft">🤖 {{ modelLabel(row.model) }}</span>
-                <span class="px-2 py-0.5 rounded-full bg-ob-soft">🧠 {{ row.think_level || '模型默认' }}</span>
-                <span class="px-2 py-0.5 rounded-full bg-ob-soft">🛠 {{ toolText(row) }}</span>
-                <span class="px-2 py-0.5 rounded-full bg-ob-soft">{{ fmtTime(row.updated_at) }}</span>
+              <div class="mt-3 flex flex-wrap gap-2 text-xs text-macsub">
+                <span class="px-2 py-0.5 rounded-full bg-ob-soft"><Bot class="ob-action-icon" aria-hidden="true" />{{ modelLabel(row.model) }}</span>
+                <span class="px-2 py-0.5 rounded-full bg-ob-soft"><Brain class="ob-action-icon" aria-hidden="true" />{{ row.think_level || '模型默认' }}</span>
+                <span class="px-2 py-0.5 rounded-full bg-ob-soft"><Wrench class="ob-action-icon" aria-hidden="true" />{{ toolText(row) }}</span>
+                <span class="px-2 py-0.5 rounded-full bg-ob-soft"><Clock class="ob-action-icon" aria-hidden="true" />{{ fmtTime(row.updated_at) }}</span>
               </div>
             </div>
             <div class="admin-card-actions flex gap-1 shrink-0">
-              <el-button size="small" text type="success" :disabled="!row.enabled" @click="trial(row)">试运行</el-button>
-              <el-button size="small" text type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button size="small" text @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
-              <el-button size="small" text type="danger" @click="remove(row)">删除</el-button>
+              <el-button size="small" text type="success" :disabled="!row.enabled" :icon="Play" @click="trial(row)">试运行</el-button>
+              <el-button size="small" text type="primary" :icon="SquarePen" @click="openEdit(row)">编辑</el-button>
+              <el-button size="small" text :icon="Power" @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
+              <el-button size="small" text type="danger" :icon="Trash2" @click="remove(row)">删除</el-button>
             </div>
           </div>
         </article>
       </div>
     </div>
 
-    <el-drawer append-to-body class="settings-ui admin-drawer agent-drawer" v-model="drawerOpen" size="72%" :title="editing?.id ? '编辑 Preset' : '新建 Preset'">
+    <el-drawer append-to-body class="settings-ui admin-drawer agent-drawer" v-model="drawerOpen" size="72%" :title="editing?.id ? '编辑预设' : '新建预设'">
       <template v-if="editing">
         <div class="agent-edit-body h-full flex flex-col min-h-0 gap-4">
           <section class="mac-panel p-4 grid grid-cols-1 md:grid-cols-4 gap-3 shrink-0">
@@ -374,7 +428,7 @@ onMounted(load);
                   <el-button text size="small" :disabled="saving" @click="editing.toolAllowlist = editing.toolAllowlist.filter(item => item !== name)">移除</el-button>
                 </div>
               </div>
-              <div class="text-[11px] leading-5 text-macsub mt-1">留空不附加预设限制，本轮仍须显式授权；Agent 的 tools=[] 表示本轮无业务工具。MCP 需先在 <a href="/mcp" class="text-macblue">MCP 管理</a> 开放 Agent 访问；实际执行仍遵守调用审批。</div>
+              <div class="text-xs leading-5 text-macsub mt-1">留空不附加预设限制，本轮仍须显式授权；Agent 的 tools=[] 表示本轮无业务工具。MCP 需先在 <a href="/mcp" class="text-macblue">MCP 管理</a> 开放 Agent 访问；实际执行仍遵守调用审批。</div>
             </div>
             <div class="md:col-span-4 flex items-center gap-5"><el-switch v-model="editing.enabled" active-text="启用" inactive-text="停用" /></div>
           </section>
@@ -391,7 +445,7 @@ onMounted(load);
             </div>
             <div class="mac-panel p-4 overflow-y-auto text-xs text-macsub leading-relaxed">
               <label class="text-xs text-macsub mb-3 block">调用方式</label>
-              <pre class="whitespace-pre-wrap rounded border border-macborder bg-macbg/70 p-3 text-[11px] text-mactext">Agent({
+              <pre class="whitespace-pre-wrap rounded border border-macborder bg-macbg/70 p-3 text-xs text-mactext">Agent({
   workerType: "{{ editing.agentKey || 'general-purpose' }}",
   prompt: "...",
   tools: {{ JSON.stringify(normalizeTools(editing.toolAllowlist)) }}
@@ -416,10 +470,18 @@ onMounted(load);
 </template>
 
 <style scoped>
+.agent-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
+.agent-card > div { height: 100%; }
+@media (max-width: 760px) {
+  .agent-card .admin-card-actions :deep(.el-button.el-button--small) { padding-inline: 4px; }
+}
+.agent-card .admin-card-actions { padding-top: 10px; border-top: 1px solid var(--ob-border); }
+.agent-card .admin-card-actions :deep(.el-button) { padding-inline: 8px; }
+
 :deep(.agent-textarea), :deep(.agent-textarea .el-textarea__inner) {
   height: 100%;
   min-height: 260px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-family: var(--ob-font-mono);
   font-size: 12px;
 }
 

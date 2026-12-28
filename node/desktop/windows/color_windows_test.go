@@ -9,6 +9,32 @@ import (
 	"unsafe"
 )
 
+// Exercise the real adapter selection without acquiring a desktop frame.
+// A stale handle must not duplicate whatever now occupies its coordinates.
+func TestDXGIAdapterTargets(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var available bool
+	for _, m := range enumerate() {
+		c, err := newDXGICapturer(m, 640, 360)
+		if err != nil {
+			t.Logf("%s: GDI fallback (%v)", m.Name, err)
+			continue
+		}
+		available = true
+		c.Close()
+		t.Logf("%s: matched DXGI output", m.Name)
+		m.handle = ^uintptr(0)
+		if other, err := newDXGICapturer(m, 640, 360); err == nil {
+			other.Close()
+			t.Fatalf("%s: duplicated another monitor for a stale handle", m.Name)
+		}
+	}
+	if !available {
+		t.Skip("requires an interactive desktop with DXGI duplication available")
+	}
+}
+
 func TestVideoProcessorStudioRange(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

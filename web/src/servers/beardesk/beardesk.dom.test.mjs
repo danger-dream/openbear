@@ -1,7 +1,7 @@
 import '../../domTestEnv.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { h, nextTick } from 'vue';
+import { h, nextTick, ref } from 'vue';
 import 'element-plus';
 import { registerVueLoader } from '../../testing/vueLoader.mjs';
 
@@ -40,6 +40,7 @@ async function makePeerCrypto(ticket, nonce, direction) {
 }
 
 function installWebCodecsMock(t) {
+  t.mock.method(window.HTMLCanvasElement.prototype, 'getContext', kind => kind === '2d' ? { drawImage() {} } : null);
   const decoders = [];
   class FakeEncodedVideoChunk {
     constructor(init) { Object.assign(this, init); }
@@ -113,7 +114,7 @@ function installFakeNativeWS(t) {
   return sockets;
 }
 
-async function completeHandshake(sock, { control = true, platform = 'windows', name = '测试主机', hello } = {}) {
+async function completeHandshake(sock, { control = true, platform = 'windows', name = '测试主机', hello, monitors, displayIds = false } = {}) {
   const ticket = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
   const nonce = 'n1';
   const seal = await makePeerCrypto(ticket, nonce, 'out');
@@ -133,11 +134,12 @@ async function completeHandshake(sock, { control = true, platform = 'windows', n
     pkt.set(raw, 1);
     sock.deliver((await seal(pkt)).buffer);
   };
-  const sendKeyFrame = async () => {
+  const sendKeyFrame = async (id = 0) => {
     const idr = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0x38, 0x80, 0, 0, 0, 1, 0x65, 0x88]);
-    const pkt = new Uint8Array(1 + idr.length);
-    pkt[0] = 1;
-    pkt.set(idr, 1);
+    const pkt = new Uint8Array((id ? 5 : 1) + idr.length);
+    pkt[0] = id ? 6 : 1;
+    if (id) new DataView(pkt.buffer).setUint32(1, id);
+    pkt.set(idr, id ? 5 : 1);
     sock.deliver((await seal(pkt)).buffer);
   };
   const drainClient = async () => {
@@ -149,9 +151,9 @@ async function completeHandshake(sock, { control = true, platform = 'windows', n
     return received;
   };
 
-  await sendHostJson({ t: 'policy', name, platform, control });
-  await sendHostJson({ t: 'display', monitors: [{ name: 'Main', width: 1280, height: 720 }], monitor: 0, width: 1280, height: 720, encoder: 'H264', audio: true, control });
-  await sendKeyFrame();
+  await sendHostJson({ t: 'policy', name, platform, control, displayIds });
+  await sendHostJson({ t: 'display', monitors: monitors || [{ name: 'Main', width: 1280, height: 720 }], monitor: 0, width: 1280, height: 720, encoder: 'H264', audio: true, control, displayId: displayIds ? 1 : undefined });
+  await sendKeyFrame(displayIds ? 1 : 0);
   return { openMsg, sendHostJson, sendKeyFrame, drainClient, ticket };
 }
 
@@ -279,6 +281,42 @@ test('session boundary end immediately tears down active native desktop socket',
   await unmount();
 });
 
+test('DeskFiles restores each server’s last successful folder and retries the denied target after Mac guidance', async t => {
+  const server = ref('folder-a'), open = ref(true), panel = ref(null), calls = [], guides = [];
+  let allowed = false, deleted = false;
+  const downloads = '/Users/guest/Downloads';
+  t.mock.method(Api, 'serverFiles', async (id, path) => {
+    calls.push([id, path]);
+    if (path === downloads && (!allowed || deleted)) {
+      throw {response:{status:deleted ? 404 : 403, data:{error:deleted ? 'not_found' : 'permission_denied'}}};
+    }
+    const name = path === '/Users' ? 'guest' : path === downloads ? 'done.txt' : 'Downloads';
+    return {ok:true, path, entries:[{name, type:'dir', dir:true, mode:'0755', mtime:1}]};
+  });
+  const {page, unmount} = mountApp(t, {
+    render: () => h(DeskFiles, {ref:panel, modelValue:open.value, serverId:server.value, platform:'darwin', 'onUpdate:modelValue':v=>{open.value=v;}}),
+  });
+  const check = async path => {
+    await waitUntil(() => document.querySelector('.fb-path')?.value === path && document.querySelector('.fb-name'));
+    assert.deepEqual(calls.at(-1), [server.value,path]);
+  };
+  const reopen = async () => { open.value=false; await nextTick(); open.value=true; await nextTick(); };
+  await check('/Users'); await page.locator('.fb-row').click(); await check('/Users/guest');
+  await reopen(); await check('/Users/guest');
+  await page.locator('.fb-row').click(); await page.getByText('完全磁盘访问权限', {exact:false}).waitFor();
+  await reopen(); await check('/Users/guest');
+  t.mock.method(Api, 'serverFileAccessGuide', async id => { guides.push(id); return {ok:true,opened:true}; });
+  await page.locator('.fb-row').click(); await page.getByText('完全磁盘访问权限', {exact:false}).waitFor();
+  assert.deepEqual(guides, []);
+  await page.locator('.fb-open-guide').click(); await waitUntil(() => panel.value?.guidedPath === downloads);
+  assert.deepEqual(guides,['folder-a']);
+  allowed = true; panel.value.retryAccess(); await check(downloads);
+  server.value='folder-b'; await check('/Users'); server.value='folder-a'; await check(downloads);
+  deleted=true; await reopen(); await check('/Users');
+  assert.deepEqual(calls.slice(-2), [['folder-a', downloads], ['folder-a','/Users']]);
+  await unmount();
+});
+
 test('DeskFiles standalone v-model contract works independently for legacy pages', async t => {
   t.mock.method(Api, 'serverFiles', async () => ({
     ok: true,
@@ -403,3 +441,130 @@ for (const configured of [false, true]) {
     await unmount();
   });
 }
+
+const twinDisplays = ['Main', 'Side'].map(name => ({ name, width: 1280, height: 720 }));
+const displayStatus = (monitor, displayId) => ({
+  t: 'display', monitor, displayId, monitors: twinDisplays, control: true, width: 1280, height: 720, audio: true,
+});
+
+function saveSecondDisplay(t) {
+  const key = 'openbear.obd.display.native.twins';
+  localStorage.setItem(key, JSON.stringify({ monitor: 1 }));
+  const bridge = window.obdDesktop;
+  window.obdDesktop = { reportSize() {} };
+  t.after(() => { localStorage.removeItem(key); window.obdDesktop = bridge; });
+}
+
+test('restored monitor ignores the discovery frame and late media until the selected picture is presented', async t => {
+  const decoders = installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+  saveSecondDisplay(t);
+  const { unmount } = mountApp(t, { render: () => h(BearDesk, { serverId: 'twins' }) });
+  await waitUntil(() => sockets.length === 1);
+  const { sendHostJson, sendKeyFrame, drainClient } = await completeHandshake(sockets[0], { monitors: twinDisplays });
+  await waitUntil(async () => (await drainClient()).some(m => m.t === 'config' && m.monitor === 1));
+  await sendHostJson(displayStatus(0)); // A delayed update about the original display.
+  await sendKeyFrame();
+  await sendHostJson(displayStatus(1));
+  await sendHostJson({ t: 'displayWarning', message: 'ready' });
+  await waitUntil(() => document.querySelector('.bd-session-info')?.textContent === 'ready');
+  const disabled = () => document.querySelector('.bd-control-btn').disabled;
+  assert.equal(disabled(), true);
+  assert.equal(document.querySelector('.bd-surface').hidden, true);
+  assert.equal(decoders.length, 0);
+  await sendKeyFrame();
+  await waitUntil(() => !disabled());
+  await sendHostJson({ t: 'displayProgress', message: 'recovering' });
+  await sendKeyFrame();
+  await sendHostJson({ t: 'displayWarning', message: 'busy' });
+  await waitUntil(() => document.querySelector('.bd-session-info')?.textContent === 'busy');
+  assert.equal(document.querySelector('.bd-waiting')?.textContent, 'recovering');
+  assert.equal(disabled(), true);
+  // Resynchronize old transports too, even without a user changing settings.
+  await sendHostJson({ ...displayStatus(0), monitors: twinDisplays.slice(0, 1) });
+  await sendKeyFrame();
+  await waitUntil(() => !disabled());
+  await waitUntil(async () => (await drainClient()).filter(m => m.t === 'config').at(-1)?.monitor === 0,
+    { timeout: 1000, message: 'still configured for the unplugged secondary' });
+  await unmount();
+});
+
+test('display ids reject an old same-size keyframe and a pending decoder callback after recovery', async t => {
+  const decoders = installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+  const { unmount } = mountApp(t, { render: () => h(BearDesk, { serverId: 'ids' }) });
+  await waitUntil(() => sockets.length === 1);
+  const { sendHostJson, sendKeyFrame, drainClient } = await completeHandshake(sockets[0], { monitors: twinDisplays, displayIds: true });
+  await waitUntil(async () => (await drainClient()).some(m => m.t === 'config'));
+  assert.equal((await drainClient()).find(m => m.t === 'config').displayIds, true);
+  await waitUntil(() => !document.querySelector('.bd-waiting'));
+  const old = decoders[0];
+  await sendHostJson({ t: 'displayProgress', message: 'changing' });
+  await sendHostJson(displayStatus(0, 2));
+  await sendKeyFrame(1);
+  await sendHostJson({ t: 'displayWarning', message: 'next' });
+  await waitUntil(() => document.querySelector('.bd-session-info')?.textContent === 'next');
+  old._output({ displayWidth: 1280, displayHeight: 720, close() {} });
+  await nextTick();
+  assert.equal(document.querySelector('.bd-control-btn').disabled, true);
+  assert.equal(decoders.length, 1);
+  await sendKeyFrame(2);
+  await waitUntil(() => !document.querySelector('.bd-control-btn').disabled);
+  // Progress can also arrive after decode has started but before any frame was painted.
+  await sendHostJson({ t: 'displayProgress' });
+  await sendHostJson(displayStatus(0, 3));
+  let pending;
+  t.mock.method(window.VideoDecoder.prototype, 'decode', function () { pending = this; });
+  await sendKeyFrame(3);
+  await waitUntil(() => pending);
+  await sendHostJson({ t: 'displayProgress', message: 'paused' });
+  await waitUntil(() => document.querySelector('.bd-waiting')?.textContent === 'paused');
+  pending._output({ displayWidth: 1280, displayHeight: 720, close() {} });
+  await nextTick();
+  assert.equal(document.querySelector('.bd-control-btn').disabled, true);
+  await unmount();
+});
+
+test('reconnect probes display zero before restoring a secondary and falls back when unplugged', async t => {
+  installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+  saveSecondDisplay(t);
+  const { page, unmount } = mountApp(t, { render: () => h(BearDesk, { serverId: 'twins' }) });
+  for (let i = 0; i < 3; i++) {
+    await waitUntil(() => sockets.length > i);
+    const hs = await completeHandshake(sockets[i], { monitors: i === 2 ? undefined : twinDisplays });
+    const configs = async () => (await hs.drainClient()).filter(m => m.t === 'config');
+    await waitUntil(async () => (await configs()).length > 0);
+    assert.equal((await configs())[0].monitor, 0);
+    if (i === 2) {
+      await waitUntil(() => !document.querySelector('.bd-waiting'));
+      assert.ok((await configs()).every(m => m.monitor === 0));
+      break;
+    }
+    await waitUntil(async () => (await configs()).some(m => m.monitor === 1));
+    await hs.sendHostJson(displayStatus(1));
+    await hs.sendKeyFrame();
+    await waitUntil(() => !document.querySelector('.bd-waiting'));
+    await page.locator('button[aria-label="断开连接"]').click();
+    await page.locator('.bd-actions .bd-primary').click();
+  }
+  await unmount();
+});
+
+test('Windows recovery replaces a stale picture, keeps the driver error and waits for explicit retry', async t => {
+  installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+  const { page, unmount } = mountApp(t, {render: () => h(BearDesk, {serverId: 'headless', platform: 'windows'})});
+  await waitUntil(() => sockets.length === 1);
+  const {sendHostJson} = await completeHandshake(sockets[0]);
+  await waitUntil(() => !document.querySelector('.bd-waiting'));
+  await sendHostJson({t: 'displayProgress', message: '正在启用临时显示器…'});
+  await waitUntil(() => document.querySelector('.bd-waiting')?.textContent === '正在启用临时显示器…');
+  await sendHostJson({t: 'error', message: '无法离线验证显示驱动签名'});
+  await sendHostJson({t: 'stop'});
+  await waitUntil(() => document.querySelector('.bd-caption')?.textContent.includes('无法离线验证显示驱动签名'));
+  assert.equal(sockets.length, 1);
+  await page.locator('.bd-actions .bd-primary').click();
+  await waitUntil(() => sockets.length === 2);
+  await unmount();
+});

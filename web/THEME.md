@@ -15,13 +15,14 @@
 
 | 用途 | 变量 | 浅色／深色 |
 | --- | --- | --- |
-| 页面画布 | `--ob-bg` | `#f8f8f8` / `#161616` |
-| 侧栏 | `--ob-sidebar` | `#f0f0f0` / `#161616` |
-| 顶栏 | `--ob-header` | `#ffffff` / `#202020` |
-| 普通面板、输入 | `--ob-surface` | `#ffffff` / `#202020` |
-| 浮层、弹框 | `--ob-surface-raised` | `#f6f6f6` / `#2b2b2b` |
-| 右侧浮动操作入口 | `--ob-floating-control` | `#f0f0f0` / `#262626` |
-| 内嵌底色、表头 | `--ob-surface-soft` | `#f1f1f2` / `#303030` |
+| 页面画布 | `--ob-bg` | `#ffffff` / `#191a1b` |
+| 会话侧栏 | `--ob-sidebar` | `#f8f8f7` / `#131415` |
+| 顶栏 | `--ob-header` | `#ffffff` / `#191a1b` |
+| 普通面板、输入 | `--ob-surface` | `#ffffff` / `#191a1b` |
+| 浮层、弹框 | `--ob-surface-raised` | `#fbfbfa` / `#252628` |
+| 右侧浮动操作入口 | `--ob-floating-control` | `#ffffff` / `#252628` |
+| 内嵌底色、表头 | `--ob-surface-soft` | `#f2f2f0` / `#232425` |
+| 全局导航栏 | `--ob-rail` | `#f0f0ed` / `#0f1011` |
 | 正文／强调／次要／辅助／禁用 | `--ob-text[-strong/-subtle/-muted/-disabled]` | 由色板定义 |
 | 实色按钮文字 | `--ob-text-inverse` | 配合实色强调背景，不可用在浅面板上 |
 | 边线 | `--ob-border[-soft/-strong]` | 按主题调整中性墨色和透明度 |

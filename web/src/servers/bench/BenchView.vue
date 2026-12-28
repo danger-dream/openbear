@@ -152,24 +152,24 @@ onBeforeUnmount(() => media?.removeEventListener?.('change', syncPhone));
         <header class="bn-tree-head">
           <h2>评测记录</h2>
           <span class="ob-grow" />
-          <span class="dd-actions"><el-button type="primary" :disabled="!catalog" data-testid="bn-new" @click="openForm()"><Plus :size="15" aria-hidden="true" class="dd-btn-icon" />运行评测</el-button></span>
+          <span class="dd-actions"><el-button type="primary" :disabled="!catalog" data-testid="bn-new" @click="openForm()"><Plus aria-hidden="true" class="ob-action-icon dd-btn-icon" />运行评测</el-button></span>
         </header>
         <div v-if="picked.length" class="bn-pickbar" role="status">
           <span>已选 {{ picked.length }} 条</span>
           <span class="ob-grow" />
           <button type="button" class="ix-text-button" @click="clearPicks">清除</button>
-          <el-button size="small" :disabled="picked.length < 2" data-testid="bn-compare" @click="compare"><Columns2 :size="14" aria-hidden="true" class="dd-btn-icon" />并排对比</el-button>
+          <el-button size="small" :disabled="picked.length < 2" data-testid="bn-compare" @click="compare"><Columns2 aria-hidden="true" class="ob-action-icon dd-btn-icon" />并排对比</el-button>
         </div>
         <ul v-if="tree.length" class="bn-nodes" role="tree" aria-label="服务器">
           <li v-for="node in tree" :key="node.server.id" role="treeitem" :aria-expanded="open(`s:${node.server.id}`, node.active > 0)" :data-server="node.server.id">
             <div class="bn-row bn-row-server">
               <button type="button" class="bn-row-main" @click="toggle(`s:${node.server.id}`, node.active > 0)">
-                <ChevronRight :size="14" class="bn-chev" :class="{'is-open': open(`s:${node.server.id}`, node.active > 0)}" aria-hidden="true" />
+                <ChevronRight class="ob-action-icon bn-chev" :class="{'is-open': open(`s:${node.server.id}`, node.active > 0)}" aria-hidden="true" />
                 <span class="sv-flag" aria-hidden="true">{{ flag(node.server.region) }}</span>
                 <span class="bn-name">{{ node.server.name }}</span>
                 <span class="bn-count" :data-tone="node.active ? 'busy' : undefined">{{ node.active ? `${node.active} 项进行中` : `${node.runs} 条 · 最近 ${shortRunTime(node.latestMs, now)}` }}</span>
               </button>
-              <button v-if="node.eligible" type="button" class="ix-icon-button bn-add" :aria-label="`在 ${node.server.name} 上运行评测`" title="运行评测" @click="openForm({serverId: node.server.id})"><Plus :size="15" /></button>
+              <button v-if="node.eligible" type="button" class="ix-icon-button bn-add" :aria-label="`在 ${node.server.name} 上运行评测`" title="运行评测" @click="openForm({serverId: node.server.id})"><Plus class="ob-action-icon" aria-hidden="true" /></button>
             </div>
             <ul v-if="open(`s:${node.server.id}`, node.active > 0)" role="group">
               <template v-for="t in node.tests" :key="t.test.id">
@@ -184,9 +184,9 @@ onBeforeUnmount(() => media?.removeEventListener?.('change', syncPhone));
                       <span v-if="t.latest.state !== 'done'" class="ix-pill" :data-tone="stateTone(t.latest.state)">{{ stateText(t.latest) }}</span>
                     </button>
                     <button v-if="t.older.length" type="button" class="ix-text-button bn-older" :aria-expanded="open(`o:${node.server.id}:${t.test.id}`, false)"
-                      :aria-label="`${t.test.name} 更早的 ${t.older.length} 次`" @click="toggle(`o:${node.server.id}:${t.test.id}`, false)">更早 {{ t.older.length }} 次<ChevronRight :size="12" class="bn-chev" :class="{'is-open': open(`o:${node.server.id}:${t.test.id}`, false)}" aria-hidden="true" /></button>
+                      :aria-label="`${t.test.name} 更早的 ${t.older.length} 次`" @click="toggle(`o:${node.server.id}:${t.test.id}`, false)">更早 {{ t.older.length }} 次<ChevronRight class="ob-action-icon bn-chev" :class="{'is-open': open(`o:${node.server.id}:${t.test.id}`, false)}" aria-hidden="true" /></button>
                     <button v-if="node.eligible" type="button" class="ix-icon-button bn-add" :aria-label="`在 ${node.server.name} 上运行 ${t.test.name}`" title="再运行一次"
-                      @click="openForm({serverId: node.server.id, test: t.test.id})"><Plus :size="15" /></button>
+                      @click="openForm({serverId: node.server.id, test: t.test.id})"><Plus class="ob-action-icon" aria-hidden="true" /></button>
                   </div>
                 </li>
                 <template v-if="t.older.length && open(`o:${node.server.id}:${t.test.id}`, false)">
@@ -227,7 +227,7 @@ onBeforeUnmount(() => media?.removeEventListener?.('change', syncPhone));
           <h3>服务器评测</h3>
           <p>在服务器上运行 IP 质量、网络质量、硬件、流媒体与 AI 解锁等检测，每次的报告都存下来。在左侧点一条记录查看报告；勾选两到四条可以并排对比，同一台服务器前后的变化或不同服务器之间的差别一眼就能看出来。</p>
           <p class="instance-muted">检测脚本由 OpenBear 固定版本托管，运行时推送到节点执行，不从上游仓库现拉；默认不上传结果。</p>
-          <el-button :disabled="!catalog || !runnable.length" @click="openForm()"><Plus :size="15" aria-hidden="true" class="dd-btn-icon" />运行评测</el-button>
+          <el-button :disabled="!catalog || !runnable.length" @click="openForm()"><Plus aria-hidden="true" class="ob-action-icon dd-btn-icon" />运行评测</el-button>
         </div>
       </section>
     </div>

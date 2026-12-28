@@ -5,12 +5,26 @@ import {
 	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
+	ChevronUp,
+	ClipboardList,
+	Clock3,
 	Eye,
 	EyeOff,
 	FileText,
+	Layers,
+	ListChecks,
+	LockKeyhole,
 	MessageSquareText,
+	RotateCcw,
 	ShieldAlert,
+	ShieldCheck,
+	SquarePen,
+	TextCursorInput,
+	X,
 } from "@lucide/vue";
+import InteractionArt from "./InteractionArt.vue";
+import RestartImpact from "./RestartImpact.vue";
+import {interactionHeading, remainingTime} from "./interactionHeading.js";
 import InteractionMarkdown from "./InteractionMarkdown.vue";
 import GroupProposalCard from "./GroupProposalCard.vue";
 import {
@@ -19,7 +33,6 @@ import {
 	createQuestionnaireDraft,
 	ensureQuestionAnswer,
 	hasLongQuestionnaireBody,
-	isQuestionAnswered,
 	isQuestionChoiceSelected,
 	questionnaireProgress,
 	toggleQuestionChoice,
@@ -51,7 +64,6 @@ const emit = defineEmits(["answer"]);
 const rootEl = ref(null);
 const sheetEl = ref(null);
 const bodyEl = ref(null);
-const stepPillsEl = ref(null);
 const collapsed = ref(false);
 const activeId = ref("");
 const nowMs = ref(Date.now());
@@ -89,6 +101,27 @@ const activeIndex = computed(() => {
 });
 
 const activeItem = computed(() => (activeIndex.value >= 0 ? props.items[activeIndex.value] : null));
+const action = computed(() => actionOf(activeItem.value));
+const heading = computed(() => interactionHeading(activeItem.value || {}));
+const humanTitle = computed(() => heading.value.title || kindLabelOf(activeItem.value));
+const urgent = computed(() => toneOf(activeItem.value) === "danger" || heading.value.restart?.busy === true);
+const ui = computed(() => ensureUiState(activeItem.value));
+const draft = computed(() => ensureInteractionDraft(activeItem.value));
+const questions = computed(() => questionsOf(activeItem.value));
+const hasProposal = computed(() => action.value === "questionnaire" && hasLongQuestionnaireBody(activeItem.value?.body));
+const overview = computed(() => ui.value.listView && !ui.value.proposalOpen);
+const singleQuestion = computed(() => action.value === "questionnaire" && !overview.value && !ui.value.proposalOpen);
+const progress = computed(() => qProgress(activeItem.value));
+const proposalReturnLabel = computed(() => !ui.value.listView && !ui.value.questionIndex && !progress.value.answered ? "开始答题" : "返回答题");
+const hasOverall = computed(() => Boolean(ui.value.overallText.trim()));
+const hasNote = computed(() => hasSubmittedInteractionText(draft.value.text));
+const kindIcon = computed(() => {
+	if (toneOf(activeItem.value) === "danger" || activeItem.value?.sensitive) return ShieldAlert;
+	if (action.value === "questionnaire" || action.value === "group_proposal") return ClipboardList;
+	if (action.value === "select") return ListChecks;
+	if (action.value === "prompt") return TextCursorInput;
+	return ShieldCheck;
+});
 
 function actionOf(item) {
 	return String(item?.action || "confirm").trim().toLowerCase();
@@ -141,31 +174,17 @@ function optionValue(option) {
 
 function ensureUiState(item) {
 	const id = String(item?.confirmationId || "");
-	if (!id) {
-		return {
-			tab: 0,
-			listView: false,
-			inlineProposalOpen: true,
-			noteOpen: false,
-			questionNoteOpen: {},
-			overallOpen: false,
-			overallText: "",
-			secretVisible: false,
-		};
-	}
-	if (!uiStates[id]) {
-		const isLongQ = actionOf(item) === "questionnaire" && hasLongQuestionnaireBody(item?.body);
-		uiStates[id] = {
-			tab: isLongQ ? "proposal" : 0,
-			listView: false,
-			inlineProposalOpen: true,
-			noteOpen: false,
-			questionNoteOpen: {},
-			overallOpen: false,
-			overallText: "",
-			secretVisible: false,
-		};
-	}
+	if (id && uiStates[id]) return uiStates[id];
+	const state = {
+		questionIndex: 0,
+		listView: false,
+		proposalOpen: actionOf(item) === "questionnaire" && hasLongQuestionnaireBody(item?.body),
+		answerScrollTop: 0,
+		overallText: "",
+		secretVisible: false,
+	};
+	if (!id) return state;
+	uiStates[id] = state;
 	return uiStates[id];
 }
 
@@ -236,9 +255,64 @@ watch(
 	{immediate: true},
 );
 
+// A software keyboard can shrink the scroll area after the browser's focus scroll.
+watch([bodyEl, isPhoneSheet], ([body, phone], _, onCleanup) => {
+	if (!body || !phone || typeof ResizeObserver === "undefined") return;
+	const observer = new ResizeObserver(() => {
+		const input = document.activeElement;
+		if (body.contains(input) && input?.matches("textarea, input")) {
+			input.scrollIntoView?.({block: "nearest", inline: "nearest"});
+		}
+	});
+	observer.observe(body);
+	onCleanup(() => observer.disconnect());
+});
+
+// Only take an idle desktop focus. Arriving while someone is editing the
+// chat, following a notification, or reading a long proposal must not steal it.
+function focusReply(scope = sheetEl.value) {
+	if (!scope || props.phone || !window.matchMedia?.("(pointer: fine)").matches || !document.hasFocus()) return;
+	if (activeItem.value?.sensitive || action.value === "group_proposal" || ui.value.proposalOpen || collapsed.value) return;
+	const input = scope.querySelector(".pi-note-editor textarea:not(:disabled)");
+	if (!input) return;
+	const field = input.getBoundingClientRect();
+	const body = bodyEl.value?.getBoundingClientRect();
+	if (body && field.top >= body.top && field.bottom <= body.bottom) input.focus({preventScroll: true});
+}
+
+watch([bodyEl, () => ui.value.questionIndex, () => ui.value.proposalOpen], () => {
+	if (document.activeElement === document.body) focusReply();
+}, {flush: "post"});
+
+function focusChoice(event) {
+	if (event.detail && !props.phone) {
+		const scope = event.currentTarget.closest(".pi-q-block") || bodyEl.value;
+		nextTick(() => focusReply(scope));
+	}
+}
+
+// Safari versions without field-sizing need the same one-row starting height.
+function fitReply(el) {
+	if (window.CSS?.supports?.("field-sizing", "content")) return;
+	const top = el.scrollTop;
+	el.style.height = "auto";
+	el.style.height = `${el.scrollHeight}px`;
+	el.scrollTop = top;
+}
+const vFitReply = {
+	mounted: fitReply,
+	updated(el, binding) {
+		if (binding.value !== binding.oldValue) fitReply(el);
+	},
+};
+
 // Keyboard Escape collapses the sheet so user can read transcript.
 function onDocumentKeydown(event) {
-	if (event.key !== "Escape" || !props.items.length || collapsed.value) return;
+	if (!props.items.length || collapsed.value || event.isComposing) return;
+	if (event.target === sheetEl.value && !event.metaKey && !event.ctrlKey && !event.altKey && (event.key.length === 1 || event.key === "Process")) {
+		focusReply();
+	}
+	if (event.key !== "Escape") return;
 	const target = event.target;
 	if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT") && target.closest?.("[data-interaction-id]")) {
 		target.blur?.();
@@ -322,6 +396,8 @@ const backdropStyle = computed(() => {
 function onPhoneDragStart(event) {
 	if (!isPhoneSheet.value || sheetClosing.value || event.button > 0) return;
 	if (event.target?.closest?.("button, input, textarea, a")) return;
+	const title = event.target?.closest?.(".pi-title");
+	if (title && title.scrollHeight > title.clientHeight) return;
 	sheetGesture = {
 		id: event.pointerId,
 		x: event.clientX,
@@ -398,73 +474,50 @@ function endDesktopResize() {
 }
 
 // ---------- Dock summary ----------
-function dockSummary(item) {
-	const action = actionOf(item);
+const dockSummary = computed(() => {
+	const item = activeItem.value;
 	const expiry = expiryText(item);
 	if (isExpired(item)) return "已过期，等待同步状态";
-	if (action === "questionnaire") {
-		const ui = ensureUiState(item);
-		if (ui.overallText.trim()) return "已填写总意见（免填必填项可直接退回）· 点击展开";
-		const progress = questionnaireProgress(questionsOf(item), ensureQuestionnaireDraft(item));
-		const prefix = hasLongQuestionnaireBody(item?.body) ? "含方案说明 · " : "";
-		return `${prefix}已答 ${progress.answered}/${progress.total} 题${expiry ? ` · ${expiry}` : ""}`;
+	if (action.value === "questionnaire") {
+		return `已答 ${progress.value.answered}/${progress.value.total} 题${hasOverall.value ? " · 有总意见" : ""}`;
 	}
-	if (action === "select") {
-		const draft = ensureInteractionDraft(item);
-		if (draft.selectedIndexes.length) {
-			const first = item.options?.[draft.selectedIndexes[0]];
-			const extra = draft.selectedIndexes.length > 1 ? ` 等 ${draft.selectedIndexes.length} 项` : "";
-			return `已选：${optionLabel(first)}${extra} · 点击展开提交`;
-		}
-		if (draft.text.trim()) return "已写自定义说明（草稿已保留）· 点击展开";
-		return `等待选择${expiry ? ` · ${expiry}` : ""}`;
-	}
-	if (action === "prompt") {
-		const draft = ensureInteractionDraft(item);
-		if (draft.value.trim()) return "已输入内容（草稿已保留）· 点击展开提交";
-		return `${item?.sensitive ? "仅 Web 端可见" : "等待输入"}${expiry ? ` · ${expiry}` : ""}`;
-	}
-	if (action === "group_proposal") return `小组提案待审批${expiry ? ` · ${expiry}` : ""}`;
-	const draft = ensureInteractionDraft(item);
-	if (draft.text.trim()) return "已写附言（草稿已保留）· 点击展开确认";
-	return `${item?.requiresAuthorization ? "需要你的授权确认" : "等待你的确认"}${expiry ? ` · ${expiry}` : ""}`;
-}
+	if (action.value === "group_proposal") return `小组提案待审批${expiry ? ` · ${expiry}` : ""}`;
+	if (draft.value.selectedIndexes.length) return `已选 ${draft.value.selectedIndexes.length} 项${hasNote.value ? " · 有补充" : ""}`;
+	if (hasNote.value || draft.value.value.trim()) return "草稿已保留";
+	return `${kindLabelOf(item)}${expiry ? ` · ${expiry}` : ""}`;
+});
 
 // ---------- Questionnaire step navigation & horizontal swipe ----------
-function questionnaireTabs(item) {
-	if (!item || actionOf(item) !== "questionnaire") return [];
-	const tabs = hasLongQuestionnaireBody(item?.body) ? ["proposal"] : [];
-	const count = questionsOf(item).length;
-	for (let i = 0; i < count; i += 1) tabs.push(i);
-	return tabs;
+function answerRegion() {
+	return singleQuestion.value ? bodyEl.value?.querySelector(".pi-question-copy") : bodyEl.value;
 }
 
-function scrollActiveStepPillIntoView() {
+function scrollBody(top = 0) {
 	nextTick(() => {
-		const pill = stepPillsEl.value?.querySelector?.(".pi-step-pill.is-current");
-		pill?.scrollIntoView?.({inline: "center", block: "nearest", behavior: "smooth"});
+		const region = answerRegion();
+		if (region) region.scrollTop = top;
 	});
 }
 
-function selectQuestionnaireTab(item, nextTab) {
-	const ui = ensureUiState(item);
-	ui.listView = false;
-	ui.tab = nextTab;
-	if (bodyEl.value) bodyEl.value.scrollTop = 0;
-	scrollActiveStepPillIntoView();
+function showQuestion(index) {
+	if (index < 0 || index >= questions.value.length) return;
+	ui.value.listView = false;
+	ui.value.proposalOpen = false;
+	ui.value.questionIndex = index;
+	scrollBody();
 }
 
-function stepQuestionnaireTab(item, delta) {
-	const ui = ensureUiState(item);
-	if (ui.listView) return false;
-	const tabs = questionnaireTabs(item);
-	if (tabs.length <= 1) return false;
-	const currentIdx = tabs.indexOf(ui.tab);
-	const baseIdx = currentIdx >= 0 ? currentIdx : 0;
-	const targetIdx = baseIdx + delta;
-	if (targetIdx < 0 || targetIdx >= tabs.length) return false;
-	selectQuestionnaireTab(item, tabs[targetIdx]);
-	return true;
+function toggleOverview() {
+	ui.value.listView = !overview.value;
+	ui.value.proposalOpen = false;
+	scrollBody();
+}
+
+// Reading the proposal is a detour: return to the same question or overview.
+function toggleProposal() {
+	if (!ui.value.proposalOpen) ui.value.answerScrollTop = answerRegion()?.scrollTop || 0;
+	ui.value.proposalOpen = !ui.value.proposalOpen;
+	scrollBody(ui.value.proposalOpen ? 0 : ui.value.answerScrollTop);
 }
 
 function isInsideHorizontalScroller(target, boundary) {
@@ -490,10 +543,8 @@ const bodySwipeStyle = computed(() => {
 });
 
 function onBodyTouchStart(event) {
-	const item = activeItem.value;
-	if (!item || actionOf(item) !== "questionnaire") return;
-	const ui = ensureUiState(item);
-	if (ui.listView || questionnaireTabs(item).length <= 1) return;
+	if (action.value !== "questionnaire" || overview.value) return;
+	if (questions.value.length <= 1 && !hasProposal.value) return;
 	if (!event.touches || event.touches.length !== 1) return;
 	if (isInsideHorizontalScroller(event.target, bodyEl.value)) return;
 	const touch = event.touches[0];
@@ -529,11 +580,9 @@ function onBodyTouchMove(event) {
 	swipeGesture.lastX = touch.clientX;
 	swipeGesture.lastT = now;
 
-	const item = activeItem.value;
-	const tabs = questionnaireTabs(item);
-	const ui = ensureUiState(item);
-	const idx = Math.max(0, tabs.indexOf(ui.tab));
-	const atEdge = (dx > 0 && idx === 0) || (dx < 0 && idx === tabs.length - 1);
+	const atEdge = dx > 0
+		? ui.value.proposalOpen || (ui.value.questionIndex === 0 && !hasProposal.value)
+		: !ui.value.proposalOpen && ui.value.questionIndex === questions.value.length - 1;
 	const damped = atEdge ? dx * 0.22 : Math.max(-72, Math.min(72, dx * 0.45));
 	swipeOffsetX.value = Math.round(damped);
 }
@@ -554,8 +603,14 @@ function onBodyTouchEnd(event) {
 	const dx = touch ? touch.clientX - gesture.x : gesture.lastX - gesture.x;
 	const speed = Math.abs(gesture.velocity);
 	const triggered = Math.abs(dx) >= 52 || (Math.abs(dx) >= 28 && speed >= 0.35);
-	if (triggered && activeItem.value) {
-		stepQuestionnaireTab(activeItem.value, dx < 0 ? 1 : -1);
+	if (triggered && action.value === "questionnaire" && !overview.value) {
+		if (ui.value.proposalOpen) {
+			if (dx < 0) toggleProposal();
+		} else if (dx > 0 && ui.value.questionIndex === 0 && hasProposal.value) {
+			toggleProposal();
+		} else {
+			showQuestion(ui.value.questionIndex + (dx < 0 ? 1 : -1));
+		}
 	}
 	swipeAnimating.value = true;
 	swipeOffsetX.value = 0;
@@ -572,10 +627,6 @@ function qAnswer(item, question) {
 
 function qSelected(item, question, option) {
 	return isQuestionChoiceSelected(ensureQuestionnaireDraft(item), question, option);
-}
-
-function qAnswered(item, question) {
-	return isQuestionAnswered(ensureQuestionnaireDraft(item), question);
 }
 
 function qIsRecommended(question, option) {
@@ -613,29 +664,9 @@ function onQTextInput(item, question, value) {
 	}
 }
 
-function openQuestionNote(item, question) {
-	const ui = ensureUiState(item);
-	const qid = questionId(question);
-	ui.questionNoteOpen[qid] = true;
-	nextTick(() => {
-		const el = sheetEl.value?.querySelector?.(`[data-q-note-input="${qid}"]`);
-		el?.focus?.();
-	});
-}
-
-function openOverallReply(item) {
-	const ui = ensureUiState(item);
-	ui.overallOpen = true;
-	nextTick(() => {
-		sheetEl.value?.querySelector?.("[data-overall-reply-input]")?.focus?.();
-	});
-}
-
-function closeOverallReply(item) {
-	const ui = ensureUiState(item);
-	ui.overallOpen = false;
-	ui.overallText = "";
-	clearLocalError(item);
+function questionPlaceholder(item, question) {
+	if (question.type !== "choice") return question.required ? "请输入你的回答…" : "填写补充要求，可留空";
+	return qAnswer(item, question).selectedValues.length ? "补充或调整选择，文字优先" : "或直接写下你的回答…";
 }
 
 function jumpToMissingRequired(item) {
@@ -645,12 +676,12 @@ function jumpToMissingRequired(item) {
 	const firstMissingId = progress.missingQuestionIds[0];
 	const idx = questions.findIndex((q) => questionId(q) === firstMissingId);
 	const ui = ensureUiState(item);
-	if (idx >= 0 && !ui.listView) ui.tab = idx;
+	if (idx >= 0 && !ui.listView) showQuestion(idx);
 	const errors = validateQuestionnaire(questions, ensureQuestionnaireDraft(item));
 	questionnaireErrors[item.confirmationId] = errors;
 	nextTick(() => {
-		const target = sheetEl.value?.querySelector?.(`[data-question-id="${firstMissingId}"]`);
-		target?.scrollIntoView?.({block: "nearest", behavior: "smooth"});
+		const target = sheetEl.value?.querySelector?.('[data-question-error="true"]');
+		if (ui.listView) target?.scrollIntoView?.({block: "nearest", behavior: "smooth"});
 	});
 }
 
@@ -701,14 +732,6 @@ function onClearSelectChoice(item) {
 	clearLocalError(item);
 }
 
-function onOpenInteractionNote(item) {
-	const ui = ensureUiState(item);
-	ui.noteOpen = true;
-	nextTick(() => {
-		sheetEl.value?.querySelector?.("[data-interaction-note-input]")?.focus?.();
-	});
-}
-
 function onSetInteractionText(item, value) {
 	ensureInteractionDraft(item).text = value;
 	if (String(value || "").trim() || ensureInteractionDraft(item).selectedIndexes.length) {
@@ -746,6 +769,7 @@ function answerGroupProposal(item, payload) {
 }
 
 function primaryLabel(item) {
+	if (heading.value.restart && hasNote.value && !isSubmitting(item)) return "按条件确认重启";
 	return interactionPrimaryActionLabel(item, ensureInteractionDraft(item), isSubmitting(item));
 }
 
@@ -794,19 +818,15 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 <template>
 	<div v-if="activeItem" ref="rootEl" class="pi-root" :class="{'is-compact': props.compact}">
 		<!-- Collapsed dock pill (both phone and desktop) -->
-		<div v-if="collapsed" class="pi-dock-pill" :data-tone="toneOf(activeItem)" :data-interaction-id="activeItem.confirmationId"
-		     role="button" tabindex="0" :aria-label="`展开待处理交互：${activeItem.title || '请确认'}`"
-		     @click="expandPanel" @keydown.enter.prevent="expandPanel" @keydown.space.prevent="expandPanel">
-			<i class="pi-dock-pulse" :class="`tone-${toneOf(activeItem)}`" aria-hidden="true"></i>
-			<div class="pi-dock-copy">
-				<div class="pi-dock-title">
-					<span v-if="props.items.length > 1" class="pi-dock-count">{{ activeIndex + 1 }}/{{ props.items.length }}</span>
-					<span>{{ activeItem.title || kindLabelOf(activeItem) }}</span>
-				</div>
-				<div class="pi-dock-sub">{{ dockSummary(activeItem) }}</div>
-			</div>
-			<button type="button" class="pi-dock-cta" @click.stop="expandPanel">展开处理</button>
-		</div>
+		<button v-if="collapsed" type="button" class="pi-dock-pill" :data-tone="toneOf(activeItem)" :data-kind="action" :data-urgent="urgent"
+		        :data-interaction-id="activeItem.confirmationId" :aria-label="`展开待处理交互：${humanTitle}`"
+		        @click="expandPanel">
+			<component :is="kindIcon" class="pi-kind" :size="16" aria-hidden="true"/>
+			<span v-if="props.items.length > 1" class="pi-queue-idx">{{ activeIndex + 1 }}/{{ props.items.length }}</span>
+			<strong>{{ humanTitle }}</strong>
+			<span class="pi-dock-sub">{{ dockSummary }}</span>
+			<ChevronUp :size="16" aria-hidden="true"/>
+		</button>
 
 		<!-- Expanded sheet: teleported visual-viewport overlay on phone, docked floating card on desktop/compact -->
 		<Teleport to="body" :disabled="!isPhoneSheet">
@@ -820,14 +840,16 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 				           'is-desktop': !isPhoneSheet,
 				           'is-compact': props.compact,
 				           'is-expired': isExpired(activeItem),
+				           'is-low': !isPhoneSheet && desktopMaxHeight && desktopMaxHeight < 370,
 				         }"
 				         :style="isPhoneSheet ? phoneSheetStyle : desktopSheetStyle"
-				         :data-tone="toneOf(activeItem)"
+				         :aria-busy="isSubmitting(activeItem)"
+				         :data-tone="toneOf(activeItem)" :data-kind="action" :data-urgent="urgent"
 				         :data-interaction-id="activeItem.confirmationId"
-				         :data-questionnaire-id="actionOf(activeItem) === 'questionnaire' ? activeItem.confirmationId : undefined"
+				         :data-questionnaire-id="action === 'questionnaire' ? activeItem.confirmationId : undefined"
 				         tabindex="-1"
 				         role="region"
-				         :aria-label="activeItem.title || '待处理交互'">
+				         :aria-label="humanTitle">
 
 				<!-- Handle bar: pull down on phone, resize height on desktop -->
 				<div class="pi-handle-zone"
@@ -840,15 +862,20 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 				</div>
 
 				<!-- Header -->
-				<header class="pi-head"
+				<header class="pi-head" :class="{'has-queue': props.items.length > 1}"
 				        @pointerdown="isPhoneSheet ? onPhoneDragStart($event) : undefined"
 				        @pointermove="isPhoneSheet ? onPhoneDragMove($event) : undefined"
 				        @pointerup="isPhoneSheet ? onPhoneDragEnd($event) : undefined"
 				        @pointercancel="isPhoneSheet ? onPhoneDragCancel() : undefined">
-					<div class="pi-head-left">
-						<span class="pi-kind-tag" :class="`tone-${toneOf(activeItem)}`">{{ kindLabelOf(activeItem) }}</span>
-						<h3 class="pi-title" :title="activeItem.title || ''">{{ activeItem.title || kindLabelOf(activeItem) }}</h3>
-					</div>
+					<span class="pi-kind">
+						<component :is="kindIcon" :size="17" aria-hidden="true"/>
+						{{ kindLabelOf(activeItem) }}
+					</span>
+					<span v-if="expiryText(activeItem)" class="pi-timer" :class="{'is-expired': isExpired(activeItem)}"
+					      :title="expiryText(activeItem)" :aria-label="expiryText(activeItem)">
+						<Clock3 :size="14" aria-hidden="true"/>
+						{{ remainingTime(activeItem, nowMs) || expiryText(activeItem) }}
+					</span>
 					<div class="pi-head-right">
 						<div v-if="props.items.length > 1" class="pi-queue-nav" role="group" aria-label="切换待处理交互">
 							<button type="button" class="pi-queue-btn" aria-label="上一条交互" @click="switchQueue(-1)">
@@ -859,11 +886,16 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 								<ChevronRight :size="14"/>
 							</button>
 						</div>
-						<span v-if="expiryText(activeItem)" class="pi-timer" :class="{'is-expired': isExpired(activeItem)}">{{ expiryText(activeItem) }}</span>
-						<button type="button" class="pi-fold-btn" @click="collapsePanel" aria-label="收起交互面板查看对话">
-							<ChevronDown :size="14" aria-hidden="true"/>
-							<span>收起看对话</span>
+						<button type="button" class="pi-fold-btn" @click="collapsePanel" aria-label="收起并保留草稿" title="收起并保留草稿，查看对话">
+							<ChevronDown :size="16" aria-hidden="true"/>
 						</button>
+					</div>
+					<div class="pi-heading">
+						<div class="pi-copy">
+							<h3 class="pi-title" :title="humanTitle">{{ humanTitle }}</h3>
+							<p v-if="heading.subtitle" class="pi-subtitle">{{ heading.subtitle }}</p>
+						</div>
+						<InteractionArt v-if="action !== 'group_proposal'" class="pi-art" :restart="!!heading.restart"/>
 					</div>
 				</header>
 
@@ -871,448 +903,231 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 					此交互已过期，等待同步最新状态。
 				</div>
 
-				<!-- Questionnaire navigation bar (proposal tab + question step pills) -->
-				<div v-if="actionOf(activeItem) === 'questionnaire' && (hasLongQuestionnaireBody(activeItem.body) || questionsOf(activeItem).length > 1)"
-				     class="pi-step-bar">
-					<div ref="stepPillsEl" class="pi-step-pills" role="tablist" aria-label="问卷导航">
-						<button v-if="hasLongQuestionnaireBody(activeItem.body)" type="button" role="tab"
-						        class="pi-step-pill is-proposal"
-						        :class="{'is-current': !ensureUiState(activeItem).listView && ensureUiState(activeItem).tab === 'proposal'}"
-						        :aria-selected="!ensureUiState(activeItem).listView && ensureUiState(activeItem).tab === 'proposal'"
-						        @click="selectQuestionnaireTab(activeItem, 'proposal')">
-							<FileText :size="12" aria-hidden="true"/>
-							<span>方案说明</span>
+				<div v-if="action === 'questionnaire' && (hasProposal || questions.length > 1)"
+				     class="pi-step-bar" role="group" aria-label="问卷导航">
+					<button v-if="hasProposal" type="button" class="pi-proposal-btn" :aria-pressed="ui.proposalOpen" @click="toggleProposal">
+						<FileText :size="16" aria-hidden="true"/>
+						{{ ui.proposalOpen ? proposalReturnLabel : '方案说明' }}
+					</button>
+					<button v-if="questions.length > 1" type="button" class="pi-mode-btn" :aria-pressed="overview" @click="toggleOverview">
+						<Layers :size="16" aria-hidden="true"/>
+						{{ overview ? '逐题' : '总览' }}
+					</button>
+					<div v-if="!ui.proposalOpen && !overview && questions.length > 1" class="pi-pages">
+						<button type="button" aria-label="上一题" :disabled="!ui.questionIndex" @click="showQuestion(ui.questionIndex - 1)">
+							<ChevronLeft :size="16" aria-hidden="true"/>
 						</button>
-						<button v-for="(question, idx) in questionsOf(activeItem)"
-						        :key="questionId(question) || idx"
-						        type="button" role="tab"
-						        class="pi-step-pill"
-						        :class="{
-						          'is-current': !ensureUiState(activeItem).listView && ensureUiState(activeItem).tab === idx,
-						          'is-done': qAnswered(activeItem, question),
-						          'has-error': Boolean(qError(activeItem, question)),
-						        }"
-						        :aria-selected="!ensureUiState(activeItem).listView && ensureUiState(activeItem).tab === idx"
-						        @click="selectQuestionnaireTab(activeItem, idx)">
-							<span class="pi-step-check">
-								<Check v-if="qAnswered(activeItem, question)" :size="10" :stroke-width="2.6" aria-hidden="true"/>
-								<template v-else>{{ idx + 1 }}</template>
-							</span>
-							<span>第 {{ idx + 1 }} 题</span>
+						<span aria-live="polite">第 {{ ui.questionIndex + 1 }} 题，共 {{ questions.length }} 题</span>
+						<button type="button" aria-label="下一题" :disabled="ui.questionIndex === questions.length - 1" @click="showQuestion(ui.questionIndex + 1)">
+							<ChevronRight :size="16" aria-hidden="true"/>
 						</button>
 					</div>
-					<button type="button" class="pi-mode-btn"
-					        @click="ensureUiState(activeItem).listView = !ensureUiState(activeItem).listView">
-						{{ ensureUiState(activeItem).listView ? '分步视图' : '全部展开' }}
-					</button>
+					<span v-else class="pi-progress">已答 {{ progress.answered }} / {{ progress.total }}</span>
 				</div>
 
-				<!-- Single scrollable body -->
-				<div ref="bodyEl" class="pi-body" :style="bodySwipeStyle"
+				<div ref="bodyEl" class="pi-body" :class="{'is-step': singleQuestion, 'is-form': ['confirm', 'select', 'prompt'].includes(action)}" :key="activeItem.confirmationId" :style="bodySwipeStyle"
 				     @touchstart.passive="onBodyTouchStart"
 				     @touchmove.passive="onBodyTouchMove"
 				     @touchend="onBodyTouchEnd"
 				     @touchcancel="resetBodySwipe">
-					<!-- 1. Group proposal -->
-					<GroupProposalCard v-if="actionOf(activeItem) === 'group_proposal'"
+					<GroupProposalCard v-if="action === 'group_proposal'"
 					                   :item="activeItem"
 					                   :disabled="isDisabled(activeItem)"
 					                   :submitting="isSubmitting(activeItem)"
 					                   :error="itemError(activeItem)"
 					                   @answer="answerGroupProposal(activeItem, $event)"/>
 
-					<!-- 2. Questionnaire -->
-					<template v-else-if="actionOf(activeItem) === 'questionnaire'">
-						<!-- Dedicated proposal reading tab -->
-						<template v-if="!ensureUiState(activeItem).listView && hasLongQuestionnaireBody(activeItem.body) && ensureUiState(activeItem).tab === 'proposal'">
-							<div class="pi-proposal-banner">
-								<strong>方案正文</strong>
-								<span>答题时可随时点顶部「方案说明」切回核对</span>
-							</div>
-							<InteractionMarkdown class="pi-markdown" :text="activeItem.body"/>
-						</template>
-
-						<!-- List view or active question step -->
+					<template v-else-if="action === 'questionnaire'">
+						<InteractionMarkdown v-if="ui.proposalOpen" class="pi-markdown" :text="activeItem.body"/>
 						<template v-else>
-							<!-- Proposal collapsible block in list view -->
-							<div v-if="ensureUiState(activeItem).listView && hasLongQuestionnaireBody(activeItem.body)" class="pi-inline-proposal">
-								<button type="button" class="pi-inline-proposal-head"
-								        @click="ensureUiState(activeItem).inlineProposalOpen = !ensureUiState(activeItem).inlineProposalOpen">
-									<span><FileText :size="13" aria-hidden="true"/> 方案说明</span>
-									<span>{{ ensureUiState(activeItem).inlineProposalOpen ? '收起' : '展开' }}</span>
-								</button>
-								<div v-if="ensureUiState(activeItem).inlineProposalOpen" class="pi-inline-proposal-body">
-									<InteractionMarkdown class="pi-markdown" :text="activeItem.body"/>
-								</div>
-							</div>
+							<InteractionMarkdown v-if="heading.body && !hasProposal && overview"
+							                     class="pi-short-body" :text="heading.body"/>
+							<template v-for="(question, qIdx) in questions" :key="questionId(question) || qIdx">
+								<section v-if="overview || ui.questionIndex === qIdx" class="pi-q-block"
+								         :data-question-id="questionId(question)"
+								         :data-question-error="qError(activeItem, question) ? 'true' : 'false'">
+									<div class="pi-question-copy">
+										<InteractionMarkdown v-if="!overview && !qIdx && heading.body && !hasProposal" class="pi-short-body" :text="heading.body"/>
+										<div class="pi-q-head">
+											<h4 class="pi-q-title">
+												<button v-if="overview" type="button" class="pi-q-jump" :title="`单独查看第 ${qIdx + 1} 题`" @click="showQuestion(qIdx)">
+													<span>{{ qIdx + 1 }}. {{ questionText(question, qIdx) }}</span>
+													<ChevronRight :size="14" aria-hidden="true"/>
+												</button>
+												<template v-else>{{ questionText(question, qIdx) }}</template>
+											</h4>
+											<span class="pi-q-badge">{{ question.type === 'choice' ? (question.multiple ? '多选 · ' : '单选 · ') : '' }}{{ question.required ? '必填' : '选填' }}</span>
+											<button v-if="question.type === 'choice'" type="button" class="pi-clear-link"
+											        :disabled="isDisabled(activeItem) || !qAnswer(activeItem, question).selectedValues.length"
+											        @click="onClearQChoice(activeItem, question)">清除选择</button>
+										</div>
+										<InteractionMarkdown v-if="question.description" class="pi-q-desc" :text="question.description"/>
 
-							<!-- Short body note -->
-							<InteractionMarkdown
-								v-else-if="activeItem.body && !hasLongQuestionnaireBody(activeItem.body) && (ensureUiState(activeItem).listView || ensureUiState(activeItem).tab === 0)"
-								class="pi-short-body"
-								:text="activeItem.body"/>
-
-							<!-- Questions -->
-							<template v-for="(question, qIdx) in questionsOf(activeItem)" :key="questionId(question) || qIdx">
-								<div v-if="ensureUiState(activeItem).listView || ensureUiState(activeItem).tab === qIdx"
-								     class="pi-q-block"
-								     :data-question-id="questionId(question)"
-								     :data-question-error="qError(activeItem, question) ? 'true' : 'false'">
-									<div class="pi-q-head">
-										<h4 class="pi-q-title">
-											<span v-if="ensureUiState(activeItem).listView || questionsOf(activeItem).length === 1">{{ qIdx + 1 }}. </span>{{ questionText(question, qIdx) }}
-										</h4>
-										<span class="pi-q-badge" :class="{'is-req': question.required}">
-											{{ question.required ? (question.multiple ? '多选 · 必填' : '必填') : (question.multiple ? '多选 · 选填' : '选填') }}
-										</span>
-									</div>
-									<InteractionMarkdown v-if="question.description" class="pi-q-desc" :text="question.description"/>
-
-									<template v-if="question.type === 'choice'">
-										<div class="pi-options">
-											<button v-for="(option, optIdx) in question.options || []"
-											        :key="`${questionId(question)}-${optIdx}`"
-											        type="button"
-											        class="pi-opt"
-											        :class="{'is-selected': qSelected(activeItem, question, option)}"
-											        :disabled="isDisabled(activeItem)"
-											        :aria-pressed="qSelected(activeItem, question, option)"
-											        @click="onToggleQChoice(activeItem, question, option)">
-												<span class="pi-opt-ctrl" :class="{'is-multi': question.multiple}" aria-hidden="true">
-													<Check v-if="qSelected(activeItem, question, option)" :size="11" :stroke-width="2.8"/>
+										<template v-if="question.type === 'choice'">
+											<button v-for="(option, optIdx) in question.options || []" :key="optIdx" type="button" class="pi-opt"
+											        :aria-pressed="qSelected(activeItem, question, option)" :disabled="isDisabled(activeItem)"
+											        @click="onToggleQChoice(activeItem, question, option); focusChoice($event)">
+												<span class="pi-opt-num" :class="{'is-multiple': question.multiple}" aria-hidden="true">
+													<Check v-if="qSelected(activeItem, question, option)" :size="13" :stroke-width="2.5"/>
+													<template v-else>{{ optIdx + 1 }}</template>
 												</span>
 												<span class="pi-opt-copy">
-													<span class="pi-opt-head">
-														<span class="pi-opt-label">{{ optionLabel(option) }}</span>
-														<span v-if="qIsRecommended(question, option)" class="pi-rec">推荐</span>
-													</span>
+													{{ optionLabel(option) }}<span v-if="qIsRecommended(question, option)" class="pi-rec">推荐</span>
 													<span v-if="optionDescription(option)" class="pi-opt-desc">{{ optionDescription(option) }}</span>
 												</span>
 											</button>
-										</div>
-
-										<div v-if="question.recommendation?.reason" class="pi-rec-reason">
-											<b>推荐理由</b>{{ question.recommendation.reason }}
-										</div>
-
-										<div class="pi-q-aux-row">
-											<button v-if="!ensureUiState(activeItem).questionNoteOpen[questionId(question)] && !qAnswer(activeItem, question).text.trim()"
-											        type="button" class="pi-note-toggle" :disabled="isDisabled(activeItem)"
-											        @click="openQuestionNote(activeItem, question)">
-												＋ {{ qAnswer(activeItem, question).selectedValues.length ? '补充说明或微调本题' : '不选上面，直接写本题自定义答案' }}
-											</button>
-											<button v-if="!question.multiple && qAnswer(activeItem, question).selectedValues.length"
-											        type="button" class="pi-clear-link" :disabled="isDisabled(activeItem)"
-											        @click="onClearQChoice(activeItem, question)">
-												清除选择
-											</button>
-										</div>
-
-										<div v-if="ensureUiState(activeItem).questionNoteOpen[questionId(question)] || qAnswer(activeItem, question).text.trim()"
-										     class="pi-note-editor">
-											<textarea :data-q-note-input="questionId(question)"
-											          :value="qAnswer(activeItem, question).text"
-											          rows="2"
-											          :disabled="isDisabled(activeItem)"
-											          placeholder="补充、限制或直接写出你的方案…"
-											          @input="onQTextInput(activeItem, question, $event.target.value)"></textarea>
-											<span class="pi-micro">本题文字说明优先于已选项；留空则仅按已选项提交。</span>
-										</div>
-									</template>
-
-									<div v-else class="pi-note-editor">
-										<textarea :data-q-note-input="questionId(question)"
-										          :value="qAnswer(activeItem, question).text"
-										          rows="3"
-										          :disabled="isDisabled(activeItem)"
-										          :placeholder="question.required ? '请输入你的回答…' : '输入你的补充说明（选填，可留空）…'"
+											<div v-if="question.recommendation?.reason" class="pi-q-aux-row">
+												<span class="pi-rec-reason">{{ question.recommendation.reason }}</span>
+											</div>
+										</template>
+									</div>
+									<label class="pi-note-editor">
+										<SquarePen :size="16" aria-hidden="true"/>
+										<textarea v-fit-reply="qAnswer(activeItem, question).text" :data-q-note-input="questionId(question)" :aria-label="questionText(question, qIdx)"
+										          :aria-invalid="Boolean(qError(activeItem, question))" :value="qAnswer(activeItem, question).text"
+										          :rows="question.type === 'choice' ? 1 : 3" :disabled="isDisabled(activeItem)"
+										          :placeholder="questionPlaceholder(activeItem, question)"
 										          @input="onQTextInput(activeItem, question, $event.target.value)"></textarea>
-									</div>
-
-									<div v-if="qError(activeItem, question)" class="pi-inline-error" role="alert">
-										{{ qError(activeItem, question) }}
-									</div>
-								</div>
+									</label>
+									<p v-if="qError(activeItem, question)" class="pi-inline-error" role="alert">{{ qError(activeItem, question) }}</p>
+								</section>
 							</template>
 						</template>
 					</template>
 
-					<!-- 3. Select -->
-					<template v-else-if="actionOf(activeItem) === 'select'">
-						<InteractionMarkdown v-if="activeItem.body" class="pi-markdown" :text="activeItem.body"/>
-						<div class="pi-options">
-							<button v-for="(option, idx) in activeItem.options || []"
-							        :key="`${activeItem.confirmationId}-${idx}`"
-							        type="button"
-							        class="pi-opt"
-							        :class="{'is-selected': ensureInteractionDraft(activeItem).selectedIndexes.includes(idx)}"
-							        :disabled="isDisabled(activeItem)"
-							        :aria-pressed="ensureInteractionDraft(activeItem).selectedIndexes.includes(idx)"
-							        @click="onToggleSelectOption(activeItem, idx)">
-								<span class="pi-opt-ctrl" :class="{'is-multi': activeItem.multiple}" aria-hidden="true">
-									<Check v-if="ensureInteractionDraft(activeItem).selectedIndexes.includes(idx)" :size="11" :stroke-width="2.8"/>
-								</span>
-								<span class="pi-opt-copy">
-									<span class="pi-opt-head">
-										<span class="pi-opt-label">{{ optionLabel(option) }}</span>
+					<template v-else>
+						<div v-if="heading.body || heading.restart || action === 'select'" class="pi-form-copy">
+							<template v-if="action === 'select'">
+								<InteractionMarkdown v-if="heading.body" class="pi-markdown" :text="heading.body"/>
+								<div class="pi-q-head">
+									<span class="pi-q-badge">{{ activeItem.multiple ? '多选' : '单选' }}{{ activeItem.requiresAuthorization ? '' : ' · 也可直接写答案' }}</span>
+									<button type="button" class="pi-clear-link" :disabled="isDisabled(activeItem) || !draft.selectedIndexes.length" @click="onClearSelectChoice(activeItem)">清除选择</button>
+								</div>
+								<button v-for="(option, idx) in activeItem.options || []" :key="idx" type="button" class="pi-opt"
+								        :aria-pressed="draft.selectedIndexes.includes(idx)" :disabled="isDisabled(activeItem)"
+								        @click="onToggleSelectOption(activeItem, idx); focusChoice($event)">
+									<span class="pi-opt-num" :class="{'is-multiple': activeItem.multiple}" aria-hidden="true">
+										<Check v-if="draft.selectedIndexes.includes(idx)" :size="13" :stroke-width="2.5"/>
+										<template v-else>{{ idx + 1 }}</template>
 									</span>
-									<span v-if="optionDescription(option)" class="pi-opt-desc">{{ optionDescription(option) }}</span>
-								</span>
-							</button>
+									<span class="pi-opt-copy">
+										{{ optionLabel(option) }}
+										<span v-if="optionDescription(option)" class="pi-opt-desc">{{ optionDescription(option) }}</span>
+									</span>
+								</button>
+							</template>
+							<RestartImpact v-else-if="heading.restart" :report="heading.restart" :reason="heading.body"/>
+							<InteractionMarkdown v-else-if="heading.body" class="pi-markdown" :text="heading.body"/>
 						</div>
-						<div class="pi-q-aux-row">
-							<button v-if="!ensureUiState(activeItem).noteOpen && !ensureInteractionDraft(activeItem).text.trim()"
-							        type="button" class="pi-note-toggle" :disabled="isDisabled(activeItem)"
-							        @click="onOpenInteractionNote(activeItem)">
-								＋ {{ ensureInteractionDraft(activeItem).selectedIndexes.length ? '补充说明、限制或退回讨论' : '不选上面，直接写意见或自定义方案' }}
-							</button>
-							<button v-if="!activeItem.multiple && ensureInteractionDraft(activeItem).selectedIndexes.length"
-							        type="button" class="pi-clear-link" :disabled="isDisabled(activeItem)"
-							        @click="onClearSelectChoice(activeItem)">
-								清除选择
-							</button>
-						</div>
-						<div v-if="ensureUiState(activeItem).noteOpen || ensureInteractionDraft(activeItem).text.trim()" class="pi-note-editor">
-							<textarea data-interaction-note-input
-							          :value="ensureInteractionDraft(activeItem).text"
-							          rows="2"
-							          :disabled="isDisabled(activeItem)"
-							          placeholder="写下你的补充限制、修改条件，或直接退回讨论…"
-							          @input="onSetInteractionText(activeItem, $event.target.value)"></textarea>
-							<span class="pi-micro">
-								{{ activeItem.requiresAuthorization ? '确认时将按补充内容授权执行；若尚未决定，请点「仅提意见」。' : '文字说明优先于选项；也可直接点「仅发意见退回」继续讨论。' }}
-							</span>
-						</div>
-					</template>
-
-					<!-- 4. Prompt -->
-					<template v-else-if="actionOf(activeItem) === 'prompt'">
-						<InteractionMarkdown v-if="activeItem.body" class="pi-markdown" :text="activeItem.body"/>
-						<div class="pi-prompt-wrap">
-							<div v-if="activeItem.sensitive && !isMultilineSensitivePrompt(activeItem)" class="pi-secret-row">
-								<input :type="ensureUiState(activeItem).secretVisible ? 'text' : 'password'"
-								       :value="ensureInteractionDraft(activeItem).value"
-								       :disabled="isDisabled(activeItem)"
-								       autocomplete="off"
-								       placeholder="输入敏感内容…"
-								       @input="onSetPromptValue(activeItem, $event.target.value)"/>
-								<button type="button" class="pi-secret-eye"
-								        :aria-label="ensureUiState(activeItem).secretVisible ? '隐藏内容' : '显示内容'"
-								        @click="ensureUiState(activeItem).secretVisible = !ensureUiState(activeItem).secretVisible">
-									<EyeOff v-if="ensureUiState(activeItem).secretVisible" :size="15"/>
-									<Eye v-else :size="15"/>
-									<span>{{ ensureUiState(activeItem).secretVisible ? '隐藏' : '显示' }}</span>
+						<template v-if="action === 'prompt'">
+							<div v-if="activeItem.sensitive && !isMultilineSensitivePrompt(activeItem)" class="pi-note-editor pi-secret-row">
+								<input :type="ui.secretVisible ? 'text' : 'password'" :value="draft.value"
+								       :disabled="isDisabled(activeItem)" autocomplete="off" placeholder="输入敏感内容…"
+								       :aria-label="activeItem.title || '敏感输入'" @input="onSetPromptValue(activeItem, $event.target.value)"/>
+								<button type="button" class="pi-secret-eye" :aria-label="ui.secretVisible ? '隐藏内容' : '显示内容'"
+								        @click="ui.secretVisible = !ui.secretVisible">
+									<EyeOff v-if="ui.secretVisible" :size="16"/>
+									<Eye v-else :size="16"/>
+									{{ ui.secretVisible ? '隐藏' : '显示' }}
 								</button>
 							</div>
-							<textarea v-else
-							          :value="ensureInteractionDraft(activeItem).value"
-							          rows="3"
-							          :disabled="isDisabled(activeItem)"
-							          :placeholder="activeItem.sensitive ? '输入敏感内容…' : '请输入你的回答…'"
-							          @input="onSetPromptValue(activeItem, $event.target.value)"></textarea>
-							<div v-if="activeItem.sensitive" class="pi-secret-shield">
+							<label v-else class="pi-note-editor">
+								<SquarePen :size="16" aria-hidden="true"/>
+								<textarea v-fit-reply="draft.value" :value="draft.value" rows="1" :disabled="isDisabled(activeItem)" :aria-label="activeItem.title || '输入回答'"
+								          :placeholder="activeItem.sensitive ? '输入敏感内容…' : '请输入你的回答…'"
+								          @input="onSetPromptValue(activeItem, $event.target.value)"></textarea>
+							</label>
+							<div v-if="activeItem.sensitive" class="pi-secret-shield pi-micro">
 								<ShieldAlert :size="14" aria-hidden="true"/>
 								<span>仅通过 Web 端原样提交给当前任务，不发往 Telegram，公开历史自动脱敏。</span>
 							</div>
-						</div>
+						</template>
+						<template v-else>
+							<div class="pi-note-editor">
+								<label class="pi-write-slot">
+									<SquarePen :size="15" aria-hidden="true"/>
+									<textarea v-fit-reply="draft.text" data-interaction-note-input :value="draft.text" rows="1" :disabled="isDisabled(activeItem)"
+									          :aria-label="action === 'select' ? '自定义回答或意见' : '补充执行条件、意见或拒绝原因'"
+									          :placeholder="action === 'select' ? '补充或自填答案…' : '补充条件或意见…'"
+									          @input="onSetInteractionText(activeItem, $event.target.value)"></textarea>
+								</label>
+								<button v-if="action === 'confirm' || !activeItem.requiresAuthorization || draft.selectedIndexes.length"
+								        type="button" class="pi-feedback" :disabled="!hasNote || isDisabled(activeItem)"
+								        title="只发送意见，不授权执行" @click="answerSimpleInteraction(activeItem, 'feedback')">
+									<MessageSquareText :size="14" aria-hidden="true"/>仅提意见
+								</button>
+							</div>
+							<p v-if="action === 'select'" class="pi-micro">
+								<template v-if="activeItem.requiresAuthorization">
+									{{ draft.selectedIndexes.length ? '确认即授权执行，仅提意见不会授权。' : '未选择时，文字只作为意见，不授权执行。' }}
+								</template>
+								<template v-else>文字说明优先于选项，也可以只发意见退回讨论。</template>
+							</p>
+							<p v-else class="pi-micro">
+								<LockKeyhole :size="13" aria-hidden="true"/>
+								<span><strong v-if="toneOf(activeItem) === 'danger'">高风险操作。</strong>只有确认才会授权{{ heading.restart ? '重启' : '执行' }}，拒绝或仅提意见都不会执行。</span>
+							</p>
+						</template>
 					</template>
 
-					<!-- 5. Confirm (UserInteraction confirm / OpenBearControl restart etc.) -->
-					<template v-else>
-						<InteractionMarkdown v-if="activeItem.body" class="pi-markdown pi-confirm-markdown" :text="activeItem.body"/>
-						<div class="pi-q-aux-row">
-							<button v-if="!ensureUiState(activeItem).noteOpen && !ensureInteractionDraft(activeItem).text.trim()"
-							        type="button" class="pi-note-toggle" :disabled="isDisabled(activeItem)"
-							        @click="onOpenInteractionNote(activeItem)">
-								＋ 附言修改或仅提意见
-							</button>
-						</div>
-						<div v-if="ensureUiState(activeItem).noteOpen || ensureInteractionDraft(activeItem).text.trim()" class="pi-note-editor">
-							<textarea data-interaction-note-input
-							          :value="ensureInteractionDraft(activeItem).text"
-							          rows="2"
-							          :disabled="isDisabled(activeItem)"
-							          placeholder="如需调整原操作条件，或想先讨论暂不执行，请在这里说明…"
-							          @input="onSetInteractionText(activeItem, $event.target.value)"></textarea>
-							<span class="pi-micro">点击主按钮将按补充内容授权执行；若暂不执行，请点「仅提意见」或「拒绝」。</span>
-						</div>
-					</template>
-
-					<div v-if="itemError(activeItem) && actionOf(activeItem) !== 'group_proposal'" class="pi-submit-error" role="alert">
+					<div v-if="itemError(activeItem) && action !== 'group_proposal'" class="pi-submit-error" role="alert">
 						{{ itemError(activeItem) }}
 					</div>
 				</div>
 
-				<!-- Questionnaire overall reply / skip-required feedback bar -->
-				<div v-if="actionOf(activeItem) === 'questionnaire'" class="pi-overall-bar">
-					<button v-if="!ensureUiState(activeItem).overallOpen && !ensureUiState(activeItem).overallText.trim()"
-					        type="button" class="pi-overall-trigger" :disabled="isDisabled(activeItem)"
-					        @click="openOverallReply(activeItem)">
-						<span class="pi-overall-trigger-text">
-							<MessageSquareText :size="14" aria-hidden="true"/>
-							<span>不想现在填，直接写总意见退回讨论…</span>
-						</span>
-						<span class="pi-overall-badge">免填必填项</span>
-					</button>
-					<div v-else class="pi-overall-box">
-						<div class="pi-overall-head">
-							<span>总回复 / 先讨论再决定</span>
-							<button type="button" class="pi-clear-link" :disabled="isDisabled(activeItem)"
-							        @click="closeOverallReply(activeItem)">
-								{{ ensureUiState(activeItem).overallText.trim() ? '清空并收起' : '收起' }}
-							</button>
-						</div>
-						<textarea data-overall-reply-input
-						          :value="ensureUiState(activeItem).overallText"
-						          rows="2"
-						          :disabled="isDisabled(activeItem)"
-						          placeholder="写下你的整体想法或疑问，可直接发给模型先讨论，无需被迫选完必填题…"
-						          @input="ensureUiState(activeItem).overallText = $event.target.value; clearLocalError(activeItem)"></textarea>
-						<div class="pi-overall-hint">
-							<template v-if="ensureUiState(activeItem).overallText.trim()">
-								<template v-if="qProgress(activeItem).requiredMissing > 0">
-									已填写总意见：可直接点右下角<strong>「发意见并退回问卷」</strong>，无需完成必填题。
-								</template>
-								<template v-else>
-									必填题也已完成：可选<strong>「仅发意见退回」</strong>，或<strong>「附带总说明提交」</strong>。
-								</template>
-							</template>
-							<template v-else>
-								写下疑问或修改意见后，可直接退回问卷继续讨论，不会按未完成选项执行。
-							</template>
-						</div>
-					</div>
+				<div v-if="action === 'questionnaire'" :key="activeItem.confirmationId + '-overall'" class="pi-overall-box">
+					<label class="pi-write-slot">
+						<SquarePen :size="15" aria-hidden="true"/>
+						<textarea v-fit-reply="ui.overallText" data-overall-reply-input aria-label="总意见" :value="ui.overallText" rows="1"
+						          :disabled="isDisabled(activeItem)" placeholder="填写总意见…"
+						          @input="ui.overallText = $event.target.value; clearLocalError(activeItem)"></textarea>
+					</label>
+					<button v-if="hasOverall" type="button" class="pi-clear-note" aria-label="清空总意见" title="清空总意见"
+					        :disabled="isDisabled(activeItem)" @click="ui.overallText = ''; clearLocalError(activeItem)"><X :size="14"/></button>
+					<button type="button" class="pi-feedback" :disabled="!hasOverall || isDisabled(activeItem)" title="只发送总意见，不提交各题答案"
+					        @click="submitQuestionnaire(activeItem, 'feedback')"><MessageSquareText :size="14" aria-hidden="true"/>仅提意见</button>
 				</div>
 
-				<!-- Footer actions (group_proposal renders its own footer inside GroupProposalCard) -->
-				<footer v-if="actionOf(activeItem) !== 'group_proposal'" class="pi-foot">
-					<!-- Questionnaire footer -->
-					<template v-if="actionOf(activeItem) === 'questionnaire'">
+				<!-- GroupProposalCard owns its decisions. The sheet never infers an approval from prose. -->
+				<footer v-if="action !== 'group_proposal'" class="pi-foot">
+					<template v-if="action === 'questionnaire'">
 						<div class="pi-foot-left">
-							<button type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)"
-							        @click="submitQuestionnaire(activeItem, 'cancel')">
+							<button type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)" @click="submitQuestionnaire(activeItem, 'cancel')">
 								{{ activeItem.cancelText || '暂不回答' }}
 							</button>
 						</div>
 						<div class="pi-foot-right">
-							<template v-if="ensureUiState(activeItem).overallText.trim()">
-								<template v-if="qProgress(activeItem).requiredMissing === 0">
-									<button type="button" class="pi-btn is-secondary" :disabled="isDisabled(activeItem)"
-									        @click="submitQuestionnaire(activeItem, 'feedback')">
-										仅发意见退回
-									</button>
-									<button type="button" class="pi-btn is-primary" :disabled="isDisabled(activeItem)"
-									        :aria-busy="isSubmitting(activeItem) ? 'true' : 'false'"
-									        @click="submitQuestionnaire(activeItem, 'submit')">
-										{{ isSubmitting(activeItem) ? '提交中…' : '附带总说明提交' }}
-									</button>
-								</template>
-								<button v-else type="button" class="pi-btn is-warning" :disabled="isDisabled(activeItem)"
-								        :aria-busy="isSubmitting(activeItem) ? 'true' : 'false'"
-								        @click="submitQuestionnaire(activeItem, 'feedback')">
-									{{ isSubmitting(activeItem) ? '发送中…' : '发意见并退回问卷' }}
-								</button>
-							</template>
-
-							<template v-else-if="!ensureUiState(activeItem).listView && hasLongQuestionnaireBody(activeItem.body) && ensureUiState(activeItem).tab === 'proposal'">
-								<button type="button" class="pi-btn is-primary"
-								        @click="selectQuestionnaireTab(activeItem, 0)">
-									看完方案，开始回答（{{ questionsOf(activeItem).length }} 题）
-								</button>
-							</template>
-
-							<template v-else>
-								<button v-if="!ensureUiState(activeItem).listView && (ensureUiState(activeItem).tab > 0 || (ensureUiState(activeItem).tab === 0 && hasLongQuestionnaireBody(activeItem.body)))"
-								        type="button" class="pi-btn is-secondary"
-								        @click="stepQuestionnaireTab(activeItem, -1)">
-									{{ ensureUiState(activeItem).tab === 0 ? '回看方案' : '上一题' }}
-								</button>
-
-								<button v-if="!ensureUiState(activeItem).listView && typeof ensureUiState(activeItem).tab === 'number' && ensureUiState(activeItem).tab < questionsOf(activeItem).length - 1"
-								        type="button" class="pi-btn is-primary"
-								        @click="stepQuestionnaireTab(activeItem, 1)">
-									下一题（{{ ensureUiState(activeItem).tab + 1 }}/{{ questionsOf(activeItem).length }}）
-								</button>
-								<button v-else-if="qProgress(activeItem).requiredMissing > 0"
-								        type="button" class="pi-btn is-secondary"
-								        :disabled="isDisabled(activeItem)"
-								        @click="jumpToMissingRequired(activeItem)">
-									还差 {{ qProgress(activeItem).requiredMissing }} 项必填
-								</button>
-								<button v-else type="button" class="pi-btn is-primary"
-								        :disabled="isDisabled(activeItem)"
-								        :aria-busy="isSubmitting(activeItem) ? 'true' : 'false'"
-								        @click="submitQuestionnaire(activeItem, 'submit')">
-									{{ isSubmitting(activeItem) ? '提交中…' : `提交回答（${qProgress(activeItem).answered}/${qProgress(activeItem).total}）` }}
-								</button>
-							</template>
-						</div>
-					</template>
-
-					<!-- Confirm footer -->
-					<template v-else-if="actionOf(activeItem) === 'confirm'">
-						<div class="pi-foot-left">
-							<button type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)"
-							        @click="answerSimpleInteraction(activeItem, 'cancel')">
-								{{ activeItem.cancelText || '暂不回答' }}
+							<button v-if="ui.proposalOpen" type="button" class="pi-btn is-primary" @click="toggleProposal">
+								{{ proposalReturnLabel }}
 							</button>
-							<button v-if="hasSubmittedInteractionText(ensureInteractionDraft(activeItem).text)"
-							        type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)"
-							        @click="answerSimpleInteraction(activeItem, 'feedback')">
-								仅提意见
+							<button v-else-if="!overview && ui.questionIndex < questions.length - 1 && !(hasOverall && !progress.requiredMissing)"
+							        type="button" class="pi-btn is-primary" @click="showQuestion(ui.questionIndex + 1)">
+								下一题<ChevronRight :size="16" aria-hidden="true"/>
 							</button>
-						</div>
-						<div class="pi-foot-right">
-							<button type="button" class="pi-btn is-secondary" :disabled="isDisabled(activeItem)"
-							        @click="answerSimpleInteraction(activeItem, 'reject')">
-								{{ rejectLabel(activeItem) }}
-							</button>
-							<button type="button" class="pi-btn"
-							        :class="toneOf(activeItem) === 'danger' ? 'is-danger' : 'is-primary'"
-							        :disabled="isDisabled(activeItem)"
-							        :aria-busy="isSubmitting(activeItem) ? 'true' : 'false'"
-							        @click="answerSimpleInteraction(activeItem, 'confirm')">
-								{{ primaryLabel(activeItem) }}
+							<button v-else-if="progress.requiredMissing" type="button" class="pi-btn is-secondary" :disabled="isDisabled(activeItem)"
+							        @click="jumpToMissingRequired(activeItem)">还差 {{ progress.requiredMissing }} 项必填</button>
+							<button v-else type="button" class="pi-btn is-primary" :disabled="isDisabled(activeItem)" :aria-busy="isSubmitting(activeItem)"
+							        @click="submitQuestionnaire(activeItem, 'submit')">
+								<Check :size="16" aria-hidden="true"/>
+								{{ isSubmitting(activeItem) ? '提交中…' : (hasOverall ? '附带总说明提交' : '提交回答') }}
 							</button>
 						</div>
 					</template>
-
-					<!-- Select footer -->
-					<template v-else-if="actionOf(activeItem) === 'select'">
-						<div class="pi-foot-left">
-							<button type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)"
-							        @click="answerSimpleInteraction(activeItem, 'cancel')">
-								{{ activeItem.cancelText || '暂不回答' }}
-							</button>
-							<button v-if="hasSubmittedInteractionText(ensureInteractionDraft(activeItem).text) && (!activeItem.requiresAuthorization || ensureInteractionDraft(activeItem).selectedIndexes.length)"
-							        type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)"
-							        @click="answerSimpleInteraction(activeItem, 'feedback')">
-								{{ activeItem.requiresAuthorization ? '仅提意见' : '仅发意见退回' }}
-							</button>
-						</div>
-						<div class="pi-foot-right">
-							<button type="button" class="pi-btn is-primary"
-							        :disabled="isDisabled(activeItem)"
-							        :aria-busy="isSubmitting(activeItem) ? 'true' : 'false'"
-							        @click="answerSimpleInteraction(activeItem, 'confirm')">
-								{{ primaryLabel(activeItem) }}
-							</button>
-						</div>
-					</template>
-
-					<!-- Prompt footer -->
 					<template v-else>
 						<div class="pi-foot-left">
-							<button type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)"
-							        @click="answerSimpleInteraction(activeItem, 'cancel')">
-								{{ activeItem.cancelText || '取消' }}
+							<button type="button" class="pi-btn is-ghost" :disabled="isDisabled(activeItem)" @click="answerSimpleInteraction(activeItem, 'cancel')">
+								{{ activeItem.cancelText || (action === 'prompt' ? '取消' : '暂不回答') }}
 							</button>
 						</div>
 						<div class="pi-foot-right">
-							<button type="button" class="pi-btn is-primary"
-							        :disabled="isDisabled(activeItem)"
-							        :aria-busy="isSubmitting(activeItem) ? 'true' : 'false'"
-							        @click="answerSimpleInteraction(activeItem, 'confirm')">
+							<button v-if="action === 'confirm'" type="button" class="pi-btn is-secondary" :disabled="isDisabled(activeItem)"
+							        :title="rejectLabel(activeItem)" @click="answerSimpleInteraction(activeItem, 'reject')">
+								{{ hasNote ? '拒绝并附说明' : '拒绝' }}
+							</button>
+							<button type="button" class="pi-btn" :class="action === 'confirm' && urgent ? 'is-danger' : 'is-primary'"
+							        :disabled="isDisabled(activeItem)" :aria-busy="isSubmitting(activeItem)" @click="answerSimpleInteraction(activeItem, 'confirm')">
+								<RotateCcw v-if="heading.restart" :size="16" aria-hidden="true"/>
+								<Check v-else :size="16" aria-hidden="true"/>
 								{{ primaryLabel(activeItem) }}
 							</button>
 						</div>
@@ -1333,92 +1148,43 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 
 /* ---------- Collapsed dock pill ---------- */
 .pi-dock-pill {
+	touch-action: manipulation;
 	display: flex;
 	align-items: center;
-	gap: 10px;
-	min-height: 44px;
-	padding: 7px 10px 7px 12px;
-	border-radius: 13px;
+	width: 100%;
+	min-height: 46px;
+	gap: 8px;
+	padding: 10px 12px;
 	border: 1px solid var(--ob-border-strong);
-	background: var(--ob-surface);
+	border-radius: 14px;
+	background: var(--pi-wash);
+	border-color: var(--pi-line);
 	box-shadow: var(--ob-shadow-panel);
+	font-size: 12px;
+	color: var(--ob-text-subtle);
 	cursor: pointer;
-	transition: border-color 0.14s ease, background-color 0.14s ease;
 }
-.pi-dock-pill:hover {
-	background: var(--ob-surface-raised);
+.pi-dock-pill .pi-kind { color: var(--pi-accent); }
+.pi-dock-pill strong,
+.pi-dock-sub {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
-.pi-dock-pill:focus-visible {
-	outline: 2px solid var(--ob-blue);
-	outline-offset: 2px;
-}
-.pi-dock-pulse {
-	width: 8px;
-	height: 8px;
-	border-radius: 50%;
-	flex: none;
-	background: var(--ob-blue);
-	box-shadow: 0 0 0 3px var(--ob-blue-soft);
-}
-.pi-dock-pulse.tone-danger {
-	background: var(--ob-danger);
-	box-shadow: 0 0 0 3px var(--ob-danger-soft);
-}
-.pi-dock-pulse.tone-warning {
-	background: var(--ob-warning);
-	box-shadow: 0 0 0 3px var(--ob-warning-soft);
-}
-.pi-dock-pulse.tone-success {
-	background: var(--ob-success);
-	box-shadow: 0 0 0 3px var(--ob-success-soft);
-}
-.pi-dock-copy {
-	flex: 1 1 auto;
-	min-width: 0;
-}
-.pi-dock-title {
-	display: flex;
-	align-items: center;
-	gap: 6px;
+.pi-dock-pill strong {
+	color: var(--ob-text-strong);
 	font-size: 13px;
 	font-weight: 600;
-	color: var(--ob-text-strong);
-	line-height: 1.3;
-}
-.pi-dock-title > span:last-child {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.pi-dock-count {
-	flex: none;
-	padding: 0 5px;
-	border-radius: 5px;
-	background: var(--ob-surface-soft);
-	font-size: 11px;
-	font-variant-numeric: tabular-nums;
-	color: var(--ob-text-subtle);
 }
 .pi-dock-sub {
-	margin-top: 1px;
-	font-size: 11.5px;
-	color: var(--ob-text-subtle);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	max-width: 45%;
+	margin-left: auto;
+	flex-shrink: 0;
+	color: var(--ob-text-muted);
 }
-.pi-dock-cta {
+.pi-dock-pill svg,
+.pi-sheet svg {
 	flex: none;
-	height: 30px;
-	padding: 0 11px;
-	border: 0;
-	border-radius: 8px;
-	background: var(--ob-chat-button, var(--ob-text-strong));
-	color: var(--ob-chat-button-text, var(--ob-text-inverse));
-	font-size: 12px;
-	font-weight: 600;
-	cursor: pointer;
-	white-space: nowrap;
 }
 
 /* ---------- Phone visual-viewport overlay & backdrop ---------- */
@@ -1444,26 +1210,31 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 
 /* ---------- Main sheet container ---------- */
 .pi-sheet {
-	--ob-interaction-accent: var(--ob-blue);
+	container: pi-sheet / inline-size;
+	font-size: 14px;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
 	position: relative;
 	display: flex;
 	flex-direction: column;
 	background: var(--ob-surface);
 	color: var(--ob-text);
-	overflow: hidden;
+	overflow-y: auto;
+	overflow-x: hidden;
+	overscroll-behavior: contain;
 	outline: none;
 }
 .pi-sheet:focus {
 	outline: none;
 }
 .pi-sheet:focus-visible {
-	box-shadow: inset 0 0 0 2px var(--ob-blue);
+	box-shadow: inset 0 0 0 2px var(--pi-accent);
 }
 .pi-sheet.is-desktop {
 	position: relative;
-	border: 1px solid var(--ob-border-strong);
-	border-radius: 16px;
-	box-shadow: var(--ob-shadow-popover, var(--ob-shadow-panel));
+	border: 1px solid var(--pi-line);
+	border-radius: 19px;
+	box-shadow: var(--ob-shadow-popover);
 	max-height: min(62dvh, 520px);
 }
 .pi-sheet.is-desktop.is-compact {
@@ -1474,11 +1245,12 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	position: relative;
 	z-index: 1;
 	width: 100%;
-	border-radius: 20px 20px 0 0;
-	border-top: 1px solid var(--ob-border-strong);
+	border-radius: 15px 15px 0 0;
+	border-top: 1px solid var(--pi-line);
 	box-shadow: 0 -10px 36px rgb(var(--ob-shadow-rgb, 0 0 0) / 0.22), 0 -1px 4px rgb(var(--ob-shadow-rgb, 0 0 0) / 0.10);
 	max-height: calc(100% - max(16px, env(safe-area-inset-top, 0px)) - 44px);
 	will-change: transform;
+	transition: transform 220ms cubic-bezier(.22, .68, 0, 1);
 }
 .pi-sheet.is-expired {
 	opacity: 0.82;
@@ -1490,13 +1262,14 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	height: 18px;
+	height: 14px;
+	background: var(--pi-banner);
 	cursor: ns-resize;
 	touch-action: none;
 	user-select: none;
 }
 .pi-sheet.is-phone .pi-handle-zone {
-	height: 24px;
+	height: 20px;
 	cursor: grab;
 }
 .pi-grip {
@@ -1511,123 +1284,121 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	background: var(--ob-text-muted);
 }
 
+/* ---------- Panel controls ---------- */
+:where(.pi-sheet) button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	min-width: 0;
+	max-width: 100%;
+	min-height: 32px;
+	border: 0;
+	border-radius: 8px;
+	padding: 5px 9px;
+	color: var(--ob-text-subtle);
+	background: transparent;
+	font-size: 13px;
+	line-height: 1.4;
+	cursor: pointer;
+	touch-action: manipulation;
+	transition: background-color 0.13s ease;
+}
+.pi-sheet button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+.pi-dock-pill:focus-visible,
+.pi-sheet button:focus-visible {
+	outline: 2px solid var(--pi-accent);
+	outline-offset: -2px;
+}
+.pi-sheet button[aria-pressed="true"] {
+	background: var(--pi-tint);
+	color: var(--pi-accent);
+	border-color: var(--pi-line);
+}
+@media (hover: hover) {
+	.pi-dock-pill:hover,
+	.pi-sheet button:not(:disabled, [aria-pressed="true"], [aria-expanded="true"], .is-primary, .is-danger):hover {
+		background: var(--ob-hover);
+		color: var(--ob-text-strong);
+	}
+	.pi-btn:is(.is-primary, .is-danger):hover:not(:disabled) {
+		opacity: 0.9;
+	}
+}
+
 /* ---------- Header ---------- */
 .pi-head {
 	flex: none;
-	display: flex;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto;
 	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 0 14px 10px;
-	border-bottom: 1px solid var(--ob-border-soft);
+	column-gap: 6px;
+	padding: 0 14px 16px 22px;
+	border-bottom: 1px solid var(--pi-line);
+	color: var(--pi-accent);
+	background: var(--pi-banner);
 	touch-action: none;
 }
-.pi-head-left {
+.pi-kind, .pi-head-right, .pi-queue-nav, .pi-pages, .pi-timer {
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	min-width: 0;
-	flex: 1 1 auto;
 }
-.pi-kind-tag {
-	flex: none;
-	display: inline-flex;
+.pi-kind { gap: 7px; font-size: 12px; font-weight: 600; }
+.pi-kind svg { flex: none; }
+.pi-head-right { grid-column: 3; gap: 4px; color: var(--ob-text-subtle); }
+.pi-heading {
+	grid-column: 1 / -1;
+	display: flex;
+	position: relative;
 	align-items: center;
-	padding: 2px 7px;
-	border-radius: 6px;
-	font-size: 11px;
-	font-weight: 600;
-	background: var(--ob-surface-soft);
-	color: var(--ob-text-subtle);
-	white-space: nowrap;
+	margin-top: 4px;
+	min-height: 52px;
 }
-.pi-kind-tag.tone-danger {
-	background: var(--ob-danger-soft);
-	color: var(--ob-danger);
-}
-.pi-kind-tag.tone-warning {
-	background: var(--ob-warning-soft);
-	color: var(--ob-warning);
-}
-.pi-kind-tag.tone-success {
-	background: var(--ob-success-soft);
-	color: var(--ob-success);
+.pi-copy { flex: 1; min-width: 0; padding-right: 9px; }
+.pi-art {
+	width: 152px;
+	margin: -24px 45px -16px 0;
+	pointer-events: none;
 }
 .pi-title {
 	margin: 0;
-	min-width: 0;
-	font-size: 14px;
-	font-weight: 650;
-	line-height: 1.35;
-	color: var(--ob-text-strong);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.pi-head-right {
-	flex: none;
-	display: flex;
-	align-items: center;
-	gap: 6px;
-}
-.pi-queue-nav {
-	display: inline-flex;
-	align-items: center;
-	gap: 2px;
-	padding: 1px;
-	border-radius: 7px;
-	background: var(--ob-surface-raised);
-	border: 1px solid var(--ob-border);
-}
-.pi-queue-btn {
-	display: grid;
-	place-items: center;
-	width: 22px;
-	height: 22px;
-	border: 0;
-	border-radius: 5px;
-	background: transparent;
-	color: var(--ob-text-subtle);
-	cursor: pointer;
-}
-.pi-queue-btn:hover {
-	background: var(--ob-hover);
+	max-height: 4.3em;
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+	font-size: 21px;
+	font-weight: 600;
+	letter-spacing: -.024em;
+	line-height: 1.4;
 	color: var(--ob-text-strong);
 }
-.pi-queue-idx {
-	padding: 0 3px;
-	font-size: 11px;
+.pi-subtitle { margin: 5px 0 0; font-size: 13px; line-height: 1.55; color: var(--ob-text); text-wrap: pretty; }
+.pi-timer, .pi-progress, .pi-queue-idx, .pi-pages {
+	font-size: 12px;
 	font-variant-numeric: tabular-nums;
-	color: var(--ob-text-subtle);
+	white-space: nowrap;
 }
 .pi-timer {
-	font-size: 11px;
-	font-variant-numeric: tabular-nums;
-	color: var(--ob-text-muted);
-	white-space: nowrap;
+	gap: 5px;
+	border-radius: 20px;
+	padding: 2px 8px;
+	background: rgb(var(--ob-surface-rgb) / .7);
+	color: var(--pi-accent);
 }
-.pi-timer.is-expired {
-	color: var(--ob-danger);
-	font-weight: 600;
+.pi-micro strong, .pi-timer.is-expired { color: var(--ob-danger); }
+.pi-queue-nav {
+	border-left: 1px solid var(--ob-border);
+	padding-left: 4px;
+}
+.pi-progress {
+	color: var(--ob-text-muted);
 }
 .pi-fold-btn {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	height: 28px;
-	padding: 0 9px;
-	border-radius: 7px;
-	border: 1px solid var(--ob-border);
-	background: var(--ob-surface-raised);
-	color: var(--ob-text-subtle);
-	font-size: 11.5px;
-	font-weight: 500;
-	cursor: pointer;
-	white-space: nowrap;
-}
-.pi-fold-btn:hover {
-	background: var(--ob-hover);
-	color: var(--ob-text-strong);
+	width: 32px;
+	padding: 0;
 }
 .pi-expired-bar {
 	flex: none;
@@ -1635,616 +1406,437 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	background: var(--ob-danger-soft);
 	color: var(--ob-danger);
 	font-size: 12px;
-	border-bottom: 1px solid rgb(var(--ob-danger-rgb) / 0.16);
 }
 
-/* ---------- Stepper bar ---------- */
+/* ---------- Questionnaire navigation ---------- */
 .pi-step-bar {
 	flex: none;
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 7px 14px;
-	background: var(--ob-surface-raised);
-	border-bottom: 1px solid var(--ob-border-soft);
-}
-.pi-step-pills {
-	display: flex;
-	align-items: center;
-	gap: 5px;
-	flex: 1 1 auto;
-	min-width: 0;
-	padding-right: 12px;
-	overflow-x: auto;
-	scrollbar-width: none;
-	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
-	mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
-}
-.pi-step-pills::-webkit-scrollbar {
-	display: none;
-}
-.pi-step-pill {
-	flex: none;
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	height: 28px;
-	padding: 0 9px;
-	border-radius: 7px;
-	border: 1px solid transparent;
-	background: transparent;
+	flex-wrap: wrap;
+	gap: 4px;
+	padding: 10px 15px 0;
 	color: var(--ob-text-subtle);
+}
+.pi-step-bar button,
+.pi-queue-btn {
 	font-size: 12px;
-	font-weight: 500;
-	cursor: pointer;
-	white-space: nowrap;
+	min-height: 28px;
 }
-.pi-step-pill:hover {
-	background: var(--ob-hover);
-	color: var(--ob-text);
+.pi-queue-btn,
+.pi-pages button {
+	width: 28px;
+	padding: 0;
 }
-.pi-step-pill.is-current {
-	background: var(--ob-surface);
-	border-color: var(--ob-border-strong);
-	color: var(--ob-text-strong);
-	font-weight: 600;
-	box-shadow: 0 1px 2px rgb(var(--ob-shadow-rgb, 0 0 0) / 0.06);
+.pi-progress,
+.pi-pages {
+	margin-left: auto;
 }
-.pi-step-pill.has-error {
-	color: var(--ob-danger);
-}
-.pi-step-pill.is-proposal svg {
-	color: var(--ob-blue);
-}
-.pi-step-check {
-	width: 15px;
-	height: 15px;
-	border-radius: 50%;
-	display: inline-grid;
-	place-items: center;
-	font-size: 10px;
-	font-variant-numeric: tabular-nums;
-	background: var(--ob-border-soft);
-	color: var(--ob-text-subtle);
-}
-.pi-step-pill.is-done .pi-step-check {
-	background: var(--ob-success-soft);
-	color: var(--ob-success);
-}
-.pi-step-pill.is-current .pi-step-check {
-	background: var(--ob-chat-button, var(--ob-text-strong));
-	color: var(--ob-chat-button-text, var(--ob-text-inverse));
-}
-.pi-mode-btn {
-	flex: none;
-	border: 0;
-	background: transparent;
-	padding: 4px 7px;
-	border-radius: 6px;
-	font-size: 11.5px;
-	color: var(--ob-text-subtle);
-	cursor: pointer;
-	white-space: nowrap;
-}
-.pi-mode-btn:hover {
-	background: var(--ob-hover);
-	color: var(--ob-text-strong);
+.pi-progress {
+	padding-right: 7px;
 }
 
-/* ---------- Single scrollable body ---------- */
+/* ---------- Reading and answers ---------- */
 .pi-body {
 	flex: 1 1 auto;
-	min-height: 0;
-	overflow-y: auto;
+	min-height: 64px;
+	padding: 16px 22px 14px;
+	overflow: auto;
 	overscroll-behavior: contain;
-	padding: 12px 14px 10px;
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
+	scroll-padding: 12px;
 	scrollbar-width: thin;
 }
-.pi-proposal-banner {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 4px 8px;
-	padding: 7px 10px;
-	border-radius: 9px;
-	background: var(--ob-surface-raised);
-	border: 1px solid var(--ob-border-soft);
-	font-size: 11.5px;
-	color: var(--ob-text-subtle);
+.pi-sheet.is-phone .pi-body {
+	max-height: clamp(200px, 51dvh, 520px);
 }
-.pi-proposal-banner strong {
-	color: var(--ob-text-strong);
-	font-weight: 600;
-}
-.pi-inline-proposal {
-	border: 1px solid var(--ob-border);
-	border-radius: 11px;
-	background: var(--ob-surface-raised);
-	overflow: hidden;
-}
-.pi-inline-proposal-head {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	width: 100%;
-	border: 0;
-	background: transparent;
-	padding: 9px 12px;
-	font-size: 12.5px;
-	font-weight: 600;
-	color: var(--ob-text-strong);
-	cursor: pointer;
-}
-.pi-inline-proposal-head > span:first-child {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-}
-.pi-inline-proposal-head > span:last-child {
-	font-size: 11.5px;
-	font-weight: 500;
-	color: var(--ob-text-subtle);
-}
-.pi-inline-proposal-body {
-	padding: 8px 12px 12px;
-	border-top: 1px solid var(--ob-border-soft);
-}
-.pi-markdown,
-.pi-short-body {
-	font-size: 13px;
-	line-height: 1.62;
-	color: var(--ob-text);
-}
-.pi-short-body {
-	color: var(--ob-text-subtle);
-}
-.pi-confirm-markdown {
-	padding: 10px 12px;
-	border-radius: 10px;
-	background: var(--ob-surface-raised);
-	border: 1px solid var(--ob-border-soft);
-}
-.pi-confirm-markdown :deep(p:last-child) {
-	margin-bottom: 0;
-}
-
-/* ---------- Questions & options ---------- */
-.pi-q-block {
+/* Keep the active reply in view; the overview still scrolls as one document. */
+.pi-body.is-form, .pi-body.is-step, .is-step .pi-q-block {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+}
+.is-step .pi-q-block { min-height: 0; }
+.pi-form-copy, .is-step .pi-question-copy {
+	min-height: 34px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	scroll-padding-block: 5px;
+}
+.pi-body:is(.is-step, .is-form) :is(.pi-note-editor, .pi-micro, .pi-submit-error, .pi-inline-error) { flex: none; }
+.pi-sheet.is-desktop[data-kind="questionnaire"]:not(.is-compact) .pi-head { padding-bottom: 9px; }
+.pi-sheet.is-desktop[data-kind="questionnaire"]:not(.is-compact) .pi-art { width: 119px; margin-block: -15px -8px; }
+.pi-sheet.is-desktop .pi-body.is-step { padding-block: 8px 11px; }
+.pi-sheet.is-desktop .pi-q-block .pi-opt { padding-block: 7px; min-height: 36px; }
+.pi-sheet.is-desktop .pi-q-block .pi-opt + .pi-opt { margin-top: 5px; }
+.pi-sheet.is-desktop .pi-q-aux-row { margin-top: 5px; }
+.pi-sheet.is-desktop .pi-step-bar { padding-top: 6px; }
+.pi-sheet.is-desktop .pi-q-head { margin-bottom: 6px; }
+.pi-sheet.is-desktop .pi-q-block .pi-note-editor { margin-top: 9px; }
+.pi-markdown {
+	padding: 0;
+	line-height: 1.8;
+}
+.pi-short-body,
+.pi-q-desc {
+	margin: 0 0 9px;
+	color: var(--ob-text-subtle);
+	font-size: 13px;
 }
 .pi-q-block + .pi-q-block {
-	padding-top: 12px;
-	border-top: 1px solid var(--ob-border-soft);
+	margin-top: 16px;
+	padding-top: 16px;
+	border-top: 1px solid var(--ob-border);
 }
 .pi-q-head {
 	display: flex;
 	align-items: baseline;
-	justify-content: space-between;
-	gap: 8px;
+	gap: 7px;
+	margin: 0 0 9px;
 }
 .pi-q-title {
 	margin: 0;
-	font-size: 13.5px;
+	font-size: 14px;
 	font-weight: 600;
-	line-height: 1.48;
 	color: var(--ob-text-strong);
-	overflow-wrap: anywhere;
+}
+.pi-q-jump {
+	padding: 0;
+	text-align: left;
+	color: inherit;
+	font: inherit;
 }
 .pi-q-badge {
 	flex: none;
-	font-size: 11px;
+	font-size: 12px;
 	color: var(--ob-text-muted);
 	white-space: nowrap;
 }
-.pi-q-badge.is-req {
-	color: var(--ob-text-subtle);
-}
-.pi-q-desc {
-	margin-top: -2px;
-	font-size: 12px;
-	line-height: 1.5;
-	color: var(--ob-text-subtle);
-}
-.pi-options {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
+.pi-markdown + .pi-q-head { margin-top: 9px; }
 .pi-opt {
 	display: flex;
-	align-items: flex-start;
+	justify-content: flex-start;
 	gap: 10px;
 	width: 100%;
-	padding: 10px 12px;
-	border-radius: 11px;
+	min-height: 44px;
+	padding: 10px 13px;
+	border-radius: 12px;
 	border: 1px solid var(--ob-border);
-	background: var(--ob-surface);
 	text-align: left;
-	cursor: pointer;
-	transition: border-color 0.14s ease, background-color 0.14s ease;
+	white-space: normal;
+	color: var(--ob-text);
+	font-size: 14px;
+	line-height: 1.5;
 }
-.pi-opt:hover:not(:disabled) {
-	background: var(--ob-hover);
-	border-color: var(--ob-border-strong);
-}
-.pi-opt.is-selected {
-	border-color: var(--ob-chat-button, var(--ob-text-strong));
-	background: var(--ob-selected);
-	box-shadow: inset 0 0 0 1px rgb(var(--ob-border-rgb) / 0.08);
-}
-.pi-opt:disabled {
-	opacity: 0.56;
-	cursor: not-allowed;
-}
-.pi-opt-ctrl {
+.pi-opt + .pi-opt { margin-top: 7px; }
+.pi-opt-num {
 	flex: none;
-	width: 17px;
-	height: 17px;
-	margin-top: 2px;
-	border-radius: 50%;
-	border: 1.5px solid var(--ob-border-strong);
-	background: var(--ob-surface);
 	display: grid;
 	place-items: center;
-	transition: border-color 0.14s ease, background-color 0.14s ease;
+	min-width: 19px;
+	height: 19px;
+	padding-inline: 2px;
+	border: 1px solid var(--ob-border-strong);
+	color: var(--ob-text-subtle);
+	border-radius: 50%;
+	font-size: var(--ob-size-caption);
+	font-variant-numeric: tabular-nums;
 }
-.pi-opt-ctrl.is-multi {
-	border-radius: 5px;
-}
-.pi-opt.is-selected .pi-opt-ctrl {
-	border-color: var(--ob-chat-button, var(--ob-text-strong));
-	background: var(--ob-chat-button, var(--ob-text-strong));
-	color: var(--ob-chat-button-text, var(--ob-text-inverse));
+.pi-opt-num.is-multiple { border-radius: 5px; }
+.pi-opt[aria-pressed="true"] .pi-opt-num {
+	background: var(--pi-accent);
+	color: var(--ob-text-inverse);
+	border-color: transparent;
 }
 .pi-opt-copy {
-	flex: 1 1 auto;
+	flex: 1;
 	min-width: 0;
 }
-.pi-opt-head {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: 6px;
-}
-.pi-opt-label {
-	font-size: 13px;
-	font-weight: 550;
-	line-height: 1.4;
-	color: var(--ob-text-strong);
-	overflow-wrap: anywhere;
-}
 .pi-rec {
-	font-size: 10.5px;
-	font-weight: 600;
+	margin-left: 8px;
 	padding: 1px 6px;
 	border-radius: 5px;
+	font-size: var(--ob-size-caption);
+	vertical-align: 1px;
 	background: var(--ob-success-soft);
 	color: var(--ob-success);
+	white-space: nowrap;
 }
 .pi-opt-desc {
 	display: block;
 	margin-top: 2px;
 	font-size: 12px;
-	line-height: 1.45;
 	color: var(--ob-text-subtle);
-	overflow-wrap: anywhere;
+}
+.pi-q-aux-row,
+.pi-micro {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 8px 0 0;
+	font-size: 12px;
+	line-height: 1.65;
+	color: var(--ob-text-subtle);
 }
 .pi-rec-reason {
-	padding: 7px 10px;
-	border-radius: 9px;
-	background: var(--ob-surface-raised);
-	font-size: 11.5px;
-	line-height: 1.5;
-	color: var(--ob-text-subtle);
+	flex: 1;
+	min-width: 0;
 	white-space: pre-wrap;
 }
-.pi-rec-reason b {
-	color: var(--ob-text);
-	font-weight: 600;
-	margin-right: 5px;
-}
-.pi-q-aux-row {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	flex-wrap: wrap;
-	gap: 8px;
-}
-.pi-note-toggle {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	border: 0;
-	background: transparent;
-	padding: 4px 2px;
-	font-size: 12px;
-	color: var(--ob-text-subtle);
-	cursor: pointer;
-}
-.pi-note-toggle:hover:not(:disabled) {
-	color: var(--ob-text-strong);
-}
 .pi-clear-link {
-	border: 0;
-	background: transparent;
+	flex: none;
+	margin-left: auto;
+	min-height: 26px;
 	padding: 2px 4px;
-	font-size: 11.5px;
-	color: var(--ob-text-muted);
-	cursor: pointer;
-}
-.pi-clear-link:hover:not(:disabled) {
-	color: var(--ob-text-strong);
-}
-.pi-note-editor,
-.pi-prompt-wrap {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
-.pi-note-editor textarea,
-.pi-prompt-wrap textarea,
-.pi-prompt-wrap input,
-.pi-overall-box textarea {
-	width: 100%;
-	border: 1px solid var(--ob-border-strong);
-	border-radius: 10px;
-	background: var(--ob-surface-raised);
-	padding: 8px 11px;
-	font: inherit;
-	font-size: 13px;
-	line-height: 1.5;
-	color: var(--ob-text-strong);
-	outline: none;
-	resize: vertical;
-}
-.pi-note-editor textarea:focus,
-.pi-prompt-wrap textarea:focus,
-.pi-prompt-wrap input:focus,
-.pi-overall-box textarea:focus {
-	border-color: var(--ob-chat-button, var(--ob-text-strong));
-	background: var(--ob-surface);
-}
-.pi-micro {
-	font-size: 11px;
-	line-height: 1.45;
-	color: var(--ob-text-muted);
-}
-.pi-secret-row {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-}
-.pi-secret-row input {
-	flex: 1 1 auto;
-	min-width: 0;
-}
-.pi-secret-eye {
-	flex: none;
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	height: 38px;
-	padding: 0 10px;
-	border-radius: 10px;
-	border: 1px solid var(--ob-border);
-	background: var(--ob-surface-raised);
-	color: var(--ob-text-subtle);
 	font-size: 12px;
-	cursor: pointer;
-	white-space: nowrap;
-}
-.pi-secret-eye:hover {
-	background: var(--ob-hover);
-	color: var(--ob-text-strong);
-}
-.pi-secret-shield {
-	display: flex;
-	align-items: flex-start;
-	gap: 6px;
-	padding: 7px 10px;
-	border-radius: 9px;
-	background: var(--ob-surface-raised);
-	font-size: 11.5px;
-	line-height: 1.45;
-	color: var(--ob-text-subtle);
-}
-.pi-secret-shield svg {
-	flex: none;
-	margin-top: 2px;
-	color: var(--ob-warning);
-}
-.pi-inline-error,
-.pi-submit-error {
-	padding: 7px 10px;
-	border-radius: 9px;
-	border: 1px solid rgb(var(--ob-danger-rgb) / 0.24);
-	background: var(--ob-danger-soft);
-	color: var(--ob-danger);
-	font-size: 12px;
-	line-height: 1.45;
 }
 
-/* ---------- Questionnaire overall feedback bar ---------- */
-.pi-overall-bar {
-	flex: none;
-	border-top: 1px solid var(--ob-border-soft);
-	background: var(--ob-surface-raised);
-	padding: 7px 14px;
-}
-.pi-overall-trigger {
+/* ---------- Reply fields ---------- */
+.pi-note-editor, .pi-overall-box {
 	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	width: 100%;
-	border: 0;
-	background: transparent;
-	padding: 3px 0;
-	font-size: 12px;
-	color: var(--ob-text-subtle);
-	cursor: pointer;
-	text-align: left;
-}
-.pi-overall-trigger:hover:not(:disabled) {
-	color: var(--ob-text-strong);
-}
-.pi-overall-trigger-text {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	min-width: 0;
-}
-.pi-overall-badge {
-	flex: none;
-	font-size: 11px;
-	padding: 1px 7px;
-	border-radius: 99px;
+	align-items: flex-end;
+	gap: 7px;
+	padding: 4px 5px 4px 11px;
+	border-radius: 11px;
+	border: 1px solid var(--ob-border-strong);
 	background: var(--ob-surface);
-	border: 1px solid var(--ob-border);
-	color: var(--ob-text-muted);
-	white-space: nowrap;
 }
-.pi-overall-box {
+.pi-note-editor:not(:first-child) { margin-top: 12px; }
+.pi-write-slot, label.pi-note-editor {
 	display: flex;
-	flex-direction: column;
-	gap: 6px;
+	flex: 1;
+	min-width: 0;
+	align-items: flex-start;
+	gap: 8px;
+	cursor: text;
 }
-.pi-overall-head {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	font-size: 12px;
-	font-weight: 600;
+.pi-note-editor svg, .pi-overall-box svg { flex: none; }
+.pi-write-slot > svg, .pi-note-editor > svg { margin-top: 8px; color: var(--ob-text-muted); }
+.pi-note-editor:focus-within, .pi-overall-box:focus-within {
+	border-color: var(--pi-accent);
+	box-shadow: 0 0 0 3px var(--pi-tint);
+}
+.pi-write-slot:focus-within > svg, .pi-note-editor:focus-within > svg { color: var(--pi-accent); }
+.pi-note-editor textarea, .pi-note-editor input, .pi-overall-box textarea {
+	box-sizing: border-box;
+	flex: 1;
+	min-width: 0;
+	min-height: 32px;
+	max-height: 120px;
+	field-sizing: content;
+	resize: none;
+	border: 0;
+	outline: none;
+	padding: 5px 0;
+	background: transparent;
 	color: var(--ob-text-strong);
+	font: inherit;
+	line-height: 22px;
+	caret-color: var(--pi-accent);
 }
-.pi-overall-hint {
-	font-size: 11px;
-	line-height: 1.45;
-	color: var(--ob-text-subtle);
-}
-.pi-overall-hint strong {
-	color: var(--ob-warning);
+.pi-note-editor textarea[rows="3"] { min-height: 76px; }
+.pi-note-editor ::placeholder, .pi-overall-box ::placeholder { color: var(--ob-placeholder); font-size: 14px; }
+.pi-overall-box { flex: none; margin: 0 22px 12px; }
+.pi-sheet .pi-feedback {
+	flex: none;
+	color: var(--pi-accent);
+	background: var(--pi-tint);
+	padding-inline: 9px;
+	font-size: var(--ob-size-control);
 	font-weight: 600;
+}
+.pi-sheet .pi-feedback:disabled {
+	color: var(--ob-text-subtle);
+	background: transparent;
+	font-weight: 400;
+	opacity: 1;
+}
+.pi-feedback:disabled::before {
+	content: "";
+	height: 16px;
+	border-left: 1px solid var(--ob-border);
+	margin: 0 6px 0 -12px;
+}
+.pi-sheet .pi-clear-note { flex: none; width: 28px; padding-inline: 0; }
+.pi-secret-row { align-items: center; }
+.pi-secret-eye { flex: none; font-size: 12px; }
+.pi-micro { align-items: flex-start; }
+.pi-micro svg { margin-top: 3px; }
+.pi-secret-shield svg { color: var(--ob-warning); }
+.pi-inline-error,
+.pi-submit-error {
+	margin: 6px 6px 0;
+	color: var(--ob-danger);
+	font-size: 12px;
 }
 
 /* ---------- Footer ---------- */
-.pi-foot {
-	flex: none;
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 10px 14px;
-	border-top: 1px solid var(--ob-border-soft);
-	background: var(--ob-surface);
-}
-.pi-sheet.is-phone .pi-foot {
-	padding-top: 10px;
-	padding-bottom: max(12px, calc(env(safe-area-inset-bottom, 0px) - 8px));
-}
-:global(html[data-openbear-keyboard="open"]) .pi-sheet.is-phone .pi-foot {
-	padding-bottom: 10px;
-}
+.pi-foot,
 .pi-foot-left,
 .pi-foot-right {
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
-	gap: 6px;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+.pi-foot {
+	flex: none;
+	padding: 12px 22px 14px;
+	border-top: 1px solid var(--ob-border);
+	background: var(--pi-footer);
 }
 .pi-foot-right {
 	margin-left: auto;
+	justify-content: flex-end;
+	gap: 7px;
 }
-.pi-btn {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 5px;
-	min-height: 34px;
-	padding: 0 13px;
-	border-radius: 9px;
-	border: 1px solid transparent;
-	font-size: 12.5px;
-	font-weight: 600;
-	line-height: 1.2;
-	cursor: pointer;
-	white-space: nowrap;
-}
-.pi-btn.is-ghost {
-	background: transparent;
-	color: var(--ob-text-subtle);
-	padding: 0 9px;
-}
-.pi-btn.is-ghost:hover:not(:disabled) {
-	background: var(--ob-hover);
-	color: var(--ob-text-strong);
-}
+.pi-btn { min-height: 36px; font-weight: 600; }
+.pi-btn.is-ghost { padding-inline: 2px; font-weight: 400; }
 .pi-btn.is-secondary {
-	border-color: var(--ob-border-strong);
 	background: var(--ob-surface);
+	border-radius: 22px;
+	padding-inline: 13px;
 	color: var(--ob-text-strong);
+	box-shadow: inset 0 0 0 1px var(--ob-border-strong);
 }
-.pi-btn.is-secondary:hover:not(:disabled) {
-	background: var(--ob-hover);
-}
-.pi-btn.is-primary {
-	background: var(--ob-chat-button, var(--ob-text-strong));
-	color: var(--ob-chat-button-text, var(--ob-text-inverse));
-}
-.pi-btn.is-primary:hover:not(:disabled) {
-	opacity: 0.9;
-}
-.pi-btn.is-warning {
-	background: var(--ob-warning);
-	color: #fff;
-}
-.pi-btn.is-warning:hover:not(:disabled) {
-	opacity: 0.92;
+.pi-btn.is-primary,
+.pi-btn.is-danger {
+	border-radius: 22px;
+	padding-inline: 17px;
+	background: var(--pi-button);
+	color: var(--pi-button-ink);
+	font-weight: 600;
 }
 .pi-btn.is-danger {
 	background: var(--ob-danger);
-	color: #fff;
-}
-.pi-btn.is-danger:hover:not(:disabled) {
-	opacity: 0.92;
-}
-.pi-btn:disabled {
-	opacity: 0.48;
-	cursor: not-allowed;
+	color: var(--ob-text-inverse);
 }
 
-/* ---------- Mobile touch / iOS keyboard guard ---------- */
-@media (max-width: 760px), (hover: none) and (pointer: coarse) {
-	.pi-note-editor textarea,
-	.pi-prompt-wrap textarea,
-	.pi-prompt-wrap input,
-	.pi-overall-box textarea {
-		font-size: 16px;
+.pi-sheet[data-kind="confirm"] .pi-foot-right .is-secondary { min-width: 107px; }
+.pi-sheet[data-kind="confirm"] .pi-foot-right .pi-btn:last-child { min-width: 158px; }
+.pi-sheet.is-compact .pi-art { display: none; }
+.pi-sheet.is-compact .pi-title { font-size: 16px; }
+.pi-sheet.is-compact .pi-heading { min-height: 0; }
+.pi-sheet.is-compact .pi-head { padding-bottom: 10px; }
+
+/* A short, manually resized panel still needs a readable action and reply. */
+.pi-sheet.is-low .pi-art { display: none; }
+.pi-sheet.is-low { --pi-stat-gap: 6px; --pi-stat-pad: 6px; }
+.pi-sheet.is-low .pi-head { padding-block: 0 6px; }
+.pi-sheet.is-low .pi-heading { min-height: 0; margin-top: 0; }
+.pi-sheet.is-low .pi-title { font-size: 16px; max-height: 2.8em; }
+.pi-sheet.is-low .pi-subtitle { margin-top: 1px; }
+.pi-sheet.is-low .pi-body { padding-block: 7px; }
+.pi-sheet.is-low .pi-foot { padding-block: 7px; }
+.pi-sheet.is-low .pi-note-editor:not(:first-child) { margin-top: 7px; }
+.pi-sheet.is-low textarea { min-height: 32px; max-height: 54px; }
+.pi-sheet.is-low .pi-overall-box { margin-bottom: 6px; }
+@container pi-sheet (min-width: 540px) {
+	.pi-sheet.is-low .pi-head { grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 12px; }
+	.pi-sheet.is-low .pi-heading, .pi-sheet.is-low .pi-copy { display: contents; }
+	.pi-sheet.is-low .pi-title { grid-area: 1 / 2; }
+	.pi-sheet.is-low .pi-subtitle { grid-column: 1 / -1; }
+	.pi-sheet.is-low .pi-timer { grid-column: 3; }
+	.pi-sheet.is-low .pi-head-right { grid-column: 4; }
+}
+
+/* ---------- Phone and narrow desktop panels ---------- */
+@container pi-sheet (max-width: 540px) {
+	.pi-head { padding: 0 7px 14px 15px; column-gap: 4px; }
+	.pi-title { font-size: 17.5px; }
+	.pi-heading { margin-top: 3px; }
+	.pi-subtitle { font-size: var(--ob-size-control); }
+	.pi-art { width: 92px; margin: -5px 0 -8px; }
+	.pi-timer { font-size: var(--ob-size-caption); padding: 2px 6px; }
+	.pi-head.has-queue .pi-timer svg { display: none; }
+	.pi-step-bar {
+		padding: 5px 7px 2px;
+		gap: 1px;
 	}
-	.pi-btn {
-		min-height: 38px;
+	.pi-mode-btn,
+	.pi-proposal-btn {
+		padding-inline: 6px;
 	}
 	.pi-fold-btn {
-		height: 32px;
+		width: 36px;
 	}
-	.pi-step-pill {
-		height: 32px;
+	.pi-queue-btn,
+	.pi-pages button {
+		width: 30px;
+	}
+	.pi-body {
+		padding: 14px;
+	}
+	.pi-q-head {
+		margin: 1px 0 8px;
+	flex-wrap: wrap;
+	gap: 3px 6px;
+	}
+	.pi-opt {
+		padding: 9px 10px;
+		min-height: 44px;
+		gap: 7px;
+		font-size: var(--ob-size-body);
+	}
+	.pi-note-editor, .pi-overall-box { padding-left: 9px; gap: 4px; }
+	.pi-write-slot { gap: 6px; }
+	.pi-sheet .pi-feedback { padding-inline: 7px; }
+	.pi-overall-box { margin: 0 14px 11px; }
+	.pi-foot { padding: 11px 14px; gap: 3px; }
+	.pi-sheet[data-kind="confirm"] .pi-foot-right .is-secondary { min-width: 101px; }
+	.pi-sheet[data-kind="confirm"] .pi-foot-right .pi-btn:last-child { min-width: 143px; }
+	.pi-foot-right {
+		gap: 4px;
+	}
+	.pi-foot-right .pi-btn {
+		font-size: var(--ob-size-control);
+		padding-inline: 11px;
 	}
 }
-
-@media (max-width: 420px) {
-	.pi-timer {
-		display: none;
+@container pi-sheet (max-width: 355px) {
+	.pi-mode-btn svg, .pi-proposal-btn svg, .pi-sheet .pi-feedback svg, .pi-art { display: none; }
+	.pi-sheet[data-kind="confirm"] .pi-foot-right .is-secondary { min-width: 90px; }
+	.pi-sheet[data-kind="confirm"] .pi-foot-right .pi-btn:last-child { min-width: 120px; }
+	.pi-foot-right .pi-btn { padding-inline: 7px; font-size: 12px; }
+	.pi-head.has-queue .pi-kind { font-size: var(--ob-size-caption); gap: 4px; }
+	.pi-foot { padding-inline: 10px; }
+	.pi-heading { min-height: 0; }
+}
+@media (max-width: 760px), (hover: none) and (pointer: coarse) {
+	.pi-note-editor textarea,
+	.pi-note-editor input,
+	.pi-overall-box textarea {
+		font-size: 16px;
+		line-height: 24px;
+		min-height: 34px;
 	}
-	.pi-fold-btn span {
-		font-size: 11px;
+	.pi-btn { min-height: 40px; }
+	.pi-feedback,
+	.pi-queue-btn,
+	.pi-fold-btn,
+	.pi-secret-eye,
+	.pi-step-bar button,
+	.pi-overall-box button {
+		min-height: 36px;
+	}
+	.pi-q-aux-row button {
+		min-height: 32px;
 	}
 }
+.pi-sheet.is-phone .pi-foot {
+	padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+}
+html[data-openbear-keyboard] .pi-sheet.is-phone {
+	max-height: calc(100% - env(safe-area-inset-top, 0px));
+}
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-foot {
+	padding-bottom: 8px;
+}
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-art { display: none; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-subtitle { margin-top: 2px; font-size: 12px; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-body:is(.is-form, .is-step) { padding-block: 8px; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-note-editor textarea { max-height: 82px; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-heading { min-height: 0; margin-top: 0; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-title { font-size: 15px; max-height: 2.8em; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-head { padding-bottom: 8px; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-overall-box textarea { max-height: 58px; }
 </style>

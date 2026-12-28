@@ -75,7 +75,8 @@ static BOOL validConfig(NSDictionary *config) {
     NSTimer *_timer, *_pointerTimer, *_restoreTimer;
     BDPointer *_pointer;
     BDResolution *_resolution;
-    NSTimeInterval _lastHealthAt;
+    NSTimeInterval _lastHealthAt, _retrySince;
+    NSUInteger _captureRetries;
     dispatch_source_t _term, _interrupt, _hangup, _guideRequest;
 }
 
@@ -164,6 +165,7 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
     [_pointer unsent];
     _control = NO;
     _inSession = NO;
+    _captureRetries = 0;
     _paused = NO;
     [self hideMetrics];
     [_input releaseAll];
@@ -349,21 +351,32 @@ static OSStatus stopPressed(EventHandlerCallRef next, EventRef event, void *data
     uint64_t generation = _generation;
     _capture.onFailure = ^(NSString *message) {
         OBApp *app = weakSelf;
-        if (!app || app->_ending) return;
-        if (app->_config) {
-            NSDictionary *saved = [app->_config copy];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                if (app && !app->_ending && app->_config && BDCurrent(generation)) {
-                    [app configure:saved keeping:0];
-                }
-            });
+        if (!app || app->_ending || !BDCurrent(generation)) return;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (!app->_captureRetries || now - app->_retrySince > 10) {
+            app->_retrySince = now;
+            app->_captureRetries = 0;
+        }
+        if (!app->_config || ++app->_captureRetries > 3) {
+            [app finish:message notify:YES];
             return;
         }
-        [app finish:message notify:YES];
+        // Retire before retrying: an unchanged config must not reuse the failed stream.
+        uint64_t retry = app->_generation = BDAdvance();
+        app->_control = NO;
+        [app->_input releaseAll];
+        [app->_capture close];
+        app->_capture = nil;
+        app->_display = nil;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (!app->_ending && !app->_paused && app->_config && BDCurrent(retry)) {
+                [app configure:app->_config keeping:0];
+            }
+        });
     };
     _capture.onDisplay = ^(NSDictionary *status, CGRect bounds) {
         OBApp *app = weakSelf;
-        if (!app || app->_ending) return;
+        if (!app || app->_ending || !BDCurrent(generation)) return;
         if (!app->_display) {
             app->_input.bounds = bounds;
             BOOL requested = [app->_config[@"control"] boolValue];

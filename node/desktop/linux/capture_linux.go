@@ -181,7 +181,7 @@ func captureLinuxVideo(ctx context.Context, encoderPath string, x *x11Session, m
 	defer close(out)
 	// Fast zero-pipe-copy path: system ffmpeg x11grab uses MIT-SHM + SIMD BGRA->YUV420 + libx264 directly.
 	// Falls back to Go jezek/xgb MIT-SHM pipe if x11grab is unavailable.
-	if captureViaX11Grab(ctx, mon, outW, outH, fps, kbps, drawMouse, frameSeq, out) {
+	if captureViaX11Grab(ctx, mon, outW, outH, fps, kbps, drawMouse, frameSeq, out) || ctx.Err() != nil {
 		return
 	}
 	captureViaGoSHMPipe(ctx, encoderPath, x, mon, outW, outH, fps, kbps, frameSeq, out)
@@ -192,6 +192,27 @@ const desktopX264 = "repeat-headers=1:scenecut=0:bframes=0:colorprim=bt709:trans
 
 func desktopFilter(w, h int) string {
 	return fmt.Sprintf("scale=%d:%d:flags=fast_bilinear:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p", w, h)
+}
+
+// A running FFmpeg process may never deliver a valid picture. Do not
+// disarm the deadline on the AVI header or a partial access unit.
+const firstFrameTimeout = 3 * time.Second
+
+func readVideo(ctx context.Context, stdout io.ReadCloser, cancel context.CancelFunc, emit func([]byte) bool) {
+	unblock := context.AfterFunc(ctx, func() { _ = stdout.Close() })
+	defer unblock()
+	timer := time.AfterFunc(firstFrameTimeout, cancel)
+	defer timer.Stop()
+	started := false
+	_ = readAVIStream(stdout, func(au []byte) bool {
+		if !started {
+			if !timer.Stop() {
+				return false
+			}
+			started = true
+		}
+		return ctx.Err() == nil && emit(au)
+	})
 }
 
 func captureViaX11Grab(ctx context.Context, mon x11Monitor, outW, outH, fps, kbps int, drawMouse bool, frameSeq *atomic.Uint64, out chan<- videoEvent) bool {
@@ -242,10 +263,7 @@ func captureViaX11Grab(ctx context.Context, mon x11Monitor, outW, outH, fps, kbp
 
 	gotAny := false
 	prevEmit := time.Now()
-	_ = readAVIStream(stdout, func(au []byte) bool {
-		if cctx.Err() != nil {
-			return false
-		}
+	readVideo(cctx, stdout, cancel, func(au []byte) bool {
 		gotAny = true
 		now := time.Now()
 		// Measure per-frame pipeline cadence interval (cap+conv+enc in ffmpeg x11grab)
@@ -267,11 +285,6 @@ func captureViaX11Grab(ctx context.Context, mon x11Monitor, outW, outH, fps, kbp
 }
 
 func captureViaGoSHMPipe(ctx context.Context, encoderPath string, x *x11Session, mon x11Monitor, outW, outH, fps, kbps int, frameSeq *atomic.Uint64, out chan<- videoEvent) {
-	grab, err := newSHMGrabber(x, mon)
-	if err != nil {
-		return
-	}
-	defer grab.Close()
 
 	threads := cgroupThreadCap(outH)
 	vbv := max(1, kbps/10, 2*kbps/max(fps, 1))
@@ -322,6 +335,12 @@ func captureViaGoSHMPipe(ctx context.Context, encoderPath string, x *x11Session,
 	inFlight := make(chan stamp, 2)
 	go func() {
 		defer stdin.Close()
+		grab, err := newSHMGrabber(x, mon)
+		if err != nil {
+			cancel()
+			return
+		}
+		defer grab.Close()
 		period := time.Second / time.Duration(max(fps, 1))
 		next := time.Now()
 		for cctx.Err() == nil {
@@ -352,10 +371,7 @@ func captureViaGoSHMPipe(ctx context.Context, encoderPath string, x *x11Session,
 		}
 	}()
 
-	_ = readAVIStream(stdout, func(au []byte) bool {
-		if cctx.Err() != nil {
-			return false
-		}
+	readVideo(cctx, stdout, cancel, func(au []byte) bool {
 		var st stamp
 		select {
 		case st = <-inFlight:

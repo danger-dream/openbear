@@ -1,11 +1,12 @@
 <script setup>
+import {X, Plus, ArrowUp, ArrowDown} from "@lucide/vue";
 import {computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, toRaw, watch} from 'vue';
 import {Api} from '../../api.js';
 import {randomUuid} from '../../utils/randomUuid.js';
 import './contextEditor/style.css';
 import {assertDocument, callImpact, clone, deleteCall, deleteEntries, deleteReasoning, diffDocument, entryDeletionPreview, exportPackage, importPackage, isClaudeNative, localIssues, nativeCall, rangeBefore, rangeFrom, reasoningImpact, reconcileMessage, relations, shiftSelectionRange, turnRange} from './contextEditor/operations.js';
 import {canMoveBlock, messageSequence, moveBlock, replaceBlock} from './contextEditor/sequence.js';
-const props = defineProps({conversationUuid: {type: String, default: ''}, busy: {type: Boolean, default: false}});
+const props = defineProps({entryTarget: {type: Object, default: null}, conversationUuid: {type: String, default: ''}, busy: {type: Boolean, default: false}});
 const emit = defineEmits(['saved', 'open-change']);
 const CodeEditor = defineAsyncComponent(() => import('./contextEditor/CodeEditor.vue'));
 const entityEditor = ref(null), entityError = ref(''), toolSearch = ref(''), diffId = ref('');
@@ -463,9 +464,11 @@ function saveEntity() {
 }
 </script>
 <template>
+  <Teleport :to="props.entryTarget" :disabled="!props.entryTarget">
   <el-tooltip v-if="uuid && !opened" :content="busy ? '会话运行中无法编辑上下文' : '编辑上下文'" placement="left" :show-after="260">
-    <button type="button" class="context-editor-entry" aria-label="编辑上下文" :aria-disabled="busy ? 'true' : 'false'" @click="open"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v3M13 3v5h5M8 11h4M8 15h2M13 21l1-4 6-6a1.4 1.4 0 0 1 2 2l-6 6-3 2ZM18.5 12.5l2 2"/></svg></button>
+    <button type="button" class="context-editor-entry" aria-label="编辑上下文" :aria-disabled="busy ? 'true' : 'false'" @click="open"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v3M13 3v5h5M8 11h4M8 15h2M13 21l1-4 6-6a1.4 1.4 0 0 1 2 2l-6 6-3 2ZM18.5 12.5l2 2"/></svg>编辑上下文</button>
   </el-tooltip>
+  </Teleport>
   <section v-if="opened" ref="editorShell" class="context-editor ce-surface" :class="{'is-compact': compactViewport}" :data-compact-panel="compactPanel" aria-label="上下文编辑器" :aria-busy="!!pending || loading">
     <nav v-if="compactViewport" class="ce-compact-toolbar" aria-label="短屏幕编辑操作">
       <button type="button" @click="close">返回</button>
@@ -492,7 +495,7 @@ function saveEntity() {
         <aside class="ce-outline" :class="{'has-selection': checked.length > 0}" aria-label="上下文结构">
           <div class="ce-outline-heading"><strong>上下文结构</strong><small>{{ doc.entries.length }} 条消息</small></div>
           <input v-model="search" class="ce-search" aria-label="搜索上下文" type="search" placeholder="搜索消息内容或字段…">
-          <div class="ce-actions ce-add-actions"><button type="button" @click="addEntry('user')">＋ 用户</button><button type="button" @click="addEntry('assistant')">＋ 助手</button><button type="button" @click="addEntry('tool')">＋ 结果</button></div>
+          <div class="ce-actions ce-add-actions"><button type="button" @click="addEntry('user')"><Plus class="ob-action-icon" aria-hidden="true"/> 用户</button><button type="button" @click="addEntry('assistant')"><Plus class="ob-action-icon" aria-hidden="true"/> 助手</button><button type="button" @click="addEntry('tool')"><Plus class="ob-action-icon" aria-hidden="true"/> 结果</button></div>
           <div class="ce-outline-scroll">
             <button type="button" class="ce-outline-link" :class="{active: selected === 'system'}" :aria-current="selected === 'system' ? 'page' : undefined" @click="choose('system')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6v18h12V7l-4-4Zm0 0v5h4M9 12h6M9 16h6"/></svg><span>系统提示词</span><span class="ce-chevron">›</span></button>
             <button type="button" class="ce-outline-link" :class="{active: selected === 'tools'}" :aria-current="selected === 'tools' ? 'page' : undefined" @click="choose('tools')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5-6 7 6 7m8-14 6 7-6 7M14 3l-4 18"/></svg><span>工具定义</span><small>{{ doc.tools.length }}</small><span class="ce-chevron">›</span></button>
@@ -521,7 +524,7 @@ function saveEntity() {
                 <div class="ce-editor-fill"><CodeEditor :key="`${uuid}-system`" :model-value="doc.system" language="markdown" label="系统提示词正文" :identity="{scope: uuid, id: 'system', field: 'system'}" @change="commitText" /></div>
               </template>
               <template v-else-if="selected === 'tools'">
-                <div class="ce-toolbar ce-tools-toolbar"><input v-model="toolSearch" type="search" aria-label="筛选工具定义" placeholder="筛选工具名称或说明…"><button type="button" @click="addTool">＋ 添加工具</button></div>
+                <div class="ce-toolbar ce-tools-toolbar"><input v-model="toolSearch" type="search" aria-label="筛选工具定义" placeholder="筛选工具名称或说明…"><button type="button" @click="addTool"><Plus class="ob-action-icon" aria-hidden="true"/> 添加工具</button></div>
                 <div class="ce-table-wrap ce-table-fill"><table class="ce-table ce-tools-table"><thead><tr><th>工具名称</th><th>说明</th><th class="ce-count">参数</th><th class="ce-row-actions">操作</th></tr></thead><tbody>
                   <tr v-for="{tool,index} in toolRows" :key="index"><td><button type="button" class="ce-name-link" @click="openEntity('tool',index)">{{ tool.name || '未命名工具' }}</button></td><td><span class="ce-ellipsis" :title="tool.description">{{ tool.description || '—' }}</span></td><td class="ce-count">{{ Object.keys(tool.parameters?.properties || {}).length }}</td><td class="ce-row-actions"><button type="button" :aria-label="`编辑 ${tool.name}`" @click="openEntity('tool',index)">编辑</button><button type="button" class="ce-danger" :aria-label="`删除 ${tool.name}`" @click="dialog = {kind:'tool',index,impact:[`tools[${index}] ${tool.name}`]}">删除</button></td></tr>
                 </tbody></table><div v-if="!toolRows.length" class="ce-empty">{{ toolSearch ? '没有匹配的工具' : '还没有工具定义' }}</div></div>
@@ -531,7 +534,7 @@ function saveEntity() {
                 <div class="ce-message-meta"><label>角色<select :value="entry.message.role" @change="setField('role',$event.target.value)"><option value="user">user</option><option value="assistant">assistant</option><option value="tool">tool</option></select></label><template v-if="entry.message.role === 'tool'"><label>工具名称<input :value="entry.message.name || ''" @change="setField('name',$event.target.value)"></label><label class="ce-grow">对应调用 ID<input :value="entry.message.tool_call_id || ''" @change="setField('tool_call_id',$event.target.value)"></label></template></div>
                 <div v-if="entry.message.role === 'tool' && currentPairs.length" class="ce-related"><span>关联调用</span><button v-for="pair in currentPairs" :key="pair.entryId" type="button" @click="choose(pair.entryId)">{{ pair.call.name }} · 第 {{ doc.entries.findIndex(e => e.entryId === pair.entryId) + 1 }} 条消息 ↗</button></div>
                 <section v-if="entry.message.role === 'assistant'" class="ce-message-section">
-                  <div class="ce-toolbar"><strong>{{ sequence.ordered ? '内容块顺序' : '消息内容 · 顺序未记录' }} <small>{{ sequence.rows.length }} 项</small></strong><div class="ce-actions"><button type="button" @click="revealBody">＋ 正文块</button><button type="button" @click="addCall">＋ 工具调用</button></div></div>
+                  <div class="ce-toolbar"><strong>{{ sequence.ordered ? '内容块顺序' : '消息内容 · 顺序未记录' }} <small>{{ sequence.rows.length }} 项</small></strong><div class="ce-actions"><button type="button" @click="revealBody"><Plus class="ob-action-icon" aria-hidden="true"/> 正文块</button><button type="button" @click="addCall"><Plus class="ob-action-icon" aria-hidden="true"/> 工具调用</button></div></div>
                   <div class="ce-sequence-scroll">
                     <p class="ce-order-note">{{ orderNote }}</p>
                     <ol class="ce-sequence" aria-label="消息内容块">
@@ -543,7 +546,7 @@ function saveEntity() {
                           <small v-if="block.callId" class="ce-call-id">{{ block.callId }}</small>
                           <div v-if="block.callId" class="ce-block-results"><span>返回结果：</span><template v-for="pair in currentPairs.filter(p => p.call.id === block.callId)" :key="pair.call.id"><button v-for="id in pair.results" :key="id" type="button" class="ce-link" @click="choose(id)">第 {{ doc.entries.findIndex(e => e.entryId === id) + 1 }} 条消息 ↗</button><span v-if="!pair.results.length">无关联结果</span></template></div>
                         </div>
-                        <div class="ce-block-actions"><button type="button" :aria-label="`上移第 ${i+1} 项`" :disabled="!canMoveBlock(entry.message,block.key,-1)" @click="shiftBlock(block,-1)">↑</button><button type="button" :aria-label="`下移第 ${i+1} 项`" :disabled="!canMoveBlock(entry.message,block.key,1)" @click="shiftBlock(block,1)">↓</button><button type="button" @click="openBlock(block)">编辑</button><button v-if="block.callId && entry.message.tool_calls?.some(c => c.id === block.callId)" type="button" class="ce-danger" @click="askCall(entry.message.tool_calls.find(c => c.id === block.callId))">删除…</button></div>
+                        <div class="ce-block-actions"><button type="button" :aria-label="`上移第 ${i+1} 项`" :disabled="!canMoveBlock(entry.message,block.key,-1)" @click="shiftBlock(block,-1)"><ArrowUp class="ob-action-icon" aria-hidden="true"/></button><button type="button" :aria-label="`下移第 ${i+1} 项`" :disabled="!canMoveBlock(entry.message,block.key,1)" @click="shiftBlock(block,1)"><ArrowDown class="ob-action-icon" aria-hidden="true"/></button><button type="button" @click="openBlock(block)">编辑</button><button v-if="block.callId && entry.message.tool_calls?.some(c => c.id === block.callId)" type="button" class="ce-danger" @click="askCall(entry.message.tool_calls.find(c => c.id === block.callId))">删除…</button></div>
                       </li>
                     </ol>
                     <div v-if="!sequence.rows.length" class="ce-empty">此消息没有内容，可添加正文或调用。</div>
@@ -555,7 +558,7 @@ function saveEntity() {
                     <div class="ce-toolbar"><strong>{{ entry.message.role === 'tool' ? '工具结果' : '消息正文' }}</strong><small v-if="typeof entry.message.content === 'string'">{{ entry.message.content.length.toLocaleString() }} 字符 · 离开编辑区自动应用</small><button v-else type="button" @click="openEntity('field',-1,'content')">编辑内容块</button></div>
                     <div class="ce-body-editor"><CodeEditor :key="`${uuid}-${selected}-content`" :model-value="display(entry.message.content)" :language="typeof entry.message.content !== 'string' ? 'json' : entry.message.role === 'tool' ? contentLanguage(entry.message.content) : 'markdown'" :readonly="typeof entry.message.content !== 'string'" label="消息正文" :identity="{scope: uuid, id: selected, field: 'content'}" @change="commitText" /></div>
                   </section>
-                  <div v-else class="ce-empty-body"><span>此消息没有文本正文</span><button type="button" @click="revealBody">＋ 添加正文</button></div>
+                  <div v-else class="ce-empty-body"><span>此消息没有文本正文</span><button type="button" @click="revealBody"><Plus class="ob-action-icon" aria-hidden="true"/> 添加正文</button></div>
                 </template>
               </template>
             </template>
@@ -589,7 +592,7 @@ function saveEntity() {
       </footer>
     </template>
     </div>
-    <div v-if="error || notice" class="ce-status" :class="{'ce-error': error}" :role="error ? 'alert' : 'status'"><span>{{ error || notice }}</span><button type="button" aria-label="关闭提示" @click="error = ''; notice = ''">×</button></div>
+    <div v-if="error || notice" class="ce-status" :class="{'ce-error': error}" :role="error ? 'alert' : 'status'"><span>{{ error || notice }}</span><button type="button" aria-label="关闭提示" @click="error = ''; notice = ''"><X class="ob-action-icon" aria-hidden="true"/></button></div>
     <el-dialog :model-value="!!entityEditor" class="ce-dialog ce-edit-dialog ce-surface mobile-viewport-dialog" width="min(880px, calc(100vw - 32px))" top="16px" :title="entityEditor?.kind === 'tool' ? (entityEditor.index < 0 ? '添加工具定义' : `编辑工具 · ${entityEditor.data.name || '未命名'}`) : entityEditor?.kind === 'call' ? '编辑工具调用' : `编辑 ${entityEditor?.field || ''}`" append-to-body destroy-on-close :close-on-click-modal="false" @update:model-value="value => { if (!value) entityEditor = null; }">
       <template v-if="entityEditor">
         <nav v-if="entityEditor.kind !== 'field'" class="ce-tabs"><button type="button" :class="{active: entityEditor.view === 'fields'}" @click="entityView('fields')">字段编辑</button><button type="button" :class="{active: entityEditor.view === 'raw'}" @click="entityView('raw')">完整 JSON</button></nav>

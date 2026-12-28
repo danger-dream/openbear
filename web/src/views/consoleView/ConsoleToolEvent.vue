@@ -1,6 +1,6 @@
 <script setup>
 import {computed, onBeforeUnmount, ref, watch} from "vue";
-import {ArrowRight, View} from "@element-plus/icons-vue";
+import {ChevronRight as ArrowRight, Eye as View} from "@lucide/vue";
 import {Api, apiError} from "../../api.js";
 import {copyTextToClipboard} from "../../utils/clipboard.js";
 import {contextCompactionView} from "./agentPlanPresentation.js";
@@ -533,7 +533,7 @@ details[open] > summary > .disclosure-icon {
 
 .compaction-facts { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
 .compaction-facts span { border: 1px solid var(--ob-border); border-radius: 999px; background: var(--ob-surface); padding: 2px 7px; color: var(--ob-text-subtle); font-size: 10px; }
-.compaction-facts .compaction-summary-id { max-width: 100%; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.compaction-facts .compaction-summary-id { max-width: 100%; overflow: hidden; font-family: var(--ob-font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .compaction-load-state { margin-bottom: 6px; color: var(--ob-text-subtle); font-size: 10.5px; }
 .compaction-load-state.is-error { color: var(--ob-danger); }
 .compaction-preview > strong { display: block; margin-bottom: 5px; color: var(--ob-warning); font-size: 10.5px; }
@@ -657,7 +657,7 @@ details[open] > summary > .disclosure-icon {
 	flex: 0 0 auto;
 	overflow: visible;
 	color: var(--ob-text-subtle);
-	font-weight: 520;
+	font-weight: 500;
 	letter-spacing: 0;
 	text-overflow: clip;
 	white-space: nowrap;
@@ -746,7 +746,7 @@ details[open] > summary > .disclosure-icon {
 	padding: .08rem .04rem .16rem;
 	color: var(--ob-text-muted);
 	font-size: 10.5px;
-	font-weight: 560;
+	font-weight: 600;
 	cursor: pointer;
 }
 
@@ -788,12 +788,12 @@ details[open] > summary > .disclosure-icon {
 .agent-info-readonly > header em { flex: 0 0 auto; border: 1px solid var(--ob-border); border-radius: 999px; background: var(--ob-header); padding: 1px 6px; color: var(--ob-text-subtle); font-size: 9px; font-style: normal; }
 .agent-info-session { display: flex; min-width: 0; flex-wrap: wrap; gap: 4px; }
 .agent-info-session > span { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 4px; border-radius: 6px; background: var(--ob-surface); padding: 3px 6px; color: var(--ob-text); font-size: 9.5px; }
-.agent-info-session b { color: var(--ob-text-muted); font-size: 8.5px; font-weight: 650; }
-.agent-info-session code, .agent-info-tasks code { overflow: hidden; color: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.agent-info-session b { color: var(--ob-text-muted); font-size: 8.5px; font-weight: 600; }
+.agent-info-session code, .agent-info-tasks code { overflow: hidden; color: inherit; font-family: var(--ob-font-mono); font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .agent-info-tasks { display: grid; min-width: 0; max-height: min(220px, 28vh); gap: 4px; overflow-x: hidden; overflow-y: auto; padding-right: 3px; scrollbar-color: var(--ob-scrollbar) transparent; scrollbar-width: thin; }
 .agent-info-tasks > div { display: grid; min-width: 0; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; gap: 5px; border-top: 1px solid var(--ob-border); padding-top: 5px; }
 .agent-info-tasks span, .agent-info-tasks small { color: var(--ob-text-muted); font-size: 9px; }
-.agent-info-tasks strong { overflow: hidden; color: var(--ob-text); font-size: 10px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.agent-info-tasks strong { overflow: hidden; color: var(--ob-text); font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .agent-info-tasks em { border-radius: 999px; background: var(--ob-surface-soft); padding: 1px 5px; color: var(--ob-text-subtle); font-size: 8.5px; font-style: normal; }
 .agent-info-tasks em.ok { background: var(--ob-success-soft); color: var(--ob-success); }
 .agent-info-tasks em.error { background: var(--ob-danger-soft); color: var(--ob-danger); }
@@ -818,7 +818,7 @@ details[open] > summary > .disclosure-icon {
 	flex: 0 0 auto;
 	color: var(--ob-text-subtle);
 	font-size: 10px;
-	font-weight: 620;
+	font-weight: 600;
 	letter-spacing: .035em;
 }
 
@@ -877,7 +877,7 @@ details[open] > summary > .disclosure-icon {
 	background: transparent;
 	padding: 0;
 	color: var(--ob-text);
-	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-family: var(--ob-font-mono);
 	font-size: 10.5px;
 	line-height: 1.55;
 	tab-size: 4;

@@ -25,7 +25,7 @@ class LifecycleTarget extends EventTarget {
 }
 
 function harness(overrides = {}) {
-  const state = {secret: "test-only", loading: false, status: "", requestUuid: "", retryAfter: 0, notice: ""};
+  const state = {confirmCode: "", loading: false, status: "", requestUuid: "", retryAfter: 0, notice: ""};
   const page = new LifecycleTarget();
   page.visibilityState = "visible";
   const browser = new LifecycleTarget();
@@ -37,13 +37,13 @@ function harness(overrides = {}) {
   let clock = 0;
   let timerId = 0;
   const api = {
-    async loginStart() { calls.start++; return {requestUuid: "one", expiresIn: 60}; },
+    async loginStart() { calls.start++; return {confirmCode: "K7M2", requestUuid: "one", expiresIn: 60}; },
     async loginStatus() { calls.status++; return {status: "pending"}; },
     async consumeLogin() { calls.consume++; },
     async authSession() { calls.session++; return {ok: true}; },
     ...overrides,
   };
-  const flow = createLoginFlow({state, api, lifecycle, success: () => {}, error: (x) => messages.push(x),
+  const flow = createLoginFlow({state, api, lifecycle, error: (x) => messages.push(x),
     authenticated: () => calls.authenticated++, now: () => clock,
     schedule: (fn, ms) => { timers.set(++timerId, {fn, at: clock + ms, delay: ms}); return timerId; },
     unschedule: (id) => timers.delete(id),
@@ -77,8 +77,9 @@ test("concurrent submits including Enter/click own exactly one request", async (
   const first = h.flow.submit();
   await h.flow.submit();
   assert.equal(starts, 1);
-  resolve({requestUuid: "one"});
+  resolve({confirmCode: "K7M2", requestUuid: "one"});
   await first;
+  assert.equal(h.state.confirmCode, "K7M2");
   await h.flow.submit();
   assert.equal(starts, 1);
   assert.equal(h.timers.size, 1);
@@ -91,6 +92,7 @@ for (const status of ["missing", "consumed", "expired", "rejected", "denied", "f
     await h.tick();
     assert.equal(h.state.loading, false);
     assert.equal(h.state.requestUuid, "");
+    assert.equal(h.state.confirmCode, "");
     assert.equal(h.timers.size, 0);
     assert.equal(h.calls.authenticated, 0);
     assert.equal(h.messages.length, 1);
@@ -218,7 +220,7 @@ test("backgrounding during start retains the sole result but schedules no backgr
   const h = harness({loginStart: () => { starts++; return start.promise; }});
   const submission = h.flow.submit();
   await h.visibility(true);
-  start.resolve({requestUuid: "one", expiresIn: 60});
+  start.resolve({confirmCode: "K7M2", requestUuid: "one", expiresIn: 60});
   await submission;
   assert.equal(h.timers.size, 0);
   await h.flow.submit();
@@ -325,7 +327,7 @@ test("server TTL is not extended by a slow start or a short configured lifetime"
   const h = harness({loginStart: () => start.promise});
   const submitting = h.flow.submit();
   h.advance(12_000);
-  start.resolve({requestUuid: "one", expiresIn: 10});
+  start.resolve({confirmCode: "K7M2", requestUuid: "one", expiresIn: 10});
   await submitting;
   assert.equal(h.state.status, "expired");
   assert.equal(h.calls.status, 0);
@@ -458,7 +460,7 @@ for (const operation of ["loginStart", "loginStatus", "consumeLogin", "authSessi
     assert.equal(attempts, 1);
     h.advance(20_001);
     let starts = 0;
-    h.api.loginStart = async () => { starts++; return {requestUuid: "new", expiresIn: 60}; };
+    h.api.loginStart = async () => { starts++; return {confirmCode: "K7M2", requestUuid: "new", expiresIn: 60}; };
     await h.flow.submit();
     assert.equal(starts, 1);
     assert.equal(h.state.retryAfter, 0);
@@ -528,9 +530,9 @@ test("nonce rejection is final and cannot fall back to another consume or auth b
 
 test("HTTPS gate retains its explanation and never follows a server-provided URL", async () => {
   let starts = 0;
-  const h = harness({loginStart: async (secret) => {
+  const h = harness({loginStart: async (...args) => {
     starts++;
-    assert.equal(secret, "test-only");
+    assert.deepEqual(args, []);
     throw httpError(400, {error: "https_required", loginUrl: "https://unfollowed.invalid/login"});
   }});
   await h.flow.submit();
@@ -571,4 +573,15 @@ test("disposing a queued retry clears its timer and stale callbacks are inert", 
   assert.deepEqual(h.state, snapshot);
   assert.equal(h.timers.size, 0);
   assert.equal(h.messages.length, 0);
+});
+
+test("missing code and failed Telegram delivery never enter the polling loop", async () => {
+  for (const loginStart of [async () => ({requestUuid: "one"}), async () => { throw httpError(503, {error: "telegram_unavailable"}); }]) {
+    const h = harness({loginStart});
+    await h.flow.submit();
+    assert.equal(h.state.loading, false);
+    assert.equal(h.state.confirmCode, "");
+    assert.equal(h.timers.size, 0);
+    assert.match(h.messages[0], /确认码|未能发送 Telegram/);
+  }
 });

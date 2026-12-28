@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Clock, Copy, Ellipsis } from '@lucide/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ArrowLeft, CircleCheckFilled, CircleCloseFilled, Clock, CopyDocument, Monitor, MoreFilled, Remove, TopRight } from '@element-plus/icons-vue';
+import { CircleCheckFilled, CircleCloseFilled, Monitor, Remove } from '@element-plus/icons-vue';
 import { Api } from '../api.js';
 import AdminPageHeader from '../components/AdminPageHeader.vue';
 import InstanceForm from '../instances/InstanceForm.vue';
@@ -292,8 +293,8 @@ onMounted(() => { void load(); schedule(); clock = setInterval(() => { now.value
 onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock); emit('mobile-header-ready', false); });
 </script>
 <template>
-  <section class="instances-page instance-ui h-full min-h-0" :class="{'has-selection': selected}">
-    <AdminPageHeader title="实例" subtitle="子实例部署与访问网关" @mobile-header-ready="emit('mobile-header-ready', $event)">
+  <section class="instances-page instance-ui instance-manager h-full min-h-0" :class="{'has-selection': selected}">
+    <AdminPageHeader title="实例" subtitle="子实例部署与访问网关" inline-actions @mobile-header-ready="emit('mobile-header-ready', $event)">
       <template #mobile-navigation><slot name="mobile-navigation" /></template>
       <template #primary>
         <el-button type="primary" :disabled="!gatewayOn || busy" @click="open('create')">创建实例</el-button>
@@ -305,7 +306,7 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
         <span class="ix-strip-label">访问网关</span>
         <span class="ix-pill" :data-tone="gateway.connected ? 'ok' : 'bad'">{{ gateway.connected ? '运行中' : '无法连接' }}</span>
         <a v-if="publicLink(gateway.publicUrl)" :href="publicLink(gateway.publicUrl)" target="_blank" rel="noopener noreferrer" class="ob-addr" :title="gateway.publicUrl">{{ gateway.publicUrl }}</a>
-        <button type="button" class="ix-icon-button" aria-label="复制访问地址" title="复制访问地址" @click="copy(gateway.publicUrl, '访问地址')"><el-icon><CopyDocument /></el-icon></button>
+        <button type="button" class="ix-icon-button" aria-label="复制访问地址" title="复制访问地址" @click="copy(gateway.publicUrl, '访问地址')"><Copy class="ob-action-icon" aria-hidden="true" /></button>
         <button type="button" class="ix-text-button" @click="open('gateway')">设置</button>
       </div>
       <div v-if="gateway.updateAvailable" class="ix-update" role="group" aria-label="访问网关更新">
@@ -345,7 +346,7 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
             <button v-for="item in visible" :key="item.id" type="button" class="instance-row" :class="{'is-active': selected?.id === item.id}" :aria-current="selected?.id === item.id ? 'true' : undefined" @click="select(item)">
               <span class="ix-avatar" :data-tone="statusTone(displayStatus(item))" aria-hidden="true">{{ initial(item.name) }}</span>
               <span class="ix-row-body">
-                <span class="instance-row-heading"><strong>{{ item.name }}</strong><span class="ob-dot" :data-tone="statusTone(displayStatus(item))">{{ statusLabel(displayStatus(item)) }}</span></span>
+                <span class="instance-row-heading"><strong :title="item.name">{{ item.name }}</strong><span class="ob-dot" :data-tone="statusTone(displayStatus(item))">{{ statusLabel(displayStatus(item)) }}</span></span>
                 <span class="instance-muted ix-row-line">{{ item.account?.username }} · {{ serverName(item.serverId) }}</span>
                 <span class="instance-muted ix-row-line">{{ rowMeta(item) }}</span>
               </span>
@@ -355,19 +356,19 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
 
         <article v-if="selected" class="instance-detail" :aria-label="selected.name + '详情'">
           <header class="instance-detail-header">
-            <button type="button" class="instance-back" @click="back"><el-icon><ArrowLeft /></el-icon>实例</button>
+            <button type="button" class="instance-back" @click="back"><ArrowLeft class="ob-action-icon" aria-hidden="true" />实例</button>
             <div class="ix-hero">
               <span class="ix-avatar is-large" :data-tone="statusTone(selectedStatus)" aria-hidden="true">{{ initial(selected.name) }}</span>
               <div class="ix-hero-text">
-                <div class="instance-row-heading"><h2>{{ selected.name }}</h2><span class="ob-dot" :data-tone="statusTone(selectedStatus)">{{ statusLabel(selectedStatus) }}</span></div>
+                <div class="instance-row-heading"><h2 :title="selected.name">{{ selected.name }}</h2><span class="ob-dot" :data-tone="statusTone(selectedStatus)">{{ statusLabel(selectedStatus) }}</span></div>
                 <p>账号 {{ selected.account?.username }} · {{ serverName(selected.serverId) }}<template v-if="version"> · {{ version }}</template></p>
               </div>
               <div class="instance-actions">
-                <a v-if="publicLink(gateway.publicUrl)" :href="publicLink(gateway.publicUrl)" target="_blank" rel="noopener noreferrer" class="el-button ob-link-button">打开<el-icon class="el-icon--right"><TopRight /></el-icon></a>
+                <a v-if="publicLink(gateway.publicUrl)" :href="publicLink(gateway.publicUrl)" target="_blank" rel="noopener noreferrer" class="el-button ob-link-button">打开<ArrowUpRight class="ob-action-icon el-icon--right" aria-hidden="true" /></a>
                 <el-button :disabled="busy || selected.status === 'deploying'" @click="openMaintain">维护…</el-button>
                 <el-button :loading="busy" :disabled="busy" @click="check">立即检查</el-button>
                 <el-dropdown trigger="click" :disabled="busy" popper-class="ix-more-menu" @command="moreCommand">
-                  <el-button class="ix-more" aria-label="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
+                  <el-button class="ix-more" aria-label="更多操作"><Ellipsis class="ob-action-icon" aria-hidden="true" /></el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
                       <el-dropdown-item command="password">重置密码…</el-dropdown-item>
@@ -398,7 +399,7 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
               </div>
 
               <div class="ix-grid">
-                <section class="ix-card ix-span">
+                <section class="ix-card ix-span ix-health">
                   <header class="ix-card-head">
                     <h3>健康检查</h3>
                     <span class="instance-muted"><template v-if="checkedAt">{{ relativeTime(checkedAt, now) }}自动检查</template><template v-else>尚未自动检查</template><template v-if="selected.monitor?.failures"> · 连续失败 {{ selected.monitor.failures }} 次</template></span>
@@ -414,7 +415,7 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
                 <section class="ix-card">
                   <header class="ix-card-head"><h3>访问与账号</h3></header>
                   <dl class="ix-facts">
-                    <div><dt>访问地址</dt><dd><span class="mono ix-ellipsis" :title="gateway.publicUrl">{{ gateway.publicUrl }}</span><button type="button" class="ix-icon-button" aria-label="复制实例访问地址" title="复制" @click="copy(gateway.publicUrl, '访问地址')"><el-icon><CopyDocument /></el-icon></button></dd></div>
+                    <div><dt>访问地址</dt><dd><span class="mono ix-ellipsis" :title="gateway.publicUrl">{{ gateway.publicUrl }}</span><button type="button" class="ix-icon-button" aria-label="复制实例访问地址" title="复制" @click="copy(gateway.publicUrl, '访问地址')"><Copy class="ob-action-icon" aria-hidden="true" /></button></dd></div>
                     <div><dt>登录账号</dt><dd><span>{{ selected.account?.username }}</span><button type="button" class="ix-text-button" :disabled="busy" @click="resetPassword">重置密码</button></dd></div>
                     <div><dt>最近登录</dt><dd>{{ selected.lastLoginSuccessAtMs ? timeLabel(selected.lastLoginSuccessAtMs) : '尚无记录' }}</dd></div>
                   </dl>
@@ -427,7 +428,7 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
                   <dl class="ix-facts">
                     <div><dt>运行位置</dt><dd><span v-if="selectedServer" class="ss-flag" aria-hidden="true">{{ flag(selectedServer.region) || '🖥' }}</span>{{ selectedServer?.local ? '本机' : selectedServer?.name || '未知服务器' }} · 端口 {{ selected.port }}</dd></div>
                     <div><dt>默认模型</dt><dd class="ix-ellipsis" :title="selected.models?.primary">{{ selected.models?.primary || '未设置' }}</dd></div>
-                    <div><dt>数据目录</dt><dd><span class="mono ix-ellipsis" :title="selected.workspacePath">{{ selected.workspacePath }}</span><button type="button" class="ix-icon-button" aria-label="复制数据目录" title="复制" @click="copy(selected.workspacePath, '数据目录')"><el-icon><CopyDocument /></el-icon></button></dd></div>
+                    <div><dt>数据目录</dt><dd><span class="mono ix-ellipsis" :title="selected.workspacePath">{{ selected.workspacePath }}</span><button type="button" class="ix-icon-button" aria-label="复制数据目录" title="复制" @click="copy(selected.workspacePath, '数据目录')"><Copy class="ob-action-icon" aria-hidden="true" /></button></dd></div>
                     <div v-if="selected.image"><dt>镜像</dt><dd>{{ selected.image }}</dd></div>
                     <div v-if="selected.createdAtMs"><dt>创建于</dt><dd>{{ timeLabel(selected.createdAtMs) }}</dd></div>
                   </dl>
@@ -469,14 +470,14 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
             </template>
 
             <template v-else-if="tab === 'sessions'">
-              <div class="ob-folder"><span>部署和维护会话统一放在会话目录「实例部署」中</span><button type="button" class="instance-link" @click="openFolder">打开目录 →</button></div>
+              <div class="ob-folder"><span>部署和维护会话统一放在会话目录「实例部署」中</span><button type="button" class="instance-link" @click="openFolder">打开目录 <ArrowRight class="ob-action-icon" aria-hidden="true" /></button></div>
               <p v-if="!operations.length" class="instance-empty">暂无部署记录</p>
               <ol v-else class="ix-ops">
                 <li v-for="operation in operations" :key="operation.id" class="ob-event">
                   <span class="ix-op-kind">{{ operation.kind === 'maintenance' ? '维护' : '部署' }}</span>
                   <span class="ob-dot" :data-tone="operationTone[operation.status] || 'bad'">{{ operationStatuses[operation.status] || operation.status }}</span>
-                  <time class="instance-muted"><el-icon><Clock /></el-icon>{{ timeLabel(operation.createdAtMs) }}</time>
-                  <button type="button" class="instance-link" @click="emit('open-conversation', operation.conversationUuid)">打开会话 →</button>
+                  <time class="instance-muted"><Clock class="ob-action-icon" aria-hidden="true" />{{ timeLabel(operation.createdAtMs) }}</time>
+                  <button type="button" class="instance-link" @click="emit('open-conversation', operation.conversationUuid)">打开会话 <ArrowRight class="ob-action-icon" aria-hidden="true" /></button>
                 </li>
               </ol>
             </template>
@@ -490,16 +491,16 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
       </div>
     </template>
 
-    <el-dialog :model-value="dialog === 'gateway-setup'" @update:model-value="dismiss('gateway-setup')" :title="gatewayOn ? '修改访问网关' : '启用访问网关'" width="540px" class="admin-dialog instance-dialog instance-ui" append-to-body destroy-on-close :close-on-click-modal="false" :before-close="closeDialog">
+    <el-dialog :model-value="dialog === 'gateway-setup'" @update:model-value="dismiss('gateway-setup')" :title="gatewayOn ? '修改访问网关' : '启用访问网关'" width="540px" class="admin-dialog instance-dialog instance-ui instance-manager" append-to-body destroy-on-close :close-on-click-modal="false" :before-close="closeDialog">
       <GatewaySetup v-if="dialog === 'gateway-setup'" ref="dialogRef" :servers="servers" :gateway="gateway" @done="gatewayDone" @cancel="dialog = ''" @servers-changed="loadServers" />
     </el-dialog>
-    <el-dialog :model-value="dialog === 'gateway'" @update:model-value="dismiss('gateway')" title="访问网关" width="540px" class="admin-dialog instance-dialog instance-ui" append-to-body destroy-on-close :before-close="closeDialog">
+    <el-dialog :model-value="dialog === 'gateway'" @update:model-value="dismiss('gateway')" title="访问网关" width="540px" class="admin-dialog instance-dialog instance-ui instance-manager" append-to-body destroy-on-close :before-close="closeDialog">
       <GatewaySettings v-if="dialog === 'gateway' && gateway" ref="dialogRef" :gateway="gateway" :servers="servers" :instance-count="active.length" :updating="gatewayUpdating" @changed="gatewayChanged" @update="updateGateway" @edit="dialog = 'gateway-setup'" @cancel="dialog = ''" />
     </el-dialog>
-    <el-dialog :model-value="dialog === 'create'" @update:model-value="dismiss('create')" title="创建实例" width="540px" class="admin-dialog instance-dialog instance-ui" append-to-body destroy-on-close :close-on-click-modal="false" :before-close="closeDialog">
+    <el-dialog :model-value="dialog === 'create'" @update:model-value="dismiss('create')" title="创建实例" width="540px" class="admin-dialog instance-dialog instance-ui instance-manager" append-to-body destroy-on-close :close-on-click-modal="false" :before-close="closeDialog">
       <InstanceForm v-if="dialog === 'create'" ref="dialogRef" :servers="servers" @created="instanceCreated" @cancel="dialog = ''" @servers-changed="loadServers" />
     </el-dialog>
-    <el-dialog :model-value="dialog === 'created'" :title="created ? `已创建「${created.item.name}」，正在部署` : ''" width="520px" class="admin-dialog instance-dialog instance-ui" append-to-body :close-on-click-modal="false" :before-close="closeCreatedDialog">
+    <el-dialog :model-value="dialog === 'created'" :title="created ? `已创建「${created.item.name}」，正在部署` : ''" width="520px" class="admin-dialog instance-dialog instance-ui instance-manager" append-to-body :close-on-click-modal="false" :before-close="closeCreatedDialog">
       <div v-if="created" class="instance-form">
         <p class="instance-muted">登录信息（密码只显示这一次）</p>
         <dl class="ob-cred">
@@ -520,7 +521,7 @@ onBeforeUnmount(() => { alive = false; clearTimeout(poll); clearInterval(clock);
         </div>
       </div>
     </el-dialog>
-    <el-dialog :model-value="dialog === 'maintain'" @update:model-value="dismiss('maintain')" :title="selected ? `维护「${selected.name}」` : ''" width="520px" class="admin-dialog instance-dialog instance-ui" append-to-body destroy-on-close :close-on-click-modal="false">
+    <el-dialog :model-value="dialog === 'maintain'" @update:model-value="dismiss('maintain')" :title="selected ? `维护「${selected.name}」` : ''" width="520px" class="admin-dialog instance-dialog instance-ui instance-manager" append-to-body destroy-on-close :close-on-click-modal="false">
       <form v-if="selected" class="instance-form" @submit.prevent="startMaintain">
         <div class="ob-fields">
           <div class="ob-field"><span>要做什么</span><div class="ob-ctl"><textarea v-model="maintain.instructions" rows="4" required aria-label="维护内容" placeholder="例如：安装 LibreOffice；排查最近两次无法连接的原因。" /><small>不会删除数据目录，除非你在这里明确要求。</small></div></div>

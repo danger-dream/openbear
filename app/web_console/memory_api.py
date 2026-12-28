@@ -115,7 +115,7 @@ class WebAdminMemoryMixin:
         conv_uuid = str(conversation_uuid or "").strip()
         if conv_uuid:
             cur = await self.db.conn.execute(
-                "SELECT owner_chat_id, folder_uuid, model, title FROM web_conversations WHERE conversation_uuid=? LIMIT 1",
+                "SELECT owner_chat_id, folder_uuid, model, title, assistant, origin_kind FROM web_conversations WHERE conversation_uuid=? LIMIT 1",
                 (conv_uuid,),
             )
             row = await cur.fetchone()
@@ -126,6 +126,11 @@ class WebAdminMemoryMixin:
                         int(row["owner_chat_id"] or 0), str(row["folder_uuid"] or "")
                     )
         workspace, prompt = values or (str(getattr(self, "workspace_dir", "") or ""), "")
+        # Explicit folder_values already describe a projected move or a frozen
+        # turn. Only a live render may resolve the current persisted selection.
+        if folder_values is None and row and not row['assistant'] and row['origin_kind'] in ('', 'user'):
+            from app.web_console.work_device import conversation_workspace
+            workspace = await conversation_workspace(self.db.conn, row['owner_chat_id'], conv_uuid) or workspace
         selected = prompt_policy
         if selected is None and conv_uuid:
             selected = await self._resolved_prompt_policy(conv_uuid)

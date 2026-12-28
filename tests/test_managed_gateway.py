@@ -309,3 +309,45 @@ async def test_owner_migration_conflict_rolls_back_without_rewriting_chats(monke
         assert not await one(svc.db.conn, "SELECT * FROM app_state WHERE key='managed:local-owner-v2'")
     finally:
         await svc.shutdown()
+
+
+async def test_gateway_result_share_uses_public_snapshot_not_owner_session(gateway, monkeypatch):
+    r = gateway
+    host = r.svc.web_admin
+    dist = r.root / 'dist'
+    assets = dist / 'inner-apps'
+    assets.mkdir(parents=True)
+    for ext in ('js', 'css'):
+        (assets / ('guest.' + ext)).write_text('/* public visitor */')
+    monkeypatch.setattr(host, '_web_dist_dir', lambda: dist)
+    doc = host.inner_apps.store.save(dict(title='内部表', summary='私人摘要', view='table',
+                                          fields={}, data=[{'城市': '昆明', '备注': '未选内容'}]))
+    prefix = '/i/' + r.values['OPENBEAR_INSTANCE_ID']
+    headers = {**r.auth, 'X-OpenBear-Guest-Prefix': prefix}
+    params = {'appId': doc['appId'], 'version': 1}
+    preview = await r.client.post('/api/inner-apps', headers=headers, json=dict(
+        params, action='share_preview', title='城市列表', columns=['城市'], table=True, hours=1))
+    assert preview.status == 200, await preview.text()
+    create = dict(params, action='share_create', previewId=(await preview.json())['previewId'], confirm=True)
+    old = await r.client.post('/api/inner-apps', headers=r.auth, json=create)
+    assert old.status == 409 and (await old.json())['code'] == 'gateway_share_unavailable'
+    grant = await (await r.client.post('/api/inner-apps', headers=headers, json=create)).json()
+    assert grant['path'].startswith(prefix + '/inner-app-share#')
+    page = await r.client.get('/inner-app-share')
+    shell = await page.text()
+    assert page.status == 200 and './inner-app-share.js' in shell and '/assets/' not in shell
+    for ext in ('js', 'css'):
+        response = await r.client.get('/inner-app-share.' + ext)
+        assert response.status == 200 and 'public visitor' in await response.text()
+    assert (await r.client.get('/assets/guest.js')).status == 401
+    assert (await r.client.post('/api/inner-apps', json=create)).status == 401
+    body = {'action': 'open', 'token': grant['path'].split('#')[1]}
+    reply = await (await r.client.post('/api/inner-app-guest', json=body)).json()
+    assert reply['doc']['data'] == [{'城市': '昆明'}] and reply['doc']['operations'] == []
+    session = reply['session']
+    assert (await r.client.post('/api/inner-app-guest', json={'action': 'call', 'session': session})).status == 403
+    alive = {'action': 'alive', 'session': session}
+    assert (await r.client.post('/api/inner-app-guest', json=alive)).status == 200
+    revoke = dict(params, action='share_revoke', shareId=grant['shareId'])
+    assert (await r.client.post('/api/inner-apps', headers=headers, json=revoke)).status == 200
+    assert (await r.client.post('/api/inner-app-guest', json=alive)).status == 410

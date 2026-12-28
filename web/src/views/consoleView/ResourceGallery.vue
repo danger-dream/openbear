@@ -55,7 +55,7 @@ function close() {
 <style scoped>
 .photo-title { min-width: 0; color: white; }
 b, small { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-b { font-size: 15px; font-weight: 550; }
+b { font-size: 15px; font-weight: 600; }
 small { color: #c0c2c9; font-size: 12px; margin-top: 2px; font-variant-numeric: tabular-nums; }
 </style>
 

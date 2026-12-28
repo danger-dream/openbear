@@ -20,6 +20,15 @@ const narrow = ref(typeof window !== 'undefined' && typeof window.matchMedia ===
 const isPhone = computed(() => (props.phone !== undefined ? props.phone : narrow.value));
 
 const panelEl = ref(null);
+const browser = ref(null);
+const guidedPath = ref('');
+function retryAccess() {
+  if (!guidedPath.value) return;
+  browser.value?.retryAccess(guidedPath.value);
+  guidedPath.value = '';
+}
+defineExpose({guidedPath, retryAccess});
+watch(() => [props.modelValue, props.serverId, props.platform], () => { guidedPath.value = ''; });
 const themeState = ref(getThemeState());
 const isDark = computed(() => Boolean(themeState.value?.dark));
 const dragOffset = ref(0);
@@ -40,7 +49,7 @@ function close() {
 }
 
 function onKeydown(e) {
-  if (!props.modelValue || e.key !== 'Escape') return;
+  if (!props.modelValue || guidedPath.value || e.key !== 'Escape') return;
   // Let nested menus/dialogs inside FileBrowser handle Escape first.
   if (e.defaultPrevented) return;
   e.preventDefault();
@@ -112,7 +121,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="modelValue" class="bdf-layer" :class="{ 'is-phone': isPhone, 'is-dark': isDark }" role="presentation">
+    <div v-if="modelValue" v-show="!guidedPath" class="bdf-layer" :class="{ 'is-phone': isPhone, 'is-dark': isDark }" role="presentation">
       <div class="bdf-backdrop" :style="backdropStyle" @click="close" />
       <section
         ref="panelEl"
@@ -140,7 +149,7 @@ onBeforeUnmount(() => {
           </button>
         </header>
         <div class="bdf-body">
-          <FileBrowser :server-id="serverId" :platform="platform" :phone="isPhone" />
+          <FileBrowser ref="browser" :server-id="serverId" :platform="platform" :phone="isPhone" remember-directory @access-guide="guidedPath = $event" />
         </div>
       </section>
     </div>
@@ -161,7 +170,7 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   color: var(--bdf-ink);
-  font-family: 'Avenir Next', 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+  font-family: var(--ob-font-ui);
 }
 
 .bdf-layer.is-dark,
@@ -220,13 +229,13 @@ onBeforeUnmount(() => {
 
 .bdf-title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--ob-size-nav);
   font-weight: 600;
   line-height: 1.3;
 }
 
 .bdf-sub {
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   color: var(--bdf-muted);
   white-space: nowrap;
   overflow: hidden;

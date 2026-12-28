@@ -1,27 +1,28 @@
 <script setup>
 import {computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, toRaw, triggerRef, watch} from "vue";
-import {ElMessage, ElMessageBox} from "element-plus";
-import {
-	ChatLineRound,
-	ArrowDown,
-	Hide,
-	Loading,
-	Search,
-	Lock,
-	Unlock,
-} from "@element-plus/icons-vue";
+import {ClickOutside as vClickOutside, ElMessage, ElMessageBox} from "element-plus";
+import {ArrowDown, Ellipsis, EyeOff as Hide, LoaderCircle as Loading, Lock, LockOpen as Unlock, PanelRightOpen, Search} from "@lucide/vue";
+import {desktopClient} from '../../desktopClient.js';
+import BearLogo from "../../components/BearLogo.vue";
 import ConsoleComposer from "./ConsoleComposer.vue";
+import WorkDevicePicker from '../../components/WorkDevicePicker.vue';
+import {newConversationWorkDevice, workDeviceError, workDevicesEnabled} from '../../workDevice.js';
 import {normalizeImageOneTurn} from "./imageOneTurn.js";
 import {normalizePromptTemplate} from "./promptTemplate.js";
 import {referenceErrorText, referenceDisplayText, referencesInText} from "../../references/codec.js";
-import {referenceCatalog, acceptActivityReadReceipt} from "../../references/catalog.js";
+import {referenceCatalog, acceptActivityReadReceipt, reconnectReferenceCatalog} from "../../references/catalog.js";
 import {usePageSubject} from "../../assistant/pageRegistry.js";
 import {createActivityReadTracker, withActivityReadVersion} from "../../conversationActivity.js";
 import {initialConversationTitle} from "../../conversationTitle.js";
 import ConsoleHeader from "./ConsoleHeader.vue";
+import ConversationOverview from './ConversationOverview.vue';
+import {useConversationOverview} from './conversationOverview.js';
+import ConversationSheet from "./ConversationSheet.vue";
 import MobileConversationTools from "./MobileConversationTools.vue";
 import ConversationSearch from "./ConversationSearch.vue";
 import TurnList from "./TurnList.vue";
+import AppWorkspace from "../../innerApps/shell/AppWorkspace.vue";
+import AppDock from "../../innerApps/shell/AppDock.vue";
 import {WORK_MOTION} from './conversationWork.js';
 import HiddenMessagesDrawer from "./HiddenMessagesDrawer.vue";
 import MessageVisibilityBar from "./MessageVisibilityBar.vue";
@@ -56,8 +57,10 @@ import {
 	agentTasks,
 	callName,
 	cachePct,
-	fmtCost,
-	fmtMs,
+	fmtUsageCost,
+	fmtUsageDuration,
+	fmtElapsedHoursClockMs,
+	headerDurationParts,
 	fmtTokens,
 	isAgentEvent,
 	tokenLine,
@@ -162,6 +165,7 @@ const LOAD_EARLIER_SCROLL_THRESHOLD = 180;
 const props = defineProps({
 	conversationUuid: {type: String, default: ""},
 	canonicalTitle: {type: String, default: ""},
+	titleMenu: {type: Object, default: null},
 	conversationPath: {type: String, default: ""},
 	navigationObscured: {type: Boolean, default: false},
 	// Immutable ownership for the current local draft. App changes it only after
@@ -214,6 +218,15 @@ const draft = ref(String(draftByConversation.value[draftKey(props.conversationUu
 let draftEditRevision = 0;
 watch(draft, () => { draftEditRevision += 1; }, {flush: 'sync'});
 const status = ref("就绪");
+const headerStatus = computed(() => {
+	if (desktopClient && isLocalConversation.value && status.value === '未发送') return '草稿';
+	if (!running.value && ['就绪', '已连接', '连接异常'].includes(status.value)) {
+		const link = referenceCatalog.connection;
+		if (link === 'offline' || link === 'expired') return '已断开';
+		if (link === 'restarting' || link === 'retrying') return '重连中';
+	}
+	return status.value;
+});
 // Operation payloads are immutable snapshots. Mutations inside a frame batch
 // become visible at flushProjectedMessages, not once per Map.set/token delta.
 const operationsById = shallowRef(new Map());
@@ -227,6 +240,7 @@ const chatState = ref(null);
 const runConfigOverride = ref(null);
 const scroller = ref(null);
 const autoScrollLocked = ref(true);
+const scrollLockLabel = computed(() => autoScrollLocked.value ? '已锁定到底部，点击停止跟随' : '未锁定，点击跟随最新消息');
 const scrollerOverflow = ref(false);
 const scrollerAwayFromBottom = ref(false);
 const timelineContent = ref(null);
@@ -239,6 +253,16 @@ watch(timelineContent, (el, _, onCleanup) => {
 }, {flush: 'post'});
 const activeTurnIndex = ref(0);
 const taskMemoryDrawer = ref(null);
+const turnUsage = ref(null);
+const moreTrigger = ref(null);
+const contextEntryTarget = ref(null);
+const moreOpen = ref(false);
+const usageOpen = ref(false);
+function closeMore() { moreOpen.value = false; }
+function showUsage(turn = null) {
+	turnUsage.value = turn;
+	usageOpen.value = true;
+}
 const resources = ref(null);
 const contextEditor = ref(null);
 const contextEditorOpen = ref(false);
@@ -357,6 +381,7 @@ let localDefaultsOverridesFolderId = null;
 let localDefaultsLoading = null;
 let localDefaultsSaveTail = Promise.resolve();
 let optionsLoadPromise = null;
+let optionsStale = false;
 let agentAutoOpenBoundaryConversation = "";
 let agentAutoOpenPendingConversation = "";
 let sendAttemptGeneration = 0;
@@ -373,7 +398,11 @@ const handleExternalRefresh = async () => {
 	if (shouldFocus) await focusComposer();
 };
 
-const quickPrompts = [
+const quickPrompts = desktopClient ? [
+	"帮我安排本周的工作优先级",
+	"把会议记录整理成待办清单",
+	"帮我对比两份文档的差异",
+] : [
 	"帮我梳理一下当前项目的下一步优先级",
 	"检查一下最近一轮工具调用和模型统计是否异常",
 	"把这个问题拆成可执行的 TODO，并直接开始处理",
@@ -519,7 +548,29 @@ const messageVisibility = createMessageVisibility({
 });
 const hiddenMessageCount = computed(() => messageVisibility.items.value.length);
 provide(MESSAGE_VISIBILITY, messageVisibility);
-provide(WORK_MOTION, {capture: captureWorkMotion, restore: restoreWorkMotion, finish: finishWorkMotion, reveal: revealWorkSummary});
+const appWorkspace = shallowRef(null);
+const appDock = shallowRef(null);
+provide('openbear.appWorkspace', appWorkspace);
+const overviewFilesRevision = ref(0);
+provide('openbear.overviewFilesRevision', overviewFilesRevision);
+const {
+	enabled: overviewEnabled, available: overviewAvailable, layout: overviewLayout, shown: overviewShown,
+	floating: overviewFloating, dockWidth: overviewDock, folded: overviewFolded, toggle: overviewToggle,
+	setOpen: setOverviewOpen, dismiss: dismissOverview,
+} = useConversationOverview(appWorkspace, activeConversationUuid, computed(() => contextEditorOpen.value || isAssistant.value));
+const overviewWidth = computed(() => overviewShown.value ? overviewLayout.value.width : 0);
+const workspaceStyle = computed(() => {
+	const width = appWorkspace.value?.splitWidth || overviewDock.value;
+	return {
+		'--overview-width': `${overviewLayout.value.width}px`,
+		'--console-float-rail-right': width ? `${width + (overviewDock.value ? 2 : 12)}px` : undefined,
+	};
+});
+function closeOverview() {
+	setOverviewOpen(false);
+	nextTick(() => overviewToggle.value?.focus({preventScroll: true}));
+}
+provide(WORK_MOTION, {capture: captureWorkMotion, restore: restoreWorkMotion, finish: finishWorkMotion, reveal: revealWorkSummary, read: unlockAutoScroll});
 const agentLocateRequest = ref({key: "", seq: 0});
 provide(AGENT_LOCATOR, {request: agentLocateRequest, locate: locateAgent});
 const isLocalConversation = computed(() => String(props.conversationUuid || "").startsWith("local:"));
@@ -658,13 +709,21 @@ const totalDurationMs = computed(() => {
 		ledgerUsage: sessionLedgerUsage.value,
 	});
 });
-const totalDurationDisplay = computed(() => fmtMs(totalDurationMs.value));
+const totalDurationDisplay = computed(() => totalDurationMs.value >= 3_600_000
+	? fmtElapsedHoursClockMs(totalDurationMs.value)
+	: headerDurationParts(totalDurationMs.value).map(({value, unit}) => value + unit).join(''));
+watch(activeConversationUuid, () => { closeMore(); usageOpen.value = false; turnUsage.value = null; });
 // Session/model_calls is the durable per-request billing ledger used by the
 // sidebar and backend statistics. Timeline stats are per-turn presentation
 // snapshots and may be partial, compacted, or replayed; never sum them as the
 // conversation total.
 const totalCostUsd = computed(() => Number(sessionLedgerUsage.value.cost_usd || 0));
-const totalCostDisplay = computed(() => fmtCost(totalCostUsd.value));
+const totalCostDisplay = computed(() => fmtUsageCost(totalCostUsd.value));
+// The session sheet follows ledger updates. A completed turn supplies its own
+// projected snapshot; neither scope may fall back to the other's counters.
+const usageDetail = computed(() => turnUsage.value || {
+	parts: totalTokenParts.value, costUsd: totalCostUsd.value, durationMs: totalDurationMs.value,
+});
 const canSend = computed(() => {
 	if (sendPending.value || modelMutating.value || compacting.value || attachmentRestoring.value) return false;
 	// An interjection carries its attachments to the model like a new turn does.
@@ -711,11 +770,16 @@ function saveAgentPanelIntents() {
 	}
 }
 
-function saveDraftStore(next) {
+function saveDraftStore(next, key) {
 	draftByConversation.value = next;
 	if (typeof window === "undefined") return;
 	try {
-		userStorage(window.localStorage).setItem(DRAFT_STORAGE_KEY, JSON.stringify(next));
+		// The page assistant and main chat have independent in-memory drafts.
+		// Persist just this key against the latest store, never a stale snapshot.
+		const stored = loadDraftStore();
+		if (Object.hasOwn(next, key)) stored[key] = next[key];
+		else delete stored[key];
+		userStorage(window.localStorage).setItem(DRAFT_STORAGE_KEY, JSON.stringify(stored));
 	} catch {
 		// localStorage may be unavailable or full; in-memory drafts still work for this tab.
 	}
@@ -731,7 +795,7 @@ function setDraftForConversation(uuid, text) {
 	const next = {...draftByConversation.value};
 	if (value.trim()) next[key] = value;
 	else delete next[key];
-	saveDraftStore(next);
+	saveDraftStore(next, key);
 }
 
 function persistComposerDraft(value) {
@@ -790,8 +854,25 @@ async function savePropertyRunConfig(uuid, request) {
 	try { return (await runConfigSaves.enqueue(uuid, request)).response; }
 	finally { finishMutation(); }
 }
+const workDevicePicker = ref(null);
+async function saveConversationWorkDevice(override) {
+	if (running.value || loading.value || sendPending.value || modelMutating.value || compacting.value) throw new Error('会话忙，请稍后再试');
+	if (!workDevicesEnabled.value) throw new Error(workDeviceError('servers_disabled'));
+	if (isLocalConversation.value) {
+		if (!await persistForProperties(override)) throw new Error('草稿状态已变化，请重试');
+		return;
+	}
+	const uuid = activeConversationUuid.value;
+	if (!uuid || uuid !== props.conversationUuid || !componentMounted || running.value || sendPending.value || !workDevicesEnabled.value) {
+		throw new Error('会话状态已变化，未切换工作设备');
+	}
+	// Keep the first send behind the same save barrier as the model controls.
+	const finishMutation = beginModelMutation();
+	try { return await Api.setWorkDevice({conversationUuid: uuid}, override); }
+	finally { finishMutation(); }
+}
 let propertyPersistence = null;
-async function persistForProperties() {
+async function persistForProperties(override) {
 	if (!isLocalConversation.value) return activeConversationUuid.value;
 	if (propertyPersistence) return propertyPersistence;
 	if (modelMutating.value || outboundSends.current) return;
@@ -799,26 +880,32 @@ async function persistForProperties() {
 	propertyPersisting.value = true;
 	propertyPersistence = (async () => {
 		const sourceUuid = String(props.conversationUuid || '');
+		const folderId = props.folderId || '';
+		const workDevice = newConversationWorkDevice(sourceUuid, props.variant, override);
 		await ensureLocalRunDefaults();
-		if (props.conversationUuid !== sourceUuid || outboundSends.current) throw new Error('草稿状态已变化，请重试');
+		if (props.conversationUuid !== sourceUuid || (props.folderId || '') !== folderId || outboundSends.current) throw new Error('草稿状态已变化，请重试');
 		const extensions = extensionDraft(sourceUuid);
 		const submittedRunConfig = completeLocalRunConfig();
-		const created = await Api.createConversation({title:'新会话',runConfig:submittedRunConfig,folderId:props.folderId || '',...(extensions ? {extensions} : {}),...(props.createExtras?.(sourceUuid) || {})});
+		const created = await Api.createConversation({title:'新会话',runConfig:submittedRunConfig,folderId,...workDevice,...(extensions ? {extensions} : {}),...(props.createExtras?.(sourceUuid) || {})});
 		const uuid = created.conversation?.conversationUuid || created.state?.conversationUuid;
 		if (!uuid) throw new Error('conversation_create_failed');
 		forgetLocalDraftChoices();
 		forgetExtensionDraft(sourceUuid);
 		migrateAttachmentDraft(sourceUuid, uuid);
 		if (props.conversationUuid === sourceUuid) {
+			// Applying a property before the first send must bring the unsent text along with the files.
+			setDraftForConversation(uuid, draft.value);
 			localToServerTransitionUuid.value = uuid;
 			chatState.value = mergeCreatedConversationState(chatState.value, created, uuid, submittedRunConfig);
 			emit('conversation-created',uuid);
+			await nextTick();
+			if (props.conversationUuid === uuid) clearDraftForConversation(sourceUuid);
 		} else emit('conversations-refresh');
 		await nextTick(); return uuid;
 	})().finally(() => { propertyPersistence = null; propertyPersisting.value = false; finishMutation(); });
 	return propertyPersistence;
 }
-defineExpose({discardConversationDraft, focusPendingInteraction, captureMobileViewportAnchor, restoreMobileViewportAnchor, savePropertyRunConfig, persistForProperties, applyQuickPrompt, openResources: () => resources.value?.open(), focusComposer: () => focusComposer()});
+defineExpose({composerHeight, overviewWidth, refreshModelOptions, discardConversationDraft, focusPendingInteraction, captureMobileViewportAnchor, restoreMobileViewportAnchor, savePropertyRunConfig, persistForProperties, applyQuickPrompt, openResources: () => resources.value?.open(), focusComposer: () => focusComposer()});
 
 function primaryModelInfo() {
 	const preferred = currentPrimaryModelKey.value || primaryModelKey.value;
@@ -1085,7 +1172,7 @@ function mergeLedgerUsageIntoState(ledgerUsage = null) {
 function mergeStatsUsageIntoState(opId, stats = {}) {
 	const key = String(opId || "");
 	if (!key || !chatState.value || !stats || typeof stats !== "object") return;
-	// Per-turn usage remains presentation/context data. Header totals are replaced
+	// Per-turn usage remains presentation/context data. Session totals are replaced
 	// only from the revisioned absolute sessions ledger, never added to task/stats.
 	const next = statsUsageSnapshot(stats);
 	const base = chatState.value.usage || {};
@@ -1155,6 +1242,7 @@ function resetOperationStore(conversationUuid = "") {
 }
 
 function applyCommittedTurnDeletion(conversationUuid, deletedRootTurns = []) {
+	overviewFilesRevision.value++;
 	const deleted = new Set((Array.isArray(deletedRootTurns) ? deletedRootTurns : []).map(String));
 	const survivors = deleted.size ? orderedOperationsList().filter((op) => (
 		!deleted.has(String(op.turnId || op.turnUuid || ""))
@@ -1434,6 +1522,14 @@ function addAttachment(file) {
 	pendingAttachments.value.push(item);
 	if (file.type?.startsWith("image/")) attachmentPreviews.value[id] = URL.createObjectURL(file);
 	persistActiveAttachments();
+}
+
+function attachMedia({detail}) {
+	if (!(detail?.file instanceof File) || detail.key !== draftKey() || detail.key !== activeAttachmentKey()) return;
+	if (attachmentDropBlockedReason.value) { detail.error = attachmentDropBlockedReason.value; return; }
+	if (sendPending.value) { detail.error = "请等当前消息发送完成后再添加附件"; return; }
+	addAttachment(detail.file);
+	detail.error = "";
 }
 
 const warnedMemoryOnlyDraftIds = new Map();
@@ -1721,11 +1817,14 @@ function adjustComposerHeight() {
 function onComposerHeightChange(height) {
 	const next = Math.ceil(Number(height || 0));
 	if (!Number.isFinite(next) || next <= 0 || next === composerHeight.value) return;
+	const grew = next > composerHeight.value;
 	composerHeight.value = next;
-	// Mobile keyboard/editor reflow can settle after the viewport callback.
-	// Follow that final composer height only while the reader still wants the tail.
-	if (componentMounted && autoScrollLocked.value
-		&& window.matchMedia('(max-width: 760px), (hover: none) and (pointer: coarse)').matches) {
+	if (!componentMounted || !autoScrollLocked.value) return;
+	// The mobile keyboard can settle late. On desktop only follow actual loss
+	// of the tail when a taller draft or attachment shrinks the reading area.
+	const el = scroller.value;
+	if (window.matchMedia('(max-width: 760px), (hover: none) and (pointer: coarse)').matches
+		|| (grew && props.variant !== 'assistant' && el && el.scrollTop + el.clientHeight < el.scrollHeight)) {
 		scheduleScrollBottom();
 	}
 }
@@ -1762,13 +1861,23 @@ async function onConsoleClick(event) {
 	}
 }
 
+function refreshModelOptions() {
+	optionsStale = true;
+	return loadOptions();
+}
+
 async function loadOptions() {
-	if (modelOptions.value.length) return;
 	if (optionsLoadPromise) return optionsLoadPromise;
+	if (!optionsStale && modelOptions.value.length) return;
 	optionsLoading.value = true;
 	optionsLoadPromise = (async () => {
 		try {
-			const data = await Api.rathOptions();
+			// A save in the settings window can overtake an in-flight read.
+			let data;
+			do {
+				optionsStale = false;
+				data = await Api.rathOptions();
+			} while (optionsStale && componentMounted);
 			modelOptions.value = Array.isArray(data.models) ? data.models : [];
 			primaryModelKey.value = String(data.primaryModel || "");
 			currentPrimaryModelKey.value = String(data.currentModel || data.primaryModel || "");
@@ -1792,6 +1901,7 @@ async function loadOptions() {
 				}
 			}
 		} catch (error) {
+			optionsStale = true;
 			ElMessage.error(apiError(error));
 		} finally {
 			optionsLoading.value = false;
@@ -2146,7 +2256,7 @@ function appendAssistantEvent(turn, msg) {
 		// model starts tool calls.  Keep that pre-tool text in the timeline so the
 		// UI does not appear to "swallow" content when the following tool/reasoning
 		// block arrives.  The tool_calls themselves are rendered as separate cards.
-		if (text || msg.reasoning) turn.events.push({
+		if (text || msg.reasoning || msg.presentations?.length) turn.events.push({
 			kind: "answer",
 			message: {...cleanMsg, content: text, toolCalls: []}
 		});
@@ -2162,7 +2272,7 @@ function appendAssistantEvent(turn, msg) {
 		}
 		return;
 	}
-	if (msg.role === "assistant" && /^调用工具[:：]/.test(plainText(text))) {
+	if (msg.role === "assistant" && !msg.presentations?.length && /^调用工具[:：]/.test(plainText(text))) {
 		const name = plainText(text).replace(/^调用工具[:：]\s*/, "").split(/[\s,，、]/)[0] || "Tool";
 		turn.events.push({
 			kind: "tool",
@@ -2198,7 +2308,7 @@ function appendAssistantEvent(turn, msg) {
 		}
 		return;
 	}
-	if (text || msg.reasoning || msg.live) turn.events.push({kind: "answer", message: cleanMsg});
+	if (text || msg.reasoning || msg.live || msg.presentations?.length) turn.events.push({kind: "answer", message: cleanMsg});
 }
 
 function usageSum(a = {}, b = {}) {
@@ -3035,13 +3145,19 @@ function captureMobileViewportAnchor() {
 	const follow = autoScrollLocked.value;
 	return {uuid: props.conversationUuid, generation: loadRequestGeneration, follow, anchor: follow ? null : captureScrollAnchor()};
 }
-function restoreMobileViewportAnchor(snapshot) {
+async function restoreMobileViewportAnchor(snapshot) {
 	if (!snapshot) return;
 	const isCurrent = () => componentMounted && props.conversationUuid === snapshot.uuid
 		&& loadRequestGeneration === snapshot.generation && autoScrollLocked.value === snapshot.follow;
 	if (snapshot.follow) return scrollBottom({isCurrent});
 	if (!snapshot.anchor) return;
-	return restoreScrollAnchor(snapshot.anchor, {isCurrent});
+	await restoreScrollAnchor(snapshot.anchor, {isCurrent});
+	// The table focuses its search field without scrolling. Only move a toolbar
+	// that the raised composer actually covers, after restoring the reading anchor.
+	const doc = scroller.value?.ownerDocument;
+	if (isCurrent() && doc?.documentElement.hasAttribute('data-openbear-keyboard')) {
+		revealWorkSummary(doc.activeElement?.closest('.md-table-bar'));
+	}
 }
 
 // Read every turn's viewport box once; the anchor policy and the active-turn
@@ -3063,13 +3179,16 @@ function scrollerTurnBoxes(el) {
 	return {scrollerRect, rows};
 }
 
-function revealWorkSummary(element) {
+function revealWorkSummary(element, {nearest = false} = {}) {
 	const scroll = scroller.value;
 	if (!scroll || !element || autoScrollLocked.value || !scroll.contains(element)) return;
 	const viewport = scrollerViewportRect(scroll);
 	const summary = element.getBoundingClientRect();
 	if (summary.top >= viewport.top + 12 && summary.bottom <= viewport.bottom - 12) return;
-	runProgrammaticScroll(() => { scroll.scrollTop += summary.top - viewport.top - 12; }, 400);
+	const toTop = summary.top - viewport.top - 12;
+	const toBottom = summary.bottom - viewport.bottom + 12;
+	const delta = nearest && toTop > 0 ? Math.min(toTop, toBottom) : toTop;
+	runProgrammaticScroll(() => { scroll.scrollTop += delta; }, 400);
 }
 
 // Height animation preserves either the reading character or, when that
@@ -3131,12 +3250,17 @@ function applyReadingAnchor(anchor) {
 				const scrollerRect = scrollerViewportRect(el);
 				const rect = node.getBoundingClientRect();
 				const contentDelta = transcriptContentAnchorDelta(anchor.content, node, scrollerRect);
-				el.scrollTop += contentDelta ?? ((rect.top - scrollerRect.top) - Number(anchor.offset || 0));
+				// Closing a phone drawer restores focus, so the viewport hook can run
+				// even with identical geometry. A no-op scrollTop assignment cancels
+				// the browser's pending smooth jump before its first scroll event.
+				const delta = contentDelta ?? ((rect.top - scrollerRect.top) - Number(anchor.offset || 0));
+				if (delta) el.scrollTop += delta;
 				return;
 			}
 		}
 		const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-		el.scrollTop = Math.min(maxScrollTop, Math.max(0, Number(anchor.scrollTop || 0)));
+		const target = Math.min(maxScrollTop, Math.max(0, Number(anchor.scrollTop || 0)));
+		if (target !== el.scrollTop) el.scrollTop = target;
 	}, 120);
 	updateScrollerOverflow();
 	scheduleActiveTurnFromScroll();
@@ -3267,7 +3391,8 @@ function scrollToTurnIndex(index) {
 	activeTurnIndex.value = targetIndex;
 	unlockAutoScroll();
 	runProgrammaticScroll(() => {
-		node.scrollIntoView({behavior: "smooth", block: "start"});
+		const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+		node.scrollIntoView({behavior: reduced ? 'instant' : 'smooth', block: 'start'});
 	}, 700);
 }
 
@@ -3683,7 +3808,25 @@ function handleScrollerTouchEnd() {
 	touchScrollClientY = null;
 }
 
-function handleScrollerPointerDown() {
+// Following the last token while the reader is interacting moves the next
+// row underneath the pointer. The normal send path re-enables following.
+function readInteractiveAnswer(event) {
+	if (!event?.target?.closest?.('.ia-answer, .md-table-shell')) return;
+	const el = scroller.value, content = timelineContent.value;
+	if (!el || !content) return;
+	unlockAutoScroll();
+	// If filtering shortens the last answer, only keep the space needed for
+	// the current scroll position, after the transcript, not inside the table.
+	const room = el.getBoundingClientRect().bottom - content.getBoundingClientRect().top;
+	content.style.minHeight = el.scrollTop > 0 ? `${Math.ceil(room)}px` : '';
+	readingAnchor = captureScrollAnchor();
+}
+watch([autoScrollLocked, activeConversationUuid], ([locked, uuid], [, previous]) => {
+	if (timelineContent.value && (locked || uuid !== previous)) timelineContent.value.style.minHeight = '';
+}, {flush:'sync'});
+
+function handleScrollerPointerDown(event) {
+	readInteractiveAnswer(event);
 	lastScrollerScrollTop = Number(scroller.value?.scrollTop || 0);
 	markUserScrollIntent();
 }
@@ -3721,6 +3864,14 @@ function scheduleScrollBottom(options = {}) {
 			scheduleActiveTurnFromScroll({force: true});
 		}
 	});
+}
+
+// Media dimensions can arrive after the last timeline frame. Treat only media
+// as tail growth, not an Agent panel or a reader opening a disclosure.
+function onTranscriptMediaLoad(event) {
+	if (!autoScrollLocked.value) return;
+	const tag = event.target?.tagName;
+	if (tag === 'VIDEO' || tag === 'IMG') scheduleScrollBottom({cause: 'tail'});
 }
 
 function cancelScheduledUiWork() {
@@ -3855,6 +4006,7 @@ function restoreReleasedOutboundSend(pending, error = "send_failed", {uncertain 
 	// previews if a file was removed while awaiting its acceptance receipt.
 	restoreReleasedAttachments(uuid, pending.attachments);
 	if (!isActive) return true;
+	if (error === 'work_device_changed') workDevicePicker.value?.refresh();
 	if (pending.optimisticId) {
 		messages.value = messages.value.filter((message) => String(message?.id || "") !== pending.optimisticId);
 	}
@@ -3921,7 +4073,7 @@ async function responsiveOutboundSocket(pending, isCurrent) {
 			if (data.type === "ack") finishPendingOutboundSend(data.requestId);
 			else if (data.type === "error") {
 				const restored = restorePendingOutboundSend(data.requestId, data.error);
-				if (restored) ElMessage.error(String(data.error || "发送失败"));
+				if (restored) ElMessage.error(workDeviceError(String(data.error || "发送失败")));
 			}
 		};
 		const recoverSendSocket = () => {
@@ -4100,7 +4252,7 @@ function handleWsMessage(raw, source = {}) {
 		if (restored && ["busy", "conversation_compacting"].includes(error)) {
 			ElMessage.warning("会话正在处理其他操作，消息未发送，草稿已恢复");
 		} else {
-			ElMessage.error(data.referenceError ? `${referenceErrorText(error)}${data.referenceError.label ? '：' + data.referenceError.label : ''}` : error);
+			ElMessage.error(data.referenceError ? `${referenceErrorText(error)}${data.referenceError.label ? '：' + data.referenceError.label : ''}` : workDeviceError(error));
 		}
 	}
 }
@@ -4120,6 +4272,7 @@ async function connectWs(conversationUuid = props.conversationUuid) {
 	socket.onopen = () => {
 		if (ws !== socket || wsConversationUuid !== uuid || !componentMounted) return;
 		if (props.pageHost) socket.send(JSON.stringify({type: "page_host"}));
+		if (referenceCatalog.retryAt) reconnectReferenceCatalog();
 		status.value = running.value ? status.value : "已连接";
 		if (operationFrameBuffer.blocked) scheduleOperationStateResync({requiresFullState: true});
 	};
@@ -4133,7 +4286,7 @@ async function connectWs(conversationUuid = props.conversationUuid) {
 		terminalStateRefreshScheduler.invalidate();
 		if (!reconnectTimer) reconnectTimer = window.setTimeout(() => {
 			reconnectTimer = null;
-			void connectWs();
+			if (!['offline', 'expired', 'restarting', 'retrying'].includes(referenceCatalog.connection)) void connectWs();
 		}, 1200);
 	};
 	return socket;
@@ -4190,7 +4343,7 @@ async function ensureServerConversationForSend(firstText, pending) {
 	const title = initialConversationTitle(referenceDisplayText(firstText || "新会话"));
 	const extensions = extensionDraft(pending.conversationUuid);
 	const submittedRunConfig = pending.localRunConfig || completeLocalRunConfig();
-	const created = await Api.createConversation({title, runConfig: submittedRunConfig, folderId: pending.localFolderId, ...(extensions ? {extensions} : {}),
+	const created = await Api.createConversation({title, runConfig: submittedRunConfig, folderId: pending.localFolderId, ...pending.localWorkDevice, ...(extensions ? {extensions} : {}),
 		...(props.createExtras?.(pending.conversationUuid) || {})});
 	if (!outboundSends.isCurrent(pending)) return "";
 	const uuid = created.conversation?.conversationUuid || created.state?.conversationUuid || "";
@@ -4537,6 +4690,9 @@ async function send({text: composed = null} = {}) {
 	// Only a live controller takes input as an interjection. With background
 	// Agents alone the server starts a new turn, so show it as one.
 	const wasRunning = rootTurnRunning.value || foregroundRunning.value;
+	let expectedWorkDevice;
+	try { expectedWorkDevice = workDevicePicker.value?.captureForSend(); }
+	catch (error) { ElMessage.warning(error.message); return false; }
 	// The server clears them when the run starts; hide them now so they do not flash back.
 	updatePromptSuggestions(null);
 	const requestId = globalThis.crypto?.randomUUID?.() || `send-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -4557,6 +4713,7 @@ async function send({text: composed = null} = {}) {
 		wasRunning,
 		editorDraft: isComposed ? draft.value : "",
 		localFolderId: props.folderId || "",
+		localWorkDevice: isLocalConversation.value ? newConversationWorkDevice(activeConversationUuid.value, props.variant) : null,
 		localRunConfig: isLocalConversation.value && localDefaultsFolderId === String(props.folderId || "") ? completeLocalRunConfig() : null,
 		sendFrameSeq: timelinePageInitialized && timelinePageConversationUuid === activeConversationUuid.value ? lastFrameSeq.value : 0,
 		optimisticId: "",
@@ -4641,7 +4798,7 @@ async function send({text: composed = null} = {}) {
 			const ownDraft = conversationUuid === activeConversationUuid.value ? draft.value : pending.editorDraft;
 			setDraftForConversation(conversationUuid, ownDraft);
 		}
-		sock.send(JSON.stringify({type: "send", requestId, text, files: uploadedFiles, referenceOrder, ...(pageContext ? {pageContext} : {})}));
+		sock.send(JSON.stringify({type: "send", requestId, text, files: uploadedFiles, referenceOrder, expectedWorkDevice, ...(pageContext ? {pageContext} : {})}));
 		outboundSends.markSent(pending);
 		emit("conversations-refresh");
 		return true;
@@ -4649,7 +4806,7 @@ async function send({text: composed = null} = {}) {
 		if (!isCurrent()) return false;
 		if (pending.conversationUuid === activeConversationUuid.value) localToServerTransitionUuid.value = "";
 		restorePendingOutboundSend(requestId, "send_failed");
-		ElMessage.error(apiError(error));
+		ElMessage.error(workDeviceError(apiError(error)));
 		await load({
 			conversationUuid: pending.conversationUuid,
 			scrollMode: "preserve",
@@ -4701,7 +4858,7 @@ async function newSession() {
 	resetLocalConversationState(local);
 	restoreDraftForConversation(local);
 	resetTransientThinking();
-	ElMessage.success(isLocalConversation.value ? "已聚焦未发送的新会话" : "已开启新会话");
+	if (!desktopClient) ElMessage.success(isLocalConversation.value ? "已聚焦未发送的新会话" : "已开启新会话");
 	await focusComposer();
 }
 
@@ -4770,6 +4927,13 @@ watch(() => props.conversationUuid, async (next, prev) => {
 	await switchConversation(next, prev);
 }, {immediate: false});
 watch(() => props.conversationUuid, next => collabRequests.reset(next), {immediate: true});
+watch(() => referenceCatalog.connection, (state, previous) => {
+	if (state !== 'online' || !['offline', 'restarting', 'retrying'].includes(previous)) return;
+	const uuid = activeConversationUuid.value;
+	if (!componentMounted || !uuid || isLocalConversation.value || !timelinePageInitialized || timelinePageConversationUuid !== uuid) return;
+	// Resume the timeline at its cursor, never the independent send/ACK socket.
+	void connectWs(uuid);
+});
 watch(activeConversationUuid, next => workItems.setConversation(next), {immediate: true});
 // Only an initial running snapshot can reuse the task read made on entry.
 watch(running, active => {
@@ -4919,32 +5083,61 @@ onBeforeUnmount(() => {
 
 <template>
 	<section class="console-page h-full min-h-0 flex bg-ob-bg text-ob-text" :class="{'visibility-overlay-active': messageVisibility.selecting.value || messageVisibility.undoIds.value.length, 'is-assistant-console': isAssistant}" :style="{'--console-composer-height': `${composerHeight}px`}" @click="onConsoleClick">
-		<div class="console-main min-w-0 flex flex-1 flex-col">
+		<div class="console-main min-w-0 flex flex-1 flex-col" :class="{'app-split': appWorkspace?.splitWidth, 'has-app-dock': appWorkspace?.dock?.length, 'with-overview': overviewDock}"
+		     :style="workspaceStyle">
 			<ConsoleHeader
 				v-if="!isAssistant"
+				:inert="appWorkspace?.full || overviewFloating"
 				:title="conversationTitle"
 				:title-identity="activeConversationUuid"
+				:title-menu="props.titleMenu"
 				:conversation-path="props.conversationPath"
 				:running="running"
 				:run-started-at="runClockStartedAt"
-				:status="status"
-				:context-display="contextDisplay"
-				:tokens-text="totalTokensDisplay"
-				:tokens-detail="totalTokensDetail"
-				:cache-percent-text="cachePct(totalTokenParts.cache, totalTokenParts.input)"
-				:compaction-count="compactionCount"
-				:duration-ms="totalDurationMs"
-				:cost-text="totalCostDisplay"
+				:status="headerStatus"
+				@open-usage="showUsage"
 			>
 				<template #mobile-navigation><slot name="mobile-navigation"/></template>
+				<template #conversation-actions>
+					<aside class="console-controls" v-show="!contextEditorOpen" :inert="contextEditorOpen" aria-label="会话工具">
+						<el-tooltip v-if="!isLocalConversation" content="搜索此会话" placement="bottom" :show-after="260" :disabled="searchOpen" :enterable="false">
+							<button type="button" class="search-content-toggle" aria-label="搜索此会话" aria-haspopup="dialog" :aria-expanded="searchOpen" @click="searchOpen = true"><Search :stroke-width="1.65"/></button>
+						</el-tooltip>
+						<ConversationNotes @locate="locateFromNotes" @insert-text="insertNoteTextToDraft"/>
+						<WorkItemsDrawer :conversation-uuid="activeConversationUuid" @locate="locateFromWorkItems"/>
+						<ConversationResources v-if="activeConversationUuid && !isLocalConversation" :key="activeConversationUuid" ref="resources"
+							:conversation-uuid="activeConversationUuid" :title="conversationTitle" :turns="turns" @locate="locateFromResources" @insert-text="insertNoteTextToDraft"/>
+						<div v-if="!isLocalConversation" v-click-outside="closeMore" class="conversation-more" @keydown.esc.stop="closeMore(); moreTrigger?.focus()" @focusout="!$event.currentTarget.contains($event.relatedTarget) && closeMore()">
+							<el-tooltip content="更多会话操作" placement="bottom-end" :show-after="260" :disabled="moreOpen" :enterable="false">
+								<button ref="moreTrigger" type="button" class="more-trigger" aria-label="更多会话操作" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">
+									<Ellipsis :stroke-width="2"/><i v-if="hiddenMessageCount" aria-hidden="true"></i>
+								</button>
+							</el-tooltip>
+							<Transition name="conversation-tools">
+								<div v-show="moreOpen" class="conversation-more-panel" @click="closeMore">
+									<el-tooltip :content="hiddenMessageCount ? `隐藏内容 · ${hiddenMessageCount} 条` : '隐藏内容'" placement="left" :show-after="260">
+										<button type="button" class="hidden-content-toggle" :class="{populated: hiddenMessageCount > 0}" :aria-label="`管理隐藏内容，${hiddenMessageCount} 条`" @click="messageVisibility.managing.value = true">
+											<Hide/>隐藏内容<span v-if="hiddenMessageCount" class="hidden-content-count">{{ hiddenMessageCount > 99 ? '99+' : hiddenMessageCount }}</span>
+										</button>
+									</el-tooltip>
+									<TaskMemoryDrawer ref="taskMemoryDrawer" :conversation-uuid="activeConversationUuid"/>
+									<div ref="contextEntryTarget"></div>
+								</div>
+							</Transition>
+						</div>
+						<button v-if="overviewAvailable && !overviewShown" ref="overviewToggle" type="button" class="overview-toggle" title="展开会话概览" aria-label="展开会话概览"
+						        aria-expanded="false" @click="setOverviewOpen(true)"><PanelRightOpen :size="17" :stroke-width="1.7"/></button>
+					</aside>
+				</template>
 				<template #mobile-actions>
 					<MobileConversationTools
+						@open-usage="showUsage"
+						:app-count="appWorkspace?.dock?.length || 0"
+						@open-apps="appDock?.showList()"
 						:conversation-uuid="activeConversationUuid"
 						:conversation-path="props.conversationPath"
 						:running="running"
-						:token-parts="totalTokenParts"
-						:duration-text="totalDurationDisplay"
-						:cost-text="totalCostDisplay"
+						:tokens-text="totalTokensDisplay"
 						:turns="turns"
 						:active-turn-index="activeTurnIndex"
 						:auto-scroll-locked="autoScrollLocked"
@@ -4965,7 +5158,7 @@ onBeforeUnmount(() => {
 			</ConsoleHeader>
 
 			<div class="console-workspace min-h-0 flex-1">
-				<div class="conversation-column min-w-0"
+				<div class="conversation-column min-w-0" :inert="appWorkspace?.full || overviewFloating"
 					@dragenter.capture="attachmentDrop.dragEnter"
 					@dragover.capture="attachmentDrop.dragOver"
 					@dragleave.capture="attachmentDrop.dragLeave"
@@ -5001,9 +5194,9 @@ onBeforeUnmount(() => {
 			     @touchmove.passive="handleScrollerTouchMove"
 			     @touchend.passive="handleScrollerTouchEnd"
 			     @touchcancel.passive="handleScrollerTouchEnd"
-			     @pointerdown="handleScrollerPointerDown">
-				<div v-if="loading && !messages.length" class="grid h-full place-items-center text-sm text-ob-subtle">
-					正在读取会话…
+			     @focusin="readInteractiveAnswer" @pointerdown="handleScrollerPointerDown" @beforeinput.capture="readInteractiveAnswer">
+				<div v-if="loading && !messages.length" class="grid h-full place-items-center text-sm text-ob-subtle" role="status">
+					<span class="conversation-loading">正在读取会话…</span>
 				</div>
 				
 				<div v-else-if="!turns.length && isAssistant" class="assistant-empty">
@@ -5011,11 +5204,12 @@ onBeforeUnmount(() => {
 				</div>
 				<div v-else-if="!turns.length"
 				     class="mx-auto flex h-full max-w-3xl flex-col items-center justify-center px-6 text-center">
-					<div class="empty-mark">
-						<ChatLineRound/>
+					<div class="empty-mark" aria-hidden="true">
+						<BearLogo/>
 					</div>
-					<h2 class="mt-5 text-2xl font-semibold tracking-tight">今天想让 OpenBear 做什么？</h2>
-					<p v-if="authMode === 'controller'" class="mt-2 max-w-lg text-sm leading-6 text-ob-subtle">浏览器负责长对话、富文本和过程可视化；Telegram
+					<h2 class="mt-5 text-xl font-semibold tracking-tight">今天想让 OpenBear 做什么？</h2>
+					<p v-if="desktopClient" class="mt-2 max-w-lg text-sm leading-6 text-ob-subtle">输入问题，或将文件拖到这里。</p>
+					<p v-else-if="authMode === 'controller'" class="mt-2 max-w-lg text-sm leading-6 text-ob-subtle">浏览器负责长对话、富文本和过程可视化；Telegram
 						继续保留熟悉的模型、思考、工具和本轮统计交互语义。</p>
 					<p v-else class="mt-2 max-w-lg text-sm leading-6 text-ob-subtle">在这里开始对话，管理模型、工具与任务；聊天、记忆和文件属于此实例。</p>
 					<div class="mt-5 grid w-full max-w-2xl gap-2 sm:grid-cols-3">
@@ -5025,7 +5219,9 @@ onBeforeUnmount(() => {
 					</div>
 				</div>
 				
-				<div v-else ref="timelineContent" class="conversation-timeline-shell mx-auto py-5">
+				<div v-else ref="timelineContent" class="conversation-timeline-shell mx-auto"
+				     :data-media-draft="draftKey()" @attach-media.stop="attachMedia"
+				     @load.capture="onTranscriptMediaLoad" @loadedmetadata.capture="onTranscriptMediaLoad" @resize.capture="onTranscriptMediaLoad">
 					<TurnList
 						:turns="turns"
 						:conversation-uuid="activeConversationUuid"
@@ -5044,6 +5240,7 @@ onBeforeUnmount(() => {
 						@pick-suggestion="pickPromptSuggestion"
 						@dismiss-suggestions="dismissPromptSuggestions"
 						@note-turn="handleCaptureTurnNote"
+						@open-usage="showUsage"
 						@details-toggle="onDetailsToggle"
 						@reasoning-toggle="onReasoningDetailsToggle"
 						@locate-turn="opId => locateSearchResult({opId})"
@@ -5055,50 +5252,31 @@ onBeforeUnmount(() => {
 				</div>
 			</div>
 			
-			<div v-if="scrollerAwayFromBottom && !contextEditorOpen" class="scroll-bottom-dock">
-				<button type="button" class="scroll-bottom-button" aria-label="回到最新消息" title="回到最新消息" @click.stop="returnToLatestFromSearch"><ArrowDown aria-hidden="true"/></button>
+			<div v-if="!contextEditorOpen && (isAssistant ? scrollerAwayFromBottom : scrollerOverflow)"
+			     class="scroll-bottom-dock" :class="{'scroll-controls': !isAssistant}" role="group" aria-label="消息滚动">
+				<Transition name="scroll-jump">
+					<button v-if="scrollerAwayFromBottom" type="button" class="scroll-bottom-button" aria-label="回到最新消息" title="回到最新消息" @click.stop="returnToLatestFromSearch"><ArrowDown aria-hidden="true"/></button>
+				</Transition>
+				<el-tooltip v-if="!isAssistant" :content="scrollLockLabel" placement="top" :show-after="260" :enterable="false">
+					<button type="button" class="scroll-lock-toggle" :class="{locked: autoScrollLocked}"
+					        :aria-label="scrollLockLabel" :aria-pressed="autoScrollLocked" @click.stop="toggleAutoScrollLock">
+						<Lock v-if="autoScrollLocked" aria-hidden="true"/>
+						<Unlock v-else aria-hidden="true"/>
+					</button>
+				</el-tooltip>
 			</div>
 			<MessageVisibilityBar v-show="!contextEditorOpen"/>
 			<ConversationNotesSelection v-if="!contextEditorOpen" :scroller="scroller"/>
 			<ConversationSearch :conversation-uuid="activeConversationUuid" v-model:open="searchOpen" @locate="locateSearchResult"/>
-			<ContextEditor v-if="!isLocalConversation && !isAssistant" ref="contextEditor" :conversation-uuid="activeConversationUuid" :busy="running" @open-change="contextEditorOpen = $event" @saved="onContextEditorSaved"/>
-			<aside class="console-controls" v-show="!contextEditorOpen" :inert="contextEditorOpen" v-if="!isAssistant" aria-label="会话工具与导航">
-				<ConversationNotes @locate="locateFromNotes" @insert-text="insertNoteTextToDraft"/>
-				<el-tooltip v-if="!isLocalConversation" :content="hiddenMessageCount ? `隐藏内容 · ${hiddenMessageCount} 条` : '隐藏内容'" placement="left" :show-after="260">
-					<button type="button" class="hidden-content-toggle" :class="{populated: hiddenMessageCount > 0}" :aria-label="`管理隐藏内容，${hiddenMessageCount} 条`" @click="messageVisibility.managing.value = true">
-						<Hide/><span v-if="hiddenMessageCount" class="hidden-content-count">{{ hiddenMessageCount > 99 ? '99+' : hiddenMessageCount }}</span>
-					</button>
-				</el-tooltip>
-				<el-tooltip v-if="!isLocalConversation" content="搜索此会话" placement="left" :show-after="260">
-					<button type="button" class="search-content-toggle" aria-label="搜索此会话" @click="searchOpen = true"><Search/></button>
-				</el-tooltip>
-				<TaskMemoryDrawer ref="taskMemoryDrawer" :conversation-uuid="activeConversationUuid"/>
-				<WorkItemsDrawer :conversation-uuid="activeConversationUuid" @locate="locateFromWorkItems"/>
-				<ConversationResources v-if="activeConversationUuid && !isLocalConversation" :key="activeConversationUuid" ref="resources"
-					:conversation-uuid="activeConversationUuid" :title="conversationTitle" :turns="turns" @locate="locateFromResources" @insert-text="insertNoteTextToDraft"/>
+			<ContextEditor v-if="!isLocalConversation && !isAssistant" :entry-target="contextEntryTarget" ref="contextEditor" :conversation-uuid="activeConversationUuid" :busy="running" @open-change="contextEditorOpen = $event" @saved="onContextEditorSaved"/>
+			<aside class="console-navigation" v-show="!contextEditorOpen" :inert="contextEditorOpen" v-if="!isAssistant" aria-label="会话工具与导航">
+				<AppDock ref="appDock"/>
 			<TurnMinimap
 				:turns="turns"
 				:active-turn-index="activeTurnIndex"
 				:running="running"
 				@scroll-to-turn="scrollToTurnIndex"
 			/>
-			<el-tooltip
-				v-if="scrollerOverflow"
-				:content="autoScrollLocked ? '滚动已锁定到底部，点击解锁' : '滚动未锁定，点击锁定到底部'"
-				placement="left"
-				:show-after="260"
-			>
-				<button
-					type="button"
-					class="scroll-lock-toggle"
-					:class="{ locked: autoScrollLocked }"
-					:aria-label="autoScrollLocked ? '滚动已锁定到底部，点击解锁' : '滚动未锁定，点击锁定到底部'"
-					@click.stop="toggleAutoScrollLock"
-				>
-					<Lock v-if="autoScrollLocked"/>
-					<Unlock v-else/>
-				</button>
-			</el-tooltip>
 			</aside>
 			
 			<ConsoleComposer
@@ -5160,7 +5338,10 @@ onBeforeUnmount(() => {
 				:context-threshold-display="contextThresholdDisplay"
 				:context-window-display="contextWindowDisplay"
 				:context-percent-display="contextPercentDisplay"
+				:token-parts="totalTokenParts"
 				:tokens-text="totalTokensDisplay"
+				:tokens-detail="totalTokensDetail"
+				@open-usage="showUsage"
 				:cache-percent-text="cachePct(totalTokenParts.cache, totalTokenParts.input)"
 				:duration-text="totalDurationDisplay"
 				:cost-text="totalCostDisplay"
@@ -5184,39 +5365,101 @@ onBeforeUnmount(() => {
 				@answer-confirmation="answerPendingConfirmation"
 				@close-menus="closeComposerMenus"
 				@height-change="onComposerHeightChange"
-			/>
+			>
+				<template #work-device>
+					<WorkDevicePicker v-if="workDevicesEnabled && !isAssistant && activeConversationUuid" ref="workDevicePicker"
+					                  :conversation-uuid="activeConversationUuid" :folder-id="props.folderId" :running="running"
+					                  :busy="loading || sendPending || modelMutating || compacting || attachmentRestoring"
+					                  :save-conversation="saveConversationWorkDevice" />
+				</template>
+			</ConsoleComposer>
 				</div>
+				<AppWorkspace v-if="!isAssistant" ref="appWorkspace" :key="activeConversationUuid"
+					:pinned-apps="chatState?.conversationUuid === activeConversationUuid ? (chatState.pinnedApps ?? null) : undefined"
+					:conversation-uuid="activeConversationUuid" @reflow="compensateTranscriptReflow"/>
 			</div>
+			<div v-if="overviewFloating" class="overview-mask" aria-hidden="true" @click="closeOverview"></div>
+			<Transition v-if="overviewEnabled" :key="activeConversationUuid" name="overview-slide">
+				<ConversationOverview v-show="overviewShown" v-model:folded="overviewFolded"
+				                      :conversation-uuid="activeConversationUuid" :turns="turns" :running="running" :visible="overviewShown" :floating="overviewFloating"
+				                      @close="closeOverview" @manage-memory="taskMemoryDrawer?.open()" @edit-memory="taskMemoryDrawer?.overviewEdit($event)"
+				                      @manage-notes="dismissOverview(); userNotes.openPanel({pin: true})" @manage-files="resources?.open()"
+				                      @locate-note="dismissOverview(); locateFromNotes($event)" @locate-file="dismissOverview(); locateFromResources($event)"
+				                      @locate-task="dismissOverview(); locateFromWorkItems($event)" @opening="dismissOverview"
+				                      @reply="dismissOverview(); insertNoteTextToDraft($event)" @insert-text="dismissOverview(); insertNoteTextToDraft($event)"/>
+			</Transition>
 		</div>
+		<ConversationSheet v-model="usageOpen" :title="turnUsage ? '本轮用量' : '会话累计用量'" panel-class="usage-sheet">
+			<dl class="session-usage-detail">
+				<div><dt>总 Tokens</dt><dd>{{ (usageDetail.parts.input + usageDetail.parts.output).toLocaleString('en-US') }}</dd></div>
+				<div><dt>完整输入</dt><dd>{{ usageDetail.parts.input.toLocaleString('en-US') }}</dd></div>
+				<div><dt>输出</dt><dd>{{ usageDetail.parts.output.toLocaleString('en-US') }}</dd></div>
+				<div><dt>读取缓存</dt><dd>{{ usageDetail.parts.cache.toLocaleString('en-US') }}</dd></div>
+				<div><dt>缓存命中率</dt><dd>{{ cachePct(usageDetail.parts.cache, usageDetail.parts.input) }}</dd></div>
+				<div v-if="!turnUsage"><dt>已压缩</dt><dd>{{ compactionCount }} 次</dd></div>
+				<div v-if="turnUsage?.timestamp"><dt>回复时间</dt><dd>{{ turnUsage.timestamp }}</dd></div>
+				<div><dt>耗时</dt><dd>{{ fmtUsageDuration(usageDetail.durationMs) }}</dd></div>
+				<div><dt>费用</dt><dd>{{ fmtUsageCost(usageDetail.costUsd, true) }}</dd></div>
+			</dl>
+			<p class="session-usage-note">总量为输入与输出之和。输入已含读缓存与写缓存；命中率为读缓存占完整输入的比例。</p>
+		</ConversationSheet>
 		<MessageVisibilityMobileMenu/>
 		<HiddenMessagesDrawer :conversation-uuid="activeConversationUuid"/>
 	</section>
 </template>
 
 <style scoped>
-.search-content-toggle {
-	position: fixed; right: var(--console-float-rail-right); top: calc(var(--console-float-rail-top) - var(--console-float-control-size) - var(--console-float-control-gap));
-	z-index: 32; display: grid; place-items: center; width: var(--console-float-control-size); height: var(--console-float-control-size);
-	border: 1px solid transparent; border-radius: 7px; background: var(--ob-chat-bg); color: var(--ob-chat-subtle); cursor: pointer;
+.console-controls { display: flex; align-items: center; gap: 4px; flex: none; }
+.overview-toggle { flex: none; display: grid; place-items: center; width: var(--console-float-control-size); height: var(--console-float-control-size); border-radius: 8px; color: var(--ob-text-subtle); cursor: pointer; }
+.overview-toggle:hover { color: var(--ob-text-strong); background: var(--ob-hover); }
+.overview-toggle:focus-visible { outline: 2px solid var(--ob-focus); }
+.overview-mask { position: absolute; inset: 0; z-index: 55; background: rgb(var(--ob-shadow-rgb) / .12); }
+.overview-slide-enter-active, .overview-slide-leave-active { transition: opacity var(--ob-reveal), clip-path var(--ob-reveal) var(--ob-ease-out); clip-path: inset(0); }
+.overview-slide-enter-from, .overview-slide-leave-to { opacity: 0; clip-path: inset(0 0 0 100%); pointer-events: none; }
+/* Release the reserved space in the resize frame, before the workspace observer runs. */
+@container console (min-width: 1104px) {
+	.with-overview :deep(.console-header), .with-overview .conversation-column { margin-right: var(--overview-width); }
+	.with-overview :deep(.console-header) { --obd-right: 16px; }
+	.with-overview .console-controls :deep(:is(.work-items-entry-wrap, .notes-entry-wrap)) { display: none; }
+	.with-overview { --console-content-gutter: 34px; }
 }
-.search-content-toggle:hover { color: var(--ob-chat-text); border-color: var(--ob-chat-line); background: var(--ob-chat-selected); }
-.search-content-toggle:focus-visible { outline: 2px solid var(--ob-chat-subtle); outline-offset: 3px; }
-.search-content-toggle svg { width: 17px; height: 17px; }
+@container console (max-width: 510px) {
+	.console-controls { gap: 0; }
+}
+.conversation-more { position: relative; }
+.search-content-toggle, .more-trigger {
+	position: relative; display: grid; place-items: center; width: var(--console-float-control-size); height: var(--console-float-control-size);
+	border: 0; border-radius: 8px; background: transparent; color: var(--ob-text-subtle); cursor: pointer; transition: background-color .15s, color .15s;
+}
+.search-content-toggle:hover, .more-trigger:is(:hover, [aria-expanded=true]) { color: var(--ob-chat-text); background: var(--ob-hover); }
+.search-content-toggle:focus-visible, .more-trigger:focus-visible { outline: 2px solid var(--ob-focus); }
+.search-content-toggle svg, .more-trigger svg { width: 17px; height: 17px; }
+.more-trigger i { position: absolute; width: 5px; height: 5px; top: 4px; right: 4px; background: var(--ob-text-subtle); border-radius: 50%; }
+.conversation-more-panel { position: absolute; top: calc(100% + 6px); right: 0; width: 174px; padding: 5px; border: 1px solid var(--ob-border); border-radius: 12px; background: var(--ob-chat-panel); box-shadow: var(--ob-shadow-popover); transform-origin: top right; }
+@media (prefers-reduced-motion: no-preference) {
+	.conversation-tools-enter-active, .conversation-tools-leave-active { transition: transform var(--ob-reveal) var(--ob-ease-out), opacity var(--ob-feedback) ease; }
+	.conversation-tools-enter-from, .conversation-tools-leave-to { transform: translateY(-3px) scale(.98); opacity: 0; }
+}
+.session-usage-detail { display: grid; gap: 12px; margin: 4px 0 0; line-height: 20px; font-size: 13px; color: var(--ob-text-subtle); }
+.session-usage-detail > div { display: flex; justify-content: space-between; gap: 12px; }
+.session-usage-detail dt { flex: none; }
+.session-usage-detail dd { min-width: 0; overflow-wrap: anywhere; text-align: right; font-weight: 500; color: var(--ob-chat-text); font-variant-numeric: tabular-nums; }
+.session-usage-detail > div:first-child { font-weight: 600; color: var(--ob-chat-text); }
+.session-usage-note { margin: 12px 0 0; border-top: 1px solid var(--ob-border); padding-top: 10px; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.65; }
 .search-return-bar { position: absolute; z-index: 25; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; max-width: calc(100% - 16px); padding: 6px 9px; border: 1px solid var(--ob-chat-line); border-radius: 9px; box-shadow: var(--ob-shadow-panel); background: var(--ob-chat-bg); color: var(--ob-chat-muted); font-size: 12px; white-space: nowrap; }
-.search-return-bar button { min-height: 32px; padding: 0 7px; border: 0; border-radius: 6px; background: var(--ob-chat-selected); color: var(--ob-chat-text); cursor: pointer; }
+.search-return-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.search-return-bar button { flex: none; min-height: 32px; padding: 0 7px; border: 0; border-radius: 6px; background: var(--ob-chat-selected); color: var(--ob-chat-text); cursor: pointer; }
 .console-scroll :deep(.search-hit-highlight) { outline: 2px solid var(--ob-blue); outline-offset: 3px; border-radius: 8px; }
 .console-scroll :deep(.note-hit-highlight) { outline: 2px solid rgb(var(--ob-warning-rgb) / .78); outline-offset: 4px; border-radius: 8px; background: rgb(var(--ob-warning-rgb) / .08); transition: background-color .3s ease, outline-color .3s ease; }
 @media (max-width: 760px) { .search-return-bar { top: 6px; gap: 3px; font-size: 11px; } .search-return-bar button { padding-inline: 5px; } }
 .hidden-content-toggle {
-	position: fixed; right: var(--console-float-rail-right); top: calc(var(--console-float-rail-top) - 2 * (var(--console-float-control-size) + var(--console-float-control-gap)));
-	z-index: 32; display: grid; place-items: center; width: var(--console-float-control-size); height: var(--console-float-control-size);
-	border: 1px solid transparent; border-radius: 7px; background: var(--ob-chat-bg); color: var(--ob-chat-subtle);
-	box-shadow: none; cursor: pointer; transition: color .15s ease, border-color .15s ease, right .24s ease;
+	position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0 10px;
+	border: 0; border-radius: 7px; background: var(--ob-chat-bg); color: var(--ob-chat-subtle); font-size: 13px; cursor: pointer;
 }
-.hidden-content-toggle:hover, .hidden-content-toggle.populated { color: var(--ob-chat-text); border-color: var(--ob-chat-line); background: var(--ob-chat-selected); }
-.hidden-content-toggle:focus-visible { outline: 2px solid var(--ob-chat-subtle); outline-offset: 3px; }
+.hidden-content-toggle:hover { color: var(--ob-chat-text); background: var(--ob-chat-hover); }
+.hidden-content-toggle:focus-visible { outline: 2px solid var(--ob-focus); }
 .hidden-content-toggle > svg { width: 17px; height: 17px; }
-.hidden-content-count { position: absolute; right: -5px; top: -5px; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border: 2px solid var(--el-bg-color); border-radius: 8px; background: var(--el-fill-color); color: var(--el-text-color-secondary); font-size: 9px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hidden-content-count { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
 .console-page {
 	--bear-accent: var(--ob-blue);
 	--bear-accent-soft: var(--ob-blue-soft);
@@ -5224,24 +5467,15 @@ onBeforeUnmount(() => {
 	--bear-muted: var(--ob-text-subtle);
 	--bear-paper: var(--ob-surface);
 	--bear-line: var(--ob-border);
-	--console-header-height: 66px;
-	--console-content-max-width: 56rem;
-	--console-content-gutter: 1rem;
-	--console-float-rail-right: 1.15rem;
-	--console-float-rail-top: calc(48% - 3.25rem);
-	--console-float-control-size: 30px;
+	--console-header-height: 56px;
+	--console-content-max-width: 752px;
+	--console-content-gutter: 44px;
+	--console-float-rail-right: 12px;
+	--console-float-control-size: 32px;
 	--console-float-control-gap: 8px;
-	--console-float-minimap-top: calc(
-		var(--console-float-rail-top)
-		+ var(--console-float-control-size) * 3
-		+ var(--console-float-control-gap) * 3
-	);
-	--console-float-minimap-max-height: calc(8 * .42rem + 7 * .22rem + .84rem);
-	--console-float-rail-bottom: min(
-		calc(var(--console-composer-height, 135px) + 50px),
-		max(0px, calc(100vh - var(--console-float-minimap-top) - var(--console-float-minimap-max-height) - var(--console-float-control-gap) - var(--console-float-control-size)))
-	);
-	font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+	--console-float-minimap-max-height: clamp(32px, calc(100vh - 300px), 128px);
+	--console-float-minimap-top: max(110px, calc(48vh - 80px));
+	container: console / inline-size;
 }
 
 .console-main {
@@ -5258,9 +5492,23 @@ onBeforeUnmount(() => {
 	overflow: hidden;
 }
 
-.console-controls { display: contents; }
+.console-navigation { display: contents; }
+@media (min-width: 761px) {
+	/* Keep the assistant clear of the editor and the rail outside long replies, even in split view. */
+	.console-page:not(.is-assistant-console) :deep(.composer-shell) {
+		padding-right: clamp(var(--console-content-gutter), calc(64px - (100% - var(--console-content-max-width)) / 2), 64px);
+	}
+	.console-page:not(.is-assistant-console) .with-overview :deep(.composer-shell) {
+		padding-inline: var(--console-content-gutter);
+	}
+	html:has(.assistant-ball) .console-page:not(.is-assistant-console) .with-overview :deep(.composer-shell) {
+		padding-right: 60px;
+		padding-left: clamp(12px, calc(100% - var(--console-content-max-width) - 60px), 60px);
+	}
+}
 
 .conversation-column {
+	container: transcript / inline-size;
 	position: relative;
 	display: flex;
 	min-height: 0;
@@ -5298,6 +5546,10 @@ onBeforeUnmount(() => {
 
 .attachment-drop-label span { color: var(--ob-text-subtle); font-size: 12px; }
 .attachment-drop-hint.is-blocked { border-color: var(--ob-text-muted); }
+
+html.obd .console-page:not(.is-assistant-console) .console-scroll {
+	clip-path: inset(calc(var(--console-header-height) + 3px) 0 0);
+}
 
 .console-scroll {
 	margin-top: calc(-1 * var(--console-header-height));
@@ -5339,113 +5591,192 @@ onBeforeUnmount(() => {
 }
 
 .conversation-timeline-shell {
+	padding: 24px 0 28px;
 	width: min(var(--console-content-max-width), calc(100% - var(--console-content-gutter) - var(--console-content-gutter)));
 	max-width: var(--console-content-max-width);
 	overflow: visible;
 }
 
-.scroll-bottom-dock { position: absolute; left: 50%; bottom: calc(var(--console-composer-height, 135px) + 12px); z-index: 24; transform: translateX(-50%); pointer-events: none; }
-.scroll-bottom-button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid var(--ob-chat-border); border-radius: 50%; background: rgb(var(--ob-surface-rgb) / .88); color: var(--ob-chat-text); box-shadow: 0 4px 18px rgb(var(--ob-shadow-rgb) / .12); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); cursor: pointer; pointer-events: auto; }
-.scroll-bottom-button svg { width: 19px; height: 19px; }
-.scroll-bottom-button:hover { background: var(--ob-surface); }
-.scroll-bottom-button:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 3px; }
-.console-page.visibility-overlay-active .scroll-bottom-dock { display: none; }
+.conversation-loading { display: grid; justify-items: center; gap: 12px; }
+.conversation-loading::before {
+	content: "";
+	width: 82px;
+	height: 3px;
+	border-radius: 4px;
+	background: var(--ob-border);
+}
+@media (prefers-reduced-motion: no-preference) {
+	.conversation-loading { position: relative; animation: load-appear var(--ob-feedback) .12s backwards; }
+	.conversation-loading::after {
+		content: "";
+		position: absolute;
+		width: 24px;
+		height: 3px;
+		background: var(--ob-text-muted);
+		border-radius: 4px;
+		animation: load-travel 1.1s ease-in-out infinite alternate;
+	}
+	.conversation-timeline-shell { transition: opacity var(--ob-feedback) ease-out; }
+	@starting-style { .conversation-timeline-shell { opacity: .38; } }
+}
+@keyframes load-appear { from { opacity: 0; } }
+@keyframes load-travel { from { transform: translateX(-29px); } to { transform: translateX(29px); } }
 
-.scroll-lock-toggle {
-	position: fixed;
-	right: var(--console-float-rail-right);
-	bottom: var(--console-float-rail-bottom);
-	z-index: 18;
+/* The rightmost lock never moves when the jump button appears. In a narrow
+   chat column (including split view) use a short row outside the scroller. */
+.scroll-bottom-dock { position: relative; z-index: 24; pointer-events: none; }
+.scroll-controls {
+	align-self: flex-end;
+	flex: none;
+	display: flex;
+	align-items: center;
+	margin: 6px max(64px, (100% - var(--console-content-max-width)) / 2) 0 0;
+	padding: 2px;
+	border: 1px solid var(--ob-chat-border);
+	border-radius: 10px;
+	background: var(--ob-chat-bg);
+	box-shadow: 0 2px 8px rgb(var(--ob-shadow-rgb) / .07);
+}
+/* A tall draft must not push the controls under the header in a short window. */
+@media (min-width: 761px) and (max-height: 620px) {
+	.scroll-controls ~ :deep(.composer-shell) {
+		max-height: calc(100% - var(--console-float-control-size) - 68px);
+		overflow-y: auto;
+		pointer-events: auto;
+	}
+}
+/* Wide columns have room beside the text, inside the minimap/assistant rail.
+   Anchor to the chat column, never to the window or its scrollbar. */
+@container transcript (min-width: 1104px) {
+	.console-main:not(.app-split) .scroll-controls {
+		position: absolute;
+		right: calc((100% - var(--console-content-max-width)) / 2 - 2 * var(--console-float-control-size) - 24px);
+		bottom: calc(var(--console-composer-height, 135px) + 8px);
+		margin: 0;
+	}
+}
+.scroll-bottom-button, .scroll-lock-toggle {
 	display: grid;
 	width: var(--console-float-control-size);
 	height: var(--console-float-control-size);
 	place-items: center;
+	padding: 0;
 	border: 1px solid transparent;
 	border-radius: 7px;
 	background: var(--ob-chat-bg);
 	color: var(--ob-chat-subtle);
-	box-shadow: none;
-	transition: bottom .18s ease, transform .16s ease, border-color .16s ease, color .16s ease, background .16s ease;
+	cursor: pointer;
+	pointer-events: auto;
+	transition: border-color .16s ease, color .16s ease, background .16s ease;
 }
-
-.scroll-lock-toggle:hover {
-	transform: translateY(-1px);
+.scroll-controls button svg { transition: transform .16s ease; }
+.scroll-controls button:hover svg { transform: translateY(-1px); }
+.scroll-controls button:hover {
 	border-color: var(--ob-chat-line);
 	background: var(--ob-chat-hover);
 	color: var(--ob-chat-text);
 }
-
+.scroll-controls button:focus-visible, .is-assistant-console .scroll-bottom-button:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 1px; }
 .scroll-lock-toggle.locked {
 	background: var(--ob-chat-selected);
 	border-color: var(--ob-chat-line);
 	color: var(--ob-chat-text);
 }
-
-.scroll-lock-toggle svg {
-	width: 1.02rem;
-	height: 1.02rem;
+.scroll-lock-toggle svg { width: 16px; height: 16px; }
+.scroll-bottom-button svg { width: 17px; height: 17px; }
+.scroll-controls .scroll-jump-enter-active, .scroll-controls .scroll-jump-leave-active {
+	transition: width .16s ease, opacity .14s ease;
+	overflow: hidden;
 }
+.scroll-controls .scroll-jump-leave-active { pointer-events: none; }
+.scroll-controls .scroll-jump-enter-from, .scroll-controls .scroll-jump-leave-to { width: 0; opacity: 0; }
+.console-page.visibility-overlay-active .scroll-bottom-dock,
+.conversation-column :deep(.console-scroll:has(.md-table-filter-input:focus, .chart-host:focus-within) + .scroll-bottom-dock) { display: none; }
 
 .quick-prompt {
 	border: 1px solid var(--ob-border);
-	border-radius: 1rem;
-	background: rgb(var(--ob-surface-rgb) / 0.82);
+	border-radius: 12px;
+	background: var(--ob-chat-panel);
 	padding: .72rem .82rem;
 	color: var(--ob-text);
-	font-size: 12px;
+	font-size: 13px;
 	line-height: 1.55;
 	text-align: left;
-	box-shadow: var(--ob-shadow-panel);
 	transition: transform .16s ease, border-color .16s ease;
 }
 
 .quick-prompt:hover {
 	transform: translateY(-1px);
-	border-color: rgb(var(--ob-blue-rgb) / 0.24);
-	color: var(--ob-blue);
+	border-color: var(--ob-border-strong);
+	background: var(--ob-hover);
+	color: var(--ob-chat-text);
 }
 
-.empty-mark {
-	display: grid;
-	width: 3.3rem;
-	height: 3.3rem;
-	place-items: center;
-	border: 1px solid var(--ob-border);
-	border-radius: 1rem;
-	background: linear-gradient(145deg, var(--ob-surface), var(--ob-surface-soft));
-	color: var(--ob-text);
-	box-shadow: var(--ob-shadow-panel);
-}
-
-.empty-mark svg {
-	width: 1.45rem;
-	height: 1.45rem;
-}
-
-@media (min-width: 761px) {
-	/* A fixed narrow gutter keeps hover controls and selection off the text,
-	   without rewrapping messages when selection mode starts. */
-	.conversation-timeline-shell { width: min(var(--console-content-max-width), calc(100% - max(2rem, var(--console-content-gutter)) - max(2rem, var(--console-content-gutter)))); }
+.empty-mark { width: 42px; height: 42px; }
+@media (prefers-reduced-motion: reduce) {
+	.quick-prompt, .conversation-column, .scroll-controls button, .scroll-controls button svg,
+	.scroll-controls .scroll-jump-enter-active, .scroll-controls .scroll-jump-leave-active { transition: none; }
 }
 
 /* The page assistant panel has no page header and little width. */
 .console-page.is-assistant-console { --console-header-height: 0px; }
-.is-assistant-console .conversation-timeline-shell { width: calc(100% - 1.5rem); }
+.is-assistant-console .conversation-timeline-shell { width: calc(100% - 1.5rem); padding-bottom: 16px; }
+@media (min-width: 761px) {
+	.is-assistant-console .conversation-timeline-shell:has(.message-visibility-action.placement-gutter) { padding-left: 20px; }
+}
 /* A narrow panel: a smaller "back to latest" at the right edge, clear of the messages' own actions. */
-.is-assistant-console .scroll-bottom-dock { left: auto; right: 12px; bottom: calc(var(--console-composer-height, 135px) + 8px); transform: none; }
-.is-assistant-console .scroll-bottom-button { width: 30px; height: 30px; }
+.is-assistant-console .scroll-bottom-dock { position: absolute; right: 12px; bottom: calc(var(--console-composer-height, 135px) + 8px); }
+.is-assistant-console .scroll-bottom-button {
+	width: 30px; height: 30px; border: 1px solid var(--ob-chat-border); border-radius: 50%; background: rgb(var(--ob-surface-rgb) / .88);
+	color: var(--ob-chat-text); box-shadow: 0 4px 18px rgb(var(--ob-shadow-rgb) / .12); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+}
+.is-assistant-console .scroll-bottom-button:hover { background: var(--ob-surface); }
 .is-assistant-console .scroll-bottom-button svg { width: 15px; height: 15px; }
 /* No gutter for the hover time beside a message; the reply footer still shows it. */
 .is-assistant-console :deep(.time-float) { display: none; }
 
 @media (max-width: 760px) {
-	.console-page { --console-header-height: calc(60px + env(safe-area-inset-top, 0px)); --console-content-gutter: 1rem; }
+	.console-page { --console-header-height: calc(52px + env(safe-area-inset-top, 0px)); --console-content-gutter: 1rem; }
+	.conversation-timeline-shell { padding: 12px 0 32px; }
+	.is-assistant-console .conversation-timeline-shell { padding-bottom: 24px; }
 	/* Selection adds scroll clearance; a scrollbar must not rewrap the text. */
 	.console-scroll { scrollbar-gutter: stable; }
 	.console-page.visibility-overlay-active .conversation-timeline-shell { padding-bottom: 96px; }
-	/* Phone tools are available on demand in the header, never beside or over
-	   the transcript. Keep the existing drawer mounted for its scoped state. */
-	.console-controls { display: none; }
+	/* The lock stays in the phone tools sheet. Anchor the jump at the seam
+	   between transcript and composer, without adding a row or tracking the keyboard. */
+	.console-controls, .console-navigation, .scroll-controls .scroll-lock-toggle { display: none; }
+	.scroll-controls {
+		align-self: center;
+		width: var(--console-float-control-size);
+		height: 0;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		background: none;
+		box-shadow: none;
+	}
+	.scroll-controls .scroll-bottom-button {
+		position: absolute;
+		bottom: 4px;
+		left: 0;
+		width: var(--console-float-control-size);
+		border: 0;
+		border-radius: 50%;
+		background: transparent;
+		color: var(--ob-chat-text);
+		transition: opacity .14s ease;
+	}
+	.scroll-controls .scroll-bottom-button::before {
+		content: "";
+		position: absolute;
+		inset: 3px;
+		border: 1px solid var(--ob-chat-border);
+		border-radius: inherit;
+		background: var(--ob-floating-control);
+		box-shadow: 0 2px 10px rgb(var(--ob-shadow-rgb) / .12);
+	}
+	.scroll-controls .scroll-bottom-button:active::before { background: var(--ob-chat-selected); }
+	.scroll-controls .scroll-bottom-button svg { position: relative; width: 20px; height: 20px; transform: none; }
 }
 @media (max-width: 760px), (hover: none) and (pointer: coarse) {
 	.console-page { --console-float-control-size: 44px; }

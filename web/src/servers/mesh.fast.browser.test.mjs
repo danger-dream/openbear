@@ -21,7 +21,7 @@ const homeFast = extra => ({port: 0, listenError: '', capture: {mode: 'nft', act
 
 async function addFastPort(page, h, {node = 'LAX', port = '48888'} = {}) {
   await tab(page, '出口和代理').click();
-  await page.getByRole('button', {name: '＋ 新建快速端口'}).click();
+  await page.getByRole('button', {name: '新建快速端口', exact: true}).click();
   const dialog = page.locator('.mesh3-dialog, .mesh-sheet').filter({hasText: '新建快速端口'});
   await dialog.locator('.m3-node-select').first().click();
   await page.locator('.m3-node-pop:visible .el-select-dropdown__item', {hasText: node}).click();
@@ -95,7 +95,7 @@ test('mesh fast ports: declare, who uses them and how, settings, node section, p
     assert.equal(await page.getByText('参与快速中转').count(), 0);
     assert.equal(await page.getByText('快速地址').count(), 0);
     // A fast port declared from the node's own page has the node chosen.
-    await fastSec.getByRole('button', {name: '＋ 在这台声明快速端口'}).click();
+    await fastSec.getByRole('button', {name: '在这台声明快速端口', exact: true}).click();
     const fromNode = page.locator('.mesh3-dialog').filter({hasText: '新建快速端口'});
     await fromNode.locator('.m3-node-select').getByText('Home').waitFor();
     await fromNode.getByRole('button', {name: '取消'}).click();
@@ -123,7 +123,7 @@ test('mesh fast ports: declare, who uses them and how, settings, node section, p
       mesh.extra.status = {fast: homeFast()};
 
       await tab(page, '出口和代理').tap();
-      await page.getByRole('button', {name: '＋ 新建快速端口'}).tap();
+      await page.getByRole('button', {name: '新建快速端口', exact: true}).tap();
       const sheet = page.locator('.mesh-sheet, .mesh3-dialog').filter({hasText: '新建快速端口'});
       await sheet.locator('.m3-node-select').first().tap();
       await page.locator('.m3-node-pop:visible .el-select-dropdown__item', {hasText: 'LAX'}).tap();

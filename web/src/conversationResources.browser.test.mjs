@@ -121,6 +121,8 @@ test('conversation resources and optional cleanup in the real App', {skip: !chro
       } else await page.locator('.resources-entry').click();
       await drawer.locator('.resource-row').first().waitFor();
     }
+    const ball = page.locator('.assistant-ball');
+    const before = !phone && await ball.isVisible() ? await ball.boundingBox() : null;
     await open();
     assert.equal(backend.calls.find(r => r.path === `${root}/resources`).query.limit, '80');
     assert.equal(await drawer.getByRole('button', {name: /删除/}).count(), 0);
@@ -132,10 +134,9 @@ test('conversation resources and optional cleanup in the real App', {skip: !chro
     assert.doesNotMatch(await drawer.locator('.resource-rows').innerText(), /轮|操作|修改|来源|工具日志/);
     assert.ok((await drawer.locator('.resource-meta').allTextContents()).every(line => /^\d\d:\d\d2\.0 KB$/.test(line)));
     await drawer.locator('img.ready').first().waitFor();
-    if (!phone && await page.locator('.assistant-ball').isVisible()) {
+    if (before) {
       await page.waitForFunction(() => !document.querySelector('.resources-drawer').getAnimations().length);
-      const ball = await page.locator('.assistant-ball').boundingBox();
-      assert.ok(ball.x + ball.width <= (await drawer.boundingBox()).x);
+      assert.deepEqual(await ball.boundingBox(), before, 'the drawer must not move the assistant');
     }
     assert.equal(backend.calls.filter(c => c.path.startsWith(root + '/resources/') && c.path.endsWith('/content')).length, 0);
     await button(drawer, '图片').click();

@@ -23,7 +23,8 @@ class WebAdminReferenceMixin:
     def _reference_store(self):
         if not hasattr(self, "_reference_material_store"):
             self._reference_material_store = ReferenceMaterials(
-                self.db, servers=lambda: getattr(self, "servers", None)
+                self.db, servers=lambda: getattr(self, "servers", None),
+                app_owner=lambda: self.inner_apps.resources.owner if getattr(self, "inner_apps", None) else None,
             )
         return self._reference_material_store
 

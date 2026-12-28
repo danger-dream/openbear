@@ -1,6 +1,6 @@
 <script setup>
 import {onBeforeUnmount, onMounted, watch} from 'vue';
-import {Close, Hide} from '@element-plus/icons-vue';
+import {X as Close, EyeOff as Hide} from "@lucide/vue";
 import {useMessageVisibility} from './messageVisibility.js';
 const props = defineProps({workDetailOpen: {type: Boolean, default: false}});
 const visibility = useMessageVisibility();

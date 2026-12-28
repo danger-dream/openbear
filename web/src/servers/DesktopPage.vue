@@ -231,14 +231,14 @@ onBeforeUnmount(() => {
 <style scoped>
 .desktop-status { position: fixed; inset: 0; display: flex; overflow: auto; background: var(--ob-chat-bg); }
 .desktop-status section { margin: auto; padding-block: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-bottom)); box-sizing: border-box; }
-.desktop-status h1 { margin: 4px 0; font-size: 18px; line-height: 1.45; font-weight: 600; }
+.desktop-status h1 { margin: 6px 0; font-size: var(--ob-size-title); line-height: var(--ob-line-title); font-weight: 600; }
 .desktop-status p { margin: 6px 0; }
-.desk-name { color: var(--ob-chat-muted); }
-.desk-warning { font-weight: 500; }
+.desk-name { color: var(--ob-text-subtle); }
+.desktop-status .desk-warning { margin-top: 14px; padding: 8px 12px; border-radius: 9px; background: var(--ob-warning-soft); font-weight: 500; }
 .desk-progress, .desk-actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 .desk-progress progress { flex: 1; min-width: 0; accent-color: var(--ob-chat-text); }
 .desk-actions { flex-wrap: wrap; }
-.desk-actions button { margin: 0; padding-inline: 12px; cursor: pointer; font-size: 14px; }
-.desk-actions button.primary { background: var(--ob-chat-text); border-color: var(--ob-chat-text); color: var(--ob-chat-bg); font-weight: 550; }
+.desk-actions button { margin: 0; padding-inline: 12px; cursor: pointer; font-size: 14px; border-radius: 9px; }
+.desk-actions button.primary { background: var(--ob-chat-button); border-color: var(--ob-chat-button); color: var(--ob-chat-button-text); font-weight: 500; }
 .desk-actions button:last-child { background: transparent; border-color: transparent; }
 </style>

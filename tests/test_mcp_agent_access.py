@@ -110,11 +110,9 @@ async def env(tmp_path, monkeypatch):
     await svc.mcp.start()
     svc._rebuild_tools_and_context()
     ctx = ToolRuntimeContext(chat_id=123, session_uuid="isolated-conversation", conversation_uuid="isolated-conversation", source="web", turn_uuid="turn-1", run_root_turn_uuid="turn-1")
-    await svc.web_admin.ensure_secret_key()
     client = TestClient(TestServer(svc.web_admin.make_app()))
     await client.start_server()
-    secret = await svc.web_admin.get_secret_key()
-    started = await client.post("/api/auth/login/start", json={"secret": secret})
+    started = await client.post("/api/auth/login/start", json={})
     request = (await started.json())["requestUuid"]
     await svc.web_admin.decide_login_request(request, approved=True, decided_by=123)
     logged = await client.post(f"/api/auth/login/consume/{request}")

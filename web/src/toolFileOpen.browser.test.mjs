@@ -46,6 +46,12 @@ test('a file tool row opens its file in the preview window without expanding the
     const work=page.getByRole('button',{name:/已工作/});
     await work.waitFor({state:'visible',timeout:30000});
     await work.click();
+    const group=page.locator('.work-group-toggle');
+    await group.waitFor();
+    assert.equal(await group.getAttribute('aria-expanded'),'false');
+    assert.equal(await readRow.count(),0);
+    assert.ok(await group.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await group.click();
     await readRow.waitFor({state:'visible'});
     await readRow.locator('.process-file-open').waitFor();
     // The button follows the file name on the same line rather than the far edge.
@@ -53,6 +59,29 @@ test('a file tool row opens its file in the preview window without expanding the
     assert.ok(button.x>=preview.x+preview.width && button.x-(preview.x+preview.width)<=10,JSON.stringify({preview,button}));
     assert.ok(Math.abs((button.y+button.height/2)-(preview.y+preview.height/2))<4,JSON.stringify({preview,button}));
     await capture(page,`tool-file-row-${width}.png`);
+    if (!phone) {
+      const trigger=readRow.locator('.process-summary');
+      const visibility=async visible=>page.waitForFunction(({visible})=>{
+        const row=document.querySelector('.conversation-process')?.closest('.timed-row-assistant');
+        return row && ['.message-visibility-action','.process-chevron'].every(selector=>{
+          const el=row.querySelector(selector);
+          return el && Number(getComputedStyle(el).opacity)===(visible?1:0);
+        });
+      },{visible});
+      await trigger.hover();await visibility(true);
+      const gap=await trigger.evaluate(el=>{
+        const row=el.closest('.timed-row-assistant');
+        const rail=el.closest('.work-stack').getBoundingClientRect();
+        const menu=row.querySelector('.visibility-desktop-more').getBoundingClientRect();
+        const time=row.querySelector('.time-float')?.getBoundingClientRect();
+        return [rail.left-menu.right,time?menu.left-time.right:null];
+      });
+      assert.ok(gap[0]>=4 && (gap[1]===null || gap[1]>=4),`time, action, and rule need separate gutters: ${gap}`);
+      await trigger.click();await page.mouse.move(10,10);await visibility(false);
+      assert.equal(await trigger.getAttribute('aria-expanded'),'true');
+      await trigger.click();await page.mouse.move(10,10);await visibility(false);
+      assert.equal(await trigger.getAttribute('aria-expanded'),'false');
+    }
 
     await readRow.locator('.process-file-open').click();
     const dialog=page.locator('.artifact-preview-dialog');

@@ -398,3 +398,24 @@ test('RDP paste cannot outrun a slow or failed clipboard write', async t => {
   assert.equal(count(), 1);
   await d.unmount();
 });
+
+for (const [platform, protocol] of [['windows', 'rdp'], ['darwin', 'vnc']]) {
+  test(`OBd ${protocol} uses the connected framebuffer and a per-server profile`, async t => {
+    const key = `openbear.obd.display.${protocol}.fixture`;
+    const reports = [];
+    window.obdDesktop = {reportSize: (...args) => reports.push(args)};
+    t.after(() => { delete window.obdDesktop; localStorage.removeItem(key); });
+    localStorage.setItem(key, JSON.stringify({resolution: 'auto', width: 1440, height: 900, mode: 'fit'}));
+    const request = t.mock.method(rdp.SessionBuilder.prototype, 'desktopSize');
+    const {pane, stage} = await desktop(t, platform);
+    if (protocol === 'rdp') {
+      const size = request.mock.calls[0].arguments[0];
+      assert.deepEqual([size.width, size.height], [1440, 900]);
+    }
+    Object.defineProperties(stage, {clientWidth: {value: 800}, clientHeight: {value: 450}});
+    pane.value.setScaleMode('pct:75');
+    await settle();
+    assert.deepEqual(reports.at(-1).slice(0, 3), [protocol, 1280, 720]);
+    assert.equal(JSON.parse(localStorage.getItem(key)).zoom, 75);
+  });
+}

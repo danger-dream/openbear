@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { ArrowUp, ArrowUpRight, ChevronLeft, Map as MapIcon, X } from '@lucide/vue';
+import { ArrowUp, ArrowUpRight, ChevronLeft, ChevronRight, Map as MapIcon, Plus, X } from '@lucide/vue';
 import { relativeTime } from '../../instances/instanceHelpers.js';
 import { bytes, flag, noAutofill, regionName } from '../serverHelpers.js';
 import { MeshApi } from './meshApi.js';
@@ -444,7 +444,7 @@ const changes = computed(() => (data.value?.draft?.changes || []).filter(c => c.
 <template>
   <section v-if="m" class="m3-node" :class="{'is-phone': phone}" :aria-label="m.name">
     <header class="m3-node-top">
-      <el-button size="small" @click="emit('back')"><ChevronLeft :size="14" />返回节点列表</el-button>
+      <el-button size="small" @click="emit('back')"><ChevronLeft class="ob-action-icon" aria-hidden="true" />返回节点列表</el-button>
       <h2><span v-if="flag(region)" class="sv-flag" aria-hidden="true">{{ flag(region) }}</span>{{ m.name }}</h2>
       <span class="m3-node-meta">
         <span class="ob-dot" :data-tone="state[0]">{{ state[1] }}</span>
@@ -453,8 +453,8 @@ const changes = computed(() => (data.value?.draft?.changes || []).filter(c => c.
         <span v-for="[k, l] in features" :key="k" class="m3-tag" :data-kind="k">{{ l }}</span>
       </span>
       <span class="ob-grow" />
-      <el-button v-if="!fresh" size="small" @click="emit('board', id)"><MapIcon :size="13" />在画板上看</el-button>
-      <el-button size="small" @click="emit('open-server', id)"><ArrowUpRight :size="13" />打开服务器页</el-button>
+      <el-button v-if="!fresh" size="small" @click="emit('board', id)"><MapIcon class="ob-action-icon" aria-hidden="true" />在画板上看</el-button>
+      <el-button size="small" @click="emit('open-server', id)"><ArrowUpRight class="ob-action-icon" aria-hidden="true" />打开服务器页</el-button>
     </header>
     <p v-if="fresh && !m.removing" class="m3-banner"><span>这个节点在<b>草稿</b>里：组网服务已经装好，但还没连进组网。下面的设置都可以先改好，然后点「应用」，它就会按这些设置连上。</span>
       <el-button size="small" type="primary" :disabled="applyBlocked()" @click="emit('apply')">应用</el-button></p>
@@ -545,8 +545,8 @@ const changes = computed(() => (data.value?.draft?.changes || []).filter(c => c.
                   <div v-else class="m3-seg" role="radiogroup" :aria-label="`经 ${r.name} 用什么协议`">
                     <button v-for="[t, l] in TRANSPORTS" :key="t" type="button" role="radio" :aria-checked="r.c.transport === t" :disabled="!r.allowed(t)" :title="r.allowed(t) ? TRANSPORT_TIPS[t] : '那台中转没开这个协议'" @click="setCandTransport(r.c, t)">{{ l }}</button>
                   </div>
-                  <button v-if="!isUpstreams" type="button" class="ix-icon-button" :disabled="!r.i" aria-label="上移" title="上移" @click="moveCand(r.i)"><ArrowUp :size="15" /></button>
-                  <button type="button" class="ix-icon-button" aria-label="移除" title="移除" @click="dropCand(r.i)"><X :size="15" /></button>
+                  <button v-if="!isUpstreams" type="button" class="ix-icon-button" :disabled="!r.i" aria-label="上移" title="上移" @click="moveCand(r.i)"><ArrowUp class="ob-action-icon" aria-hidden="true" /></button>
+                  <button type="button" class="ix-icon-button" aria-label="移除" title="移除" @click="dropCand(r.i)"><X class="ob-action-icon" aria-hidden="true" /></button>
                 </li>
                 <li v-if="!candRows.length" class="ob-warn">还没有入口中转，它连不进组网</li>
               </ul>
@@ -565,7 +565,7 @@ const changes = computed(() => (data.value?.draft?.changes || []).filter(c => c.
                     <button v-for="[t, l] in [['udp', 'UDP 打洞'], ['tcp', 'TCP'], ['tls', 'TLS']]" :key="t" type="button" role="radio" :aria-checked="x.d.transport === t" @click="setDirect(x.d, t)">{{ l }}</button>
                   </div>
                   <button type="button" class="ix-text-button" @click="emit('edit', {kind: 'edge', id: directEdgeId(mesh.work, id, x.other)})">更多设置</button>
-                  <button type="button" class="ix-icon-button" aria-label="删除直连" title="删除" @click="dropDirect(x.d)"><X :size="15" /></button>
+                  <button type="button" class="ix-icon-button" aria-label="删除直连" title="删除" @click="dropDirect(x.d)"><X class="ob-action-icon" aria-hidden="true" /></button>
                 </li>
               </ul>
               <div class="m3-ctl"><MeshNodeSelect :options="directable.map(x => optionOf(x, regionName(regionOf(x.serverId))))" placeholder="＋ 和另一台成员直连（不经中转）…" aria-label="和另一台成员直连" width="280px" @change="addDirect" /></div>
@@ -586,7 +586,7 @@ const changes = computed(() => (data.value?.draft?.changes || []).filter(c => c.
                   </div>
                   <span v-else class="m3-tag">{{ transportLabel(x.transport) }}</span>
                   <el-button v-if="x.edge" size="small" @click="emit('edit', {kind: 'edge', id: x.edge})">更多设置</el-button>
-                  <button v-if="x.p && (linkMode === 'custom' || x.p.origin === 'auto')" type="button" class="ix-icon-button" aria-label="删除线路" title="删除" @click="dropLink(x.p)"><X :size="15" /></button>
+                  <button v-if="x.p && (linkMode === 'custom' || x.p.origin === 'auto')" type="button" class="ix-icon-button" aria-label="删除线路" title="删除" @click="dropLink(x.p)"><X class="ob-action-icon" aria-hidden="true" /></button>
                 </li>
                 <li v-if="!linkRows.length" class="ob-warn">还没有线路：它和别的中转不通</li>
               </ul>
@@ -597,7 +597,7 @@ const changes = computed(() => (data.value?.draft?.changes || []).filter(c => c.
               <template v-if="riders.length">
                 <button v-for="r in riders" :key="r.serverId" type="button" class="m3-rel" @click="emit('open', r.serverId)">
                   <span class="ob-grow"><span v-if="flagOf(r.serverId)" class="sv-flag" aria-hidden="true">{{ flagOf(r.serverId) }}</span>{{ r.name }}</span>
-                  <span class="m3-faint">{{ entryVia(lineOf('entry', r.serverId, id)?.lan, r.entry.candidates.find(c => c.relay === id)?.transport) }}</span><span class="m3-chev">›</span>
+                  <span class="m3-faint">{{ entryVia(lineOf('entry', r.serverId, id)?.lan, r.entry.candidates.find(c => c.relay === id)?.transport) }}</span><ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" />
                 </button>
               </template>
               <span v-else class="m3-faint">没有成员经它接入</span>
@@ -616,14 +616,14 @@ const changes = computed(() => (data.value?.draft?.changes || []).filter(c => c.
           <h3>访问</h3>
           <p class="m3-explain">组网默认谁都不通，靠访问规则放行。这里列出和它有关的规则，点开就能改。</p>
           <MeshFr label="它能访问">
-            <div v-for="r in canReach" :key="r.id" class="m3-rel" v-bind="rowButton(() => emit('edit', {kind: 'rule', id: r.id}))"><span class="ob-grow"><MeshSideNames v-if="r.side" :side="r.side" :nets="r.nets" :members="live" /><template v-else>它们之间互相访问</template> · {{ r.what }}<small v-if="r.note" class="m3-faint m3-block">{{ r.note }}</small></span><span class="m3-chev">›</span></div>
+            <div v-for="r in canReach" :key="r.id" class="m3-rel" v-bind="rowButton(() => emit('edit', {kind: 'rule', id: r.id}))"><span class="ob-grow"><MeshSideNames v-if="r.side" :side="r.side" :nets="r.nets" :members="live" /><template v-else>它们之间互相访问</template> · {{ r.what }}<small v-if="r.note" class="m3-faint m3-block">{{ r.note }}</small></span><ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /></div>
             <span v-if="!canReach.length" class="ob-warn">什么都访问不了</span>
-            <p class="m3-hint"><button type="button" class="ix-text-button" @click="newRule('src')">＋ 允许它访问…</button></p>
+            <p class="m3-hint"><button type="button" class="ix-text-button" @click="newRule('src')"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />允许它访问…</button></p>
           </MeshFr>
           <MeshFr label="谁能访问它">
-            <div v-for="r in reachedBy" :key="r.id" class="m3-rel" v-bind="rowButton(() => emit('edit', {kind: 'rule', id: r.id}))"><span class="ob-grow"><MeshSideNames v-if="r.side" :side="r.side" :nets="r.nets" :members="live" /><template v-else>它们之间互相访问</template> · {{ r.what }}<small v-if="r.note" class="m3-faint m3-block">{{ r.note }}</small></span><span class="m3-chev">›</span></div>
+            <div v-for="r in reachedBy" :key="r.id" class="m3-rel" v-bind="rowButton(() => emit('edit', {kind: 'rule', id: r.id}))"><span class="ob-grow"><MeshSideNames v-if="r.side" :side="r.side" :nets="r.nets" :members="live" /><template v-else>它们之间互相访问</template> · {{ r.what }}<small v-if="r.note" class="m3-faint m3-block">{{ r.note }}</small></span><ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /></div>
             <span v-if="!reachedBy.length" class="m3-faint">谁都访问不了它</span>
-            <p class="m3-hint"><button type="button" class="ix-text-button" @click="newRule('dst')">＋ 允许别人访问它…</button></p>
+            <p class="m3-hint"><button type="button" class="ix-text-button" @click="newRule('dst')"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />允许别人访问它…</button></p>
           </MeshFr>
         </section>
 

@@ -774,6 +774,16 @@ def web_event_operation_specs(event: dict[str, Any]) -> list[dict[str, Any]]:
     ts = event_ts_ms(event)
     specs: list[dict[str, Any]] = []
 
+    if typ == "presentation":
+        display = event["display"]
+        return [_operation_spec(
+            op_id="presentation:" + display["displayId"], op_type="assistant_message", action="end",
+            turn_uuid=turn_uuid, run_root_turn_uuid=run_root_turn_uuid, run_id=execution_run_uuid,
+            source="assistant", status="completed", internal=bool(event.get("internal")),
+            payload={"text": display["summary"], "presentationOnly": True, "presentations": [display],
+                     "answerSource": "runtime", "answerType": "presentation", "complete": True},
+        )]
+
     if typ == "accepted":
         task_notification = bool(event.get("taskNotification"))
         source = "task_notification" if task_notification else (event.get("source") if event.get("source") in {"telegram", "webhook", "cron", "collab"} else "user")
@@ -1034,6 +1044,8 @@ def web_event_operation_specs(event: dict[str, Any]) -> list[dict[str, Any]]:
             if execution_run_uuid:
                 spec_payload.setdefault("runId", execution_run_uuid)
             if spec["op_type"] == "assistant_message" and typ in {"cut", "final"}:
+                if typ == "final" and event.get("presentations"):
+                    spec_payload["presentations"] = event["presentations"]
                 for key in ("answerType", "answerSource", "continuationReason"):
                     if event.get(key):
                         spec_payload[key] = event[key]

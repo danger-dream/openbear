@@ -18,3 +18,21 @@ test('pinyin forms arrive with the dictionary and fill in records already loaded
   assert.equal(searchReferences('fabu')[0].id, '1');
   assert.equal(searchReferences('fblc')[0].id, '1');
 });
+
+test('streamed revisions preserve search and sizes until the title, group or length changes', async () => {
+  stopReferenceCatalog({clear: true});
+  await loadReferencePinyin();
+  const row = {key: 'chat:1', kind: 'chat', id: '1', label: '发布流程', group: '项目', bodyChars: 42};
+  applyCatalogPacket({type: 'snapshot', epoch: 'e', seq: 1, items: [row]});
+  const initial = referenceCatalog.referenceSizes;
+  const patch = (seq, changes) => applyCatalogPacket({type: 'patch', epoch: 'e', seq, previousSeq: seq - 1,
+    upserts: [{...row, revision: seq, ...changes}]});
+  patch(2, {recentTurnChars: [42]});
+  assert.equal(referenceCatalog.referenceSizes, initial);
+  assert.deepEqual(searchReferences('fblc')[0].recentTurnChars, [42]);
+  patch(3, {label: '巡检清单', group: '运维', bodyChars: 0});
+  assert.equal(searchReferences('xjqd')[0].pathText, '运维');
+  assert.equal(searchReferences('fblc').length, 0);
+  assert.equal(referenceCatalog.referenceSizes.get('chat:1::full:'), 0);
+  assert.equal(initial.get('chat:1::full:'), 42);
+});

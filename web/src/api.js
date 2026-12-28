@@ -2,6 +2,7 @@ import axios from "axios";
 import { isGateway, pageSession, requestBinding, checkSessionResponse, assertSession } from './sessionBoundary.js';
 import {uploadFilesViaHttp} from "./uploads.js";
 import {loginUrlForLocation} from "./loginRedirect.js";
+import {native} from './native/index.js';
 
 const api = axios.create({ baseURL: "/api", timeout: 30000 });
 
@@ -14,7 +15,13 @@ api.interceptors.request.use(config => {
   return config;
 });
 api.interceptors.response.use(
-  (response) => { response.config?.__sessionRelease?.(); if (isGateway() && !['/auth/mode', '/auth/password/login'].includes(response.config?.url)) assertSession(); return response; },
+  (response) => {
+    if (response.data?.ok !== false) {
+      const {method, url} = response.config || {};
+      if (method === 'patch' && url.startsWith('/settings/')) native().panel.changed?.('settings');
+      if (method !== 'get' && /^\/channels(?:\/|$)/.test(url) && !/\/(test|fetch|preview)$/.test(url)) native().panel.changed?.('models');
+    }
+    response.config?.__sessionRelease?.(); if (isGateway() && !['/auth/mode', '/auth/password/login'].includes(response.config?.url)) assertSession(); return response; },
   (error) => {
     error.config?.__sessionRelease?.();
     if (isGateway()) {
@@ -34,6 +41,11 @@ function unwrap(response) {
 }
 
 export const Api = {
+  innerApp: (data) => api.post('/inner-apps', data).then(unwrap),
+  innerAppPackage: (file, mode, packageId = '') => api.post('/inner-apps', file, {
+    params: {package: mode}, headers: {'Content-Type': 'application/octet-stream', 'X-App-Package': packageId, 'X-App-Install': mode === 'install' ? 'confirm' : 'preview'},
+  }).then(unwrap),
+  innerAppDownload: (data) => api.post('/inner-apps', {...data, action: 'export'}, {responseType: 'blob'}).then(unwrap),
   authMode: () => api.get('/auth/mode').then(unwrap),
   passwordLogin: (username, password) => api.post('/auth/password/login', {username, password}).then(unwrap),
   changePassword: (data) => api.post('/auth/password/change', data).then(unwrap),
@@ -41,7 +53,7 @@ export const Api = {
   logout: () => api.post('/auth/logout', {}).then(unwrap),
   authSessions: () => api.get("/auth/sessions").then(unwrap),
   revokeAuthSession: (sessionId) => api.delete(`/auth/sessions/${encodeURIComponent(sessionId)}`).then(unwrap),
-  loginStart: (secret) => api.post("/auth/login/start", { secret }).then(unwrap),
+  loginStart: () => api.post("/auth/login/start", {}).then(unwrap),
   loginStatus: (requestUuid) => api.get(`/auth/login/status/${requestUuid}`).then(unwrap),
   consumeLogin: (requestUuid) => api.post(`/auth/login/consume/${requestUuid}`).then(unwrap),
 
@@ -106,7 +118,12 @@ export const Api = {
   // at once; serverNodeUpdateRun follows it, relays one at a time after the rest.
   updateServerNodes: () => api.post('/servers/node-update', {}, {timeout: 120000}).then(unwrap),
   serverNodeUpdateRun: () => api.get('/servers/node-update').then(unwrap),
+  nodePackages: () => api.get('/servers/node-release/packages').then(unwrap),
+  prepareNodePackage: name => api.post('/servers/node-release/prepare', {name}, {timeout: 650000}).then(unwrap),
+  importNodePackage: (data, pin) => api.post('/servers/node-release/import', data, {headers: {'X-Manifest-SHA256': pin}, timeout: 300000}).then(unwrap),
   checkNodeRelease: () => api.post('/servers/node-release/check', {}, {timeout: 60000}).then(unwrap),
+  checkClientRelease: () => api.post('/servers/client-update/check', {}, {timeout: 60000}).then(unwrap),
+  prepareServerClients: devices => api.post('/servers/client-update', {devices}, {timeout: 240000}).then(unwrap),
   pushServerNodeUrl: () => api.post('/servers/node-url', {}, {timeout: 120000}).then(unwrap),
   renewServer: (id) => api.post(`/servers/${encodeURIComponent(id)}/renew`, {}).then(unwrap),
   // This period's traffic as the provider shows it: {used} or {remaining} in bytes.
@@ -126,6 +143,7 @@ export const Api = {
   compactServerStorage: () => api.post('/servers/storage/compact', {}, {timeout: 600000}).then(unwrap),
   refreshLatencyDirectory: () => api.post('/servers/latency/refresh', {}, {timeout: 60000}).then(unwrap),
   serverFiles: (id, path) => api.get(`/servers/${encodeURIComponent(id)}/files`, {params: {path}, timeout: 60000}).then(unwrap),
+  serverFileAccessGuide: id => api.post(`/servers/${encodeURIComponent(id)}/files/access-guide`, {}, {timeout: 35000}).then(unwrap),
   uploadServerFile: (id, path, file, {overwrite = false, onProgress} = {}) => api.post(`/servers/${encodeURIComponent(id)}/files/upload`, file,
     {params: {path, ...(overwrite ? {overwrite: 1} : {})}, headers: {'Content-Type': 'application/octet-stream'}, timeout: 0, onUploadProgress: onProgress}).then(unwrap),
   serverFileOp: (id, data) => api.post(`/servers/${encodeURIComponent(id)}/files/op`, data).then(unwrap),
@@ -171,6 +189,9 @@ export const Api = {
 
   conversations: (params = {}) => api.get("/conversations", { params }).then(unwrap),
   conversationDefaults: (params = {}) => api.get("/conversations/defaults", { params }).then(unwrap),
+  workDevice: (params) => api.get('/work-device', {params}).then(unwrap),
+  setWorkDevice: (scope, override) => api.put('/work-device', {...scope, override}).then(unwrap),
+  workDirectories: (scope, device, signal) => api.post('/work-device/directories', {...scope, ...device}, {signal}).then(unwrap),
   createConversation: (data = {}) => api.post("/conversations", data).then(unwrap),
   updateConversation: (uuid, data = {}) => api.patch(`/conversations/${encodeURIComponent(uuid)}`, data).then(unwrap),
   generateConversationTitle: (uuid) => api.post(`/conversations/${encodeURIComponent(uuid)}/title/generate`, {}, { timeout: 0 }).then(unwrap),
@@ -377,6 +398,7 @@ export const Api = {
   updateConversationProperties: (uuid, data) => api.put(`/conversations/${encodeURIComponent(uuid)}/properties`, data).then(unwrap),
 
   systemRestart: (data = {}) => api.post("/system/restart", data).then(unwrap),
+  clientInstallers: (refresh = false) => api.get('/client/installers', {params: refresh ? {check: 1} : {}, timeout: 90000}).then(unwrap),
   systemVersion: () => api.get("/system/version").then(unwrap),
   systemUpdate: (data = {}) => api.post("/system/update", data, { timeout: 60000 }).then(unwrap),
   ackSystemUpdate: (data = {}) => api.post("/system/update/ack", data).then(unwrap),

@@ -165,6 +165,18 @@ func startOutput(ctx context.Context, stop context.CancelCauseFunc, w io.Writer)
 		if cause == io.EOF || cause == errPipe {
 			return
 		}
+		if cause == errRetrySoftware {
+			_ = status(ctx, object{"t": retrySoftware}).writeTo(w)
+			return
+		}
+		if cause == errRealOutput {
+			_ = status(ctx, object{"t": releaseVirtual}).writeTo(w)
+			return
+		}
+		if cause == errMissingDisplay {
+			_ = status(ctx, object{"t": requestDisplay}).writeTo(w)
+			return
+		}
 		if cause != errLocal {
 			_ = failure(ctx, cause.Error()).writeTo(w)
 		}

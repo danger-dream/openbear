@@ -84,21 +84,22 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* Own these styles: SettingsView's scoped button rules do not reach child content. */
-.device-notifications { overflow: hidden; margin: 0 0 14px; border: 1px solid var(--ob-border); border-radius: 12px; background: var(--ob-surface); }
-.device-notifications__heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--ob-border); background: var(--ob-hover); }
-.device-notifications__heading h3 { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ob-text-strong); font-size: 13px; font-weight: 600; }
+.device-notifications { overflow: hidden; margin: 0 0 36px; border: 1px solid var(--ob-border-soft); border-radius: 16px; background: var(--ob-sidebar); }
+.device-notifications__heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 16px 20px 0; }
+.device-notifications__heading h3 { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ob-text-strong); font-size: 16px; font-weight: 600; }
 .device-notifications__state { flex-shrink: 0; padding: 3px 8px; border: 1px solid var(--ob-border); border-radius: 4px; color: var(--ob-text-subtle); background: var(--ob-surface-soft); font-size: 11px; line-height: 1.4; }
 .device-notifications__state.is-enabled { border-color: rgb(var(--ob-success-rgb) / 0.2); color: var(--ob-success); background: rgb(var(--ob-success-rgb) / 0.08); }
-.device-notifications__body { padding: 16px 17px 13px; }
+.device-notifications__body { padding: 12px 20px 16px; }
 .device-notifications__main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 24px; }
 .device-notifications__copy { min-width: 0; }
-.device-notifications p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--ob-text); overflow-wrap: anywhere; }
+.device-notifications p { margin: 0; font-size: 13px; line-height: 1.65; color: var(--ob-text); overflow-wrap: anywhere; }
 .device-notifications p.device-notifications__hint { margin-top: 4px; color: var(--ob-text-subtle); }
 .device-notifications__actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .device-notifications__button { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 4px 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ob-chat-subtle); font-family: inherit; font-size: 12px; font-weight: 400; line-height: 1.5; white-space: nowrap; cursor: pointer; transition: background-color .14s ease, border-color .14s ease, box-shadow .14s ease, opacity .14s ease; }
-.device-notifications__button.is-primary { border-color: transparent; background: var(--ob-chat-selected); color: var(--ob-chat-text); font-weight: 500; }
-.device-notifications__button:hover:not(:disabled) { border-color: transparent; background: var(--ob-chat-hover); color: var(--ob-chat-text); }
-.device-notifications__button:active:not(:disabled) { background: var(--ob-chat-selected); }
+.device-notifications__button.is-primary { border-color: transparent; background: var(--ob-chat-button); color: var(--ob-chat-button-text); font-weight: 500; }
+.device-notifications__button:not(.is-primary):hover:not(:disabled) { border-color: transparent; background: var(--ob-chat-hover); color: var(--ob-chat-text); }
+.device-notifications__button.is-primary:hover:not(:disabled) { opacity: .87; }
+.device-notifications__button:active:not(:disabled) { opacity: .74; }
 .device-notifications__button:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
 .device-notifications__button:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 .device-notifications p.device-notifications__notice { margin-top: 12px; color: var(--ob-warning); }
@@ -108,9 +109,9 @@ onBeforeUnmount(() => {
 .device-notifications__footnote p { color: var(--ob-text-subtle); font-size: 11px; }
 .device-notifications__footnote p + p { margin-top: 4px; }
 @media (max-width: 760px) {
-  .device-notifications { border-radius: 12px; }
-  .device-notifications__heading { padding: 12px 13px; }
-  .device-notifications__body { padding: 13px; }
+  .device-notifications { margin-bottom: 24px; }
+  .device-notifications__heading { padding: 14px 14px 0; }
+  .device-notifications__body { padding: 12px 14px; }
   .device-notifications__main { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .device-notifications__actions { justify-content: flex-start; }
   .device-notifications__button { min-height: 40px; }

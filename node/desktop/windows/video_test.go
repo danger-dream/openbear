@@ -10,6 +10,17 @@ import (
 	"time"
 )
 
+func TestDuplicationRequiresTargetOutput(t *testing.T) {
+	// The default adapter can have one attached output, but not the selected one.
+	target := monitor{handle: 2}
+	if target.matchesOutput(1, true) || target.matchesOutput(2, false) || (monitor{}).matchesOutput(0, true) {
+		t.Fatal("must stay on GDI when the adapter cannot confirm the selected display")
+	}
+	if !target.matchesOutput(2, true) {
+		t.Fatal("cannot recover to the selected display")
+	}
+}
+
 func TestVideoSpecs(t *testing.T) {
 	cfg := message{FPS: 30, Kbps: 4500, Height: 1080}
 	for _, tt := range [][4]int{{1024, 768, 1024, 768}, {2560, 1440, 1920, 1080}, {1921, 1081, 1920, 1080}, {1365, 767, 1364, 766}} {
@@ -96,9 +107,67 @@ func TestNoNextAUD(t *testing.T) {
 	}
 }
 
+func TestDesktopProbeAfterTimeout(t *testing.T) {
+	var p desktopProbe
+	now := time.Unix(1, 0)
+	pixels := []byte{1, 2, 3, 4}
+	if !p.due(now, false) || !p.sample(now, pixels) {
+		t.Fatal("missing first frame on a headless desktop")
+	}
+	now = now.Add(time.Second)
+	if !p.due(now, false) || p.sample(now, pixels) || p.due(now.Add(50*time.Millisecond), false) {
+		t.Fatal("static desktop needs sparse checks without duplicate frames")
+	}
+	if !p.due(now.Add(50*time.Millisecond), true) {
+		t.Fatal("refresh must read current pixels, not resend a frozen texture")
+	}
+	for i := range 30 {
+		now = now.Add(time.Second / 30)
+		if i == 0 {
+			now = now.Add(200 * time.Millisecond)
+		}
+		pixels[1]++ // The DIB is reused by each grab.
+		if !p.due(now, false) || !p.sample(now, pixels) {
+			t.Fatalf("lost desktop update %d during continuous DXGI timeouts", i)
+		}
+	}
+	p.presented(now)
+	if p.due(now.Add(100*time.Millisecond), false) || now.Before(p.activeUntil) {
+		t.Fatal("DXGI recovered but GDI kept polling at frame rate")
+	}
+	now = now.Add(time.Second)
+	if !p.due(now, false) || !p.sample(now, pixels) {
+		t.Fatal("old GDI baseline hid a change following DXGI recovery")
+	}
+}
+
 func TestCaptureWait(t *testing.T) {
 	period := time.Second / 30
 	if captureTimeout(period, period, false, false, false) != 8 || captureTimeout(period, period, true, false, false) != 24 || captureTimeout(period, 5*time.Millisecond, true, true, false) != 5 || captureTimeout(period, period, true, false, true) != 1 {
 		t.Fatal("motion must retain cadence; idle acquisition must respect refinement and IDR deadlines")
+	}
+}
+
+func TestDesktopIdleComparisonAndRetry(t *testing.T) {
+	var p desktopProbe
+	now := time.Now()
+	if !p.retry(now) || p.retry(now.Add(time.Second)) || !p.retry(now.Add(2*time.Second)) {
+		t.Fatal("duplication must retry without polling every frame")
+	}
+	mapped := []byte{1, 2, 3, 255, 9, 9, 9, 9, 4, 5, 6, 255, 9, 9, 9, 9}
+	pixels := []byte{1, 2, 3, 0, 4, 5, 6, 0}
+	for i := range 3 {
+		now = now.Add(time.Second)
+		p.presented(now)
+		p.matchesLast(pixels, mapped, 1, 2, 8)
+		if p.sample(now.Add(400*time.Millisecond), pixels) {
+			t.Fatalf("healthy desktop switched to fallback: %d", i)
+		}
+	}
+	p.presented(now)
+	pixels[4]++
+	p.matchesLast(pixels, mapped, 1, 2, 8)
+	if !p.sample(now.Add(time.Second), pixels) {
+		t.Fatal("missed one desktop change before the first probe")
 	}
 }

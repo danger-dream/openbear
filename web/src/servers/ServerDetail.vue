@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import { Copy, Ellipsis, FolderOpen, Monitor as DesktopIcon, Pencil, SquareTerminal, Zap } from '@lucide/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Box, ChromeFilled, CopyDocument, Cpu, Film, Guide, Memo, Monitor, MoreFilled } from '@element-plus/icons-vue';
+import { Box, ChromeFilled, Cpu, Film, Guide, Memo, Monitor } from '@element-plus/icons-vue';
 import { Api } from '../api.js';
+import { useCurrentDevice } from '../workDevice.js';
 import { ok, relativeTime, timeLabel } from '../instances/instanceHelpers.js';
 import InstallCommand from './InstallCommand.vue';
 import InstallProgress from './InstallProgress.vue';
@@ -11,6 +13,7 @@ import { needsDesktopCheck } from './desktopPage.js';
 import PlatformMark from './PlatformMark.vue';
 import ServerJobs from './ServerJobs.vue';
 import BrowserUpdate from './BrowserUpdate.vue';
+import ClientUpdates from './ClientUpdates.vue';
 import {browserRestartFeedback} from './browserStatus.js';
 import {stopWorkConfirmation, stopWorkWarning, stopWorkFailure} from './stopWork.js';
 import MeshCard from './mesh/MeshCard.vue';
@@ -52,6 +55,7 @@ const browser = ref(null), browserOpen = ref(false), browserForm = reactive({mod
 let alive = true, generation = 0, installTimer, browserTimer, browserRequest = 0;
 
 const s = computed(() => props.item);
+const currentDevice = useCurrentDevice();
 const state = computed(() => !s.value.node ? 'none' : s.value.live ? 'online' : 'offline');
 const stateTone = {online: 'ok', offline: 'bad', none: 'off'};
 const stateLabel = {online: '在线', offline: '离线', none: '未安装节点'};
@@ -459,8 +463,9 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
         <div class="ix-hero-text">
           <div class="instance-row-heading"><h2>{{ s.name }}<PlatformMark :item="s" /></h2><span class="ob-dot" :data-tone="stateTone[state]">{{ stateLabel[state] }}</span></div>
           <p class="sv-hero-meta">
+            <span v-if="currentDevice?.enrolledAtMs && currentDevice.serverId === s.id && currentDevice.enrolledAtMs === s.node?.enrolledAtMs" class="pb-tag">当前电脑</span>
             <span v-if="regionName(s.region)">{{ regionName(s.region) }}</span>
-            <button v-if="address" type="button" class="sv-copy mono" title="复制 IP" @click="copy(address, ' IP')">{{ address }}<el-icon><CopyDocument /></el-icon></button>
+            <button v-if="address" type="button" class="sv-copy mono" title="复制 IP" @click="copy(address, ' IP')">{{ address }}<Copy class="ob-action-icon" aria-hidden="true" /></button>
             <span v-if="live">已运行 {{ uptime(live.uptime) }}</span>
             <span v-else-if="state === 'offline' && s.node.lastSeenAtMs">最后在线 {{ relativeTime(s.node.lastSeenAtMs, now) }}</span>
             <span v-if="!address && s.local">主控所在服务器</span>
@@ -472,23 +477,23 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
         </div>
         <div class="instance-actions sv-hero-actions">
           <el-button v-if="canDesktop" type="primary" :tag="DesktopLink" :item="s">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2" /><path d="M8 21h8M12 17v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>查看桌面
+            <DesktopIcon class="ob-action-icon sv-act-icon" aria-hidden="true" />查看桌面
           </el-button>
           <el-button v-else-if="needsDesktopCheck(s)" :tag="DesktopLink" :item="s" title="更新节点后检测图形桌面">检测桌面</el-button>
           <el-button v-if="canTerminal" :type="canDesktop ? 'default' : 'primary'" @click="emit('terminal', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2" /><path d="m7 9 3 3-3 3m5 0h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>终端
+            <SquareTerminal class="ob-action-icon sv-act-icon" aria-hidden="true" />终端
           </el-button>
           <el-button v-if="canExec" @click="emit('files', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" /></svg>文件
+            <FolderOpen class="ob-action-icon sv-act-icon" aria-hidden="true" />文件
           </el-button>
           <el-button v-if="canExec" class="sv-hide-narrow" @click="emit('batch', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" /></svg>执行命令
+            <Zap class="ob-action-icon sv-act-icon" aria-hidden="true" />执行命令
           </el-button>
           <el-button class="sv-hide-narrow" @click="emit('edit', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>编辑
+            <Pencil class="ob-action-icon sv-act-icon" aria-hidden="true" />编辑
           </el-button>
           <el-dropdown trigger="click" :disabled="Boolean(busy)" @command="more">
-            <el-button class="ix-more" aria-label="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
+            <el-button class="ix-more" aria-label="更多操作"><Ellipsis class="ob-action-icon" aria-hidden="true" /></el-button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item v-if="canDesktop" command="desktop" class="sv-only-narrow">查看桌面</el-dropdown-item>
@@ -522,6 +527,7 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
       <el-button v-if="caps.exec !== false" size="small" :loading="busy === 'update'" @click="updateNode">更新</el-button>
       <el-button v-else size="small" @click="showInstall = true">安装命令</el-button>
     </div>
+    <ClientUpdates v-if="s.node?.client" single :items="[s]" :now="now" @changed="emit('changed')" />
     <div v-if="joinPending" class="pb-notice sv-join" role="status" data-join-pending>
       <span v-if="joinPending.name">这台机器通过注册码「{{ joinPending.code }}」接入，机器 ID 和主机名与「{{ joinPending.name }}」相同：可能是它重装后重新接入，也可能是从同一模板克隆的另一台。请确认。</span>
       <span v-else>这台机器通过注册码「{{ joinPending.code }}」接入时，和一台已删除的服务器像是同一台。请确认是否保留。</span>

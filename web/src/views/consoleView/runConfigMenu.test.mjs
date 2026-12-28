@@ -50,7 +50,7 @@ const sampleModels = [
 function chipHarness(overrides = {}) {
 	const calls = [];
 	const context = vm.createContext({
-		computed, ref, watch, phone: ref(false), scheduleRunConfigPosition() {}, fmtTokens, modelDefaultThinking, modelLabel, modelShortLabel, thinkingLabel,
+		desktopClient: false, computed, ref, watch, phone: ref(false), scheduleRunConfigPosition() {}, fmtTokens, modelDefaultThinking, modelLabel, modelShortLabel, thinkingLabel,
 		defineProps: (schema) => shallowReactive({
 			...Object.fromEntries(Object.entries(schema).map(([key, spec]) => [key, typeof spec.default === "function" ? spec.default() : spec.default])),
 			modelMenuOpen: false,
@@ -129,7 +129,8 @@ test("desktop context adds the existing-style ring before its numbers without ch
 		if (tone) assert.ok(html.includes(`run-config-context-ring ${tone}`));
 		assert.ok(html.indexOf('data-icon="zap"') < html.indexOf('class="run-config-context-ring'));
 		assert.ok(html.indexOf('class="run-config-context-ring') < html.indexOf(label));
-		assert.ok(html.includes("GPT-6 Astra") && html.includes("极高") && html.includes("滑窗压缩"));
+		assert.ok(html.includes("GPT-6 Astra") && html.includes("极高"));
+		assert.doesNotMatch(html, /run-config-chip-strategy|滑窗压缩/);
 	}
 	assert.match(source, /\.run-config-context-ring\s*\{[^}]*display:\s*inline-block\s*;/);
 	assert.match(source, /@media \(max-width: 760px\)[\s\S]*?\.run-config-chip-meta \{ display: none; \}/);
@@ -333,11 +334,11 @@ test("model property icons use official local Lucide SVGs with their license and
 	assert.match(fs.readFileSync(new URL("../../assets/model-icons/README.md", import.meta.url), "utf8"), /5d592a96aaeb4a3a09ffd8134f8f5ed878c9a0c5/);
 });
 
-test("collapsed model button exposes the shared compression mode without losing model, thinking, Fast or tokens", async () => {
+test("collapsed model button only labels summary mode visually, retaining accessible strategy, thinking, Fast and tokens", async () => {
 	const ch = chipHarness({ modelMenuOpen: false, contextStrategy: "sliding_window", currentFast: true, contextDisplay: "216K / 300K" });
 	let html = await ch.renderChip();
 	assert.match(html, /class="run-config-chip-model">GPT-6 Astra</);
-	assert.match(html, /class="run-config-chip-strategy" aria-label="上下文压缩：滑动窗口">滑窗压缩</);
+	assert.doesNotMatch(html, /run-config-chip-strategy|滑窗压缩/);
 	const button = html.match(/^<button[^>]*>/)[0];
 	assert.match(button, /aria-label="运行配置"/);
 	assert.match(button, /aria-description="上下文压缩：滑动窗口，思考强度：极高，Fast 模式已开启"/);
@@ -364,16 +365,15 @@ test("collapsed status row follows effective thinking and Fast, omitting off sta
 	assert.doesNotMatch(html, /run-config-chip-status/);
 });
 
-test("collapsed strategy label appends compact count only when greater than zero", async () => {
+test("collapsed model selector leaves compaction counts to the usage summary for both strategies", async () => {
 	const ch = chipHarness({ modelMenuOpen: false, contextStrategy: "sliding_window", contextUsage: { known: true, compactionCount: 0 } });
 	let html = await ch.renderChip();
-	assert.match(html, /class="run-config-chip-strategy" aria-label="上下文压缩：滑动窗口">滑窗压缩</);
+	assert.doesNotMatch(html, /run-config-chip-strategy|滑窗压缩/);
 	ch.bindings.props.contextUsage = { known: true, compactionCount: 2 };
-	html = await ch.renderChip();
-	assert.match(html, /class="run-config-chip-strategy" aria-label="上下文压缩：滑动窗口，已压缩 2 次">滑窗压缩·2</);
+	assert.equal(await ch.renderChip(), html);
 	ch.bindings.props.contextStrategy = "model_summary";
 	html = await ch.renderChip();
-	assert.match(html, /class="run-config-chip-strategy" aria-label="上下文压缩：模型摘要，已压缩 2 次">摘要压缩·2</);
+	assert.match(html, /class="run-config-chip-strategy" aria-label="上下文压缩：模型摘要">摘要压缩</);
 });
 
 const viewSource = fs.readFileSync(new URL("./ConsoleView.vue", import.meta.url), "utf8");

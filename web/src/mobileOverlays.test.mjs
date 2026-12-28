@@ -103,13 +103,14 @@ test('management and mobile asset overlays independently reserve landscape safe 
 
 test('native history navigation closes stale sidebar/menu but still applies the requested route', () => {
   const app = read('./App.vue');
+  const page = app.match(/function routePage\(url\) \{[\s\S]*?\n\}/)?.[0];
   const fn = app.match(/function handleHistoryNavigation\(\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(fn);
   const calls=[];
   const context=vm.createContext({closeSidebar:()=>calls.push('sidebar'),closeConversationMenu:()=>calls.push('menu'),applyRouteFromLocation:()=>calls.push('route'),
-    window:{history:{state:{openbearRoutePosition:0},go:()=>calls.push('go')},location:{pathname:'/docs',search:''}},
+    URL,window:{history:{state:{openbearRoutePosition:0},go:()=>calls.push('go')},location:{pathname:'/docs',search:'',href:'https://example.invalid/docs'}},
     ROUTE_POSITION:'openbearRoutePosition',restoringPosition:null,navigationSequence:0,historyNavigationPending:false,routePosition:1,routeLocation:'/chat',active:{value:'console'},pathToPage:{'/docs':'docs'}});
-  vm.runInContext(fn+'\nhandleHistoryNavigation();',context);
+  vm.runInContext(page+'\n'+fn+'\nhandleHistoryNavigation();',context);
   assert.deepEqual(calls,['sidebar','menu','route']);
   assert.match(app,/addEventListener\("popstate", handleHistoryNavigation\)/);
   assert.match(app,/removeEventListener\("popstate", handleHistoryNavigation\)/);

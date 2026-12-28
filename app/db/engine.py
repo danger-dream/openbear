@@ -66,6 +66,7 @@ class DB:
         await migrate_agent_continuity(self._conn)
         await self._conn.executescript(_SCHEMA)
         await self._migrate_memory_document_order()
+        await self._add_column_if_missing("web_work_devices", "as_system", "as_system INTEGER NOT NULL DEFAULT 0 CHECK(as_system IN (0,1))")
         await self._add_column_if_missing("collab_requests", "from_tool_call_id", "from_tool_call_id TEXT NOT NULL DEFAULT ''")
         await self._add_column_if_missing("collab_requests", "authorization_json", "authorization_json TEXT NOT NULL DEFAULT ''")
         for name in ("kind", "subject_json", "verdict", "subject_changed", "related_request_uuid"):

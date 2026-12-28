@@ -10,12 +10,19 @@
 	--work-sweep-strong: var(--ob-process-sweep-strong);
 }
 .conversation-work {
-	--work-muted: var(--ob-text-muted);
+	--work-row-gap: 6px;
+	--work-icon-size: 15px;
+	--work-row-height: 26px;
+	--work-inline-gap: 8px;
+	--work-muted: var(--ob-text-subtle);
 	--work-faint: var(--ob-text-muted);
 	--work-summary-rule: var(--ob-border-soft);
-	--work-panel-rule: var(--ob-border-soft);
+	--work-panel-rule: var(--ob-border);
 	--work-panel: var(--ob-surface);
 	--work-detail-text: var(--ob-text-subtle);
+}
+@media (max-width: 760px), (hover: none) {
+	.conversation-work { --work-inline-gap: 5px; --work-row-height: 36px; }
 }
 .work-status-sweep {
 	display: inline-block;
@@ -45,4 +52,11 @@ html.dark .work-status-sweep::after {
 	/* This is an explicit execution-state cue, not decorative movement.
 	   Reduce its speed without removing the requested running indication. */
 	.work-status-sweep::after { animation-duration: 4s; }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+	::highlight(ob-ink-new) { color: rgb(var(--ob-text-strong-rgb) / .23); text-shadow: 0 0 3px rgb(var(--ob-text-strong-rgb) / .45); }
+	::highlight(ob-ink-soft) { color: rgb(var(--ob-text-strong-rgb) / .49); text-shadow: 0 0 2px rgb(var(--ob-text-strong-rgb) / .32); }
+	::highlight(ob-ink-clear) { color: rgb(var(--ob-text-strong-rgb) / .73); text-shadow: 0 0 1px rgb(var(--ob-text-strong-rgb) / .18); }
+	::highlight(ob-ink-set) { color: rgb(var(--ob-text-strong-rgb) / .9); }
 }

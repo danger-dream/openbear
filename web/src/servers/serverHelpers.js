@@ -104,7 +104,17 @@ const ERRORS = {
   invalid_node_url: '接入地址格式不正确，应为 https://域名 这样的地址。',
   node_url_requires_https: '公网地址必须使用 https；只有内网或本机地址可以用 http。',
   node_binary_missing: '没有可用的节点程序：本地没有构建，也没能从 GitHub 获取。请在「设置」里检查节点程序。',
-  node_download_failed: '没能从 GitHub 下载这台服务器所需的节点程序，请稍后重试。',
+  node_download_failed: '主控没有校验通过的节点程序。请在「服务器设置 → 接入 → 管理离线包」中重新下载或导入。',
+  node_backup_too_old: '主控只有较旧的备用包，未替换当前节点。请下载或导入较新的版本。',
+  node_package_changed: '节点或安装包在准备期间发生变化，请刷新后重试。',
+  node_manifest_invalid: '清单无效或与当前主控不兼容，请使用对应节点版本的 manifest.json。',
+  node_manifest_unavailable: '这个版本已撤回或不在允许的版本范围内。',
+  node_manifest_conflict: '同版本清单与主控记录不一致，未覆盖。请核对清单来源。',
+  node_manifest_untrusted: '主控还没有这版清单，请填写从可信来源取得的清单 SHA-256。',
+  node_manifest_mismatch: '清单与填写的 SHA-256 不一致，未导入。',
+  node_package_wrong_file: '清单中没有这个文件，请选择对应版本的节点程序。',
+  node_package_mismatch: '节点程序的大小或校验值与清单不一致，未导入。',
+  node_cache_write_failed: '主控写入离线包失败，请检查磁盘空间和目录权限。',
   node_install_running: '正在安装，请等待完成。',
   install_command_failed: '安装命令执行失败，请查看下方的安装输出。',
   install_timeout: '安装超时（5 分钟），请检查服务器能否访问节点接入地址。',
@@ -343,8 +353,6 @@ const ERRORS = {
   bench_internal: '评测出错了，可以看看运行日志。',
   package_missing: '主控缺少这个评测包，可能需要更新主控。',
   package_invalid: '主控上的评测包文件和清单对不上，没有使用。',
-  download_failed: '主控没能下载评测用到的程序，请检查主控能否访问下载地址。',
-  checksum_mismatch: '下载的评测程序校验不通过，已丢弃。',
 };
 // linux, darwin or windows: what the node reports, else what SSH found.
 export const platformOf = item => item?.node?.info?.platform || item?.ssh?.platform || 'linux';

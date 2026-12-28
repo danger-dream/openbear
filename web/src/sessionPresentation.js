@@ -26,7 +26,9 @@ export function describeSessionUserAgent(userAgent = "") {
   }
 
   let browser = "未知浏览器";
-  if (/Edg\//i.test(ua)) browser = `Edge${majorVersion(ua, /Edg\/(\d+)/i)}`;
+  const desktop = /\bOpenBearDesktop\/([\w.-]+)/i.exec(ua);
+  if (desktop) browser = `OpenBear Desktop ${desktop[1]}`;
+  else if (/Edg\//i.test(ua)) browser = `Edge${majorVersion(ua, /Edg\/(\d+)/i)}`;
   else if (/OPR\//i.test(ua)) browser = `Opera${majorVersion(ua, /OPR\/(\d+)/i)}`;
   else if (/CriOS\//i.test(ua)) browser = `Chrome${majorVersion(ua, /CriOS\/(\d+)/i)}`;
   else if (/Chrome\//i.test(ua)) browser = `Chrome${majorVersion(ua, /Chrome\/(\d+)/i)}`;

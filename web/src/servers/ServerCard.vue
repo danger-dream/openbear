@@ -5,9 +5,11 @@ import DesktopLink from './DesktopLink.vue';
 import PlatformMark from './PlatformMark.vue';
 import { nodeStateTag } from './nodeVersions.js';
 import { CELL_ICONS, latencyTone, lossText, lossTone, ms, pingTitle } from './detail/detailHelpers.js';
+import ProbeBadges from './ProbeBadges.vue';
+import ProbeSpark from './ProbeSpark.vue';
 import PingStrip from './PingStrip.vue';
 import { useVisible } from './detail/useVisible.js';
-import { addressNetworks, asnText, bytes, canDesktop as checkDesktop, daysLeft, flag, percent, platformOf, rate, regionName, routeView, sparkPath, tone, unlockServices } from './serverHelpers.js';
+import { addressNetworks, asnText, bytes, canDesktop as checkDesktop, daysLeft, flag, percent, platformOf, rate, regionName, tone } from './serverHelpers.js';
 
 // A server on the board: its name with what needs attention beside it, then its figures as pairs in two
 // aligned columns (name on the left, value on the right, a bar under those that fill up), and what it is
@@ -52,7 +54,6 @@ function pair(used, limit) {
 }
 const steal = computed(() => m.value && m.value.steal >= 5 ? Math.round(m.value.steal) : 0);
 const versionTag = computed(() => nodeStateTag(props.item.node));
-const routes = computed(() => (routeView(props.item.node)?.carriers || []).filter(c => c.line));
 const canTerminal = computed(() => state.value === 'online' && props.item.node.caps?.terminal !== false);
 const canDesktop = computed(() => state.value === 'online' && checkDesktop(props.item));
 // The first address's ASN and operator; the title has each address's.
@@ -61,16 +62,7 @@ const network = computed(() => {
   const asn = asnText(list.find(e => e.asn || e.org));
   return asn ? {asn, title: list.map(e => `IPv${e.family} ${e.ip} · ${asnText(e) || '运营商未知'}`).join('\n')} : null;
 });
-const unlock = computed(() => {
-  const found = unlockServices(props.item.node, props.item.profile?.region);
-  if (!found) return null;
-  const at = `检测于 ${relativeTime(found.at, props.now)}`;
-  return {...found, items: found.items.map(s => ({...s, title: `${s.label}\n${at}`}))};
-});
 const span = seconds => { const d = Math.floor(seconds / 86400), h = Math.floor(seconds / 3600); return d ? `${d} 天` : h ? `${h} 小时` : `${Math.max(1, Math.floor(seconds / 60))} 分钟`; };
-// Each direction on its own scale, with room above its peak: they sit in cells of their own, beside their figures.
-const spark = values => values?.length > 1 ? sparkPath(values, 100, 14, Math.max(1, ...values) * 1.25) : '';
-
 // The pairs, row by row: each cell {key, label, value} with what it has of note, bar, tone, title, spark and strip.
 const cells = computed(() => {
   const live = m.value, i = info.value, t = traffic.value, rows = [];
@@ -95,8 +87,8 @@ const cells = computed(() => {
   ]);
   const s = sparkNow.value;
   rows.push([
-    {key: 'rx', label: '下行', value: live ? rate(live.net.rxRate) : '—', spark: live ? spark(s?.rx) : ''},
-    {key: 'tx', label: '上行', value: live ? rate(live.net.txRate) : '—', spark: live ? spark(s?.tx) : ''},
+    {key: 'rx', label: '下行', value: live ? rate(live.net.rxRate) : '—', spark: live && s?.rx},
+    {key: 'tx', label: '上行', value: live ? rate(live.net.txRate) : '—', spark: live && s?.tx},
   ]);
   rows.push([
     {key: 'rxSum', label: '本期下行', value: t ? bytes(t.rx) : '—'},
@@ -123,7 +115,6 @@ const marks = computed(() => [
   steal.value && {key: 'steal', icon: 'steal', tone: steal.value >= 20 ? 'bad' : 'warn', text: `steal ${steal.value}%`, title: `steal ${steal.value}%：CPU 被宿主机其他虚拟机占用的比例，持续偏高说明母鸡超售`},
 ].filter(Boolean));
 const statusText = computed(() => state.value === 'online' ? '在线' : state.value === 'offline' ? '离线' : '未安装节点');
-const hasFoot = computed(() => Boolean(price.value || props.item.profile.group || props.item.profile.tags?.length || routes.value.length || unlock.value));
 </script>
 <template>
   <article ref="root" class="pb-card" :data-state="state" tabindex="0" role="button" :aria-label="`${item.name} 详情`" @click="emit('open', item)" @keydown.enter.self="emit('open', item)">
@@ -134,43 +125,37 @@ const hasFoot = computed(() => Boolean(price.value || props.item.profile.group |
           <svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in CELL_ICONS[mk.icon]" :key="d" :d="d" /></svg></span>
         <span v-if="item.node?.joinPending" class="pb-tag" data-tone="warn" data-join-pending :title="item.node.joinPending.name ? `和「${item.node.joinPending.name}」像是同一台，打开详情确认` : '打开详情确认'">待确认接入</span>
       </span>
+      <span class="pb-status">
+        <span class="pb-dot" :data-tone="{online: 'ok', offline: 'bad', none: 'off'}[state]" :title="statusText" aria-hidden="true"></span>{{ statusText }}
+      </span>
       <DesktopLink v-if="canDesktop" :item="item" class="pb-icon pb-desktop" title="打开远程桌面" aria-label="打开远程桌面" @click.stop>
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2" /><path d="M8 21h8M12 17v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
       </DesktopLink>
-      <button v-if="canTerminal" type="button" class="pb-icon" title="打开终端" aria-label="打开终端" @click.stop="emit('terminal', item)">&gt;_</button>
-      <span class="pb-dot" :data-tone="{online: 'ok', offline: 'bad', none: 'off'}[state]" :title="statusText" aria-hidden="true"></span>
+      <button v-if="canTerminal" type="button" class="pb-icon" title="打开终端" aria-label="打开终端" @click.stop="emit('terminal', item)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="m7 8 3 3-3 3m6 0h4" /></svg>
+      </button>
     </header>
-    <button v-if="network" type="button" class="pb-asn" :title="`${network.title}\n点开看 BGP 上游`" data-network @click.stop="emit('bgp', item, $event.currentTarget)"
-      ><svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in CELL_ICONS.bgp" :key="d" :d="d" /></svg><span class="pb-asn-org">{{ network.asn }}</span></button>
+    <div v-if="network || price" class="pb-network">
+      <button v-if="network" type="button" class="pb-asn" :title="`${network.title}\n点开看 BGP 上游`" data-network @click.stop="emit('bgp', item, $event.currentTarget)"
+        ><svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in CELL_ICONS.bgp" :key="d" :d="d" /></svg><span class="pb-asn-org">{{ network.asn }}</span></button>
+      <span v-if="price" class="pb-tag" data-price>{{ price }}</span>
+    </div>
     <div v-if="item.node" class="pb-cells">
       <template v-for="(row, r) in cells" :key="r">
-        <div v-for="c in row" :key="c.key" class="pb-cell" :data-cell="c.key" :data-tone="c.tone || null" :title="c.title || null">
+        <component v-for="c in row" :key="c.key" :is="c.strip ? 'button' : 'div'" class="pb-cell" :data-cell="c.key" :data-tone="c.tone || null" :title="c.title || null"
+          :type="c.strip ? 'button' : null" :data-explain="c.strip ? `${c.label} · ${c.value}` : null" :aria-haspopup="c.strip ? 'dialog' : null">
           <span class="pb-cell-name"><svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in CELL_ICONS[c.key]" :key="d" :d="d" /></svg>{{ c.label }}<small v-if="c.note">{{ c.note }}</small></span>
           <b class="pb-cell-value">{{ c.value }}</b>
           <i v-if="c.bar != null" class="pb-cell-bar" aria-hidden="true"><b :style="{width: `${Math.min(c.bar, 100)}%`}" /></i>
           <PingStrip v-else-if="c.strip" :cells="c.strip.cells" :kind="c.strip.kind" />
-          <svg v-else-if="c.spark" class="pb-spark" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true"><path :d="c.spark" :class="c.key === 'rx' ? 'is-rx' : 'is-tx'" vector-effect="non-scaling-stroke" /></svg>
-        </div>
+          <ProbeSpark v-else-if="c.spark" :kind="c.key" :values="c.spark" />
+        </component>
       </template>
     </div>
     <template v-else>
       <p class="pb-empty">安装节点后上报运行状态 · 点击安装</p>
       <div class="pb-cells"><div class="pb-cell" data-cell="expiry" :data-tone="expiry.tone || null"><span class="pb-cell-name"><svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in CELL_ICONS.expiry" :key="d" :d="d" /></svg>到期</span><b class="pb-cell-value">{{ expiry.text }}</b></div></div>
     </template>
-    <footer v-if="hasFoot" class="pb-foot">
-      <div v-if="price || item.profile.group || item.profile.tags?.length || routes.length" class="pb-tags">
-        <span v-if="price" class="pb-tag" data-price>{{ price }}</span>
-        <span v-if="item.profile.group" class="pb-tag is-plain">{{ item.profile.group }}</span>
-        <span v-for="tag in item.profile.tags || []" :key="tag" class="pb-tag is-plain">{{ tag }}</span>
-        <span v-for="c in routes" :key="c.id" class="pb-tag sv-route-tag" :data-tier="c.tier" :data-route="c.id" :title="c.title">{{ c.name }} {{ c.line }}</span>
-      </div>
-      <p v-if="unlock" class="pb-unlock" data-unlock>
-        <span v-for="svc in unlock.items" :key="svc.id" class="sv-svc" :data-service="svc.id" :data-state="svc.state" :title="svc.title" :aria-label="svc.title"
-          :style="{'--svc': svc.color, '--svc-dark': svc.dark || svc.color}">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="svc.path" :fill-rule="svc.evenodd ? 'evenodd' : null" /></svg>
-          <b v-if="svc.mark" :data-tone="svc.mark.tone">{{ svc.mark.text }}</b>
-        </span>
-      </p>
-    </footer>
+    <ProbeBadges :item="item" :now="now" />
   </article>
 </template>

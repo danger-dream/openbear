@@ -374,6 +374,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
   const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
   const cadence = createFrameCadence();
   let decoder, codec, pending, raf = 0, deadline, failed = 0, software = false;
+  let starting = false;
   let lastRequest = -Infinity, timestamp = 0, received = 0, dropped = 0;
   const inflight = new Set();
   const timingByTs = new Map();
@@ -442,10 +443,9 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
-        onSize(w, h);
       }
-      // An isolated frame need not wait a full display interval. Coalesce
-      // backlogged decoder output rather than presenting stale pictures.
+      // Only present() may report a new picture: a queued frame may still be
+      // superseded or cancelled. An isolated frame need not wait a refresh.
       surface.push(frame, !inflight.size && !highRate());
       return true;
     }
@@ -467,7 +467,6 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
-      onSize(w, h);
     }
     surface.push(frame);
     return true;
@@ -485,6 +484,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     detach();
     const old = decoder;
     decoder = null;
+    starting = false;
     if (old && old.state !== 'closed') {
       try { old.close(); } catch {}
     }
@@ -502,8 +502,10 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
 
   function recover() {
     reset();
-    if (++failed >= 2) {
+    if (++failed === 2 && !software) {
       software = true;
+      warn('视频解码未能启动，正在尝试软件解码。');
+    } else if (failed === 3) {
       warn('H.264 解码异常，请降低画质或切换支持 H.264 的浏览器。');
     }
     keyframe();
@@ -529,7 +531,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
         canvas.height = h;
       }
       const start = performance.now();
-      context?.drawImage(frame, 0, 0, w, h);
+      context.drawImage(frame, 0, 0, w, h);
       lastPaint = performance.now();
       if (highRate()) {
         slowPaints = lastPaint - start >= 11.5 ? Math.min(6, slowPaints + 1) : Math.max(0, slowPaints - 1);
@@ -548,6 +550,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     const current = new VideoDecoder({
       output(frame) {
         if (current !== decoder) { frame.close(); return; }
+        starting = false;
         inflight.delete(frame.timestamp);
         if (fastPath(frame)) return;
         if (pending) {
@@ -571,6 +574,7 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
       error() { if (current === decoder) recover(); },
     });
     decoder = current;
+    starting = true;
     current.configure({
       codec,
       optimizeForLatency: true,
@@ -584,7 +588,11 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
     const type = inspectAccessUnit(data);
     const now = performance.now() * 1000;
     const oldest = inflight.values().next().value;
-    if (inflight.size >= 16 || now - oldest > 180000 || (type && type !== 'delta' && inflight.size > 4 && now - oldest > 90000)) {
+    // Initializing the decoder can take longer than the playback latency budget.
+    // Keep the reference chain intact until the first output, but bound a hung start.
+    if (starting) {
+      if (inflight.size >= 64 || now - oldest > 1000000) recover();
+    } else if (inflight.size >= 16 || now - oldest > 180000 || (type && type !== 'delta' && inflight.size > 4 && now - oldest > 90000)) {
       reset();
     }
     if (!type || (!decoder && type === 'delta')) {
@@ -636,7 +644,10 @@ export function videoPlayer(canvas, requestKey, onSize, warn, highRate = () => f
       const receivedFps = Math.round(received / dt);
       const { fps, rawFps, overwritten } = cadence.sample(dt);
       received = 0;
-      if (queue && performance.now() * 1000 - inflight.values().next().value > 1000000) reset();
+      if (queue && performance.now() * 1000 - inflight.values().next().value > 1000000) {
+        if (starting) recover();
+        else reset();
+      }
       if (!decoder) keyframe();
       return {
         queue,

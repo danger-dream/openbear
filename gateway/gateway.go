@@ -214,7 +214,7 @@ func (g *Gateway) servePublic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/i/") {
-		g.webhook(w, r)
+		g.publicInstance(w, r)
 		return
 	}
 	if !g.browserOrigin(w, r) {

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {ref, reactive, watch, nextTick} from 'vue';
+import {compile, computed, createSSRApp, ref, reactive, watch, nextTick} from 'vue';
+import {renderToString} from 'vue/server-renderer';
 import {parse} from '@vue/compiler-sfc';
 import postcss from 'postcss';
 
@@ -52,6 +53,36 @@ test('return-to-bottom visibility follows actual distance, including short pages
   c.scroller.value=null;c.updateScrollerOverflow();assert.equal(c.scrollerAwayFromBottom.value,false);
 });
 
+test('desktop draft growth restores a displaced locked tail once, never an unlocked reader',async()=>{
+  const {c,el}=geometry();
+  const frames=[];
+  Object.assign(c,{nextTick,props:{variant:'chat'},componentMounted:true,composerHeight:ref(162),autoScrollLocked:ref(true),scrollFrame:0,
+    window:{matchMedia:()=>({matches:false}),requestAnimationFrame:fn=>frames.push(fn)},
+    runProgrammaticScroll:fn=>fn(),scheduleActiveTurnFromScroll(){}});
+  vm.runInContext(between('function onComposerHeightChange(', 'async function focusComposer(') + between('function scheduleScrollBottom(', 'function cancelScheduledUiWork('),c);
+  c.onComposerHeightChange(165);assert.equal(frames.length,0,'already at the bottom');
+  el.clientHeight-=264;c.onComposerHeightChange(336);c.onComposerHeightChange(429);
+  assert.equal(frames.length,1);await frames.shift()();
+  assert.equal(el.scrollTop,el.scrollHeight);assert.equal(c.scrollerAwayFromBottom.value,false);
+  el.scrollTop=1000;c.onComposerHeightChange(440);c.autoScrollLocked.value=false;
+  await frames.shift()();assert.equal(el.scrollTop,1000,'unlock cancels the queued follow');
+  c.onComposerHeightChange(460);assert.equal(frames.length,0);
+});
+
+test('late media geometry follows only a locked transcript, cancelling even a queued frame on scroll-up',async()=>{
+  const {c,el}=geometry(),frames=[];
+  Object.assign(c,{nextTick,autoScrollLocked:ref(true),scrollFrame:0,window:{requestAnimationFrame:fn=>frames.push(fn)},
+    runProgrammaticScroll:fn=>fn(),scheduleActiveTurnFromScroll(){}});
+  vm.runInContext(between('function scheduleScrollBottom(', 'function cancelScheduledUiWork('),c);
+  for(const type of ['load','loadedmetadata','resize']) assert.ok(source.includes(`@${type}.capture="onTranscriptMediaLoad"`));
+  const media=tagName=>c.onTranscriptMediaLoad({target:{tagName}});
+  el.scrollHeight+=180;media('IFRAME');assert.equal(frames.length,0);
+  media('VIDEO');media('IMG');assert.equal(frames.length,1);
+  await frames.shift()();assert.equal(el.scrollTop,el.scrollHeight);
+  el.scrollTop=1200;media('VIDEO');c.autoScrollLocked.value=false;
+  await frames.shift()();media('IMG');assert.equal(el.scrollTop,1200);assert.equal(frames.length,0);
+});
+
 test('content growth is observed without moving a history reader, and observers are released on replacement',()=>{
   const {c,el}=geometry();let callback,cleanup,disconnected=false,observed;
   Object.assign(c,{ref,watch:(_target,fn)=>{callback=fn;},ResizeObserver:class{constructor(fn){this.sync=fn;c.observer=this;}observe(node){observed=node;}disconnect(){disconnected=true;}}});
@@ -89,7 +120,18 @@ test('bottom collapse reveals its own offscreen summary under a programmatic gua
   c.revealWorkSummary({});assert.equal(guards,1);
 });
 
-test('the visible reading area excludes content under the glass, including collapse navigation',()=>{
+test('expanding an interjection reveals only the covered lines and keeps its heading reachable',()=>{
+  const bounds={top:460,bottom:590};
+  const row={getBoundingClientRect:()=>bounds};
+  const scroll={scrollTop:100,contains:el=>el===row,getBoundingClientRect:()=>({top:60,bottom:560})};
+  const c=vm.createContext({scroller:ref(scroll),autoScrollLocked:ref(false),runProgrammaticScroll:fn=>fn()});
+  vm.runInContext(between('function scrollerViewportRect(', 'function scrollerTurnBoxes(') + between('function revealWorkSummary(', '// Height animation preserves'),c);
+  c.revealWorkSummary(row,{nearest:true});assert.equal(scroll.scrollTop,142);
+  bounds.bottom=1100;c.revealWorkSummary(row,{nearest:true});assert.equal(scroll.scrollTop,530);
+  c.autoScrollLocked.value=true;c.revealWorkSummary(row,{nearest:true});assert.equal(scroll.scrollTop,530);
+});
+
+test('the visible reading area excludes content under the header, including collapse navigation',()=>{
   const summary={getBoundingClientRect:()=>({top:20,bottom:52})};
   const column={getBoundingClientRect:()=>({top:60})};
   const scroll={scrollTop:600,contains:el=>el===summary,closest:()=>column,
@@ -108,28 +150,78 @@ test('the visible reading area excludes content under the glass, including colla
   }
 });
 
-test('scroll lock stays below the full minimap when the composer grows',()=>{
-  const page=css('./ConsoleView.vue','.console-page',1440);
-  const bottom=page['--console-float-rail-bottom'];
-  assert.match(bottom,/^min\(/);
-  for(const variable of ['--console-composer-height','--console-float-minimap-top','--console-float-minimap-max-height','--console-float-control-gap','--console-float-control-size']) assert.ok(bottom.includes(variable));
-  assert.equal(css('./ConsoleView.vue','.scroll-lock-toggle',1440).bottom,'var(--console-float-rail-bottom)');
-  assert.match(css('./TurnMinimap.vue','.turn-minimap-rail',1440)['max-height'],/var\(--console-float-minimap-max-height/);
-  assert.equal(css('./ConsoleView.vue','.console-controls',390).display,'none');
+test('the real dock keeps a stable lock after the optional jump, with a distinct assistant shortcut',async()=>{
+  const dock=compile(between('<div v-if="!contextEditorOpen && (isAssistant ?', '<MessageVisibilityBar'));
+  const ctx=vm.createContext({autoScrollLocked:ref(true),computed});
+  vm.runInContext(between('const scrollLockLabel =','const scrollerOverflow ='),ctx);
+  async function view(values) {
+    const props={isAssistant:false,contextEditorOpen:false,scrollerOverflow:true,scrollerAwayFromBottom:false,
+      autoScrollLocked:ctx.autoScrollLocked.value,scrollLockLabel:vm.runInContext('scrollLockLabel.value',ctx),
+      toggleAutoScrollLock(){},returnToLatestFromSearch(){},...values};
+    const app=createSSRApp({render(){return dock.call(this,props,[]);}});
+    app.component('ElTooltip',{inheritAttrs:false,render(){return this.$slots.default();}});
+    for (const name of ['Lock','Unlock','ArrowDown']) app.component(name,{render:()=>null});
+    return renderToString(app);
+  }
+  const latest=await view({});
+  assert.match(latest,/role="group"[\s\S]*scroll-lock-toggle locked[^>]*已锁定[^>]*aria-pressed="true"/);
+  assert.doesNotMatch(latest,/scroll-bottom-button/);
+  ctx.autoScrollLocked.value=false;
+  const history=await view({scrollerAwayFromBottom:true});
+  assert.match(history,/scroll-bottom-button[\s\S]*scroll-lock-toggle[^>]*未锁定[^>]*aria-pressed="false"/);
+  assert.equal((history.match(/<button/g)||[]).length,2);
+  for (const values of [{contextEditorOpen:true},{scrollerOverflow:false},{isAssistant:true}]) assert.doesNotMatch(await view(values),/<button/);
+  const assistant=await view({isAssistant:true,scrollerAwayFromBottom:true});
+  assert.match(assistant,/scroll-bottom-button/);assert.doesNotMatch(assistant,/scroll-lock-toggle/);
 });
 
-test('glass does not change header geometry; floating controls have distinct hit areas and avoid editor/selection overlays',()=>{
-  const glass=css('./ConsoleHeader.vue','.console-header::before');
-  assert.equal(glass['pointer-events'],'none');assert.match(glass['backdrop-filter'],/blur\(24px\)/);assert.match(glass['-webkit-backdrop-filter'],/blur\(24px\)/);assert.match(glass['mask-image'],/18px/);
-  assert.equal(css('./ConsoleHeader.vue','.console-header').height,'calc(60px + env(safe-area-inset-top, 0px))');
+test('wide controls anchor to composer height inside the column; split and narrow layouts take their own row',()=>{
+  const dock=css('./ConsoleView.vue','.scroll-controls',1440);
+  assert.equal(dock.display,'flex');assert.equal(dock['align-self'],'flex-end');assert.equal(dock.flex,'none');
+  assert.match(dock.margin,/max\(64px/);
+  const wide=css('./ConsoleView.vue','.console-main:not(.app-split) .scroll-controls',1440);
+  assert.equal(wide.position,'absolute');
+  assert.match(wide.right,/--console-content-max-width.*--console-float-control-size/);
+  assert.match(wide.bottom,/--console-composer-height/);
+  assert.match(css('./TurnMinimap.vue','.turn-minimap-rail',1440)['max-height'],/var\(--console-float-minimap-max-height/);
+  assert.equal(css('./ConsoleView.vue','.console-controls',390).display,'none');
+  assert.match(source,/@click\.stop="toggleAutoScrollLock"/);
+});
+
+test('only the header backdrop fades over the transcript; floating controls keep their hit areas clear of overlays',()=>{
+  const header=css('./ConsoleHeader.vue','.console-header');
+  const backdrop=css('./ConsoleHeader.vue','.console-header::before');
+  assert.equal(header.background ?? 'transparent','transparent');
+  assert.equal(backdrop['pointer-events'],'none');
+  assert.match(backdrop['backdrop-filter'],/blur\(/);
+  assert.match(backdrop['mask-image'],/linear-gradient\(to bottom,.*transparent\)/);
+  assert.equal(header.height,'calc(52px + env(safe-area-inset-top, 0px))');
+  assert.equal(css('./ConsoleView.vue','.console-page')['--console-header-height'],header.height);
+  assert.equal(css('./ConsoleHeader.vue','.console-header',1440)['min-height'],css('./ConsoleView.vue','.console-page',1440)['--console-header-height']);
   for(const width of [320,390,760,1440]){
-    const dock=css('./ConsoleView.vue','.scroll-bottom-dock',width),button=css('./ConsoleView.vue','.scroll-bottom-button',width);
-    assert.match(dock.bottom,/--console-composer-height/);assert.equal(dock.left,'50%');assert.equal(dock['pointer-events'],'none');
-    assert.equal(button.width,'44px');assert.equal(button.height,'44px');assert.equal(button['pointer-events'],'auto');
+    const dock=css('./ConsoleView.vue','.scroll-bottom-dock',width);
+    assert.equal(dock.position,'relative');assert.equal(dock['pointer-events'],'none');
+    for (const selector of ['.scroll-bottom-button','.scroll-lock-toggle']) {
+      const button=css('./ConsoleView.vue',selector,width);
+      assert.equal(button.width,'var(--console-float-control-size)');assert.equal(button.height,button.width);
+      assert.equal(button['pointer-events'],'auto');assert.notEqual(button.position,'fixed');
+    }
   }
-  assert.match(source,/v-if="scrollerAwayFromBottom && !contextEditorOpen"/);
+  assert.match(source,/<Transition name="scroll-jump">\s*<button v-if="scrollerAwayFromBottom"/);
   assert.equal(css('./ConsoleView.vue','.console-page.visibility-overlay-active .scroll-bottom-dock').display,'none');
   const collapse=css('./ConversationProcessEvent.vue','.process-collapse-dock');
   assert.equal(collapse.position,'sticky');assert.equal(collapse.bottom,'12px');assert.equal(collapse['justify-content'],'flex-end');
   assert.equal(css('./ConversationProcessEvent.vue','.process-collapse-dock',1440).display,'none');
+});
+
+test('minimap dots expose one keyboard-accessible list, with no overlapping tooltip',()=>{
+  const tpl=parse(read('./TurnMinimap.vue')).descriptor.template.content;
+  assert.doesNotMatch(tpl,/<el-tooltip|\btitle=/);
+  assert.match(tpl,/class="turn-minimap-dot"[\s\S]*:aria-label="turnNavLabel\(turn, idx\)"/);
+  for (const name of ['turn-minimap-dot','turn-nav-row']) {
+    const button=tpl.match(new RegExp(`<button[^>]*class="${name}"[^>]*>`))?.[0] || '';
+    assert.match(button,/:aria-current=/);
+    assert.match(button,/@click\.stop="emit\('scroll-to-turn', idx\)"/);
+  }
+  assert.equal(css('./TurnMinimap.vue','.turn-minimap:focus-within .turn-minimap-popover',1440)['pointer-events'],'auto');
 });

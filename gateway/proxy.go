@@ -58,6 +58,13 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, i instance, s *s
 				p.Out.Header.Set("X-OpenBear-Gateway-Origin", g.cfg.PublicURL)
 				p.Out.Header.Set("X-OpenBear-Gateway-Expires", strconv.FormatInt(s.ExpiresAt, 10))
 				p.Out.Header.Set(assetPrefixHeader, assetPrefix(i.ID))
+				if r.URL.Path == "/api/inner-apps" {
+					p.Out.Header.Set("X-OpenBear-Guest-Prefix", "/i/"+i.ID)
+				}
+			} else if upstreamPath == "/api/inner-app-guest" {
+				public, _ := url.Parse(g.publicOrigin)
+				p.Out.Header.Set("X-Forwarded-Host", public.Host)
+				p.Out.Header.Set("X-Forwarded-Proto", public.Scheme)
 			} else {
 				p.Out.URL.RawQuery = p.In.URL.RawQuery
 			}
@@ -71,7 +78,7 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, i instance, s *s
 					res.Header.Del(k)
 				}
 			}
-			if s != nil {
+			if s != nil || (upstreamPath != "" && !strings.HasPrefix(upstreamPath, "/webhook/")) {
 				res.Header.Set("Cache-Control", "no-store")
 				if immutableAsset(r) && (res.StatusCode == http.StatusOK || res.StatusCode == http.StatusPartialContent || res.StatusCode == http.StatusNotModified) {
 					res.Header.Set("Cache-Control", "private, max-age=31536000, immutable")
@@ -106,6 +113,51 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, i instance, s *s
 	}
 	proxy.ServeHTTP(w, r)
 }
+func (g *Gateway) publicInstance(w http.ResponseWriter, r *http.Request) {
+	id, path, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/i/"), "/")
+	if !ok || !validID(id) {
+		fail(w, 404, "not_found")
+		return
+	}
+	if strings.HasPrefix(path, "webhook/") {
+		g.webhook(w, r)
+		return
+	}
+	// Only the standalone visitor shell and its two assets are public. No
+	// generic static prefix or owner session is needed, including on refresh.
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	page := path == "inner-app-share" || path == "inner-app-share.js" || path == "inner-app-share.css"
+	post := r.Method == http.MethodPost && path == "api/inner-app-guest"
+	if r.URL.RawQuery != "" || (!post && !(read && page)) {
+		fail(w, 404, "not_found")
+		return
+	}
+	if post {
+		if !g.browserOrigin(w, r) {
+			return
+		}
+		if r.ContentLength <= 0 || r.ContentLength > 8192 {
+			fail(w, 413, "invalid_size")
+			return
+		}
+		if r.Header.Get("Content-Encoding") != "" || strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" {
+			fail(w, 415, "json_required")
+			return
+		}
+	}
+	if i, found := g.publicTarget(w, id); found {
+		guest := r.Clone(r.Context())
+		guest.Header = make(http.Header)
+		if post {
+			guest.Header.Set("Content-Type", "application/json")
+			guest.Header.Set("Origin", r.Header.Get("Origin"))
+		} else {
+			guest.Header.Set("Accept-Encoding", r.Header.Get("Accept-Encoding"))
+		}
+		g.proxy(w, guest, i, nil, "/"+path)
+	}
+}
+
 func (g *Gateway) webhook(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/i/"), "/")
 	if len(parts) < 3 || !validID(parts[0]) || parts[1] != "webhook" {
@@ -127,17 +179,23 @@ func (g *Gateway) webhook(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "not_found")
 		return
 	}
+	if i, ok := g.publicTarget(w, parts[0]); ok {
+		g.proxy(w, r, i, nil, "/webhook/"+strings.Join(rest, "/"))
+	}
+}
+
+func (g *Gateway) publicTarget(w http.ResponseWriter, id string) (instance, bool) {
 	g.mu.Lock()
-	i, exists := g.state.Instances[parts[0]]
+	i, exists := g.state.Instances[id]
 	bad := g.storageErr != nil
 	g.mu.Unlock()
 	if bad {
 		fail(w, 503, "state_unavailable")
-		return
+		return instance{}, false
 	}
 	if !exists || !i.Enabled {
 		fail(w, 404, "not_found")
-		return
+		return instance{}, false
 	}
-	g.proxy(w, r, i, nil, "/webhook/"+strings.Join(rest, "/"))
+	return i, true
 }

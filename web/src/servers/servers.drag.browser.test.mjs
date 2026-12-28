@@ -163,15 +163,21 @@ test('servers page layout: dragging cards on the board, with a mouse and a finge
       const scroller = await page.evaluateHandle(() => { let el = document.querySelector('.pb-grid'); while (el && !(/(auto|scroll)/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight)) el = el.parentElement; return el || document.scrollingElement; });
       const top = () => scroller.evaluate(el => el.scrollTop);
       // The flag takes the touch: a bigger target than the emoji, and no page scroll from it.
-      const flag = card(page, 'Papa-HK.T1').locator('.pb-flag');
+      const second = card(page, 'Papa-HK.T1');
+      const flag = second.locator('.pb-flag');
       assert.equal(await flag.evaluate(el => getComputedStyle(el).touchAction), 'none');
       const size = await flag.boundingBox();
       assert.ok(size.width >= 30 && size.height >= 30, `flag target ${size.width}x${size.height}`);
       await shot(page, `phone-board-${dark ? 'dark' : 'light'}`);
-      // A swipe on the card body is an ordinary scroll and moves nothing.
-      const body = await centreOf(card(page, 'Papa-HK.T1'));
+      // The flag can be visible while the card's centre is below the fold. CDP does not
+      // scroll a target into view; only count movement from the swipe itself.
+      const cells = second.locator('.pb-cells');
+      await cells.scrollIntoViewIfNeeded();
+      const body = await centreOf(cells), before = await top();
+      assert.ok(await cells.evaluate((el, {x, y}) => el.contains(document.elementFromPoint(Math.round(x), Math.round(y))), body), 'swipe starts on the card body');
       await swipe(body, {x: body.x, y: body.y - 300});
-      assert.ok(await top() > 100, `page scrolled ${await top()}px`);
+      const scrolled = await top() - before;
+      assert.ok(scrolled > 100, `page scrolled ${scrolled}px`);
       assert.equal(orders(h).length, 0);
       await scroller.evaluate(el => { el.scrollTop = 0; });
       await frames(page);

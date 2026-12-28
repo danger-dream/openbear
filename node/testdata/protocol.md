@@ -88,8 +88,14 @@ The node's first sealed message, and again when its addresses or browser change.
 ```json
 {"t": "hello", "info": "<ref:info>", "caps": {"exec": "<bool>", "terminal": "<bool>", "browser": "<bool>"},
  "version": "<string>", "build": "<hex64>", "endpoint": "<string>", "backup": "<bool>",
- "features": ["fs.edit", "jobs", "exec.shell", "mesh", "net", "access.mesh", "net.ports", "ddns", "http.local", "mesh.confirmed", "fs.transfer", "fs.write.noReplace", "host", "host.processIdentity", "net.http", "net.http.v2", "net.dns", "net.smtp_banner", "front", "latency", "latency.http", "mesh.standby", "browser.update", "mesh.proxy.entries", "mesh.routing.members", "mesh.routing.paths", "mesh.routing.paths.backup", "mesh.routing.paths.probe", "mesh.routing.noTransit", "mesh.routing.tuning", "mesh.routing.smooth", "mesh.routing.quiet", "mesh.fastPorts", "mesh.forwards", "mesh.turn", "exec.env", "desktop.builtin", "desktop.guide"],
- "protocol": 1, "protocolMin": 1, "front?": "<bool>", "frontAccess?": "<ref:frontAccess>"}
+ "features": ["fs.edit", "jobs", "exec.shell", "mesh", "net", "access.mesh", "net.ports", "ddns", "http.local", "mesh.confirmed", "fs.transfer", "fs.write.noReplace", "host", "host.processIdentity", "net.http", "net.http.v2", "net.dns", "net.smtp_banner", "front", "latency", "latency.http", "mesh.standby", "browser.update", "mesh.proxy.entries", "mesh.routing.members", "mesh.routing.paths", "mesh.routing.paths.backup", "mesh.routing.paths.probe", "mesh.routing.noTransit", "mesh.routing.tuning", "mesh.routing.smooth", "mesh.routing.quiet", "mesh.fastPorts", "mesh.forwards", "mesh.turn", "exec.env", "desktop.builtin", "desktop.guide", "desktop.windows.headless", "desktop.user", "client.core", "fs.accessGuide"],
+ "protocol": 1, "protocolMin": 1, "front?": "<bool>", "frontAccess?": "<ref:frontAccess>", "confirmBuild?": "<bool>"}
+```
+
+### msg:build.confirmed
+Only for a hello with confirmBuild, after accepting the running build. Older controllers leave the backup in place.
+```json
+{"t": "build.confirmed", "build": "<hex64>"}
 ```
 
 ### frontAccess
@@ -372,6 +378,10 @@ The node serves its fronts' access on port (0: stops), keeps it across restarts 
 {"params": {"port": 0}, "result": {"port": 0}}
 ```
 
+`fs.accessGuide` is an optional macOS file-browser action. Its only parameter is the
+login `session` from `desktop.userInfo`. An unlocked Mac opens Full Disk Access and
+reveals its own node executable in Finder. `opened: true` is not a permission grant.
+
 ### call:desktop.guide
 Only on a viewer's explicit desktop open. On an unlocked Mac with missing permissions,
 notify the local GUI agent. `sent` does not imply any grant. This never starts a stream.
@@ -502,5 +512,5 @@ The list below is the shared executable fixture, not an exhaustive list of metho
 requires command execution for http.local, browser.config and the implemented mesh methods
 (status, install, apply, tls, upgrade, uninstall, prepare, activate, confirm, abort).
 ```json
-["exec", "update", "fs.list", "fs.stat", "fs.read", "fs.write", "fs.writeSafe", "fs.edit", "job.start", "job.list", "job.status", "job.stop", "desktop.status", "desktop.guide"]
+["exec", "update", "fs.list", "fs.stat", "fs.read", "fs.write", "fs.writeSafe", "fs.edit", "job.start", "job.list", "job.status", "job.stop", "desktop.status", "desktop.guide", "fs.accessGuide"]
 ```

@@ -83,7 +83,7 @@ function toggle(key, on) {
 <style>
 .folder-extension-list { display: flex; flex-direction: column; gap: 2px; padding-top: 10px; border-top: 1px solid var(--ob-border-soft); }
 .folder-extension-list-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 4px; }
-.folder-extension-list-head > span { font-size: 14px; font-weight: 550; line-height: 1.5; color: var(--ob-text); }
+.folder-extension-list-head > span { font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--ob-text); }
 .folder-extension-list-head small { font-size: 13px; line-height: 1.5; color: var(--ob-text-subtle); }
 .folder-extension-row { display: flex; align-items: flex-start; gap: 10px; padding: 7px 6px; border-radius: 8px; cursor: pointer; }
 .folder-extension-row:hover { background: var(--ob-hover); }

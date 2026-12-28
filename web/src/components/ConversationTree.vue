@@ -1,11 +1,18 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
-  Aim, Box, ArrowDown, ArrowRight, ChatLineRound, Check, Clock, Connection, Delete, DocumentCopy,
-  EditPen, Files, Finished, Folder, FolderAdd, FolderOpened, InfoFilled, Loading, MagicStick, MoreFilled,
-  Plus, Refresh, RefreshLeft, Search, Star, StarFilled, Timer, SetUp, Tools, UserFilled, User,
-} from "@element-plus/icons-vue";
+  LocateFixed as Aim, Archive as Box, ChevronRight as ArrowRight, MessageSquareText as ChatLineRound,
+  Check, Clock, Network as Connection, Trash2 as Delete, Copy as DocumentCopy, SquarePen as EditPen,
+  Files, ListChecks as Finished, Folder, FolderPlus as FolderAdd, FolderOpen as FolderOpened,
+  Info as InfoFilled, LoaderCircle as Loading, WandSparkles as MagicStick, Ellipsis as MoreFilled,
+  RefreshCw as Refresh, RotateCcw as RefreshLeft, Search, Share2 as Share, Star, Timer,
+  Settings2 as SetUp, Wrench as Tools, UsersRound as UserFilled, UserRound as User,
+} from "@lucide/vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { ListChecks, Monitor, RotateCw, X } from '@lucide/vue';
+import {workDeviceError, workDevicesEnabled} from '../workDevice.js';
+import WorkDevicePicker from './WorkDevicePicker.vue';
+import WorkDeviceFields from './WorkDeviceFields.vue';
 import { Api, apiError } from "../api";
 import { userStorage } from '../sessionBoundary.js';
 import { MOBILE_VIEWPORT_QUERY } from "../mobileViewport.js";
@@ -20,13 +27,15 @@ import ConversationPromptDialog from "./ConversationPromptDialog.vue";
 import WebhookEditor from "./webhooks/WebhookEditor.vue";
 import ConversationOverview from "./ConversationOverview.vue";
 import GroupPropertiesDialog from "./GroupPropertiesDialog.vue";
-import {groupTreeRows, leadGroupStatus} from "./conversationGroupsTree.js";
+import {groupExpandId, groupTreeRows, leadExpandId, leadGroupStatus} from "./conversationGroupsTree.js";
 import {activityReadRequests, activityLabel, activityState, folderActivityCounts, isActivityWaiting, pendingConversationRows, pendingFolderCounts} from "../conversationActivity.js";
 import {useRecentConversationRows} from "./conversationRecentRows.js";
 import { treeItemId as rowId, treeItemParent, compareTreeItems, resolveTreeDrop } from "./conversationTreeInteractions.js";
 import { referenceCatalog, referenceItem, acceptActivityReadReceipt } from "../references/catalog.js";
 import { REFERENCE_MIME, referenceToken } from "../references/codec.js";
+import {branchMotion} from "./branchMotion.js";
 import AnimatedConversationTitle from "./AnimatedConversationTitle.vue";
+import AppSidebar from "../innerApps/AppSidebar.vue";
 import ConversationSelectionBar from "./ConversationSelectionBar.vue";
 import {cleanupPreviewExpired, confirmConversationDeletion, showDeletionResult} from './conversationDeletion.js';
 import { automaticRow, batchMessage, rangeSelection, selectableRow } from "./conversationTreeSelection.js";
@@ -43,13 +52,17 @@ const props = defineProps({
   // Off while a page that must keep its own route (e.g. instances) is shown.
   autoOpenSelected: { type: Boolean, default: true },
 });
-const emit = defineEmits(["open", "new-conversation", "rows", "selected-folder", "refresh-list", "delete-conversation", "conversations-deleted", "folder-removed", "view-resources", "conversation-properties", "activity-status", "show-pending"]);
+const emit = defineEmits(["open", "new-conversation", "rows", "selected-folder", "refresh-list", "delete-conversation", "conversations-deleted", "folder-removed", "view-resources", "conversation-properties", "activity-status", "show-pending", "open-app", "show-sidebar"]);
 
 defineExpose({
   refresh: (options = {}) => refreshTree({ preserve: true, ...options }),
   revealConversation: (conversationUuid) => refreshTree({ preserve: true, conversationUuid, reveal: true }),
   selectedFolderId: () => selectedFolderId.value,
   openRootMenu,
+  get selectedTargetLabel() { return selectedTargetLabel.value; },
+  get titleMenu() { return titleMenu.value; },
+  createFolder: () => promptFolder(selectedFolderId.value),
+  showSearch,
   showProperties,
   revealDraft,
   revealFolder,
@@ -70,6 +83,8 @@ function savedSidebarView() {
   catch { return 'recent'; }
 }
 const sidebarView = ref(savedSidebarView());
+const sidebarViews = ['recent', 'folders', 'apps'];
+const appSidebar = ref(null);
 const sidebarScroll = {recent: 0, folders: 0, search: 0};
 const locatingConversation = ref(false);
 const recentClock = ref(Date.now());
@@ -91,7 +106,7 @@ const recentUnreadCount = computed(() => recentUnreadRows.value.length);
 const pendingRows = ref([]);
 const recentWaitingCount = computed(() => pendingRows.value.length);
 const recentRunningCount = computed(() => activitySummaryRows.value.filter(row => !isTitleGenerating(row) && !row.activityPending?.length && activityState(row) === 'running').length);
-function recentLabel(row) {
+function recentLabel(row, compact = false) {
   const state = row.activityPending?.length ? 'waiting' : activityState({...row, readWhileSelected: false});
   const label = activityLabel({...row, activityState: state, readWhileSelected: false});
   if (state === 'waiting' || state === 'running') return label;
@@ -101,8 +116,10 @@ function recentLabel(row) {
   const at = Number(row.lastInteractionAtMs || row.activityAtMs || 0);
   if (!at) return activityLabel(row);
   const elapsed = Math.max(0, recentClock.value - at);
-  return elapsed < 60000 ? '刚刚' : elapsed < 3600000 ? `${Math.floor(elapsed / 60000)} 分钟前`
-    : elapsed < 86400000 ? `${Math.floor(elapsed / 3600000)} 小时前` : `${Math.floor(elapsed / 86400000)} 天前`;
+  if (elapsed < 60000) return '刚刚';
+  if (elapsed < 3600000) return `${Math.floor(elapsed / 60000)}${compact ? '分' : ' 分钟前'}`;
+  if (elapsed < 86400000) return `${Math.floor(elapsed / 3600000)}${compact ? '小时' : ' 小时前'}`;
+  return `${Math.floor(elapsed / 86400000)}${compact ? '天前' : ' 天前'}`;
 }
 const rootFolders = ref([]);
 const branchState = reactive({});
@@ -116,6 +133,17 @@ const assistantCount = ref(0);
 const initialized = ref(false);
 const listRef = ref(null);
 const query = ref("");
+const searchInput = ref(null);
+const searchOpen = ref(false);
+async function showSearch() {
+  if (sidebarView.value === 'apps') await switchSidebarView(savedSidebarView());
+  searchOpen.value = true;
+  await nextTick();
+  searchInput.value?.focus();
+}
+function collapseSearch(event) {
+  if (!event.currentTarget.contains(event.relatedTarget) && !query.value && !searchArchived.value) searchOpen.value = false;
+}
 const searchRows = ref([]);
 const searchLoading = ref(false);
 const searchHasMore = ref(false);
@@ -131,6 +159,7 @@ const titleGenerating = ref(new Set());
 const rootDropTarget = { kind: "root", id: "__root" };
 const promptDialog = ref(false);
 const promptRow = ref(null);
+const workDeviceFolder = ref(null);
 const propertiesDialog = ref(false);
 const propertiesLoading = ref(false);
 const propertiesSaving = ref(false);
@@ -144,6 +173,7 @@ const propertyModelOptions = ref([]);
 const propertiesRunDefaultsBaseline = ref({});
 const propertiesForm = reactive({
   folderId: "", parentId: "", name: "", path: "", temporary: false, workspaceDir: "", promptMarkdown: "", hideFromRecent: false, hiddenFromRecentByAncestor: false,
+  deviceInfo: null, workDevice: undefined, pickingDirectory: false,
   promptPolicy: promptPolicyFlags(), inheritedPromptPolicy: normalizePromptPolicy(), inheritedPromptSourcePath: "",
   runDefaults: {}, runInherited: {}, runFallback: {}, runResolved: {},
 });
@@ -339,25 +369,43 @@ const visibleRows = computed(() => {
   return output;
 });
 const isDirectoryView = computed(() => sidebarView.value === 'folders' && !query.value.trim());
-const sidebarScrollKey = computed(() => query.value.trim() ? 'search' : sidebarView.value);
+const sidebarScrollKey = computed(() => sidebarView.value === 'apps' ? 'apps' : query.value.trim() ? 'search' : sidebarView.value);
 const displayRows = computed(() => {
   if (query.value.trim()) return searchRows.value.map(row => ({...row, depth: 0, search: true}));
   if (sidebarView.value === 'folders') return visibleRows.value;
-  return recentConversationRows.value.map(row => ({...row, kind: 'conversation', recentAlias: true, depth: 0}));
+  const today = new Date(recentClock.value);
+  today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  let previous = '';
+  return recentConversationRows.value.map(row => {
+    const time = Number(row.lastInteractionAtMs || row.activityAtMs || 0);
+    const section = time >= today ? '今天' : time >= yesterday ? '昨天' : '更早';
+    const day = section === previous ? '' : section;
+    previous = section;
+    return {...row, kind: 'conversation', recentAlias: true, depth: 0, day};
+  });
 });
 const activeConversationRow = computed(() => displayRows.value.find(row => row.kind === 'conversation' && row.conversationUuid === props.activeConversationUuid) || null);
+const workDeviceFolderRunning = computed(() => {
+  const id = workDeviceFolder.value ? workDeviceFolder.value.folderId || '__temporary' : propertiesForm.folderId;
+  return Boolean(folderActivity.value[id]?.running || displayRows.value.find(row => row.kind === 'folder' && row.folderId === id)?.runningDescendantCount);
+});
 async function switchSidebarView(view) {
-  if (!['recent', 'folders'].includes(view)) return;
+  if (!sidebarViews.includes(view)) return;
   closeOverview(); closeMenu(); clearDrag();
   sidebarView.value = view;
+  // The app launcher is temporary; keep the user's preferred chat view.
+  if (view === 'apps') return nextTick();
   try { userStorage(window.localStorage)?.setItem('openbear:conversation-sidebar-view', view); } catch { /* storage may be unavailable */ }
   await nextTick();
 }
 async function sidebarTabKeydown(event) {
-  const views = ['recent', 'folders'];
+  const views = sidebarViews;
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
-  const view = event.key === 'Home' ? 'recent' : event.key === 'End' ? 'folders' : views[1 - views.indexOf(sidebarView.value)];
+  const view = event.key === 'Home' ? 'recent' : event.key === 'End' ? views.at(-1)
+    : views[(views.indexOf(sidebarView.value) + (event.key === 'ArrowRight' ? 1 : -1) + views.length) % views.length];
   const tabList = event.currentTarget;
   await switchSidebarView(view);
   tabList.querySelector(`[data-sidebar-view="${view}"]`)?.focus();
@@ -374,7 +422,20 @@ async function revealInFolders(row = null) {
     query.value = '';
     await switchSidebarView('folders');
     if (props.draftConversation?.conversationUuid === uuid) await revealDraft(props.draftConversation.folderId || '');
-    else await refreshTree({preserve: true, conversationUuid: uuid, reveal: true, refreshLoaded: false});
+    else if (row?.assistant && !row.archived) {
+      setExpanded('__assistant', true);
+      await loadChildren('', 'assistant');
+      cacheLocatedConversation(row);
+      await nextTick();
+      document.querySelector(`[data-tree-id="${CSS.escape(uuid)}"]`)?.scrollIntoView({block: 'nearest'});
+    } else if (row?.origin === 'collab' && !row.archived) {
+      const group = Object.values(collabGroups.value).flat().find(g => g.members?.some(m => !m.removed && m.conversationUuid === uuid));
+      if (!group) return ElMessage.warning('该会话不在当前目录中');
+      setExpanded(leadExpandId(group.leadConversationUuid), true);
+      setExpanded(groupExpandId(group.groupId), true);
+      await refreshTree({preserve: true, conversationUuid: group.leadConversationUuid, reveal: true, refreshLoaded: false});
+      document.querySelector(`[data-tree-id="${CSS.escape(uuid)}"]`)?.scrollIntoView({block: 'nearest'});
+    } else await refreshTree({preserve: true, conversationUuid: uuid, reveal: true, refreshLoaded: false});
   } finally { locatingConversation.value = false; }
 }
 watch(sidebarScrollKey, (key, previous) => {
@@ -401,6 +462,36 @@ function knownConversationRows() {
   return [...map.values()];
 }
 function emitRows() { emit("rows", knownConversationRows()); }
+
+// A direct link or a group member can be absent from all published tree pages.
+// Locate by the exact UUID without opening navigation or changing the selected folder.
+const locatedTitleRow = ref(null);
+watch(() => props.activeConversationUuid, () => { locatedTitleRow.value = null; });
+const titleMenu = computed(() => {
+  const uuid = props.activeConversationUuid;
+  const known = knownConversationRows().find(item => item.conversationUuid === uuid);
+  const row = known || (locatedTitleRow.value?.conversationUuid === uuid ? locatedTitleRow.value : null);
+  return {row, generating: isTitleGenerating(row), prepare: prepareTitleMenu, disabled: conversationActionDisabled, run: runTitleAction};
+});
+async function prepareTitleMenu(uuid) {
+  if (!uuid || uuid !== props.activeConversationUuid) return false;
+  if (titleMenu.value.row) return true;
+  if (uuid.startsWith('local:')) return false;
+  try {
+    const {item} = await Api.locateConversationInTree(uuid);
+    if (uuid !== props.activeConversationUuid) return false;
+    if (item?.kind !== 'conversation' || item.conversationUuid !== uuid) throw new Error('未找到当前会话');
+    if (!titleMenu.value.row) {
+      // Members belong only under their lead. Never insert a second folder sibling.
+      if (item.origin === 'collab' && !item.archived) locatedTitleRow.value = item;
+      else { cacheLocatedConversation(item); emitRows(); }
+    }
+    return true;
+  } catch (error) {
+    if (uuid === props.activeConversationUuid) ElMessage.error(apiError(error));
+    return false;
+  }
+}
 function forgetConversation(conversationUuid) {
   bootstrapGeneration += 1;
   loading.value = false;
@@ -512,11 +603,15 @@ function adoptStatusConversation(raw) {
   for (const map of [latestStatusState.lookup, latestStatusState.activityLookup]) {
     if (map.has(uuid)) map.set(uuid, { ...map.get(uuid), ...organization });
   }
+  const update = item => item.conversationUuid === uuid ? { ...item, ...organization } : item;
   for (const key of ["items", "activityItems", "recentItems"]) {
-    if (!Array.isArray(latestStatusState.raw?.[key])) continue;
-    latestStatusState.raw[key] = latestStatusState.raw[key].map(item =>
-      item.conversationUuid === uuid ? { ...item, ...organization } : item);
+    if (Array.isArray(latestStatusState.raw?.[key])) latestStatusState.raw[key] = latestStatusState.raw[key].map(update);
   }
+  // A move replaces the branch row, but these independently published aliases
+  // take precedence in knownConversationRows() until the next status packet.
+  activityItems.value = activityItems.value.map(update);
+  recentItems.value = recentItems.value.map(update);
+  if (locatedTitleRow.value) locatedTitleRow.value = update(locatedTitleRow.value);
 }
 function applyMutationRow(original, raw) {
   if (!original || !raw) return;
@@ -1006,12 +1101,21 @@ async function batchMove(targetFolderId) {
   if (choice === null) return false;
   const result = await Api.batchConversations({ action: "move", conversationIds: ids, targetFolderId, updateSnapshots: choice === true });
   const moved = (result.results || []).filter(item => item.ok).map(item => item.conversationUuid);
+  if (moved.length) window.dispatchEvent(new CustomEvent('openbear:folder-device-changed'));
   dropSelection(moved);
   if (moved.includes(props.activeConversationUuid)) selectFolder(String(targetFolderId || ""));
   for (const parent of parents) await invalidateAndRefresh(parent, targetFolderId);
   showBatchResult("移动", result);
   if (result.skippedRunningCount) ElMessage.warning(`${result.skippedRunningCount} 个运行中会话的快照本次跳过，不会延后更新`);
   return true;
+}
+function openAppOrigin(row) {
+  // Like a recent alias, fill the title/path without expanding or selecting a folder.
+  cacheLocatedConversation(row);
+  emitRows();
+  window.dispatchEvent(new CustomEvent('openbear:open-conversation', {
+    detail: {conversationUuid: row.conversationUuid, fromInnerApp: true},
+  }));
 }
 function openActivityConversation(row) {
   // Opening the virtual alias does not expand/move/select its original folder.
@@ -1036,21 +1140,27 @@ function scheduleStatus() {
   statusTimer = window.setTimeout(async () => { await refreshStatus(); scheduleStatus(); }, fast ? 5000 : 20000);
 }
 
+let rowMotion;
 async function toggleRow(row) {
   if (row.recentAlias) return;
-  if (row.kind === "conversation" || row.kind === "group") { setExpanded(row.expandId, !isExpanded(row.expandId)); return; }
-  const id = row.kind === "system" ? row.id : row.folderId;
+  const id = row.kind === 'system' ? row.id : row.kind === 'folder' ? row.folderId : row.expandId;
   const opening = !isExpanded(id);
-  setExpanded(id, opening);
-  if (!opening) {
-    const branch = row.kind === "system" ? stateFor("", row.systemNode) : stateFor(row.folderId);
-    if (branch.loading) invalidateBranch(branch.parentId, branch.systemNode);
-    return;
+  let play;
+  if (listRef.value?.animate && !drag.value.row) {
+    rowMotion ??= branchMotion();
+    play = rowMotion.capture(listRef.value, row.id || rowId(row), opening);
   }
-  if (row.kind === "system") {
-    if (row.systemNode === "archive") archiveUnlocked.value = true;
-    await loadChildren("", row.systemNode);
-  } else await loadChildren(row.folderId);
+  setExpanded(id, opening);
+  if (row.kind === 'system' || row.kind === 'folder') {
+    if (!opening) {
+      const branch = row.kind === 'system' ? stateFor('', row.systemNode) : stateFor(row.folderId);
+      if (branch.loading) invalidateBranch(branch.parentId, branch.systemNode);
+    } else if (row.kind === 'system') {
+      if (row.systemNode === 'archive') archiveUnlocked.value = true;
+      await loadChildren('', row.systemNode);
+    } else await loadChildren(row.folderId);
+  }
+  if (play) await nextTick(play);
 }
 function selectFolder(folderId, notify = true) {
   selectedFolderId.value = String(folderId || "");
@@ -1186,13 +1296,14 @@ watch(() => props.draftConversation, () => emitRows(), { deep: true });
 
 async function openMenu(event, row) {
   closeOverview();
-  if (!["folder", "conversation", "system", "root", "group"].includes(row?.kind)) return;
+  if (!["folder", "conversation", "system", "root", "group", "app"].includes(row?.kind)) return;
   event?.preventDefault?.(); event?.stopPropagation?.();
   const recent = Boolean(row.recentAlias);
   if (row.recentAlias) { const {recentAlias, depth, ...original} = row; row = original; }
   const pad = 8;
-  const pointerX = Math.max(pad, Number(event?.clientX || pad));
-  const pointerY = Math.max(pad, Number(event?.clientY || pad));
+  const keyboard = event?.type === 'keydown' ? event.currentTarget.getBoundingClientRect() : null;
+  const pointerX = keyboard ? keyboard.right - pad : Math.max(pad, Number(event?.clientX || pad));
+  const pointerY = keyboard ? keyboard.top + pad : Math.max(pad, Number(event?.clientY || pad));
   menuAnchor = event?.currentTarget || null;
   menu.value = { open: true, row, recent, x: pointerX, y: pointerY };
   await nextTick();
@@ -1200,6 +1311,7 @@ async function openMenu(event, row) {
   const element = document.querySelector("[data-conversation-tree-menu]");
   const bounds = element?.getBoundingClientRect?.();
   if (!bounds) return;
+  if (keyboard) element.querySelector('button')?.focus({preventScroll:true});
   const viewport = window.matchMedia?.(MOBILE_VIEWPORT_QUERY)?.matches && window.visualViewport;
   const left = viewport?.offsetLeft || 0;
   const top = viewport?.offsetTop || 0;
@@ -1369,6 +1481,7 @@ async function showProperties(row, initialTab = 'context') {
       folderId, parentId: String(row.parentId || ""), name: data.name, path: data.path,
       hideFromRecent: !!data.hideFromRecent, hiddenFromRecentByAncestor: !!data.hiddenFromRecentByAncestor,
       workspaceDir: data.workspace?.local || "", promptMarkdown: data.promptPolicy?.local?.text ?? data.prompt?.local ?? "",
+      deviceInfo: data.workDevice && workDevicesEnabled.value ? data.workDevice : null,
       promptPolicy: promptPolicyFlags(data.promptPolicy?.local),
       inheritedPromptPolicy: normalizePromptPolicy(data.promptPolicy?.inherited || {text: data.prompt?.inherited}),
       inheritedPromptSourcePath: data.promptPolicy?.inheritedSourcePath || "",
@@ -1509,6 +1622,7 @@ function resetPropertiesForm(row) {
     temporary: row.systemNode === "temporary",
     parentId: String(row.parentId || ""), name: String(row.name || ""), path: String(row.path || ""),
     workspaceDir: "", promptMarkdown: "", hideFromRecent: false, hiddenFromRecentByAncestor: false,
+    deviceInfo: null, workDevice: undefined, pickingDirectory: false,
     promptPolicy: promptPolicyFlags(), inheritedPromptPolicy: normalizePromptPolicy(), inheritedPromptSourcePath: "",
     runDefaults: {}, runInherited: {}, runFallback: {}, runResolved: {},
   });
@@ -1551,7 +1665,11 @@ function finishImpact(value) {
   resolve?.(value);
 }
 async function saveProperties() {
-  if (propertiesSaving.value || webhookEditor.value?.saving) return;
+  if (propertiesSaving.value || webhookEditor.value?.saving || propertiesForm.pickingDirectory) return;
+  const deviceChanged = propertiesForm.workDevice !== undefined;
+  if (deviceChanged && (!workDevicesEnabled.value || workDeviceFolderRunning.value)) {
+    return ElMessage.warning('当前不能切换工作设备，请检查主机功能和会话运行状态。');
+  }
   // Context-only edits must not revalidate/rewrite stored defaults that became
   // unavailable after a model or parent change. An explicit defaults edit still
   // validates the full replacement; reverting to the loaded values is a no-op.
@@ -1564,7 +1682,9 @@ async function saveProperties() {
   const temporary = propertiesForm.temporary;
   propertiesSaving.value = true;
   const payload = {
-    ...(!temporary ? { workspaceDir: propertiesForm.workspaceDir, hideFromRecent: propertiesForm.hideFromRecent } : {}),
+    ...(!temporary ? { hideFromRecent: propertiesForm.hideFromRecent } : {}),
+    ...(!temporary && !propertiesForm.deviceInfo ? { workspaceDir: propertiesForm.workspaceDir } : {}),
+    ...(deviceChanged ? { workDevice: propertiesForm.workDevice } : {}),
     promptMarkdown: propertiesForm.promptMarkdown,
     promptPolicy: promptPolicyFlags(propertiesForm.promptPolicy),
     ...(saveRunDefaults ? { runDefaults: sparseRunDefaults(propertiesForm.runDefaults) } : {}),
@@ -1576,13 +1696,13 @@ async function saveProperties() {
     const choice = await chooseImpact("保存", impact);
     if (choice === null || request !== propertiesRequestGeneration || !propertiesDialog.value) return;
     const result = await Api.updateConversationFolderProperties(folderId, { ...payload, updateSnapshots: choice === true });
+    window.dispatchEvent(new CustomEvent("openbear:folder-properties-changed", { detail: { folderId } }));
     // Saved only with the rest of the dialog, after its impact is confirmed.
     if (folderExtensionsLoaded.value && JSON.stringify(folderExtensions.value) !== folderExtensionsBaseline.value) {
       const value = folderExtensions.value;
       await Api.updateFolderExtensions(folderId, value.inherit ? {inherit: true} : {enabled: value.enabled, autoAllow: value.autoAllow});
       folderExtensionsBaseline.value = JSON.stringify(value);
     }
-    window.dispatchEvent(new CustomEvent("openbear:folder-properties-changed", { detail: { folderId } }));
     // Saving another tab must not destroy trigger edits (or an in-flight Key response).
     if (request === propertiesRequestGeneration) {
       const leave = !webhookEditor.value || await webhookEditor.value.canLeave();
@@ -1601,7 +1721,7 @@ async function saveProperties() {
     const skipped = Number(result.skippedRunningCount || 0);
     const later = request === propertiesRequestGeneration && JSON.stringify(propertiesForm) !== draftAtSubmit;
     ElMessage.success((choice === true ? `属性已保存，更新 ${result.updatedCount || 0} 个快照${skipped ? `；运行中跳过 ${skipped} 个` : ""}` : "属性已保存；已有快照保持不变") + (later ? "；后续修改仍未保存，已保留草稿" : ""));
-  } catch (error) { ElMessage.error(apiError(error)); }
+  } catch (error) { ElMessage.error(deviceChanged ? workDeviceError(apiError(error)) : apiError(error)); }
   finally { if (save === propertiesSaveGeneration) propertiesSaving.value = false; }
 }
 
@@ -1646,6 +1766,7 @@ async function submitMove() {
       const choice = await chooseImpact("删除并迁移", impact);
       if (choice === null) return;
       const result = await Api.deleteConversationFolder(row.folderId, { targetFolderId: moveFolderId.value, updateSnapshots: choice === true });
+      window.dispatchEvent(new CustomEvent('openbear:folder-device-changed'));
       forgetFolder(row.folderId);
       if (selectedFolderId.value === row.folderId) selectFolder(moveFolderId.value);
       emit("folder-removed", { folderId: row.folderId, targetFolderId: moveFolderId.value });
@@ -1675,13 +1796,19 @@ async function moveTreeItem(row, targetFolderId, beforeId = "", afterId = "", op
   movingRowId.value = rowId(row);
   try {
     let updateSnapshots = archivedOptions ? options.updateSnapshots === true : false;
-    if (!archivedOptions && currentParent !== String(targetFolderId || "")) {
+    const reparent = currentParent !== String(targetFolderId || '');
+    if (reparent) {
       const impact = await Api.conversationTreeMoveImpact(request);
-      const choice = await chooseImpact("移动", impact);
-      if (choice === null) return false;
-      updateSnapshots = choice === true;
+      // Archive moves already have a snapshot checkbox. Only ask for a
+      // device confirmation, without silently changing that checkbox.
+      if (!archivedOptions || impact.deviceChangedCount) {
+        const choice = await chooseImpact('移动', archivedOptions ? {...impact, deviceOnly: true} : impact);
+        if (choice === null) return false;
+        if (!archivedOptions) updateSnapshots = choice === true;
+      }
     }
     const result = await Api.moveConversationTreeItem({ ...request, updateSnapshots });
+    if (reparent) window.dispatchEvent(new CustomEvent('openbear:folder-device-changed'));
     applyMoveOrganization(row, targetFolderId, result.organization || {});
     if (row.kind === "conversation" && row.conversationUuid === props.activeConversationUuid) selectFolder(String(targetFolderId || ""));
     if (query.value.trim()) await runSearch();
@@ -1723,7 +1850,31 @@ async function refreshAffected(row) {
 
 async function runMenuAction(action) {
   const { row, recent } = menu.value; closeMenu(); if (!row) return;
+  return runRowAction(action, row, recent);
+}
+function conversationActionDisabled(action, row, consoleRunning = false) {
+  if (!row) return true;
+  const busy = consoleRunning || running(row);
+  switch (action) {
+    case 'pin': case 'rename': case 'archive': case 'view-resources': return Boolean(row.local);
+    case 'generate-title': return row.local || busy || !hasConversationMessages(row) || isTitleGenerating(row);
+    case 'duplicate': case 'refresh-prompt': return row.local || busy;
+    case 'move': return Boolean(row.local || row.assistant);
+    case 'locate': return locatingConversation.value;
+    case 'conversation-properties': return false;
+    case 'delete-conversation': return busy;
+    default: return true;
+  }
+}
+function runTitleAction(action, uuid, consoleRunning) {
+  const {row} = titleMenu.value;
+  if (!uuid || uuid !== props.activeConversationUuid || row?.conversationUuid !== uuid || conversationActionDisabled(action, row, consoleRunning)) return;
+  if (action === 'locate') emit('show-sidebar');
+  return runRowAction(action, row);
+}
+async function runRowAction(action, row, recent = false) {
   try {
+    if (row.kind === "app") return appSidebar.value?.runAction(action);
     if (action === "locate") await revealInFolders(row);
     else if (action === "new-sibling" && row.kind === "conversation") {
       const folderId = String(row.folderId || "");
@@ -1743,6 +1894,7 @@ async function runMenuAction(action) {
     else if (action === "cron" && row.kind === "folder" && row.folderId) {
       window.dispatchEvent(new CustomEvent('openbear:open-cron', {detail:{folderId:String(row.folderId)}}));
     }
+    else if (action === 'work-device' && row.systemNode === 'temporary') workDeviceFolder.value = row;
     else if (action === "properties" && row.kind === "group") groupProperties.value = { open: true, groupId: row.groupId };
     else if (action === "properties") await showProperties(row);
     else if (action === "conversation-properties") emit('conversation-properties', row);
@@ -1844,7 +1996,7 @@ function clearDrag() {
 }
 function rowKeydown(event, row) {
   if (selecting.value && selectableRow(row) && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); toggleSelected(row, event); return; }
-  if (selecting.value && event.key === "Escape" && !menu.value.open) { exitSelection(); return; }
+  if (selecting.value && event.key === "Escape" && !menu.value.open) { event.stopPropagation(); exitSelection(); return; }
   if (!row.recentAlias && row.expandId && (event.key === "ArrowRight" || event.key === "ArrowLeft") && (event.key === "ArrowRight") !== isExpanded(row.expandId)) { event.preventDefault(); void toggleRow(row); return; }
   if (event.key === "Enter") { event.preventDefault(); void (row.search ? locateAndOpen(row) : activateRow(row)); }
   else if (event.key === "ArrowRight" && ["folder", "system"].includes(row.kind) && !isExpanded(row.kind === "system" ? row.id : row.folderId)) { event.preventDefault(); void toggleRow(row); }
@@ -1874,6 +2026,7 @@ onMounted(async () => {
   scheduleStatus();
 });
 onBeforeUnmount(() => {
+  rowMotion?.cancel();
   window.clearInterval(recentClockTimer);
   closeOverview();
   window.removeEventListener("blur", closeOverview);
@@ -1886,25 +2039,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="conversation-tree" aria-label="会话导航" @contextmenu.self="openRootMenu">
+  <section class="conversation-tree" :class="{'is-searching': sidebarView !== 'apps' && (searchOpen || query || searchArchived)}" aria-label="会话导航" @contextmenu.self="openRootMenu">
     <header class="tree-toolbar">
-      <div class="tree-title"><el-icon><ChatLineRound /></el-icon><strong>会话</strong><span>{{ activeCount }}</span></div>
+      <div class="sidebar-tabs" role="tablist" aria-label="会话视图" @keydown="sidebarTabKeydown">
+        <button id="conversation-recent-tab" data-sidebar-view="recent" type="button" role="tab" aria-controls="conversation-sidebar-panel" :aria-selected="sidebarView === 'recent'" :tabindex="sidebarView === 'recent' ? 0 : -1" @click="switchSidebarView('recent')">最近</button>
+        <button id="conversation-folders-tab" data-sidebar-view="folders" type="button" role="tab" aria-controls="conversation-sidebar-panel" :aria-selected="sidebarView === 'folders'" :tabindex="sidebarView === 'folders' ? 0 : -1" @click="switchSidebarView('folders')">目录</button>
+        <button id="conversation-apps-tab" data-sidebar-view="apps" type="button" role="tab" aria-controls="conversation-apps-panel" :aria-selected="sidebarView === 'apps'" :tabindex="sidebarView === 'apps' ? 0 : -1" @click="switchSidebarView('apps')">内应用</button>
+      </div>
       <div class="tree-tools">
-        <el-dropdown trigger="click" placement="bottom-end">
-          <button class="tree-tool primary" type="button" title="新建会话或目录" aria-label="新建会话或目录"><el-icon><Plus /></el-icon></button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item v-if="selectedFolderId" @click="emit('new-conversation', selectedFolderId)"><el-icon><ChatLineRound /></el-icon>新建会话 · {{ selectedTargetLabel }}</el-dropdown-item>
-              <el-dropdown-item @click="promptFolder(selectedFolderId)"><el-icon><FolderAdd /></el-icon>{{ selectedFolderId ? `新建目录 · ${selectedTargetLabel}` : '新建根级目录' }}</el-dropdown-item>
-              <el-dropdown-item divided @click="emit('new-conversation', '')"><el-icon><ChatLineRound /></el-icon>新建临时会话</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-        <button class="tree-tool" :class="{ active: selecting }" type="button" :title="selecting ? '退出多选' : '多选会话'" :aria-label="selecting ? '退出多选' : '多选会话'" :aria-pressed="selecting" @click="selecting ? exitSelection() : enterSelection()"><el-icon><Finished /></el-icon></button>
-        <button class="tree-tool" type="button" title="刷新目录树" :disabled="loading" @click="refreshTree({ preserve: true })"><el-icon :class="loading && 'is-spinning'"><Refresh /></el-icon></button>
+        <button v-if="sidebarView !== 'apps'" class="tree-tool" :class="{ active: selecting }" type="button" :title="selecting ? '退出多选' : '多选会话'" :aria-label="selecting ? '退出多选' : '多选会话'" :aria-pressed="selecting" @click="selecting ? exitSelection() : enterSelection()"><ListChecks :size="16" :stroke-width="1.7" /></button>
+        <button v-if="sidebarView === 'apps'" class="tree-tool" type="button" title="刷新内应用" aria-label="刷新内应用" @click="appSidebar?.load()"><RotateCw :size="15" :stroke-width="1.7" /></button>
+        <button v-else class="tree-tool" type="button" title="刷新目录树" aria-label="刷新目录树" :disabled="loading" @click="refreshTree({ preserve: true })"><RotateCw :size="15" :stroke-width="1.7" :class="loading && 'is-spinning'" /></button>
       </div>
     </header>
-    <div class="sidebar-activity" role="group" aria-label="会话动态">
+    <div v-show="recentWaitingCount || recentUnreadCount || recentRunningCount" class="sidebar-activity" role="group" aria-label="会话动态">
       <button class="activity-cell recent-waiting-count" :class="{'is-empty': !recentWaitingCount}" type="button" :aria-label="`查看待处理会话，共 ${recentWaitingCount} 个`" @click="emit('show-pending')">待处理 {{ recentWaitingCount }}</button>
       <div class="activity-cell sidebar-unread-cell" :class="{'is-empty': !recentUnreadCount}">
         <button class="sidebar-unread-count" type="button" :aria-label="`查看最近会话动态，未读 ${recentUnreadCount} 个`" @click="showRecentActivity">未读 {{ recentUnreadCount }}</button>
@@ -1912,18 +2060,17 @@ onBeforeUnmount(() => {
       </div>
       <button class="activity-cell sidebar-running-count" :class="{'is-empty': !recentRunningCount}" type="button" :aria-label="`查看最近会话动态，运行中 ${recentRunningCount} 个`" @click="showRecentActivity">运行 {{ recentRunningCount }}</button>
     </div>
-    <div class="sidebar-tabs" role="tablist" aria-label="会话视图" @keydown="sidebarTabKeydown">
-      <button id="conversation-recent-tab" data-sidebar-view="recent" type="button" role="tab" aria-controls="conversation-sidebar-panel" :aria-selected="sidebarView === 'recent'" :tabindex="sidebarView === 'recent' ? 0 : -1" @click="switchSidebarView('recent')">最近</button>
-      <button id="conversation-folders-tab" data-sidebar-view="folders" type="button" role="tab" aria-controls="conversation-sidebar-panel" :aria-selected="sidebarView === 'folders'" :tabindex="sidebarView === 'folders' ? 0 : -1" @click="switchSidebarView('folders')">目录</button>
-    </div>
-    <div class="tree-search">
+    <AppSidebar v-if="sidebarView === 'apps'" ref="appSidebar" @origin="openAppOrigin" @menu="openMenu" @open="emit('open-app', $event)" />
+    <Transition name="tree-find">
+    <div v-show="sidebarView !== 'apps' && (searchOpen || query || searchArchived)" class="tree-search" @focusout="collapseSearch">
       <el-icon :class="{ 'is-spinning': searchLoading }"><component :is="searchLoading ? Loading : Search" /></el-icon>
-      <input v-model="query" aria-label="搜索目录或会话" placeholder="搜索目录或会话…" />
+      <input ref="searchInput" v-model="query" aria-label="搜索目录或会话" @keydown.esc.stop="query ? query = '' : searchInput?.blur()" placeholder="搜索目录或会话…" />
       <button v-if="archiveUnlocked" type="button" :class="{ active: searchArchived }" :aria-pressed="searchArchived" title="搜索已归档会话" @click="searchArchived = !searchArchived"><el-icon><Box /></el-icon></button>
-      <button v-if="query" type="button" title="清空搜索" @click="query = ''">×</button>
+      <button v-if="query" type="button" title="清空搜索" @click="query = ''"><X class="ob-action-icon" aria-hidden="true" /></button>
     </div>
 
-    <div id="conversation-sidebar-panel" class="sidebar-panel" role="tabpanel" :aria-labelledby="`conversation-${sidebarView}-tab`">
+    </Transition>
+    <div v-show="sidebarView !== 'apps'" id="conversation-sidebar-panel" class="sidebar-panel" role="tabpanel" :aria-labelledby="`conversation-${sidebarView}-tab`">
     <div ref="listRef" class="tree-list" :class="{ 'drop-root': drag.target?.kind === 'root', 'recent-list': sidebarView === 'recent' && !query.trim() }" :role="isDirectoryView ? 'tree' : 'list'" :aria-label="query.trim() ? '搜索结果' : isDirectoryView ? '会话和目录' : '最近会话'"
       @contextmenu.prevent.stop="openRootMenu" @dragover.self="dragOver($event, rootDropTarget)" @drop.self="drop($event, rootDropTarget)"
       @dragleave.self="clearDropTarget" @scroll.passive="closeOverview">
@@ -1931,7 +2078,7 @@ onBeforeUnmount(() => {
       <template v-else>
         <div
           v-for="row in displayRows" :key="`${row.recentAlias ? 'recent:' : ''}${row.kind}:${row.id || rowId(row)}`"
-          :data-tree-id="row.recentAlias ? `recent:${row.conversationUuid}` : row.id || rowId(row)" :data-kind="row.kind"
+          :data-day="row.day || undefined" :data-tree-id="row.recentAlias ? `recent:${row.conversationUuid}` : row.id || rowId(row)" :data-kind="row.kind"
           class="tree-row-wrap" :class="[`kind-${row.kind}`, { 'is-chat-active-row': row.kind === 'conversation' && activeConversationRow === row, 'drop-inside': drag.target && rowId(drag.target) === rowId(row) && drag.zone === 'inside', 'drop-before': drag.target && rowId(drag.target) === rowId(row) && drag.zone === 'before', 'drop-after': drag.target && rowId(drag.target) === rowId(row) && drag.zone === 'after' }]"
           :style="{ '--indent': indentation(row.depth) }"
           :role="isDirectoryView ? 'treeitem' : 'listitem'" :aria-level="isDirectoryView ? Number(row.depth || 0) + 1 : undefined" :aria-busy="rowLoading(row) || isTitleGenerating(row)"
@@ -1944,12 +2091,12 @@ onBeforeUnmount(() => {
         >
           <template v-if="['folder','system'].includes(row.kind)">
             <button class="tree-chevron" type="button" :aria-label="isExpanded(row.kind === 'system' ? row.id : row.folderId) ? '折叠' : '展开'" @click.stop="toggleRow(row)">
-              <el-icon><component :is="isExpanded(row.kind === 'system' ? row.id : row.folderId) ? ArrowDown : ArrowRight" /></el-icon>
+              <el-icon><ArrowRight /></el-icon>
             </button>
             <button class="tree-node-main" type="button" :class="{ 'is-folder-target': (row.kind === 'folder' && selectedFolderId === row.folderId) || (row.kind === 'system' && row.systemNode === 'temporary' && selectedFolderId === '') }" :title="row.path || row.name" @click="row.search ? locateAndOpen(row) : activateRow(row)" @contextmenu="openMenu($event, row)">
               <el-icon class="node-icon" :class="{ 'is-spinning': rowLoading(row) }"><component :is="rowLoading(row) ? Loading : row.kind === 'system' ? (row.systemNode === 'archive' ? Box : row.systemNode === 'assistant' ? MagicStick : ChatLineRound) : (isExpanded(row.folderId) ? FolderOpened : Folder)" /></el-icon>
               <span class="node-label">{{ row.name }}</span>
-              <span v-if="row.pinned" class="node-star" title="同级置顶"><el-icon><StarFilled /></el-icon></span>
+              <span v-if="row.pinned" class="node-star" title="同级置顶"><el-icon><Star fill="currentColor" /></el-icon></span>
               <span v-if="folderWaitingCount(row)" class="tree-waiting-state" :aria-label="`${folderWaitingCount(row)} 个会话待处理`">待处理 {{ folderWaitingCount(row) }}</span>
               <span v-if="collapsedFolderActivity(row)?.running" class="running-leaf" role="img" :aria-label="`${collapsedFolderActivity(row).running} 个会话运行中`" :title="`${collapsedFolderActivity(row).running} 个会话运行中`"></span>
               <span v-if="collapsedFolderActivity(row)?.unread" class="conversation-unread-dot" role="img" :aria-label="`${collapsedFolderActivity(row).unread} 个会话有未读结果`" :title="`${collapsedFolderActivity(row).unread} 个会话有未读结果`"></span>
@@ -1959,7 +2106,7 @@ onBeforeUnmount(() => {
 
           <template v-else-if="row.kind === 'group'">
             <button class="tree-chevron" type="button" :aria-label="isExpanded(row.expandId) ? '折叠小组' : '展开小组'" @click.stop="toggleRow(row)">
-              <el-icon><component :is="isExpanded(row.expandId) ? ArrowDown : ArrowRight" /></el-icon>
+              <el-icon><ArrowRight /></el-icon>
             </button>
             <button class="tree-node-main group-node" type="button" :title="row.description || row.name" @click="activateRow(row)" @contextmenu="openMenu($event, row)">
               <el-icon class="node-icon" :class="{ 'is-working': row.runningCount > 0 }"><UserFilled /></el-icon>
@@ -1972,19 +2119,19 @@ onBeforeUnmount(() => {
           <template v-else-if="row.kind === 'conversation'">
             <button v-if="selecting && selectableRow(row)" class="tree-check" :class="{ checked: isSelected(row) }" type="button" role="checkbox" :aria-checked="String(isSelected(row))" :aria-label="`选择 ${liveConversationTitle(row)}`" tabindex="-1" @click.stop="toggleSelected(row, $event)"><span><el-icon v-if="isSelected(row)"><Check /></el-icon></span></button>
             <button v-if="row.groupCount && !row.recentAlias && !row.search" class="tree-chevron" type="button" :aria-label="isExpanded(row.expandId) ? '收起小组' : '展开小组'" @click.stop="toggleRow(row)">
-              <el-icon><component :is="isExpanded(row.expandId) ? ArrowDown : ArrowRight" /></el-icon>
+              <el-icon><ArrowRight /></el-icon>
             </button>
             <span v-else-if="!row.recentAlias && !(selecting && selectableRow(row))" class="tree-leaf-spacer"></span>
             <button class="tree-node-main conversation" type="button" :class="{ 'is-chat-active': activeConversationRow === row, 'is-title-generating': isTitleGenerating(row) }" :title="isTitleGenerating(row) ? '正在生成会话名称' : (row.local ? row.title : undefined)" @click="clickConversation($event, row)" @contextmenu="openMenu($event, row)">
-              <el-icon class="node-icon" :class="{ 'is-spinning': rowLoading(row) || isTitleGenerating(row), 'is-working': running(row) && !isActivityWaiting(row) && !rowLoading(row) && !isTitleGenerating(row) }" :title="conversationOrigin(row).label" :aria-label="conversationOrigin(row).label"><component :is="rowLoading(row) || isTitleGenerating(row) ? Loading : conversationOrigin(row).icon" /></el-icon>
-              <span class="node-copy"><span class="node-label"><AnimatedConversationTitle :text="liveConversationTitle(row)" :identity="row.conversationUuid" /></span><small v-if="row.search || row.recentAlias">{{ nodePath(row) }}</small></span>
-              <span v-if="row.pinned" class="node-star"><el-icon><StarFilled /></el-icon></span>
+              <el-icon v-if="!row.recentAlias || conversationOrigin(row).label || running(row) || rowLoading(row) || isTitleGenerating(row)" class="node-icon" :class="{ 'is-spinning': rowLoading(row) || isTitleGenerating(row), 'is-working': running(row) && !isActivityWaiting(row) && !rowLoading(row) && !isTitleGenerating(row) }" :title="conversationOrigin(row).label" :aria-label="conversationOrigin(row).label"><component :is="rowLoading(row) || isTitleGenerating(row) ? Loading : conversationOrigin(row).icon" /></el-icon>
+              <span class="node-copy"><span class="node-label"><AnimatedConversationTitle :text="liveConversationTitle(row)" :identity="row.conversationUuid" /></span><small v-if="row.search || row.recentAlias"><el-icon aria-hidden="true"><Folder /></el-icon><span>{{ nodePath(row) }}</span></small></span>
+              <span v-if="row.pinned" class="node-star"><el-icon><Star fill="currentColor" /></el-icon></span>
               <span v-if="row.groupRunning && !running(row)" class="group-running-state" role="status" :title="`小组成员运行中 ${row.groupRunning}/${row.groupMembers}`" :aria-label="`小组成员运行中 ${row.groupRunning}/${row.groupMembers}`">小组运行 {{ row.groupRunning }}/{{ row.groupMembers }}</span>
               <span v-if="isActivityWaiting(row)" class="tree-waiting-state" role="status">{{ activityLabel(row) }}</span>
               <span v-else-if="isTitleGenerating(row)" class="title-generating-state" role="status" aria-live="polite">命名中</span>
               <span v-else-if="running(row)" class="running-leaf" role="img" :aria-label="`${activityLabel(row)}${row.activityUnread ? ' · 未读' : ''}`" :title="`${row.currentStatus || activityLabel(row)}${row.activityUnread ? ' · 未读' : ''}`"></span>
               <span v-else-if="row.activityUnread" class="conversation-unread-dot" aria-label="未读" :title="`${activityLabel(row)} · 未读`"></span>
-              <span v-if="row.recentAlias && !isTitleGenerating(row) && !isActivityWaiting(row)" class="recent-row-status" :class="{'is-waiting': row.activityPending?.length}">{{ recentLabel(row) }}</span>
+              <span v-if="row.recentAlias && !isTitleGenerating(row) && !isActivityWaiting(row)" class="recent-row-status" :title="recentLabel(row)" :class="{'is-waiting': row.activityPending?.length}">{{ recentLabel(row, true) }}</span>
             </button>
           </template>
 
@@ -2004,7 +2151,7 @@ onBeforeUnmount(() => {
       </template>
     </div>
     </div>
-    <ConversationSelectionBar v-if="selecting" :count="selection.size" :unread-count="selectedRows.filter(row => row.activityUnread).length" :scope-label="selectionScope === null ? '' : selectedTargetLabel" :unarchive="selectionUnarchive" :busy="selectionBusy || activityReadBusy"
+    <ConversationSelectionBar v-if="selecting && sidebarView !== 'apps'" :count="selection.size" :unread-count="selectedRows.filter(row => row.activityUnread).length" :scope-label="selectionScope === null ? '' : selectedTargetLabel" :unarchive="selectionUnarchive" :busy="selectionBusy || activityReadBusy"
       @select-scope="selectScope()" @select-automatic="selectScope(true)" @clear="selection = new Map()" @done="exitSelection"
       @read="markActivityRead(selectedRows.filter(row => row.activityUnread))" @move="openBatchMove" @archive="batchArchive" @delete="batchDelete" />
 
@@ -2019,7 +2166,7 @@ onBeforeUnmount(() => {
             <button role="menuitem" @click="runMenuAction('new-folder')"><el-icon><FolderAdd /></el-icon><span>新建子目录</span></button>
             <hr />
             <button role="menuitem" @click="runMenuAction('rename')"><el-icon><EditPen /></el-icon><span>重命名</span></button>
-            <button role="menuitem" @click="runMenuAction('pin')"><el-icon><component :is="menu.row?.pinned ? Star : StarFilled" /></el-icon><span>{{ menu.row?.pinned ? '取消置顶' : '置顶' }}</span></button>
+            <button role="menuitem" @click="runMenuAction('pin')"><el-icon><Star :fill="menu.row?.pinned ? 'none' : 'currentColor'" /></el-icon><span>{{ menu.row?.pinned ? '取消置顶' : '置顶' }}</span></button>
             <button role="menuitem" @click="runMenuAction('move')"><el-icon><FolderOpened /></el-icon><span>移动到…</span></button>
             <button role="menuitem" @click="runMenuAction('select')"><el-icon><Finished /></el-icon><span>多选会话</span></button>
             <button role="menuitem" @click="runMenuAction('cron')"><el-icon><Timer /></el-icon><span>定时任务</span></button>
@@ -2033,8 +2180,15 @@ onBeforeUnmount(() => {
             <button v-if="menu.row?.systemNode === 'temporary'" role="menuitem" @click="runMenuAction('select')"><el-icon><Finished /></el-icon><span>多选会话</span></button>
             <template v-if="menu.row?.systemNode === 'temporary'">
               <hr />
+              <button v-if="workDevicesEnabled" role="menuitem" @click="runMenuAction('work-device')"><el-icon><Monitor /></el-icon><span>工作设备</span></button>
               <button role="menuitem" @click="runMenuAction('properties')"><el-icon><InfoFilled /></el-icon><span>临时会话属性</span></button>
             </template>
+          </template>
+          <template v-else-if="menu.row?.kind === 'app'">
+            <button role="menuitem" @click="runMenuAction('rename')"><el-icon><EditPen /></el-icon><span>重命名</span></button>
+            <button role="menuitem" @click="runMenuAction('share')"><el-icon><Share /></el-icon><span>分享</span></button>
+            <hr />
+            <button class="danger" role="menuitem" @click="runMenuAction('delete')"><el-icon><Delete /></el-icon><span>删除</span></button>
           </template>
           <template v-else-if="menu.row?.kind === 'group'">
             <button role="menuitem" @click="runMenuAction('properties')"><el-icon><InfoFilled /></el-icon><span>小组属性</span></button>
@@ -2042,28 +2196,31 @@ onBeforeUnmount(() => {
           <template v-else>
             <button role="menuitem" @click="runMenuAction('new-sibling')"><el-icon><ChatLineRound /></el-icon><span>新建同级会话</span></button>
             <button v-if="menu.row?.activityUnread" role="menuitem" :disabled="activityReadBusy" @click="markActivityRead([menu.row]); closeMenu()"><el-icon><Check /></el-icon><span>标为已读</span></button>
-            <button role="menuitem" :disabled="menu.row?.local || running(menu.row) || !hasConversationMessages(menu.row) || isTitleGenerating(menu.row)" @click="runMenuAction('generate-title')"><el-icon :class="{'is-spinning': isTitleGenerating(menu.row)}"><component :is="isTitleGenerating(menu.row) ? Loading : MagicStick" /></el-icon><span>{{ isTitleGenerating(menu.row) ? '正在生成…' : '生成会话名称' }}</span></button>
-            <button role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('rename')"><el-icon><EditPen /></el-icon><span>重命名</span></button>
-            <button role="menuitem" :disabled="menu.row?.local || running(menu.row)" @click="runMenuAction('duplicate')"><el-icon><DocumentCopy /></el-icon><span>复制会话</span></button>
-            <button role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('pin')"><el-icon><component :is="menu.row?.pinned ? Star : StarFilled" /></el-icon><span>{{ menu.row?.pinned ? '取消置顶' : '置顶' }}</span></button>
+            <button role="menuitem" :disabled="conversationActionDisabled('generate-title', menu.row)" @click="runMenuAction('generate-title')"><el-icon :class="{'is-spinning': isTitleGenerating(menu.row)}"><component :is="isTitleGenerating(menu.row) ? Loading : MagicStick" /></el-icon><span>{{ isTitleGenerating(menu.row) ? '正在生成…' : '生成会话名称' }}</span></button>
+            <button role="menuitem" :disabled="conversationActionDisabled('rename', menu.row)" @click="runMenuAction('rename')"><el-icon><EditPen /></el-icon><span>重命名</span></button>
+            <button role="menuitem" :disabled="conversationActionDisabled('duplicate', menu.row)" @click="runMenuAction('duplicate')"><el-icon><DocumentCopy /></el-icon><span>复制会话</span></button>
+            <button role="menuitem" :disabled="conversationActionDisabled('pin', menu.row)" @click="runMenuAction('pin')"><el-icon><Star :fill="menu.row?.pinned ? 'none' : 'currentColor'" /></el-icon><span>{{ menu.row?.pinned ? '取消置顶' : '置顶' }}</span></button>
             <hr />
             <button role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('select')"><el-icon><Finished /></el-icon><span>多选</span></button>
-            <button v-if="menu.recent" role="menuitem" :disabled="locatingConversation" @click="runMenuAction('locate')"><el-icon><Aim /></el-icon><span>在目录中定位</span></button>
-            <button v-if="!menu.row?.assistant" role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('move')"><el-icon><FolderOpened /></el-icon><span>移动到…</span></button>
-            <button role="menuitem" :disabled="menu.row?.local || running(menu.row)" @click="runMenuAction('refresh-prompt')"><el-icon><Refresh /></el-icon><span>更新系统提示词…</span></button>
-            <button role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('archive')"><el-icon><component :is="menu.row?.archived ? RefreshLeft : Box" /></el-icon><span>{{ menu.row?.archived ? '取消归档' : '归档' }}</span></button>
-            <button role="menuitem" :disabled="menu.row?.local" @click="runMenuAction('view-resources')"><el-icon><Files /></el-icon><span>查看资源</span></button>
+            <button v-if="menu.recent" role="menuitem" :disabled="conversationActionDisabled('locate', menu.row)" @click="runMenuAction('locate')"><el-icon><Aim /></el-icon><span>在目录中定位</span></button>
+            <button v-if="!menu.row?.assistant" role="menuitem" :disabled="conversationActionDisabled('move', menu.row)" @click="runMenuAction('move')"><el-icon><FolderOpened /></el-icon><span>移动到…</span></button>
+            <button role="menuitem" :disabled="conversationActionDisabled('refresh-prompt', menu.row)" @click="runMenuAction('refresh-prompt')"><el-icon><Refresh /></el-icon><span>更新系统提示词…</span></button>
+            <button role="menuitem" :disabled="conversationActionDisabled('archive', menu.row)" @click="runMenuAction('archive')"><el-icon><component :is="menu.row?.archived ? RefreshLeft : Box" /></el-icon><span>{{ menu.row?.archived ? '取消归档' : '归档' }}</span></button>
+            <button role="menuitem" :disabled="conversationActionDisabled('view-resources', menu.row)" @click="runMenuAction('view-resources')"><el-icon><Files /></el-icon><span>查看资源</span></button>
             <button role="menuitem" @click="runMenuAction('conversation-properties')"><el-icon><InfoFilled /></el-icon><span>会话属性</span></button>
             <hr />
-            <button class="danger" role="menuitem" :disabled="running(menu.row)" @click="runMenuAction('delete-conversation')"><el-icon><Delete /></el-icon><span>删除会话</span></button>
+            <button class="danger" role="menuitem" :disabled="conversationActionDisabled('delete-conversation', menu.row)" @click="runMenuAction('delete-conversation')"><el-icon><Delete /></el-icon><span>删除会话</span></button>
           </template>
         </div>
       </div>
     </Teleport>
 
+    <WorkDevicePicker v-if="workDevicesEnabled && workDeviceFolder" :folder-id="workDeviceFolder.folderId || '__temporary'"
+      :folder-name="workDeviceFolder.path || workDeviceFolder.name" :running="workDeviceFolderRunning"
+      @closed="workDeviceFolder = null" />
     <ConversationPromptDialog v-model="promptDialog" :conversation="promptRow" />
 
-    <el-dialog v-model="propertiesDialog" :title="propertiesForm.temporary ? '临时会话属性' : '目录属性'" width="min(820px, calc(100vw - 24px))" append-to-body class="folder-properties-dialog mobile-viewport-dialog" :class="{'is-trigger': propertiesTab === 'trigger'}" :before-close="closeProperties" :close-on-click-modal="false" :close-on-press-escape="!propertiesSaving" :show-close="!propertiesSaving && !webhookEditor?.saving">
+    <el-dialog v-model="propertiesDialog" :title="propertiesForm.temporary ? '临时会话属性' : '目录属性'" width="min(820px, calc(100vw - 24px))" append-to-body class="folder-properties-dialog mobile-viewport-dialog" :class="{'is-trigger': propertiesTab === 'trigger', 'has-work-device': workDevicesEnabled && !propertiesForm.temporary}" :before-close="closeProperties" :close-on-click-modal="false" :close-on-press-escape="!propertiesSaving" :show-close="!propertiesSaving && !webhookEditor?.saving">
       <template #header>
         <div class="folder-properties-heading">
           <h2 :title="propertiesForm.path">{{ propertiesForm.name || (propertiesForm.temporary ? '临时会话属性' : '目录属性') }}</h2>
@@ -2080,11 +2237,23 @@ onBeforeUnmount(() => {
           <section v-show="propertiesTab === 'context'" id="folder-properties-panel-context" role="tabpanel" aria-labelledby="folder-properties-tab-context">
             <div class="property-tab-panel context-properties">
               <section v-if="!propertiesForm.temporary" class="property-section" aria-labelledby="folder-workspace-label">
-                <label class="property-field">
-                  <span id="folder-workspace-label">本节点工作目录 <em>清空即继承</em></span>
-                  <el-input v-model="propertiesForm.workspaceDir" aria-labelledby="folder-workspace-label" placeholder="例如 /home/user/projects/my-project" clearable />
-                </label>
-
+                <WorkDeviceFields v-if="propertiesForm.deviceInfo" embedded :data="propertiesForm.deviceInfo"
+                                  :scope="{folderId: propertiesForm.folderId}" :parent-id="propertiesForm.parentId" :workspace-dir="propertiesForm.workspaceDir"
+                                  :running="workDeviceFolderRunning" :busy="propertiesLoading || propertiesSaving || propertiesTab !== 'context'"
+                                  @change="propertiesForm.workDevice = $event" @picking="propertiesForm.pickingDirectory = $event"/>
+                <template v-else>
+                  <label class="property-field">
+                    <span id="folder-workspace-label">本节点工作目录 <em>清空即继承</em></span>
+                    <el-input v-model="propertiesForm.workspaceDir" aria-labelledby="folder-workspace-label" placeholder="例如 /home/user/projects/my-project" clearable />
+                  </label>
+                  <!-- Older controllers only accept an independent work-device PUT. Never reload the form over its unsaved draft. -->
+                  <div v-if="workDevicesEnabled && !propertiesLoading" class="legacy-device-entry">
+                    <small>设备单独应用，不随属性取消。</small>
+                    <el-button :disabled="propertiesSaving" aria-haspopup="dialog" @click="workDeviceFolder = {folderId: propertiesForm.folderId, path: propertiesForm.path, name: propertiesForm.name}">
+                      <Monitor class="ob-action-icon" aria-hidden="true"/>工作设备
+                    </el-button>
+                  </div>
+                </template>
               </section>
               <section class="property-section" aria-label="人设">
                 <PersonaSelect :value="hasRunDefault(propertiesForm.runDefaults, 'promptTemplate') ? propertiesForm.runDefaults.promptTemplate : null"
@@ -2133,7 +2302,7 @@ onBeforeUnmount(() => {
             <span class="property-footer-note" :title="propertiesForm.temporary ? '每项独立设置，未设置时使用原有默认；只影响以后新建的临时会话，不影响项目目录。' : '每项独立向上继承；跟随主模型、模型默认和跟随主会话都是明确设置，不等于继承。仅影响以后新建的会话，不会批量更改已有会话。'"><el-icon><InfoFilled /></el-icon>仅新会话生效</span>
             <el-button link :disabled="!hasLocalRunDefaults || propertiesLoading || !propertyModelsLoaded || propertiesSaving" @click="clearRunDefaults">{{ propertiesForm.temporary ? '全部使用原有默认' : '全部恢复继承' }}</el-button>
           </div>
-          <div class="property-footer-buttons"><el-button :disabled="propertiesSaving" @click="closeProperties">取消</el-button><el-button type="primary" :loading="propertiesSaving" :disabled="propertiesLoading" @click="saveProperties">保存</el-button></div>
+          <div class="property-footer-buttons"><el-button :disabled="propertiesSaving" @click="closeProperties">取消</el-button><el-button type="primary" :loading="propertiesSaving" :disabled="propertiesLoading || propertiesForm.pickingDirectory || (propertiesForm.workDevice !== undefined && workDeviceFolderRunning)" @click="saveProperties">保存</el-button></div>
         </div>
       </template>
     </el-dialog>
@@ -2166,52 +2335,53 @@ onBeforeUnmount(() => {
 .conversation-tree { display:flex; min-height:0; flex:1; flex-direction:column; color:var(--ob-chat-text); font-family:inherit; }
 .conversation-tree button,.conversation-tree input { font-family:inherit; }
 .tree-list.drop-root { background:rgb(var(--ob-blue-rgb) / .045); outline:1px dashed rgb(var(--ob-blue-rgb) / .4); outline-offset:-3px; }
-.tree-toolbar { display:flex; align-items:center; justify-content:space-between; padding:0 11px 6px 13px; }
-.tree-title { display:flex; align-items:baseline; gap:6px; font-size:12px; color:var(--ob-text-subtle); }
-.tree-title > .el-icon { align-self:center; }
-.tree-title span { font-size:10px; font-weight:500; color:var(--ob-text-muted); }
-.tree-tools { display:flex; gap:3px; }
+.tree-toolbar { display:flex; flex:none; align-items:center; justify-content:space-between; gap:2px; margin:6px 0 12px; }
+.tree-tools { display:flex; gap:0; align-items:center; }
 .tree-tool { display:grid; width:27px; height:27px; place-items:center; border:0; border-radius:8px; background:transparent; color:var(--ob-text-subtle); cursor:pointer; }
 .tree-tool:hover,.tree-tool:focus-visible { background:var(--ob-surface-soft); color:var(--ob-text-strong); outline:none; }
-.tree-tool.primary { color:var(--ob-chat-subtle); }
 .tree-tool.active { background:var(--ob-hover); color:var(--ob-text-strong); }
 .tree-check { display:grid; width:24px; height:27px; flex:0 0 auto; place-items:center; padding:0; border:0; background:transparent; cursor:pointer; }
 .tree-check > span { display:grid; width:14px; height:14px; place-items:center; border:1.5px solid var(--ob-border-strong); border-radius:4px; color:var(--ob-text-inverse); font-size:10px; }
 .tree-check.checked > span { border-color:var(--ob-blue); background:var(--ob-blue); }
-.sidebar-tabs { display:flex; flex:none; gap:3px; margin:0 10px 8px; padding:3px; border-radius:8px; background:var(--ob-hover); }
-.sidebar-tabs button { flex:1; min-width:0; min-height:28px; padding:3px 8px; border:0; border-radius:6px; background:transparent; color:var(--ob-text-muted); font-size:12px; cursor:pointer; }
-.sidebar-tabs button[aria-selected="true"] { background:var(--ob-surface-raised); color:var(--ob-text); box-shadow:0 1px 3px rgb(0 0 0 / .06); }
+.sidebar-tabs { display:flex; align-items:center; min-width:0; gap:2px; }
+.sidebar-tabs button { min-width:0; min-height:30px; padding:3px 9px; border:0; border-radius:8px; background:transparent; color:var(--ob-chat-subtle); font-size:14px; font-weight:500; cursor:pointer; white-space:nowrap; transition:background-color .15s, color .15s; }
+.sidebar-tabs button:hover { background:var(--ob-chat-hover); color:var(--ob-chat-text); }
+.sidebar-tabs button[aria-selected="true"] { background:var(--ob-chat-selected); color:var(--ob-chat-text); font-weight:600; }
 .sidebar-tabs button:focus-visible { outline:2px solid var(--ob-blue); outline-offset:-2px; }
-.sidebar-activity { display:grid; flex:none; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:2px; height:27px; align-items:stretch; margin:0 11px 5px; }
-.activity-cell { display:flex; min-width:0; min-height:27px; align-items:center; justify-content:center; gap:2px; border:0; border-radius:6px; background:transparent; color:var(--ob-text-subtle); font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap; }
-button.activity-cell,.sidebar-unread-count { padding:3px 6px; cursor:pointer; }
-.activity-cell:hover { background:var(--ob-hover); }
-.activity-cell.is-empty,.activity-cell.is-empty .sidebar-unread-count { color:var(--ob-text-muted); }
-.recent-waiting-count { color:var(--ob-warning); }
-.sidebar-unread-cell { position:relative; }
-.sidebar-unread-count { display:flex; flex:1; height:100%; align-items:center; justify-content:center; border:0; border-radius:6px; background:transparent; color:var(--ob-blue); font:inherit; white-space:nowrap; }
-.sidebar-unread-cell .recent-read-all { position:absolute; top:50%; right:3px; transform:translateY(-50%); }
+.sidebar-activity { display:flex; flex:none; align-items:center; flex-wrap:wrap; gap:2px 4px; margin:-4px 0 8px; }
+.activity-cell { display:flex; min-height:28px; align-items:center; justify-content:center; gap:3px; border:0; border-radius:7px; background:transparent; color:var(--ob-chat-subtle); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.activity-cell.is-empty { display:none; }
+.activity-cell::before { content:''; flex:none; width:5px; height:5px; margin-right:2px; background:var(--ob-success); border-radius:50%; }
+.recent-waiting-count::before { background:var(--ob-warning); }
+.sidebar-unread-cell::before { background:var(--ob-blue); }
+.activity-cell:hover { background:var(--ob-chat-hover); }
+button.activity-cell { padding:0 6px; cursor:pointer; }
+.sidebar-unread-cell { padding-left:6px; }
+.sidebar-unread-count { display:flex; min-height:inherit; align-items:center; border:0; border-radius:6px; background:transparent; color:inherit; font:inherit; white-space:nowrap; cursor:pointer; }
 .activity-cell:focus-visible,.sidebar-unread-count:focus-visible { outline:2px solid var(--ob-focus); outline-offset:-2px; }
 .sidebar-panel { display:flex; flex:1; min-height:0; flex-direction:column; }
-.recent-list .tree-node-main { height:auto; min-height:43px; padding:5px 7px; }
-.tree-search { display:flex; align-items:center; gap:6px; margin:0 10px 7px; padding:0 9px; height:31px; border:1px solid var(--ob-border-soft); border-radius:9px; background:var(--ob-chat-hover); color:var(--ob-chat-muted); }
+.recent-list .tree-node-main { height:auto; min-height:56px; padding:8px 10px; gap:6px; border-radius:8px; align-items:flex-start; }
+.recent-list .node-copy small { margin-top:4px; font-size:12px; }
+.tree-search { display:flex; align-items:center; gap:6px; flex:none; margin:0 0 8px; padding:0 9px; height:36px; border:1px solid var(--ob-border-soft); border-radius:9px; background:var(--ob-chat-hover); color:var(--ob-chat-muted); }
 .tree-search:focus-within { border-color:var(--ob-border-strong); }
 .tree-search input { min-width:0; flex:1; border:0; outline:0; background:transparent; color:var(--ob-text); font-size:12px; }
 .tree-search button { display:grid; place-items:center; width:20px; height:20px; padding:0; border:0; border-radius:5px; background:transparent; color:var(--ob-text-muted); cursor:pointer; }
 .tree-search button:hover,.tree-search button.active { background:var(--ob-surface-soft); color:var(--ob-blue); }
-.tree-list { min-height:0; flex:1; overflow:auto; padding:0 7px 10px; scrollbar-width:thin; overscroll-behavior:contain; }
-.tree-row-wrap { position:relative; display:flex; width:100%; min-height:30px; align-items:center; padding-left:var(--indent); border-radius:8px; outline:none; }
+.tree-list { min-height:0; flex:1; overflow:auto; padding:0 0 16px; scrollbar-width:thin; overscroll-behavior:contain; }
+.tree-row-wrap { position:relative; display:flex; width:100%; min-height:38px; align-items:center; padding-left:var(--indent); border-radius:8px; outline:none; }
 .tree-row-wrap:focus-visible { box-shadow:inset 0 0 0 2px rgb(var(--ob-blue-rgb) / .45); }
 .tree-row-wrap.drop-inside { background:rgb(var(--ob-blue-rgb) / .13); box-shadow:inset 0 0 0 1px rgb(var(--ob-blue-rgb) / .48); }
 .tree-row-wrap.drop-before::before,.tree-row-wrap.drop-after::after { content:""; position:absolute; z-index:2; left:calc(var(--indent) + 7px); right:7px; height:2px; border-radius:2px; background:var(--ob-blue); }
 .tree-row-wrap.drop-before::before { top:-1px; }.tree-row-wrap.drop-after::after { bottom:-1px; }
 .tree-chevron { display:grid; width:24px; height:27px; place-items:center; border:0; border-radius:7px; background:transparent; color:var(--ob-text-muted); cursor:pointer; }
 .tree-chevron { flex:0 0 auto; }
+.tree-chevron .el-icon { transition:transform .15s ease; }
+.tree-row-wrap[aria-expanded="true"] > .tree-chevron .el-icon { transform:rotate(90deg); }
 .tree-chevron:hover { background:var(--ob-hover); color:var(--ob-text-subtle); }
-.tree-node-main { display:flex; width:100%; min-width:0; height:29px; flex:1 1 auto; align-items:center; gap:6px; padding:0 5px; border:0; border-radius:7px; background:transparent; color:inherit; text-align:left; cursor:pointer; }
+.tree-node-main { display:flex; width:100%; min-width:0; height:36px; flex:1 1 auto; align-items:center; gap:6px; padding:0 5px; border:0; border-radius:7px; background:transparent; color:inherit; text-align:left; cursor:pointer; }
 .tree-node-main:hover { background:var(--ob-chat-hover); }
-.tree-node-main.conversation { color:var(--ob-chat-subtle); }
-.tree-node-main.is-folder-target { background:var(--ob-hover); color:var(--ob-text); }
+.tree-node-main.conversation { color:var(--ob-chat-text); }
+.tree-node-main.is-folder-target { background:var(--ob-chat-hover); color:var(--ob-chat-text); }
 .tree-node-main.is-chat-active { background:var(--ob-chat-selected); color:var(--ob-chat-text); }
 .tree-node-main:focus-visible,.tree-chevron:focus-visible { outline:2px solid var(--ob-chat-subtle); outline-offset:-2px; }
 .node-icon { flex:0 0 auto; color:var(--ob-text-subtle); }
@@ -2221,11 +2391,50 @@ button.activity-cell,.sidebar-unread-count { padding:3px 6px; cursor:pointer; }
 .node-icon.is-working::before { content:""; pointer-events:none; position:absolute; inset:-3px; border:1.5px solid transparent; border-top-color:var(--ob-blue); border-right-color:rgb(var(--ob-blue-rgb) / .42); border-radius:50%; animation:tree-work-border-spin .9s linear infinite; }
 @keyframes tree-work-border-spin { to { transform:rotate(360deg); } }
 
-.node-label { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:400; line-height:1.4; }
+.node-label { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:400; line-height:20px; }
 .node-copy { display:flex; min-width:0; flex:1; flex-direction:column; line-height:1.4; }
-.node-copy small { overflow:hidden; margin-top:2px; color:var(--ob-text-muted); font-size:9px; text-overflow:ellipsis; white-space:nowrap; }
-.node-star { display:grid; color:var(--ob-warning); font-size:11px; }
-.node-count { color:var(--ob-text-muted); font-size:10px; }
+.node-copy small { display:flex; gap:5px; min-width:0; align-items:center; margin-top:2px; line-height:16px; color:var(--ob-text-subtle); font-size:var(--ob-size-caption); }
+.node-copy small span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.node-copy small .el-icon { flex:none; font-size:12px; }
+.tree-node-main.is-chat-active .node-label { font-weight:600; }
+:is(.kind-folder, .kind-system) .node-label { color:var(--ob-chat-text); font-weight:400; }
+:is(.kind-folder, .kind-system) .node-icon { color:var(--ob-chat-subtle); font-size:15px; }
+.tree-node-main, .tree-tool, .tree-chevron, .tree-touch-more {
+  transition: background-color var(--ob-feedback), color var(--ob-feedback), scale var(--ob-press) ease-out;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tree-node-main:active { scale:.985; }
+  .tree-tool:active, .tree-chevron:active, .tree-touch-more:active { scale:.92; }
+  .tree-row-wrap[aria-expanded="true"] > .tree-chevron .el-icon { transition:transform var(--ob-reveal) var(--ob-ease-out); }
+}
+@media (hover:hover) {
+  .tree-node-main:hover { color:var(--ob-text-strong); }
+}
+.recent-list .tree-row-wrap[data-day] { margin-top:36px; }
+.recent-list .tree-row-wrap:first-child { margin-top:28px; }
+.recent-list .tree-row-wrap[data-day]::before {
+  content:attr(data-day); position:absolute; bottom:calc(100% + 4px); left:9px;
+  color:var(--ob-text-subtle); font-size:12px; line-height:18px; pointer-events:none;
+}
+.recent-list .node-icon { margin-top:3px; font-size:14px; }
+.recent-list :is(.running-leaf,.conversation-unread-dot) { margin-top:7px; }
+.recent-list .recent-row-status { margin-top:2px; line-height:16px; }
+.recent-list .node-star { margin-top:4px; }
+.tree-row-wrap[aria-level]:not([aria-level="1"],.drop-after)::after {
+  content:""; position:absolute; top:0; bottom:0; left:calc(var(--indent) - 3px); width:1px;
+  background:var(--ob-rail-divider); pointer-events:none;
+}
+.tree-find-enter-active { transition:opacity .15s ease, transform .15s ease; }
+.tree-find-enter-from { opacity:0; transform:translateY(-4px); }
+@media (prefers-reduced-motion: reduce) {
+  .tree-find-enter-active, .tree-tool, .tree-node-main, .tree-chevron .el-icon, .sidebar-tabs button { transition:none; }
+}
+@media (max-width:980px) {
+  .sidebar-tabs button { padding:3px 6px; }
+  .tree-tool { width:25px; }
+}
+.node-star { display:grid; color:var(--ob-warning); font-size:var(--ob-size-caption); }
+.node-count { color:var(--ob-text-muted); font-size:var(--ob-size-caption); }
 .group-running-state { flex:none; padding:1px 5px; border-radius:5px; background:rgb(var(--ob-blue-rgb) / .1); color:var(--ob-blue); font-size:10px; line-height:18px; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .tree-node-main.group-node { color:var(--ob-text-subtle); }
 .title-generating-state { flex:0 0 auto; padding:1px 5px; border-radius:5px; background:rgb(var(--ob-blue-rgb) / .1); color:var(--ob-blue); font-size:10px; font-weight:600; line-height:16px; white-space:nowrap; }
@@ -2234,17 +2443,17 @@ button.activity-cell,.sidebar-unread-count { padding:3px 6px; cursor:pointer; }
 
 .conversation-unread-dot { width:6px; height:6px; flex:0 0 6px; margin-right:2px; border-radius:50%; background:var(--ob-blue); }
 .tree-leaf-spacer { width:24px; flex:0 0 auto; }
-.tree-inline-action,.search-more { margin-left:28px; border:0; background:transparent; color:var(--ob-blue); font-size:11px; cursor:pointer; }
-.tree-inline-action.error { color:var(--ob-danger); }.tree-muted { display:flex; align-items:center; gap:5px; padding-left:6px; color:var(--ob-text-muted); font-size:11px; }
-.tree-placeholder { margin:8px; padding:14px 8px; border-radius:9px; background:var(--ob-surface-soft); color:var(--ob-text-muted); font-size:11px; text-align:center; }
+.tree-inline-action,.search-more { margin-left:28px; border:0; background:transparent; color:var(--ob-blue); font-size:var(--ob-size-caption); cursor:pointer; }
+.tree-inline-action.error { color:var(--ob-danger); }.tree-muted { display:flex; align-items:center; gap:5px; padding-left:6px; color:var(--ob-text-muted); font-size:var(--ob-size-caption); }
+.tree-placeholder { margin:8px; padding:14px 8px; border-radius:9px; background:var(--ob-surface-soft); color:var(--ob-text-muted); font-size:var(--ob-size-caption); text-align:center; }
 .search-more { width:calc(100% - 24px); margin:7px 12px; padding:7px; border-radius:8px; background:rgb(var(--ob-blue-rgb) / .08); }
 .is-spinning { animation:tree-spin .8s linear infinite; }
 @keyframes tree-spin { to { transform:rotate(360deg); } } @keyframes tree-pulse { 50% { opacity:.35; transform:scale(.8); } }
 /* Keep the running ring: it is an operational status indicator, not decoration. */
 @media (prefers-reduced-motion: reduce) { .is-spinning,.running-leaf { animation:none; } }
-@media (pointer:coarse) { .tree-row-wrap { min-height:36px; } .tree-node-main { height:34px; } }
+@media (pointer:coarse) { .tree-row-wrap { min-height:36px; } .tree-node-main { height:36px; } }
 .tree-touch-more { display:none; }
-.recent-row-status { flex:0 1 auto; min-width:0; max-width:42%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--ob-text-subtle); }
+.recent-row-status { flex:0 1 auto; min-width:0; max-width:42%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--ob-size-caption); color:var(--ob-text-subtle); }
 .recent-row-status.is-waiting { color:var(--ob-warning); }
 .tree-waiting-state { flex:none; padding:1px 5px; border-radius:5px; background:rgb(var(--ob-warning-rgb) / .1); color:var(--ob-warning); font-size:10px; line-height:18px; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .recent-read-all { display:grid; flex:0 0 20px; width:20px; height:20px; padding:0; place-items:center; border:0; border-radius:5px; background:transparent; color:var(--ob-text-subtle); font-size:12px; cursor:pointer; }
@@ -2252,10 +2461,9 @@ button.activity-cell,.sidebar-unread-count { padding:3px 6px; cursor:pointer; }
 .recent-read-all:focus-visible { outline:2px solid var(--ob-blue); outline-offset:-2px; }
 .recent-read-all:disabled { opacity:.4; cursor:default; }
 @media (max-width:760px), (hover:none) and (pointer:coarse) {
-  .sidebar-activity { height:44px; }
+  .sidebar-activity { margin:0 0 4px; }
   .sidebar-tabs button,.activity-cell { min-height:44px; }
   .recent-read-all { width:28px; height:44px; flex-basis:28px; }
-  .sidebar-unread-cell .recent-read-all { right:1px; }
   .tree-row-wrap { min-height:44px; }
   .tree-row-wrap.is-chat-active-row { background:var(--ob-chat-selected); color:var(--ob-chat-text); }
   .tree-row-wrap.is-chat-active-row .tree-node-main { background:transparent; color:inherit; }
@@ -2265,21 +2473,53 @@ button.activity-cell,.sidebar-unread-count { padding:3px 6px; cursor:pointer; }
   .tree-touch-more:active { background:var(--ob-selected); }
 }
 @media (max-width:760px) {
+  .tree-toolbar { margin:0 0 4px; }
+  .tree-tool { width:32px; height:44px; }
+  .sidebar-tabs button { padding:3px 5px; }
+  .tree-search input { font-size:16px; }
+  .tree-search { height:42px; }
+  .tree-search button { width:32px; height:36px; }
   .tree-chevron { height:44px; }
+  .recent-list .tree-node-main { padding-inline:9px 0; }
+  .recent-list .tree-row-wrap[data-day]:not(:first-child) { margin-top:40px; }
+  .recent-list .tree-row-wrap:first-child { margin-top:26px; }
+  .recent-list .recent-row-status { max-width:34%; }
+  .sidebar-unread-cell .recent-read-all { width:24px; flex-basis:24px; }
+  .sidebar-activity { column-gap:2px; }
+  .tree-list .tree-leaf-spacer { width:14px; }
+  .tree-node-main { gap:4px; }
+  .tree-row-wrap { padding-left:min(var(--indent), 16%); }
+  .tree-row-wrap[aria-level]:not([aria-level="1"],.drop-after)::after { left:calc(min(var(--indent), 16%) - 3px); }
   .tree-check { width:32px; height:44px; }
   .tree-check > span { width:18px; height:18px; font-size:12px; }
+}
+@media (max-width:359px), (min-width:761px) and (max-width:980px) {
+  .activity-cell { gap:2px; }
+  button.activity-cell { padding-inline:4px; }
+  .sidebar-unread-cell { padding-left:4px; }
+}
+@container sidebar (max-height: 460px) {
+  .conversation-tree.is-searching .sidebar-activity { display:none; }
 }
 </style>
 
 <style>
 .tree-menu-shield { position:fixed; inset:0; z-index:3200; background:transparent; }
-.tree-context-menu { font-family:inherit; font-size:12px; font-weight:400; line-height:1.4; position:fixed; width:min(194px,calc(100vw - 16px)); max-height:calc(100vh - 16px); overflow:auto; padding:5px; border:1px solid rgb(var(--ob-border-rgb) / .11); border-radius:10px; background:rgb(var(--ob-surface-raised-rgb) / .97); color:var(--ob-text); box-shadow:var(--ob-shadow-popover); backdrop-filter:blur(18px) saturate(1.3); }
+.tree-context-menu { font-family:inherit; font-size:var(--ob-size-control); font-weight:400; line-height:1.4; position:fixed; width:min(194px,calc(100vw - 16px)); max-height:calc(100vh - 16px); overflow:auto; padding:5px; border:1px solid rgb(var(--ob-border-rgb) / .11); border-radius:10px; background:rgb(var(--ob-surface-raised-rgb) / .97); color:var(--ob-text); box-shadow:var(--ob-shadow-popover); backdrop-filter:blur(18px) saturate(1.3); }
 .tree-context-menu button { font:inherit; display:grid; grid-template-columns:16px 1fr; align-items:center; gap:7px; width:100%; min-height:28px; padding:4px 8px; border:0; border-radius:7px; background:transparent; color:inherit; text-align:left; cursor:pointer; }
 @media (max-width:760px), (hover:none) and (pointer:coarse) {
   .tree-context-menu { max-height:calc(var(--mobile-viewport-height, 100dvh) - 16px); }
   .tree-context-menu button { min-height:44px; }
 }
 .tree-context-menu button:hover:not(:disabled) { background:var(--ob-blue); color:var(--ob-text-inverse); }.tree-context-menu button:disabled { opacity:.38; cursor:not-allowed; }.tree-context-menu button.danger { color:var(--ob-danger); }.tree-context-menu button.danger:hover:not(:disabled) { background:var(--ob-danger); color:var(--ob-text-inverse); }
+@media (prefers-reduced-motion: no-preference) {
+  .tree-context-menu { animation: tree-popup var(--ob-feedback) var(--ob-ease-out); }
+  .tree-context-menu button { transition: background-color 110ms, color 110ms, scale var(--ob-press); }
+  .tree-context-menu button > :is(span, .el-icon) { animation: menu-label var(--ob-reveal) var(--ob-ease-out); }
+  .tree-context-menu button:active:not(:disabled) { scale: .976; }
+}
+@keyframes tree-popup { from { opacity: .12; } }
+@keyframes menu-label { from { transform: translateY(-3px); } }
 .tree-context-menu hr { height:1px; margin:5px 7px; border:0; background:var(--ob-hover); }
 .impact-copy { color:var(--el-text-color-secondary); font-size:12px; line-height:1.65; }
 .move-archive-options { display:grid; gap:10px; margin-top:16px; padding-top:14px; border-top:1px solid var(--el-border-color-lighter); }

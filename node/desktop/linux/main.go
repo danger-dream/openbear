@@ -334,6 +334,16 @@ func Options(configPath string) transport.ServeOptions {
 	}
 }
 
+// FFmpeg needs a restart even for an ordinary keyframe request. The target
+// didn't change: preserve the drag/chord and keep accepting its real up events.
+func restartVideoInputs(reason string, ready bool, release func()) bool {
+	if reason == "idr" {
+		return ready
+	}
+	release()
+	return false
+}
+
 func runLinuxWorker(encoderPath string) {
 	ctx, stop := context.WithCancelCause(context.Background())
 	out := startWireOut(ctx, stop, os.Stdout)
@@ -418,7 +428,8 @@ func runLinuxWorker(encoderPath string) {
 		}), stop)
 	}
 
-	startVideo := func() {
+	startVideo := func(reason string) {
+		screenReady = restartVideoInputs(reason, screenReady, x.ReleaseAll)
 		if cancelVideo != nil {
 			cancelVideo()
 		}
@@ -472,11 +483,10 @@ func runLinuxWorker(encoderPath string) {
 					continue
 				}
 				paused = *m.Paused
-				screenReady, pointerSent = false, false
-				x.ReleaseAll()
+				pointerSent = false
 				if curFPS != 0 {
 					startAudio(audioOn)
-					startVideo()
+					startVideo(m.Type)
 				}
 			case "metrics":
 				if card != nil {
@@ -508,7 +518,7 @@ func runLinuxWorker(encoderPath string) {
 				w, h := monitors[idx].scaledSize(m.Height)
 				// The image shows the pointer only to a viewer watching.
 				changed := resized || videoCh == nil || idx != monIdx || w != outW || h != outH || m.FPS != curFPS || m.Kbps != curKbps || drawMouse == nextControl
-				if changed || !*m.Control {
+				if !changed && !*m.Control {
 					x.ReleaseAll()
 				}
 				monIdx, outW, outH, curFPS, curKbps = idx, w, h, m.FPS, m.Kbps
@@ -526,16 +536,15 @@ func runLinuxWorker(encoderPath string) {
 					startAudio(*m.Audio)
 				}
 				if changed {
-					screenReady = false
-					startVideo()
+					startVideo(m.Type)
 				} else {
 					sendDisplay()
 				}
 			case "release":
 				x.ReleaseAll()
 			case "idr":
-				if videoCh != nil && screenReady {
-					startVideo()
+				if videoCh != nil && screenReady && encoder != "" {
+					startVideo(m.Type)
 				}
 			default:
 				if !control || !screenReady || !m.validInput() {
@@ -577,7 +586,7 @@ func runLinuxWorker(encoderPath string) {
 					curFPS = min(curFPS, 20)
 					curKbps = min(curKbps, 2800)
 					out.send(errorPacket(ctx, "视频编码异常，已自动降至 720p / 20 fps 重试"), stop)
-					startVideo()
+					startVideo("failure")
 					continue
 				}
 				stop(errors.New("X11 视频采集或 libx264 编码失败，请检查 DISPLAY 与 ffmpeg"))

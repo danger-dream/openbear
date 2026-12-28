@@ -14,7 +14,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .common import load, process_ticks
+from .common import load, process_ticks, run_completed
 from . import scope
 from .publication import asset_metadata
 from .runner import TEST_STAGES, verified_build
@@ -145,9 +145,12 @@ def evidence(directory, name, record):
 
 
 def run_status(value):
-    if value.get("completed"):
+    if run_completed(value):
         return "completed"
     if value.get("published"):
+        error = value.get("lastError") or {}
+        if error.get("published"):
+            return "paused" if error.get("exitCode") == 2 else "failed"
         return "cleanup-required"
     invocations = value.get("invocations") or []
     if invocations:
@@ -213,15 +216,16 @@ def summary(directory: Path, value: dict) -> dict:
                        "logTail": log_tail(Path(paths["logs"][0])) if paths["logs"] else "",
                        "evidence": paths, "diagnosticErrors": diagnostic_errors[:3]})
     invocations = value.get("invocations", [])
-    wall = max(0, value.get("completedAt", now) - value.get("createdAt", now))
+    completed = run_completed(value)
+    wall = max(0, (value.get("completedAt", now) if completed else now) - value.get("createdAt", now))
     active = sum(max(0, i.get("finishedAt", now) - i.get("startedAt", now)) for i in invocations)
-    approval = not value.get("completed") and not value.get("published") and not all(
+    approval = not completed and not value.get("published") and not all(
         records.get("acceptance-" + case, {}).get("status") == "passed" for case in ("A", "B"))
     argv = [value.get("python") or sys.executable, str(Path(__file__).resolve().parents[1] / "release.py"),
             "--repo", value["repo"], "resume", value["runId"]]
     error = value.get("lastError") or {}
     answer = {"schema": 1, "runId": value["runId"], "version": excerpt(value["version"], 128),
-              "completed": bool(value.get("completed")), "status": run_status(value),
+              "completed": completed, "status": run_status(value),
               "stages": stages, "failedStages": failed, "reusableStages": reusable,
               "reuseCondition": "Unchanged stage inputs and environment; resume revalidates evidence and artifacts.",
               "timing": {"wallSeconds": round(wall, 3), "scriptActiveSeconds": round(active, 3),
@@ -229,7 +233,7 @@ def summary(directory: Path, value: dict) -> dict:
               "lastError": {"type": excerpt(error.get("type"), 128), "message": excerpt(error.get("message"))} if error else None,
               "publication": {"url": excerpt(records.get("publication", {}).get("result", {}).get("url"), 2048) or None},
               "resume": {"action": "resume", "runId": value["runId"],
-                         "needed": not bool(value.get("completed")), "argv": argv if not value.get("completed") else None,
+                         "needed": not completed, "argv": argv if not completed else None,
                          "requiresContainerCgroupApproval": approval,
                          "approvalFlag": "--approve-container-cgroup" if approval else None,
                          "correctiveFilesOption": "--files", "replacementEnvironmentOption": "--environment"},

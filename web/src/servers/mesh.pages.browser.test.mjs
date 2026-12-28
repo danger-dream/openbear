@@ -36,7 +36,7 @@ test('mesh pages: a node\'s page laid out', {skip: !chromium, timeout: 300000}, 
       await entry.scrollIntoViewIfNeeded();
       await shot(page, `lines-${dark ? 'dark' : 'light'}-entries`);
       // Connection limit dialog on desktop.
-      await page.getByRole('button', {name: '＋ 新建限制'}).click();
+      await page.getByRole('button', {name: '新建限制', exact: true}).click();
       await page.locator('.mesh3-dialog').waitFor();
       await shot(page, `desktop-${dark ? 'dark' : 'light'}-limit-dialog`);
       await page.locator('.mesh3-dialog').getByRole('button', {name: '完成'}).click();
@@ -62,7 +62,7 @@ test('mesh pages: a node\'s page laid out', {skip: !chromium, timeout: 300000}, 
 
       // Lines & connection limit sheet on phone: input font-size >= 16px, no horizontal overflow.
       await page.locator('.m3-tabs').getByRole('tab', {name: /^线路/}).click();
-      await page.getByRole('button', {name: '＋ 新建限制'}).click();
+      await page.getByRole('button', {name: '新建限制', exact: true}).click();
       const sheet = page.getByRole('dialog', {name: '连接限制'});
       await sheet.waitFor();
       const fontSize = await sheet.getByRole('textbox', {name: '限制名称'}).evaluate(el => parseFloat(getComputedStyle(el).fontSize));

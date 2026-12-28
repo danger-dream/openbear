@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { onSessionEnd } from '../../sessionBoundary.js';
 import { getThemeState, setThemeMode, subscribeTheme } from '../../theme.js';
 import { connectNative } from './link.js';
+import { desktopWindow } from '../desktopWindow.js';
 import { soundPlayer, videoPlayer } from './media.js';
 import { browserShortcut, buildShortcutItems, detectClientOS, isCrossPlatform, isEditableTarget, mapShortcutEvent } from './shortcuts.js';
 import { createDesktopStage, pictureWidth, viewportSize, ZOOM_OPTIONS } from './stage.js';
@@ -89,6 +90,7 @@ const stats = ref({});
 const rendered = ref({});
 const sessionsState = ref(null);
 const confirmConsoleTarget = ref(null);
+const displayWarning = ref('');
 const waitingText = ref('正在获取画面…');
 const transition = reactive({ active: true, title: '正在连接', caption: '正在验证 OpenBear 会话与设备权限…', canRetry: false, fatal: false });
 const noticeText = ref('');
@@ -105,28 +107,46 @@ const sheetShade = ref(1);
 const immersive = ref(false);
 const floatingTools = computed(() => shortLandscape.value && !transition.active);
 const toolsOpen = ref(false);
-const filesOpen = ref(false);
+const filesOpen = ref(false), filePanel = ref(null);
+const fileRetry = computed(() => filePanel.value?.guidedPath ? `重试打开 ${filePanel.value.guidedPath}` : '');
 const trackpad = ref(false);
 const scaleState = reactive({ mode: 'fit', label: '适应', percent: 100 });
 const portraitTipTop = ref(0);
-const followWindow = ref(true);
+const viewer = desktopWindow(props.serverId, 'native');
+const followWindow = ref(!viewer);
+const preferredZoom = ref('fit');
+let restoreMonitor = null;
+const pendingMonitor = ref(null);
+// null: do not decode until the target display is confirmed. Zero denotes
+// an older host without display ids; tagged frames may overtake control.
+let displayId = null;
+let earlyFrame = null;
 
 // Pick the profile once. Resizing a window or rotating a phone must not
 // overwrite the other device's preferences in the middle of a session.
 function loadPreferences() {
-  const phone = isCompact.value;
+  const phone = !viewer && isCompact.value;
   const key = `openbear.beardesk.${phone ? 'phone' : 'desktop'}`;
   try {
-    const saved = JSON.parse(localStorage.getItem(key));
+    const saved = viewer ? viewer.saved : JSON.parse(localStorage.getItem(key));
+    if (viewer) {
+      if (Number.isInteger(saved.monitor) && saved.monitor > 0) restoreMonitor = saved.monitor;
+      if (ZOOM_OPTIONS.some(([mode]) => mode === saved.zoom) || (Number(saved.zoom) >= 0.1 && Number(saved.zoom) <= 4)) {
+        preferredZoom.value = String(saved.zoom);
+      }
+    }
     if ([2000, 4500, 9000, 16000].includes(saved?.kbps)) config.kbps = saved.kbps;
     if ([15, 30, 45, 60].includes(saved?.fps)) config.fps = saved.fps;
     if ([0, 540, 720, 1080, 1440, 2160].includes(saved?.height)) config.height = saved.height;
     if (typeof saved?.followWindow === 'boolean') followWindow.value = saved.followWindow;
     if (phone) trackpad.value = saved?.trackpad === true;
   } catch {}
-  watch([() => config.kbps, () => config.fps, () => config.height, followWindow, trackpad], () => {
+  const sources = [() => config.kbps, () => config.fps, () => config.height, followWindow, trackpad];
+  if (viewer) sources.push(() => config.monitor, preferredZoom);
+  watch(sources, () => {
     const { kbps, fps, height } = config;
     const prefs = { kbps, fps, height, followWindow: followWindow.value };
+    if (viewer) return viewer.save({ ...prefs, monitor: restoreMonitor ?? config.monitor, zoom: preferredZoom.value });
     if (phone) prefs.trackpad = trackpad.value;
     try { localStorage.setItem(key, JSON.stringify(prefs)); } catch {}
   });
@@ -137,6 +157,10 @@ const following = computed(() => canFollow.value && followWindow.value);
 const zoomOptions = computed(() => canFollow.value ? [['follow', '远程分辨率跟随窗口'], ...ZOOM_OPTIONS] : ZOOM_OPTIONS);
 const viewport = ref(null);
 const autoHeight = computed(() => {
+  if (viewer && !following.value) {
+    const pixels = window.screen.availHeight * window.devicePixelRatio;
+    return pixels > 1440 ? 2160 : pixels > 1080 ? 1440 : 1080;
+  }
   if (config.kbps >= 16000) return 2160;
   if (config.kbps >= 9000 || (config.kbps >= 4500 && following.value && viewport.value?.viewportHeight > 1080)) return 1440;
   return 1080;
@@ -303,7 +327,18 @@ function measureViewport() {
   return viewportSize(pictureWidth(el), el.clientHeight);
 }
 
+function reportDesktop() {
+  if (!viewer || !online.value || immersive.value || displayId === null) return;
+  const info = display.value;
+  const monitor = info.monitors?.[config.monitor];
+  // The encoder can send a smaller stream than the selected physical monitor.
+  const size = monitor?.width && monitor.height ? monitor : info.width && info.height ? info : { width: frameWidth.value, height: frameHeight.value };
+  viewer.report(stageEl.value, size, following.value);
+}
+if (viewer) watch([display, frameWidth, frameHeight, following, immersive], reportDesktop, { flush: 'post' });
+
 function scheduleViewport() {
+  reportDesktop();
   clearTimeout(viewportTimer);
   if (!following.value) return;
   viewportTimer = setTimeout(() => {
@@ -334,6 +369,7 @@ function sendConfig(initialViewport = null) {
   send({
     t: 'config',
     monitor: config.monitor,
+    ...(policy.value.displayIds === true ? { displayIds: true } : {}),
     fps: config.fps,
     kbps: config.kbps,
     height: config.height || (config.kbps === 4500 && initialViewport?.viewportHeight > 1080 ? 1440 : autoHeight.value),
@@ -752,6 +788,7 @@ function openFiles() {
   if (!canUseFiles.value) return;
   releaseInputs();
   closeSheet();
+  if (fileRetry.value) filePanel.value.retryAccess();
   filesOpen.value = true;
 }
 
@@ -824,7 +861,7 @@ function onFullscreenChange() {
 }
 
 function onGlobalKeydown(e) {
-  if (e.key === 'Escape' && (toolsOpen.value || immersive.value) && !sheetOpen.value && !filesOpen.value) {
+  if (e.key === 'Escape' && (toolsOpen.value || immersive.value) && !sheetOpen.value && (!filesOpen.value || fileRetry.value)) {
     e.stopPropagation();
     if (toolsOpen.value) toolsOpen.value = false;
     else exitFullscreen();
@@ -838,11 +875,11 @@ function fillPortraitHeight() {
 }
 
 // Stream / display / settings controls
-function onMonitorChange(e) {
+function selectMonitor(index) {
   releaseInputs();
   clearPicture();
-  config.monitor = Number(e.target.value);
-  if (following.value) stage?.setZoom('follow');
+  pendingMonitor.value = index;
+  config.monitor = index;
   sendConfig();
 }
 
@@ -868,11 +905,16 @@ function refreshPicture() {
 }
 
 function clearPicture() {
+  pendingMonitor.value = null;
+  displayId = null;
+  earlyFrame = null;
   video?.clear();
+  hasFrame.value = false;
   stage?.clear();
+  if (following.value) stage?.setZoom('follow');
   frameWidth.value = 0;
   frameHeight.value = 0;
-  hasFrame.value = false;
+  displayWarning.value = '';
   waitingText.value = '正在获取画面…';
   rendered.value = {};
 }
@@ -908,6 +950,10 @@ function teardown() {
   if (online.value) releaseInputs();
   config.control = false;
   online.value = false;
+  // Re-probe from zero even on automatic reconnect. A remembered secondary
+  // is a preference, not a valid index until the new host lists its outputs.
+  if (config.monitor > 0) restoreMonitor = config.monitor;
+  config.monitor = 0;
   stopSound();
   clearPicture();
   clearClipboard();
@@ -928,20 +974,42 @@ function shutdown() {
 }
 
 function handleDisplay(msg) {
-  display.value = msg;
   const list = msg.monitors || [];
+  // A saved monitor may be unplugged. Hosts reject an out-of-range index even on the first packet.
+  if (restoreMonitor !== null) {
+    const index = restoreMonitor;
+    restoreMonitor = null;
+    if (index < list.length && index !== msg.monitor) {
+      selectMonitor(index);
+      return;
+    }
+  }
+  if (pendingMonitor.value !== null && msg.monitor !== pendingMonitor.value && list[pendingMonitor.value]) return;
+  const id = msg.displayId ?? 0;
+  const queued = earlyFrame?.id === id ? earlyFrame.bytes : null;
+  if (displayId !== null && (displayId !== id || msg.monitor !== display.value.monitor)) {
+    releaseInputs();
+    clearPicture();
+  }
+  pendingMonitor.value = null;
+  earlyFrame = null;
+  displayId = id;
+  display.value = msg;
+  const previousMonitor = config.monitor;
   if (Number.isInteger(msg.monitor) && msg.monitor >= 0 && msg.monitor < Math.max(1, list.length)) {
     config.monitor = msg.monitor;
   }
-  if (!msg.audio && config.audio) {
-    stopSound();
-    sendConfig();
-  }
+  const lostSound = !msg.audio && config.audio;
+  if (lostSound) stopSound();
   if (!permitted.value && config.control) {
     setControlMode(false);
   } else if (desiredControl.value && permitted.value && hasFrame.value && !config.control) {
     setControlMode(true);
+  } else if (lostSound || previousMonitor !== config.monitor) {
+    // An older transport may still have the removed display in its adaptive config.
+    sendConfig();
   }
+  if (queued) video?.push(queued);
 }
 
 function handleMessage(msg) {
@@ -964,7 +1032,12 @@ function handleMessage(msg) {
     showNotice(hostError.value, 5500);
     if (!hasFrame.value) waitingText.value = hostError.value;
   } else if (online.value) {
-    if (msg.t === 'display') handleDisplay(msg);
+    if (msg.t === 'displayProgress') {
+      releaseInputs();
+      clearPicture();
+      waitingText.value = String(msg.message || '正在准备显示器…');
+    } else if (msg.t === 'displayWarning') displayWarning.value = String(msg.message || '');
+    else if (msg.t === 'display') handleDisplay(msg);
     else if (msg.t === 'sessions') sessionsState.value = msg;
     else if (msg.t === 'cursor') stage?.remoteCursor(msg);
     else if (msg.t === 'clip') acceptRemoteClip(msg.text);
@@ -973,10 +1046,12 @@ function handleMessage(msg) {
   }
 }
 
-function handlePacket(kind, bytes) {
+function handlePacket(kind, bytes, id = 0) {
   if (!online.value) return;
-  if (kind === 1) video?.push(bytes);
-  else if (kind === 2 && config.audio) sound?.push(bytes);
+  if (kind === 1) {
+    if (id === displayId) video?.push(bytes);
+    else if (id > (displayId ?? 0)) earlyFrame = { id, bytes };
+  } else if (kind === 2 && config.audio) sound?.push(bytes);
 }
 
 function handleStateChange(st) {
@@ -998,7 +1073,7 @@ function handleStateChange(st) {
       const current = generation;
       nextTick(() => {
         if (current !== generation || !online.value) return;
-        sendConfig(config.control && followWindow.value ? measureViewport() : null);
+        sendConfig(config.control && followWindow.value && restoreMonitor === null ? measureViewport() : null);
       });
     }
   } else if (st.state === 'closed' && /停止共享|结束共享/.test(statusDetail.value)) {
@@ -1124,7 +1199,10 @@ onMounted(() => {
     isCompact: () => isCompact.value,
     pixelWheel: () => effectivePlatform.value === 'darwin',
     onViewport: scheduleViewport,
-    onScaleChange: st => Object.assign(scaleState, st),
+    onScaleChange: st => {
+      Object.assign(scaleState, st);
+      if (viewer && hasFrame.value && st.mode !== 'follow') preferredZoom.value = st.mode;
+    },
     onPortraitTip: top => { portraitTipTop.value = top; },
     initialTrackpad: trackpad.value,
     onTrackpadChange: v => { trackpad.value = v; },
@@ -1135,9 +1213,18 @@ onMounted(() => {
     screenEl.value,
     () => send({ t: 'idr' }),
     (w, h) => {
+      if (displayId === null || !w || !h) return;
+      // On older hosts, discard a delayed old-size keyframe after the new
+      // display status. The normal keyframe retry will reseed the decoder.
+      const info = display.value;
+      if (!hasFrame.value && !displayId && info.width && info.height && (w !== info.width || h !== info.height)) {
+        video.reset();
+        return;
+      }
       if (frameWidth.value === w && frameHeight.value === h && hasFrame.value) return;
       frameWidth.value = w;
       frameHeight.value = h;
+      if (viewer && !hasFrame.value && !following.value) stage.setZoom(preferredZoom.value);
       hasFrame.value = true;
       stage.show(w, h);
       // Enter control automatically once the first frame arrives if authorized and user didn't choose view-only.
@@ -1297,12 +1384,13 @@ onBeforeUnmount(() => {
             type="button"
             class="bd-btn bd-wide"
             :disabled="!canUseFiles"
-            :title="canUseFiles ? '文件上传与下载' : '需拥有控制与文件权限'"
-            aria-label="文件"
+            :title="canUseFiles ? fileRetry || '文件上传与下载' : '需拥有控制与文件权限'"
+            :aria-label="fileRetry || '文件'"
+            :class="{'bd-file-retry': fileRetry}"
             @click="openFiles"
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.folder" /></svg>
-            <span>文件</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="fileRetry ? ICONS.refresh : ICONS.folder" /></svg>
+            <span>{{ fileRetry ? '重试' : '文件' }}</span>
           </button>
 
           <button
@@ -1400,6 +1488,14 @@ onBeforeUnmount(() => {
 
     <!-- Active native desktop session -->
     <main v-show="!transition.active" class="bd-session">
+      <div v-if="displayWarning" class="bd-session-bar" role="status">
+        <span class="bd-session-info">{{ displayWarning }}</span>
+        <div class="bd-session-actions">
+          <button type="button" class="bd-btn bd-session-btn" @click="beginConnect">重新连接</button>
+          <button v-if="canOfferLegacy" type="button" class="bd-btn bd-session-btn" @click="emit('legacy')">改用 RDP</button>
+          <button type="button" class="bd-btn bd-session-btn" @click="displayWarning = ''">关闭</button>
+        </div>
+      </div>
       <!-- Windows multi-session & secure desktop action bar -->
       <div v-if="sessionBanner" class="bd-session-bar" role="region" aria-label="Windows 会话控制">
         <span class="bd-session-info">{{ sessionBanner.text }}</span>
@@ -1510,9 +1606,9 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.clip" /></svg>
           <span>剪贴板</span>
         </button>
-        <button v-if="files" type="button" class="bd-btn" :disabled="!canUseFiles" @click="openFiles">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="ICONS.folder" /></svg>
-          <span>文件</span>
+        <button v-if="files" type="button" class="bd-btn" :class="{'bd-file-retry': fileRetry}" :aria-label="fileRetry || undefined" :disabled="!canUseFiles" @click="openFiles">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="fileRetry ? ICONS.refresh : ICONS.folder" /></svg>
+          <span>{{ fileRetry ? '重试' : '文件' }}</span>
         </button>
         <button type="button" class="bd-btn" :disabled="!canAudio" :aria-pressed="String(config.audio)" @click="toggleSound">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="config.audio ? ICONS.volume : ICONS.muted" /></svg>
@@ -1620,7 +1716,7 @@ onBeforeUnmount(() => {
         <section v-show="activePanel === 'settings'">
           <label class="bd-row">
             <span>显示器</span>
-            <select class="bd-monitor" :value="String(config.monitor)" :disabled="monitors.length < 2" @change="onMonitorChange">
+            <select class="bd-monitor" :value="String(config.monitor)" :disabled="monitors.length < 2 || pendingMonitor !== null" @change="selectMonitor(Number($event.target.value))">
               <option v-for="(m, idx) in monitors" :key="idx" :value="String(idx)">
                 {{ m.name || `显示器 ${idx + 1}` }}{{ m.width ? ` · ${m.width}×${m.height}` : '' }}
               </option>
@@ -1883,6 +1979,7 @@ onBeforeUnmount(() => {
 
     <!-- Reusable file transfer drawer (reuses existing FileBrowser.vue & protections) -->
     <DeskFiles
+      ref="filePanel"
       v-if="files"
       v-model="filesOpen"
       :server-id="serverId"
@@ -1895,22 +1992,22 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .bd-root {
-  --bd-ink: #222928;
-  --bd-muted: #616c6b;
-  --bd-panel: #ffffff;
-  --bd-canvas: #f7f9f8;
-  --bd-well: #eef1f0;
+  --bd-ink: var(--ob-text-strong);
+  --bd-muted: var(--ob-text-subtle);
+  --bd-panel: var(--ob-surface);
+  --bd-canvas: var(--ob-sidebar);
+  --bd-well: var(--ob-surface-soft);
   --bd-stage: #1c1e21;
-  --bd-floating-panel: rgba(255, 255, 255, 0.95);
-  --bd-line: #dfe4e2;
-  --bd-edge: #cdd4d2;
+  --bd-floating-panel: rgb(var(--ob-surface-rgb) / .95);
+  --bd-line: var(--ob-border);
+  --bd-edge: var(--ob-border-strong);
   --bd-accent: #117f70;
   --bd-accent-soft: #d3efe8;
   --bd-primary-hover: #1d423c;
-  --bd-danger: #b23a34;
-  --bd-danger-hover: rgba(178, 58, 52, 0.1);
-  --bd-shadow: 0 8px 28px rgba(18, 37, 33, 0.1), 0 2px 5px rgba(18, 37, 33, 0.04);
-  --bd-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --bd-danger: var(--ob-danger);
+  --bd-danger-hover: var(--ob-danger-soft);
+  --bd-shadow: var(--ob-shadow-popover);
+  --bd-mono: var(--ob-font-mono);
   position: fixed;
   inset: var(--bd-top, 0px) 0 auto;
   height: var(--bd-vh, 100dvh);
@@ -1920,7 +2017,7 @@ onBeforeUnmount(() => {
   color: var(--bd-ink);
   overflow: hidden;
   overscroll-behavior: none;
-  font: 14px/1.5 'Avenir Next', 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+  font: var(--ob-size-body)/1.5 var(--ob-font-ui);
   -webkit-text-size-adjust: 100%;
   -webkit-font-smoothing: antialiased;
 }
@@ -1928,21 +2025,10 @@ onBeforeUnmount(() => {
 .bd-root.is-dark,
 :global(.dark) .bd-root,
 :global([data-theme="dark"]) .bd-root {
-  --bd-ink: #e9edec;
-  --bd-muted: #a4aeab;
-  --bd-panel: #1c2021;
-  --bd-canvas: #15191a;
-  --bd-well: #2b3031;
   --bd-stage: #101213;
-  --bd-floating-panel: rgba(28, 32, 33, 0.95);
-  --bd-line: #323939;
-  --bd-edge: #454d4d;
   --bd-accent: #70d5bc;
   --bd-accent-soft: #21453e;
   --bd-primary-hover: #c5e6de;
-  --bd-danger: #ff918b;
-  --bd-danger-hover: rgba(255, 145, 139, 0.14);
-  --bd-shadow: 0 8px 32px rgba(0, 0, 0, 0.34);
 }
 
 .bd-root *,
@@ -1962,7 +2048,10 @@ onBeforeUnmount(() => {
   border-radius: 7px;
   background: transparent;
   color: inherit;
-  font: 500 13px/1.3 inherit;
+  font-family: inherit;
+  font-size: var(--ob-size-control);
+  font-weight: 500;
+  line-height: 1.3;
   cursor: pointer;
   padding: 0 9px;
   min-height: 34px;
@@ -2047,7 +2136,12 @@ onBeforeUnmount(() => {
   background: var(--bd-well);
   color: var(--bd-ink);
   border-radius: 9px;
-  font-size: 13.5px;
+  font-size: var(--ob-size-control);
+}
+
+.bd-btn.bd-file-retry {
+  color: var(--ob-blue);
+  background: var(--ob-blue-soft);
 }
 
 .bd-ghost {
@@ -2133,7 +2227,7 @@ onBeforeUnmount(() => {
 .bd-segment {
   background: var(--bd-well);
   padding: 3px;
-  border-radius: 8px;
+  border-radius: 9px;
   flex: none;
 }
 
@@ -2220,7 +2314,7 @@ onBeforeUnmount(() => {
 .bd-sc-tip { fill: var(--bd-accent); stroke: var(--bd-panel); }
 
 .bd-welcome h1 {
-  font-size: 21px;
+  font-size: var(--ob-size-title);
   font-weight: 600;
   margin: 16px 0 6px;
   letter-spacing: 0.01em;
@@ -2229,7 +2323,7 @@ onBeforeUnmount(() => {
 .bd-caption {
   margin: 0 0 22px;
   color: var(--bd-muted);
-  font-size: 13.5px;
+  font-size: var(--ob-size-control);
   line-height: 1.65;
 }
 
@@ -2241,7 +2335,7 @@ onBeforeUnmount(() => {
 
 .bd-legacy-note {
   margin: 14px 0 0;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   color: var(--bd-muted);
   line-height: 1.6;
 }
@@ -2341,7 +2435,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   color: #bcc2c7;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   pointer-events: none;
 }
 
@@ -2375,7 +2469,7 @@ onBeforeUnmount(() => {
   background: var(--bd-panel);
   padding: 9px 16px;
   box-shadow: var(--bd-shadow);
-  font-size: 13px;
+  font-size: var(--ob-size-control);
   pointer-events: none;
 }
 
@@ -2407,7 +2501,7 @@ onBeforeUnmount(() => {
 .bd-footer .bd-btn {
   gap: 9px;
   min-height: 30px;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   padding: 0 6px;
   font-weight: 400;
 }
@@ -2563,7 +2657,7 @@ onBeforeUnmount(() => {
 
 .bd-sheet-handle h2 {
   font-weight: 600;
-  font-size: 15px;
+  font-size: var(--ob-size-nav);
   margin: 0;
 }
 
@@ -2571,7 +2665,7 @@ onBeforeUnmount(() => {
   padding: 2px 18px 16px;
   overflow: auto;
   overscroll-behavior: contain;
-  font-size: 13px;
+  font-size: var(--ob-size-control);
 }
 
 .bd-row {
@@ -2660,7 +2754,7 @@ onBeforeUnmount(() => {
 }
 
 .bd-hint {
-  font-size: 12.5px;
+  font-size: var(--ob-size-caption);
   line-height: 1.6;
   margin: 8px 0 0;
   color: var(--bd-muted);
@@ -2725,14 +2819,14 @@ onBeforeUnmount(() => {
   margin-bottom: 8px;
   border-radius: 8px;
   background: var(--bd-well);
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   color: var(--bd-muted);
 }
 
 .bd-link-btn {
   min-height: 26px;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   color: var(--bd-accent);
 }
 
@@ -2771,7 +2865,7 @@ onBeforeUnmount(() => {
 .bd-clip-status {
   min-height: 20px;
   margin-top: 7px;
-  font-size: 12.5px;
+  font-size: var(--ob-size-caption);
   color: var(--bd-muted);
   text-align: center;
 }
@@ -2855,7 +2949,7 @@ onBeforeUnmount(() => {
     flex: 1;
     flex-direction: column;
     gap: 3px;
-    font-size: 11.5px;
+    font-size: var(--ob-size-caption);
     min-height: 48px;
     padding: 0;
   }
@@ -2863,7 +2957,7 @@ onBeforeUnmount(() => {
     padding: 0;
     flex: 1;
     min-height: 36px;
-    font-size: 13.5px;
+    font-size: var(--ob-size-control);
   }
   .bd-footer {
     gap: 0;
@@ -2871,7 +2965,7 @@ onBeforeUnmount(() => {
   .bd-footer .bd-btn {
     min-height: 36px;
     gap: 6px;
-    font-size: 11.5px;
+    font-size: var(--ob-size-caption);
   }
   .bd-metrics {
     padding-inline: 4px;
@@ -2943,7 +3037,7 @@ onBeforeUnmount(() => {
   padding: 7px max(12px, env(safe-area-inset-left)) 7px max(12px, env(safe-area-inset-right));
   background: var(--bd-well);
   border-bottom: 1px solid var(--bd-line);
-  font-size: 12.5px;
+  font-size: var(--ob-size-caption);
   flex: none;
 }
 
@@ -2963,7 +3057,7 @@ onBeforeUnmount(() => {
 .bd-session-btn {
   min-height: 28px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--ob-size-caption);
   border: 1px solid var(--bd-edge);
   background: var(--bd-panel);
   color: var(--bd-ink);
@@ -3001,14 +3095,14 @@ onBeforeUnmount(() => {
 
 .bd-confirm-card h3 {
   margin: 0 0 8px;
-  font-size: 15px;
+  font-size: var(--ob-size-nav);
   font-weight: 600;
   color: var(--bd-ink);
 }
 
 .bd-confirm-card p {
   margin: 0 0 16px;
-  font-size: 13.5px;
+  font-size: var(--ob-size-control);
   line-height: 1.55;
   color: var(--bd-muted);
 }

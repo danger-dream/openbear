@@ -1,5 +1,7 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
+import { ArrowRight, ChartColumn, ChevronDown, CircleAlert, CircleArrowUp, Download, FolderPlus, Info, MessageSquareText, Moon as MoonIcon, PanelLeft, RotateCw, Search, Settings, SquarePen, Sun, SunMoon, X } from "@lucide/vue";
+import { useAdminPhone } from "./adminViewport.js";
 import ConsoleView from "./views/consoleView/ConsoleView.vue";
 import {createAttachmentDraftStorage} from "./views/consoleView/attachmentDraftStorage.js";
 import {forgetExtensionDraft} from "./views/consoleView/extensionDrafts.js";
@@ -8,12 +10,20 @@ import { installMobileViewport } from "./mobileViewport.js";
 import {installPushNavigation, installPushPresence} from "./pwa/pushClient.js";
 import { isInstalledMobile } from './pwa/install.js';
 import NotificationOnboarding from "./pwa/NotificationOnboarding.vue";
+import {clientUpdateLabel, desktopProfile, transferProgress, watchDesktopDownloads} from './desktopClient.js';
+import {native} from './native/index.js';
+import TransferProgress from './components/TransferProgress.vue';
+import {desktopActivity} from './desktopActivity.js';
 import LoginView from "./views/LoginView.vue";
 import { authMode, loadAuthMode, canManageInstances } from './authMode.js';
 import { applyFeatureSettings, featurePageListed, featurePageState, featureSettingsUnavailable } from './featureToggles.js';
 import { requestDdns } from './ddns/ddnsLink.js';
 import { userStorage } from './sessionBoundary.js';
 import BearLogoPreview from "./components/BearLogoPreview.vue";
+import BearLogo from "./components/BearLogo.vue";
+import ConnectionNotice from "./components/ConnectionNotice.vue";
+import { linkState, connectionTitle } from "./references/controllerLink.js";
+import ClientInstallers from "./components/ClientInstallers.vue";
 import ConversationTree from "./components/ConversationTree.vue";
 import {cleanupPreviewExpired, confirmConversationDeletion, showDeletionResult} from './components/conversationDeletion.js';
 import PendingConversations from "./components/PendingConversations.vue";
@@ -24,7 +34,12 @@ import {activityInteractionTarget, pendingConversationRows} from "./conversation
 import ConsoleMarkdown from "./views/consoleView/ConsoleMarkdown.vue";
 import draggable from "vuedraggable";
 import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
-import { Box, ChatLineRound, Check, Close, DataAnalysis, Delete, DocumentCopy, EditPen, Loading, Monitor, Moon, MoreFilled, Plus, Refresh, RefreshLeft, Setting, Star, StarFilled, Sunny } from "@element-plus/icons-vue";
+import {
+  Archive as Box, MessageSquareText as ChatLineRound, Check, X as Close, ChartColumn as DataAnalysis,
+  Trash2 as Delete, Copy as DocumentCopy, SquarePen as EditPen, LoaderCircle as Loading,
+  Ellipsis as MoreFilled, Plus, RefreshCw as Refresh, RotateCcw as RefreshLeft, Settings as Setting,
+  Star,
+} from "@lucide/vue";
 import { Api, apiError } from "./api";
 import {
   isLocalConversationRow as isLocalConversation,
@@ -33,7 +48,8 @@ import {
 } from "./conversationOrdering.js";
 import { dragAutoScrollOptions } from "./utils/dragScroll";
 import {documentTitle as browserDocumentTitle} from "./pageTitle.js";
-import { frontendMismatch } from "./versionSync.js";
+import {confirmControllerUpdate} from "./controllerUpdate.js";
+import { FRONTEND_BUILD, frontendMismatch, watchFrontendBuild } from "./versionSync.js";
 import { getThemeState, setThemeMode, subscribeTheme } from "./theme.js";
 import ReferencePicker from "./references/ReferencePicker.vue";
 import SidebarDesktopNav from "./components/SidebarDesktopNav.vue";
@@ -42,12 +58,15 @@ import ArtifactPreview from "./artifacts/ArtifactPreview.vue";
 import NoteCaptureDialog from "./notes/NoteCaptureDialog.vue";
 import AssistantDock from "./assistant/AssistantDock.vue";
 import { setPageInfo } from "./assistant/pageRegistry.js";
-import { referenceCatalog, referenceItem, startReferenceCatalog, stopReferenceCatalog } from "./references/catalog.js";
+import { referenceCatalog, referenceItem, reconnectReferenceCatalog, startReferenceCatalog, stopReferenceCatalog } from "./references/catalog.js";
 
+const host = native();
+const {desktopClient, macClient, shortcut} = desktopProfile(host);
+const desktopNotifications = host.supports('notifications.post');
 const THEME_OPTIONS = [
-  { value: "light", label: "浅色", hint: "始终使用浅色", icon: Sunny },
-  { value: "dark", label: "深色", hint: "始终使用深色", icon: Moon },
-  { value: "auto", label: "自动", hint: "跟随系统外观", icon: Monitor },
+  { value: "light", label: "浅色", hint: "始终使用浅色", icon: Sun },
+  { value: "dark", label: "深色", hint: "始终使用深色", icon: MoonIcon },
+  { value: "auto", label: "自动", hint: "跟随系统外观", icon: SunMoon },
 ];
 const themeState = ref(getThemeState());
 const themeMode = computed(() => themeState.value.mode);
@@ -56,6 +75,7 @@ const themeButtonTitle = computed(() => `主题：${themeModeMeta.value.label}${
 const stopThemeSubscription = subscribeTheme((state) => { themeState.value = state; });
 function chooseThemeMode(mode) {
   themeState.value = setThemeMode(mode);
+  if (desktopClient) host.window.setAppearance?.(mode);
 }
 
 const MemoryView = defineLazyView(() => import("./views/MemoryView.vue"), "记忆管理");
@@ -74,11 +94,75 @@ const InstancesView = defineLazyView(() => import('./views/InstancesView.vue'), 
 const ServersView = defineLazyView(() => import('./views/ServersView.vue'), '服务器', 'ServersPage');
 const DesktopPage = defineLazyView(() => import('./servers/DesktopPage.vue'), '远程桌面');
 const FeatureDisabledView = defineLazyView(() => import('./views/FeatureDisabledView.vue'), '可选功能');
+const AppCenter = defineAsyncComponent(() => import('./innerApps/AppCenter.vue'));
+const appCenterTarget = shallowRef(null);
+const AppLibrary = defineLazyView(() => import('./innerApps/AppLibrary.vue'), '内应用');
+function openAppCenter(event) {
+  closeSidebar();
+  if (!event?.detail?.appId && !event?.detail?.file && !event?.detail?.section) return selectNav('innerApps');
+  appCenterTarget.value = {...event.detail};
+}
+let savingTable = false;
+async function saveMessageTable({target, detail}) {
+  const timeline = target?.closest?.('[data-media-draft]');
+  const owner = timeline?.closest('.console-page');
+  const conversationUuid = detail?.conversationUuid;
+  if (savingTable || !owner?.isConnected || !conversationUuid || timeline.dataset.mediaDraft !== conversationUuid
+    || conversationUuid.startsWith('local:') || !timeline.getClientRects().length || timeline.closest('[inert]')) return;
+  const assistant = owner.classList.contains('is-assistant-console');
+  if (!assistant && (active.value !== 'console' || activeConversationUuid.value !== conversationUuid)) return;
+  savingTable = true;
+  try {
+    const {display} = await Api.innerApp({action: 'save_table', conversationUuid, headers: detail.headers, rows: detail.rows});
+    ElMessage.success('已保存到内应用');
+    if (!assistant && active.value === 'console' && activeConversationUuid.value === conversationUuid) {
+      window.dispatchEvent(new CustomEvent('openbear:app-open', {detail: {...display, conversationUuid}}));
+    }
+  } catch (error) { ElMessage.error(error.response?.data?.message || '无法保存表格，原文仍可查看'); }
+  finally { savingTable = false; }
+}
+async function askFromLibrary(detail) {
+  appCenterTarget.value = null;
+  await handleTreeNewConversation(currentDraftConversation()?.folderId ?? selectedFolderId.value);
+  if (active.value !== 'console' || !isLocalConversation(activeConversationUuid.value)) return;
+  await nextTick();
+  window.dispatchEvent(new CustomEvent('openbear:app-ask', {detail: {...detail, conversationUuid: activeConversationUuid.value}}));
+}
+async function openSidebarApp(appId) {
+  closeSidebar();
+  // Reuse the current workspace, even when coming back from a settings page.
+  if (active.value !== 'innerApps' && active.value !== 'console' && activeConversationUuid.value) {
+    await selectNav('console');
+    if (active.value !== 'console') return;
+    await nextTick();
+  }
+  return useInnerApp({appId});
+}
+async function useInnerApp(detail, edit = false) {
+  appCenterTarget.value = null;
+  if (active.value === 'innerApps') {
+    if (edit) return askFromLibrary({doc: detail, edit: true, text: '请在这个内应用的当前版本上修改：', mode: 'fill'});
+    window.dispatchEvent(new CustomEvent('openbear:app-open', {detail}));
+    return;
+  }
+  if (edit || active.value !== 'console' || !activeConversationUuid.value) {
+    await handleTreeNewConversation(currentDraftConversation()?.folderId ?? selectedFolderId.value);
+  }
+  if (active.value !== 'console') return;
+  await nextTick();
+  if (!edit || document.querySelector('.console-workspace')?.clientWidth >= 920) {
+    window.dispatchEvent(new CustomEvent('openbear:app-open', {detail}));
+  }
+  if (edit) window.dispatchEvent(new CustomEvent('openbear:app-ask', {
+    detail: {doc:detail, edit:true, text:'请在这个内应用的当前版本上修改：', mode:'fill'},
+  }));
+}
 const allNav = [
   { key: "memory", label: "记忆管理", shortLabel: "记忆", icon: "Collection", component: MemoryView },
   { key: "secrets", label: "凭证库", shortLabel: "凭证", icon: "Key", component: SecretsView },
   { key: "docs", label: "文档库", shortLabel: "文档", icon: "Files", component: DocsView },
   { key: "notes", label: "笔记", shortLabel: "笔记", icon: "Notebook", component: NotesView },
+  { key: 'innerApps', label: '内应用', icon: 'Box', component: AppLibrary },
   { key: 'cron', label: '定时任务', shortLabel: '定时', icon: 'Clock', component: CronView },
   { key: "skills", label: "Skills", shortLabel: "Skills", icon: "MagicStick", component: SkillsView },
   { key: "mcp", label: "MCP 管理", shortLabel: "MCP", icon: "Connection", component: McpView },
@@ -89,6 +173,8 @@ const allNav = [
   { key: 'webhooks', label: '触发器总览', shortLabel: '触发器', icon: 'Connection', component: WebhooksView, headerOnly: true },
 ];
 const nav = computed(() => allNav.filter(item => !CONTROLLER_PAGES.includes(item.key) || canManageInstances(authMode.value)));
+function inRail(item) { return item.key !== 'settings' && !item.headerOnly; }
+const railKeys = ['console', ...allNav.filter(inRail).map(item => item.key)];
 const pageToPath = {
   instances: '/instances',
   servers: '/servers',
@@ -97,6 +183,7 @@ const pageToPath = {
   secrets: "/secrets",
   docs: "/docs",
   notes: "/notes",
+  innerApps: "/",
   cron: '/cron',
   skills: "/skills",
   mcp: "/mcp",
@@ -134,7 +221,15 @@ const showingDesktop = computed(() => active.value === 'servers' && activeFeatur
 function openFeatureSettings(path) {
   navigateToUrl(`/settings?section=system-settings&setting=${encodeURIComponent(path)}`);
 }
-const desktopNav = computed(() => listedNav.value.filter((n) => n.key !== "settings" && !n.headerOnly));
+const desktopNav = computed(() => [
+  {key: 'console', label: '会话', title: active.value !== 'console' ? '会话' : sidebarVisible.value ? '收起会话列表' : '展开会话列表'},
+  ...listedNav.value.filter(inRail),
+]);
+function selectRailPage(key) {
+  closeReferenceShelf();
+  if (key === 'console' && active.value === 'console') toggleConversationList();
+  else selectNav(key);
+}
 const active = ref("console");
 setPageInfo(() => {
   const item = allNav.find((x) => x.key === active.value);
@@ -194,9 +289,14 @@ function handleCronFolderChanged(folderId) {
 function openCronConversation(conversationId) {
   if (conversationId) openConversation({conversationUuid:conversationId});
 }
+function showConversationSidebar() {
+  if (sidebarInline.value) folded.value = false;
+  else sidebarOpen.value = true;
+}
 async function openConversationFolder(folderId) {
   if (!folderId) return;
-  sidebarOpen.value = true;
+  showConversationSidebar();
+  await nextTick();
   await conversationTreeRef.value?.revealFolder(folderId);
 }
 function handleOpenConversation(event) {
@@ -212,6 +312,7 @@ function handleOpenKbNote(event) {
 function handleOpenPage(event) {
   const path = String(event?.detail?.path || '');
   if (!path.startsWith('/') || path.startsWith('//')) return;
+  if (routeToPreferences(path)) return true;
   return navigateFromCron(() => {
     closeSidebar();
     if (`${window.location.pathname}${window.location.search}` !== path) writeRoute(path);
@@ -241,6 +342,7 @@ const versionUpdating = ref(false);
 const isLoginPath = window.location.pathname === "/login";
 const VERSION_POLL_MS = 30000;
 let versionPollTimer = null;
+let stopBuildWatch = null;
 let versionRequestInFlight = false;
 let refreshPromptOpen = false;
 let lastPromptedFrontend = "";
@@ -311,7 +413,240 @@ function setDraftFolderId(folderId = "") {
   } catch { /* Storage denial must not discard the in-memory draft target. */ }
 }
 const sidebarOpen = ref(false);
+const sidebar = ref(null);
+let sidebarTrigger = null;
+const sidebarHint = shallowRef(null);
+let hintTimer;
+function clearSidebarHint() {
+  clearTimeout(hintTimer);
+  const hint = sidebarHint.value;
+  if (hint?.text && hint.anchor.title === '') hint.anchor.title = hint.text;
+  sidebarHint.value = null;
+}
+function keepSidebarHint() {
+  clearTimeout(hintTimer);
+}
+function leaveSidebarHint(event) {
+  const hint = sidebarHint.value;
+  if (!hint?.kind) return clearSidebarHint();
+  const panel = railHintContent.value;
+  if (hint.anchor.contains(event.relatedTarget) || panel?.contains(event.relatedTarget)) return;
+  if (event.type === 'focusout') return clearSidebarHint();
+  clearTimeout(hintTimer);
+  if (!panel?.contains(document.activeElement)) hintTimer = setTimeout(clearSidebarHint, 180);
+}
+function sidebarHintKey(event) {
+  if (sidebarHint.value?.kind && event.target === sidebarHint.value.anchor) {
+    if (event.key === 'ArrowRight' || (event.key === 'Tab' && !event.shiftKey)) {
+      const action = railHintContent.value?.querySelector('button');
+      if (action) {
+        event.preventDefault();
+        action.focus({preventScroll:true});
+        return;
+      }
+    }
+    if (event.key === 'Escape') event.stopPropagation();
+  }
+  clearSidebarHint();
+}
+function railHintKey(event) {
+  const actions = railHintContent.value.querySelectorAll('button');
+  const tabOut = event.key === 'Tab' && event.target === (event.shiftKey ? actions[0] : actions[actions.length - 1]);
+  if (!tabOut && event.key !== 'Escape' && event.key !== 'ArrowLeft') return;
+  if (!tabOut || event.shiftKey) event.preventDefault();
+  event.stopPropagation();
+  sidebarHint.value.anchor.focus({preventScroll:true});
+  clearSidebarHint();
+}
+function previewSidebarAction(event) {
+  if (event.pointerType === 'touch' || event.buttons) return;
+  const anchor = event.target.closest('.sidebar-rail button, .sidebar-heading button, .tree-tool');
+  if (!anchor || anchor.contains(event.relatedTarget)) return;
+  if (anchor === sidebarHint.value?.anchor) return keepSidebarHint();
+  // Live transfers never use title: keep the anchor and popper mounted as the bytes change.
+  const kind = anchor.dataset.railHint;
+  if (isPhone.value && !(desktopClient && kind)) return;
+  if (kind ? event.type === 'focusin' && !anchor.matches(':focus-visible') : !anchor.title) return;
+  clearSidebarHint();
+  hintTimer = setTimeout(() => {
+    if (!anchor.isConnected || referenceShelf.value.open || !anchor.matches(':hover, :focus-visible')) return;
+    if (anchor.matches('[aria-haspopup][aria-expanded="true"]')) return;
+    if (kind) {
+      // Let the rail own focus and expansion. A virtual element keeps Popper from binding a second trigger to the button.
+      const reference = {contextElement:anchor, getBoundingClientRect:() => anchor.getBoundingClientRect()};
+      sidebarHint.value = {anchor, kind, reference};
+    } else if (anchor.title) {
+      sidebarHint.value = {anchor, text: anchor.title};
+      anchor.title = '';
+    }
+  }, 280);
+}
+watch(() => referenceShelf.value.open, clearSidebarHint);
+onBeforeUnmount(clearSidebarHint);
+const isPhone = useAdminPhone();
+const folded = ref(false);
+const sidebarInline = computed(() => !isPhone.value && active.value === 'console');
+const sidebarVisible = computed(() => sidebarInline.value ? !folded.value : sidebarOpen.value);
+function toggleConversationList() {
+  if (sidebarInline.value) folded.value = !folded.value;
+  else sidebarOpen.value = !sidebarOpen.value;
+}
+watch(isPhone, () => { clearSidebarHint(); closeSidebar(); });
+watch(sidebarOpen, async (open) => {
+  if (open) sidebarTrigger = document.activeElement?.closest?.('[aria-controls="openbear-sidebar"]');
+  await nextTick();
+  if (sidebarOpen.value !== open || !sidebar.value) return;
+  if (open) {
+    sidebar.value.querySelector('.sidebar-close')?.focus({preventScroll: true});
+    return;
+  }
+  const focus = document.activeElement;
+  if (focus === document.body || sidebar.value.contains(focus)) sidebarTrigger?.focus({preventScroll: true});
+  sidebarTrigger = null;
+});
+function cycleSidebarFocus(event) {
+  if (!sidebarOpen.value || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  const nodes = [...event.currentTarget.querySelectorAll('button, input, a[href], select, textarea, [tabindex]')]
+    .filter(el => el.tabIndex >= 0 && !el.disabled && !el.closest('[inert]') && el.getClientRects().length && getComputedStyle(el).visibility === 'visible');
+  const first = nodes[0], last = nodes.at(-1);
+  if (first && event.target === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
 const treeActivityStatus = shallowRef(null);
+const clientVersion = desktopClient && host.version;
+const clientUpdate = shallowRef(null);
+const clientHint = computed(() => clientUpdateLabel(clientUpdate.value));
+const clientUpdateAction = desktopClient && (host.updates.open || host.window.openPreferences);
+const versionIcons = {update: CircleArrowUp, transfer: Loading, restart: RotateCw, error: CircleAlert};
+const versionRail = computed(() => {
+  const client = clientHint.value;
+  const info = versionInfo.value;
+  const mode = client.mode || (info?.updateAvailable ? 'update' : undefined);
+  const status = client.status || (mode ? desktopClient ? '主控有更新' : '有可用更新' : '版本与更新');
+  const versions = [];
+  function addVersion(label, current, target) {
+    if (!current && !target) return;
+    const from = current && target && current !== target ? `v${current}` : '';
+    versions.push({label, from, to:`v${target || current}`});
+  }
+  if (client.mode && !client.progress) addVersion('', clientVersion, clientUpdate.value.target);
+  if (info?.updateAvailable) addVersion(client.mode ? '主控' : '', appVersion.value, info.latest?.version);
+  else if (!mode) {
+    addVersion('客户端', clientVersion);
+    addVersion(clientVersion ? '主控' : '', appVersion.value || '…');
+  }
+  const description = [mode && status, client.progress?.description,
+    ...versions.map(({label, from, to}) => `${label}${from ? `${from} 到 ` : ''}${to}`)].filter(Boolean).join('，');
+  const action = mode === 'restart' ? '查看重启选项' : mode === 'update' ? '查看更新' :
+    !mode && desktopClient ? '客户端版本' : '查看详情';
+  return {mode, status, versions, progress:client.progress, description, action};
+});
+const preferClientUpdate = computed(() => !!clientUpdateAction && (!!clientHint.value.mode || !versionInfo.value?.updateAvailable));
+function openClientVersion() {
+  clearSidebarHint();
+  clientUpdateAction();
+  versionDialogOpen.value = false;
+}
+const openDownloads = desktopClient && host.transfers.open;
+const downloads = shallowRef(null);
+const downloadRail = computed(() => {
+  const count = downloads.value?.count || 0;
+  const completed = !count && downloads.value?.completed === true;
+  const status = count ? `正在下载 · ${count} 项` : completed ? '下载完成' : '下载记录';
+  const progress = count ? transferProgress(downloads.value) : null;
+  const key = downloads.value?.shortcut ? shortcut('Ctrl+J') : '';
+  const description = [(count || completed) && status, progress?.description, key].filter(Boolean).join('，');
+  return {count, completed, status, key, progress, description, action:count || completed ? '打开下载记录' : ''};
+});
+const railHint = computed(() => {
+  const kind = sidebarHint.value?.kind;
+  return kind === 'version' ? versionRail.value : kind === 'downloads' ? downloadRail.value : null;
+});
+function openRailAction() {
+  if (sidebarHint.value?.kind === 'downloads') {
+    clearSidebarHint();
+    openDownloads();
+  } else openVersionDialog();
+}
+// The content height changes when a transfer starts or stops. Recenter in place, not on each tick.
+const sidebarTooltip = ref(null);
+const railHintContent = ref(null);
+watch(railHintContent, (el, _, onCleanup) => {
+  if (!el) return;
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => sidebarTooltip.value?.updatePopper());
+  observer?.observe(el);
+  function outside(event) {
+    if (!el.contains(event.target) && !sidebarHint.value?.anchor.contains(event.target)) clearSidebarHint();
+  }
+  function escape(event) {
+    if (event.key === 'Escape' && !event.isComposing) outside(event);
+  }
+  document.addEventListener('pointerdown', outside, true);
+  document.addEventListener('keydown', escape);
+  window.addEventListener('blur', clearSidebarHint);
+  onCleanup(() => {
+    observer?.disconnect();
+    document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('keydown', escape);
+    window.removeEventListener('blur', clearSidebarHint);
+  });
+});
+const newChatShortcut = shallowRef(null);
+if (desktopClient && !isLoginPath) {
+  if (desktopNotifications) watch(treeActivityStatus, desktopActivity(host.notifications.post, () => active.value === 'console' ? activeConversationUuid.value : ''));
+  const openDesktopNotice = detail => {
+    const {conversationUuid, interactionId} = detail || {};
+    if (interactionId) void openPendingConversation({row:{conversationUuid}, interactionId});
+    else if (conversationUuid) void openConversation({conversationUuid});
+  };
+  const stopMessages = host.panel.onMessage?.(({name, value}) => {
+    if (name === 'theme' && themeMode.value !== value) setThemeMode(value);
+    else if (name === 'reconnect') reconnectReferenceCatalog();
+    else if (name === 'version') void loadVersionInfo();
+    else if (name === 'settings' || name === 'models') {
+      void refreshChannelStats();
+      if (name === 'models') void consoleViewRef.value?.refreshModelOptions();
+    }
+  });
+  if (host.panel.publish) {
+    watch([linkState, () => referenceCatalog.retryAt, versionInfo, versionUpdating, themeMode], () => {
+      const info = versionInfo.value;
+      host.panel.publish({state:linkState.value, retryAt:referenceCatalog.retryAt, theme:themeMode.value,
+        version:appVersion.value, latest:info?.updateAvailable ? info.latest?.version : '',
+        updating:versionUpdating.value || !!(info?.phase && !['done','idle'].includes(info.phase))});
+    }, {immediate:true});
+  }
+  function syncClientUpdate() { clientUpdate.value = host.updates.read?.() || null; }
+  function syncShortcut() {
+    const keys = host.shortcuts.read?.();
+    newChatShortcut.value = keys && Object.hasOwn(keys, 'newChat') ? keys.newChat :
+      { code: 'KeyN', control: !macClient, meta: macClient, alt: false, shift: false, label: shortcut('Ctrl+N') };
+  }
+  async function desktopNewChat(event) {
+    const key = newChatShortcut.value;
+    if (!key || event.defaultPrevented || event.isComposing || event.repeat || event.code !== key.code ||
+        event.altKey !== key.alt || event.shiftKey !== key.shift || event.ctrlKey !== key.control || event.metaKey !== key.meta) return;
+    if (document.querySelector('dialog[open], .el-overlay:not([style*="display: none"]), .image-lightbox, .ia-pane.full') ||
+        event.target?.closest?.('[data-assistant-root], .monaco-editor, .xterm, .sy-editor-shell')) return;
+    event.preventDefault();
+    await startConsoleNewSession();
+    if (active.value === 'console' && activeConversationUuid.value === LOCAL_CONVERSATION_UUID) await consoleViewRef.value?.focusComposer();
+  }
+  const subscriptions = [stopMessages];
+  onMounted(() => {
+    syncClientUpdate();
+    syncShortcut();
+    subscriptions.push(host.updates.onChange?.(syncClientUpdate), host.shortcuts.onChange?.(syncShortcut),
+      host.notifications.onAction?.(openDesktopNotice), watchDesktopDownloads(state => { downloads.value = state; }, host));
+    window.addEventListener('keydown', desktopNewChat);
+  });
+  onBeforeUnmount(() => {
+    for (const stop of subscriptions) stop?.();
+    window.removeEventListener('keydown', desktopNewChat);
+  });
+}
 const pendingConversationsOpen = ref(false);
 const pendingConversations = computed(() => pendingConversationRows(treeActivityStatus.value || {}));
 async function openPendingConversation({row, interactionId}) {
@@ -396,6 +731,7 @@ function routeForCurrentState() {
   if (active.value === 'servers' && desktopPath.value) return desktopPath.value;
   const path = pageToPath[active.value] || "/chat";
   const params = new URLSearchParams();
+  if (active.value === "innerApps") params.set("page", "apps");
   if (active.value === "console" && activeConversationUuid.value) params.set("id", activeConversationUuid.value);
   if (active.value === "memory") params.set("type", memoryType.value || "identity");
   if (active.value === 'cron' && cronFolderId.value) params.set('folderId', cronFolderId.value);
@@ -422,10 +758,14 @@ function syncRoute(options = {}) {
   }
   writeRoute(next, Boolean(options.replace));
 }
+function routePage(url) {
+  if (url.pathname === '/' && url.searchParams.get('page') === 'apps') return 'innerApps';
+  return pathToPage[url.pathname] || 'console';
+}
 function applyRouteFromLocation(options = {}) {
   if (isLoginPath) return;
   const url = new URL(window.location.href);
-  const requested = pathToPage[url.pathname] || 'console';
+  const requested = routePage(url);
   const page = CONTROLLER_PAGES.includes(requested) && ['managed', 'gateway'].includes(authMode.value) ? 'console' : requested;
   active.value = page;
   desktopPath.value = mobileApp && page === 'servers' && url.pathname === '/servers' && url.searchParams.has('desktop')
@@ -462,7 +802,7 @@ function handleHistoryNavigation() {
     applyRouteFromLocation();
     routeLocation = `${window.location.pathname}${window.location.search}`;
   };
-  const targetPage = pathToPage[window.location.pathname] || 'console';
+  const targetPage = routePage(new URL(window.location.href));
   const guard = active.value === 'cron' ? cronLeaveGuard.value
     : ['memory', 'docs', 'secrets'].includes(active.value) ? assetLeaveGuard.value : null;
   if (!guard || targetPage === active.value) return apply();
@@ -477,7 +817,25 @@ function handleHistoryNavigation() {
     } else writeRoute(routeLocation, true);
   });
 }
+function preferencesLink(event) {
+  const link = event.target?.closest?.('a[href]');
+  if (!event.defaultPrevented && link && routeToPreferences(link.href)) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+function routeToPreferences(url) {
+  if (!desktopClient || !host.panel.open) return false;
+  const dest = new URL(url, window.location.href);
+  if (dest.origin !== location.origin || dest.pathname !== '/settings') return false;
+  const section = dest.searchParams.get('section') || 'channels';
+  const path = dest.searchParams.get('setting') || '';
+  if (!host.panel.open({section, setting:path})) return false;
+  closeSidebar();
+  return true;
+}
 function selectNav(key) {
+  if (key === 'settings' && desktopClient && host.panel.open?.()) { closeSidebar(); return; }
   if (CONTROLLER_PAGES.includes(key) && !canManageInstances(authMode.value)) return;
   return navigateFromCron(() => {
     active.value = key;
@@ -486,7 +844,8 @@ function selectNav(key) {
   }, key);
 }
 function navigateToUrl(url) {
-  const page = pathToPage[new URL(url, window.location.href).pathname] || 'console';
+  if (routeToPreferences(url)) return true;
+  const page = routePage(new URL(url, window.location.href));
   return navigateFromCron(() => {
     writeRoute(url);
     closeSidebar();
@@ -515,8 +874,10 @@ const activeConversationPath = computed(() => conversationTreeRef.value?.convers
 // Group members are not tree rows; their persisted title still comes from the reference catalog.
 const activeConversationTitle = computed(() => {
   const uuid = activeConversationUuid.value;
-  return conversationTitle(conversations.value.find((row) => row.conversationUuid === uuid)
-    || (uuid && !isLocalConversation(uuid) ? {conversationUuid: uuid} : null));
+  const row = conversations.value.find((item) => item.conversationUuid === uuid);
+  // A direct link can precede the tree and catalog. Let ConsoleView use its loaded title in that case.
+  if (!row && uuid && !isLocalConversation(uuid)) return referenceItem({kind: 'chat', id: uuid})?.label || '';
+  return conversationTitle(row);
 });
 const pageDocumentTitle = computed(() => browserDocumentTitle({
   page: isLoginPath ? "login" : active.value,
@@ -722,7 +1083,7 @@ async function handleTreeNewConversation(folderId = "", options = {}) {
       } catch { /* Repeated new keeps the existing draft and its original folder. */ }
     } else if (!existing) setDraftFolderId(target);
     focusLocalConversation(draftFolderId.value, options);
-    ElMessage.success(existing ? "已聚焦未发送的新会话" : "已开启新会话");
+    if (!desktopClient || existing) ElMessage.success(existing ? "已聚焦未发送的新会话" : "已开启新会话");
   });
 }
 function handleTreeRows(rows = []) {
@@ -1012,9 +1373,9 @@ async function runConversationMenuAction(action) {
   else if (action === "delete") await deleteConversation(row);
 }
 function handleConversationMenuKeydown(event) {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
   closeConversationMenu();
-  closeSidebar();
+  if (event.target === document.body || event.target === window) closeSidebar();
 }
 async function handleConsoleConversationCreated(uuid) {
   if (!uuid) return;
@@ -1041,16 +1402,6 @@ function handleSettingsSectionChanged(section) {
   if (active.value === "settings") syncRoute();
 }
 
-function formatBusySummary(running) {
-  if (!running) return "";
-  const parts = [];
-  if (running.openbearRuns) parts.push(`OpenBear ${running.openbearRuns} 个`);
-  if (running.rathTasks) parts.push(`Rath ${running.rathTasks} 个`);
-  if (running.childProcesses) parts.push(`子进程 ${running.childProcesses} 个`);
-  if (running.operations) parts.push(`操作 ${running.operations} 个`);
-  return parts.join("、");
-}
-
 function resultBanner(result) {
   if (!result || result.acked) return "";
   if (result.status === "success") return result.message || `已更新到 v${result.toVersion || ""}`;
@@ -1064,6 +1415,7 @@ async function requestFrontendRefresh() {
   refreshPromptOpen = true;
   try {
     await ElMessageBox.confirm(
+      desktopClient ? "主控已更新，请重新载入工作区。聊天文字草稿保存在本机，请先保存未提交的附件、回答和设置。" :
       "服务已更新，请刷新以载入配套前端。聊天文字草稿沿用浏览器本地保存；未提交的附件、交互答案和设置请先保存或复制。不会自动刷新当前页面。",
       "前端版本已变化",
       { confirmButtonText: "已处理未提交内容，刷新", cancelButtonText: "保留当前编辑", type: "info", closeOnClickModal: false },
@@ -1145,6 +1497,12 @@ function scheduleVersionPoll() {
 }
 
 function openVersionDialog() {
+  if (preferClientUpdate.value) openClientVersion();
+  else openControllerVersion();
+}
+function openControllerVersion() {
+  clearSidebarHint();
+  if (desktopClient && host.panel.open?.({section:'controller-version'})) return;
   versionDialogOpen.value = true;
   void loadVersionInfo();
 }
@@ -1153,44 +1511,11 @@ async function startSystemUpdate() {
   if (authMode.value !== 'controller') return;
   const info = versionInfo.value;
   if (!info?.updateAvailable) return;
-  const latest = info.latest?.version || "";
-  const previewRestart = info.latest?.requiresRestart !== false;
-  if (info.dirtyWorktree) {
-    try {
-      await ElMessageBox.confirm(
-        "当前目录是带未提交改动的 git 工作区。继续更新会用发行包覆盖这些文件。",
-        "覆盖工作区",
-        { confirmButtonText: "仍然更新", cancelButtonText: "取消", type: "warning" },
-      );
-    } catch { return; }
-  }
-  let force = false;
-  if (info.running?.busy && previewRestart) {
-    try {
-      await ElMessageBox.confirm(
-        `当前还有运行中的任务（${formatBusySummary(info.running) || "忙碌"}）。停止更新，还是强制更新？强制更新会中断这些任务。`,
-        "有任务在运行",
-        { confirmButtonText: "强制更新", cancelButtonText: "停止更新", type: "warning" },
-      );
-      force = true;
-    } catch { return; }
-  }
-  try {
-    await ElMessageBox.confirm(
-      previewRestart
-        ? `确认更新到 v${latest}？后端变更时服务会重启。`
-        : `确认更新到 v${latest}？若现场只换了前端，刷新即可。`,
-      "确认更新",
-      { confirmButtonText: "开始更新", cancelButtonText: "取消", type: "warning" },
-    );
-  } catch { return; }
+  const options = await confirmControllerUpdate(info);
+  if (!options) return;
   versionBusy.value = true;
   try {
-    const result = await Api.systemUpdate({
-      confirm: true,
-      force,
-      allowDirty: Boolean(info.dirtyWorktree),
-    });
+    const result = await Api.systemUpdate(options);
     versionUpdating.value = true;
     versionDialogOpen.value = false;
     ElMessage.info(result.previewRequiresRestart === false ? "正在更新前端，请稍候…" : "正在更新，服务可能即将重启，请稍候刷新。");
@@ -1220,10 +1545,12 @@ let stopMobileViewport = null;
 let stopPushNavigation = null, pushPresence = null;
 watch([active, activeConversationUuid], () => pushPresence?.update(), {flush: 'post'});
 onMounted(() => {
+  window.addEventListener('openbear:table-save', saveMessageTable);
+  window.addEventListener('openbear:apps-center', openAppCenter);
   void loadAuthMode().then(mode => {
     if (['managed', 'gateway'].includes(mode) && CONTROLLER_PAGES.includes(active.value)) { active.value = 'console'; syncRoute({replace: true}); }
   });
-  if (!isLoginPath) {
+  if (!isLoginPath && !desktopNotifications) {
     stopPushNavigation = installPushNavigation(window, navigateToUrl);
     pushPresence = installPushPresence(window, () => active.value === 'console' ? activeConversationUuid.value : '');
   }
@@ -1231,6 +1558,7 @@ onMounted(() => {
     beforeChange: () => consoleViewRef.value?.captureMobileViewportAnchor(),
     afterChange: anchor => consoleViewRef.value?.restoreMobileViewportAnchor(anchor),
   });
+  if (desktopClient && host.panel.open) window.addEventListener('click', preferencesLink, true);
   window.addEventListener("popstate", handleHistoryNavigation);
   window.addEventListener('openbear:open-cron', handleOpenCron);
   window.addEventListener('openbear:open-ddns', handleOpenDdns);
@@ -1245,6 +1573,9 @@ onMounted(() => {
   window.addEventListener("keydown", handleConversationMenuKeydown);
   if (!isLoginPath) {
     startReferenceCatalog();
+    if (FRONTEND_BUILD.buildId) {
+      stopBuildWatch = watchFrontendBuild(() => lastPromptedFrontend || FRONTEND_BUILD.buildId, loadVersionInfo);
+    }
     void loadVersionInfo().finally(scheduleVersionPoll);
     void refreshChannelStats();
     window.addEventListener("focus", checkVersionOnResume);
@@ -1254,6 +1585,8 @@ onMounted(() => {
   }
 });
 onBeforeUnmount(() => {
+  window.removeEventListener('openbear:table-save', saveMessageTable);
+  window.removeEventListener('openbear:apps-center', openAppCenter);
   document.documentElement.removeAttribute('data-openbear-console');
   stopPushNavigation?.();
   pushPresence?.stop();
@@ -1261,6 +1594,7 @@ onBeforeUnmount(() => {
   closeReferenceShelf();
   stopReferenceCatalog({clear:true});
   stopThemeSubscription();
+  window.removeEventListener('click', preferencesLink, true);
   window.removeEventListener("popstate", handleHistoryNavigation);
   window.removeEventListener('openbear:open-cron', handleOpenCron);
   window.removeEventListener('openbear:open-ddns', handleOpenDdns);
@@ -1275,6 +1609,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleConversationMenuKeydown);
   if (conversationsRefreshTimer) window.clearTimeout(conversationsRefreshTimer);
   if (versionPollTimer) window.clearTimeout(versionPollTimer);
+  stopBuildWatch?.();
   window.removeEventListener("focus", checkVersionOnResume);
   window.removeEventListener("pageshow", checkVersionOnResume);
   document.removeEventListener("visibilitychange", checkVersionOnResume);
@@ -1287,8 +1622,11 @@ onBeforeUnmount(() => {
     <DesktopPage :key="desktopPath" in-app />
   </div>
   <LoginView v-if="isLoginPath" />
-  <div v-else v-show="!showingDesktop" class="app-shell h-full flex" :class="{'is-console': active === 'console', 'is-settings': active === 'settings' && pageHeaderReady, 'is-admin': ['memory', 'secrets', 'docs', 'notes', 'cron', 'skills', 'mcp', 'instances', 'servers'].includes(active) && pageHeaderReady}">
-    <NotificationOnboarding />
+  <div v-else v-show="!showingDesktop" class="app-shell h-full flex" :data-link="linkState" :class="{'is-console': active === 'console', 'is-settings': active === 'settings' && pageHeaderReady, 'is-admin': ['memory', 'secrets', 'docs', 'notes', 'innerApps', 'cron', 'skills', 'mcp', 'instances', 'servers'].includes(active) && pageHeaderReady}">
+    <NotificationOnboarding v-if="!desktopNotifications" />
+    <ConnectionNotice :state="linkState" :label="connectionTitle" :pending="pendingConversations.length > 0" />
+    <AppCenter v-if="appCenterTarget" :target="appCenterTarget" @dismiss="appCenterTarget = null"
+      @open="useInnerApp($event)" @edit="useInnerApp($event, true)"/>
     <div class="mobile-app-bar">
       <button
         type="button"
@@ -1306,28 +1644,51 @@ onBeforeUnmount(() => {
         <strong>{{ nav.find(item => item.key === active)?.label || 'OpenBear' }}</strong>
       </div>
     </div>
-    <button
-      v-if="sidebarOpen"
-      type="button"
-      class="app-sidebar-backdrop"
-      aria-label="关闭导航"
-      @click="closeSidebar"
-    ></button>
+    <Transition name="sidebar-shade">
+      <button
+        v-if="sidebarOpen"
+        type="button"
+        class="app-sidebar-backdrop"
+        tabindex="-1"
+        aria-label="关闭导航"
+        @click="closeSidebar"
+      ></button>
+    </Transition>
     <aside
       id="openbear-sidebar"
-      class="app-sidebar w-[280px] shrink-0 flex flex-col border-r border-ob-border bg-ob-sidebar p-3 text-ob-strong"
-      :class="{'is-open': sidebarOpen}"
+      ref="sidebar"
+      @keydown.tab="cycleSidebarFocus"
+      @pointerover="previewSidebarAction" @pointerleave="leaveSidebarHint" @pointerout="!$event.target.closest('button')?.contains($event.relatedTarget) && leaveSidebarHint($event)"
+      @focusin="previewSidebarAction" @focusout="leaveSidebarHint" @pointerdown.capture="clearSidebarHint" @keydown.capture="sidebarHintKey" @scroll.capture="sidebarHint && clearSidebarHint()"
+      class="app-sidebar shrink-0 flex bg-ob-sidebar text-ob-strong"
+      :class="{'is-open': sidebarOpen, 'is-folded': !sidebarVisible, 'is-inline': sidebarInline}"
+      @keydown.esc="sidebarOpen && !$event.isComposing && !$event.defaultPrevented && closeSidebar()"
       @contextmenu.self="conversationTreeRef?.openRootMenu($event)"
     >
-      <div class="sidebar-heading mb-3 flex items-center gap-2 rounded-2xl px-2 py-2">
-        <div class="sidebar-brand-logo grid h-9 w-9 shrink-0 place-items-center bg-transparent">
-          <BearLogoPreview />
-        </div>
-        <div class="min-w-0 flex-1">
-          <div class="truncate text-[14px] font-semibold leading-tight">OpenBear</div>
-          <div class="sidebar-caption mt-0.5 truncate text-[10px] leading-tight text-ob-muted">Web 控制台</div>
-        </div>
-        <div class="sidebar-meta-actions flex shrink-0 items-center gap-1">
+      <div class="sidebar-rail">
+        <div class="sidebar-brand-logo"><BearLogo class="bear-logo-inline" /></div>
+        <SidebarDesktopNav :items="desktopNav" :active="active" :all-keys="railKeys" @select="selectRailPage"
+          @shelf-enter="showReferenceShelf" @shelf-leave="leaveReferenceShelf" @shelf-key="referenceNavKey" @reorder-start="closeReferenceShelf(); clearSidebarHint()" />
+        <button v-if="!isPhone && !sidebarVisible && pendingConversations.length" class="theme-entry rail-pending" type="button"
+          :title="`待处理会话 · ${pendingConversations.length}`" :aria-label="`查看待处理会话，共 ${pendingConversations.length} 个`"
+          @click="pendingConversationsOpen = true"><CircleAlert :size="16" /></button>
+        <div class="rail-controls">
+          <button v-if="openDownloads" type="button" class="theme-entry rail-downloads" data-rail-hint="downloads"
+            :aria-expanded="sidebarHint?.kind === 'downloads'" aria-haspopup="dialog"
+            :class="{'has-progress': downloadRail.count}" aria-label="下载记录" :aria-description="downloadRail.description" @click="openDownloads()">
+            <Check v-if="downloadRail.completed" class="rail-download-done" :size="17" aria-hidden="true" />
+            <Download v-else :size="17" aria-hidden="true" />
+            <span v-if="downloadRail.count > 1" class="rail-download-count" aria-hidden="true">{{ downloadRail.count > 9 ? '9+' : downloadRail.count }}</span>
+            <span v-else-if="downloadRail.count" class="version-dot" aria-hidden="true"></span>
+            <TransferProgress v-if="downloadRail.progress" :progress="downloadRail.progress" compact />
+          </button>
+          <button type="button" class="theme-entry sidebar-version" data-rail-hint="version" :data-mode="versionRail.mode"
+            :aria-expanded="sidebarHint?.kind === 'version'" aria-haspopup="dialog"
+            :class="{'has-progress': versionRail.progress}" aria-label="版本与更新" :aria-description="versionRail.description" @click="openVersionDialog">
+            <component :is="versionIcons[versionRail.mode] || Info" :size="17" aria-hidden="true" />
+            <span v-if="versionRail.mode" class="version-dot" aria-hidden="true"></span>
+            <TransferProgress v-if="versionRail.progress" :progress="versionRail.progress" compact />
+          </button>
           <button
             type="button"
             class="theme-entry statistics-entry"
@@ -1338,7 +1699,7 @@ onBeforeUnmount(() => {
             data-testid="statistics-entry"
             @click="selectNav('statistics')"
           >
-            <el-icon :size="14"><DataAnalysis /></el-icon>
+            <ChartColumn :size="16" />
           </button>
           <el-dropdown trigger="click" placement="bottom-end" @command="chooseThemeMode">
             <button
@@ -1349,7 +1710,7 @@ onBeforeUnmount(() => {
               aria-haspopup="menu"
               data-testid="theme-menu-trigger"
             >
-              <el-icon :size="14"><component :is="themeModeMeta.icon" /></el-icon>
+              <component :is="themeModeMeta.icon" :size="16" />
             </button>
             <template #dropdown>
               <el-dropdown-menu class="theme-mode-menu" aria-label="选择主题模式">
@@ -1370,203 +1731,239 @@ onBeforeUnmount(() => {
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <button type="button" class="sidebar-close theme-entry" aria-label="关闭导航" @click="closeSidebar"><el-icon :size="16"><Close/></el-icon></button>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        class="sidebar-new-session mb-2 flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm font-medium text-ob-text transition-colors hover:bg-ob-soft/60"
-        @click="startConsoleNewSession"
-      >
-        <el-icon :size="16" class="text-ob-subtle"><Plus /></el-icon>
-        <span>新会话</span>
-      </button>
-
-      <SidebarDesktopNav :items="desktopNav" :active="active" @select="closeReferenceShelf(); selectNav($event)"
-        @shelf-enter="showReferenceShelf" @shelf-leave="leaveReferenceShelf" @shelf-key="referenceNavKey" />
-      <ReferencePicker :open="referenceShelf.open" :anchor="referenceShelf.anchor" :kind="referenceShelf.kind" :current-conversation="activeConversationUuid" placement="right-start" searchable allow-drag @select="insertShelfReference" @close="closeReferenceShelf" @enter="keepReferenceShelf" @leave="leaveReferenceShelf"/>
-      <ReferenceInspector :current-conversation="activeConversationUuid"/>
-      <ArtifactPreview :navigation-key="`${active}:${activeConversationUuid}`"/>
-
-      <div class="sidebar-conversations -mx-3 mt-3 flex min-h-0 flex-1 flex-col border-t border-ob-border pt-2" @contextmenu.self="conversationTreeRef?.openRootMenu($event)">
-        <ConversationTree
-          ref="conversationTreeRef"
-          :active-conversation-uuid="activeConversationUuid"
-          :draft-conversation="currentDraftConversation()"
-          :auto-open-selected="active !== 'instances' && active !== 'skills' && active !== 'notes' && (active !== 'servers' || !mobileApp)"
-          @open="handleTreeOpen"
-          @activity-status="treeActivityStatus = $event"
-          @show-pending="pendingConversationsOpen = true"
-          @new-conversation="handleTreeNewConversation"
-          @rows="handleTreeRows"
-          @selected-folder="handleTreeSelectedFolder"
-          @refresh-list="handleConsoleRefreshList"
-          @delete-conversation="deleteConversation"
-          @conversations-deleted="handleTreeConversationsDeleted"
-          @folder-removed="handleTreeFolderRemoved"
-          @conversation-properties="openConversationProperties"
-          @view-resources="viewConversationResources"
-        />
-        <!-- legacy flat-list implementation retained below only as source compatibility; hidden and not mounted -->
-        <div v-if="false">
-        <!-- 会话头部工具栏 -->
-        <div class="mb-1.5 flex items-center justify-between px-4">
-          <div class="flex items-center gap-1.5 text-xs font-semibold text-ob-subtle">
-            <el-icon :size="14" class="text-ob-muted"><ChatLineRound /></el-icon>
-            <span>会话</span>
-            <span class="text-[11px] font-normal text-ob-muted">({{ conversations.length }})</span>
-          </div>
-          <div class="flex items-center gap-0.5">
-            <button
-              type="button"
-              class="session-tool-btn"
-              :class="showArchivedConversations ? 'is-active' : ''"
-              :aria-pressed="showArchivedConversations"
-              :title="showArchivedConversations ? '隐藏已归档会话' : '显示已归档会话'"
-              @click="toggleShowArchivedConversations"
-            >
-              <el-icon :size="14"><Box /></el-icon>
-            </button>
-            <button
-              type="button"
-              class="session-tool-btn"
-              :disabled="conversationsLoading"
-              title="刷新会话列表"
-              @click="loadConversations"
-            >
-              <el-icon :size="14" :class="conversationsLoading && 'animate-spin'"><Refresh /></el-icon>
-            </button>
-          </div>
-        </div>
-
-        <!-- 快速搜索会话栏 -->
-        <div class="px-3 mb-2">
-          <div class="relative flex items-center">
-            <input
-              v-model="conversationSearchQuery"
-              class="session-search-input"
-              placeholder="搜索会话标题…"
-            />
-            <span class="session-search-icon" aria-hidden="true">🔍</span>
-            <button
-              v-if="conversationSearchQuery"
-              type="button"
-              class="session-search-clear"
-              title="清空搜索"
-              @click="conversationSearchQuery = ''"
-            >×</button>
-          </div>
-        </div>
-
-        <div ref="conversationListRef" class="min-h-0 flex-1 overflow-y-auto px-2 py-1 space-y-1 scrollbar-none" :class="conversationDragActive && 'select-none'">
-          <div v-if="conversationsLoading && !conversations.length" class="mx-2 rounded-xl bg-ob-soft/70 p-4 text-center text-xs text-ob-muted">加载中…</div>
-          <div v-else-if="!conversations.length" class="mx-2 rounded-xl bg-ob-soft/70 p-4 text-center text-xs text-ob-muted">暂无会话</div>
-          <div v-else-if="conversationSearchQuery && !displayedConversations.length" class="mx-2 rounded-xl bg-ob-soft/70 p-4 text-center text-xs text-ob-muted">未找到匹配「{{ conversationSearchQuery }}」的会话</div>
-          <draggable
-            v-else
-            v-model="conversations"
-            item-key="conversationUuid"
-            class="space-y-1"
-            :animation="160"
-            :disabled="Boolean(conversationSearchQuery) || conversationsLoading || conversationOrderSaving"
-            :move="canMoveConversation"
-            :filter="'.conversation-menu-trigger, .session-hover-btn'"
-            :prevent-on-filter="false"
-            :delay="120"
-            :delay-on-touch-only="true"
-            ghost-class="conversation-drag-ghost"
-            v-bind="dragAutoScrollOptions"
-            :scroll="conversationListRef"
-            @start="handleConversationDragStart"
-            @end="handleConversationDragEnd"
+          <button
+            type="button"
+            class="sidebar-footer-settings"
+            :class="{ 'is-active': active === 'settings' }"
+            :aria-current="active === 'settings' ? 'page' : undefined"
+            aria-label="系统设置" title="系统与通道设置"
+            @click="closeReferenceShelf(); selectNav('settings')"
           >
-            <template #item="{ element: row }">
-              <div
-                v-show="!conversationSearchQuery || displayedConversations.some(c => c.conversationUuid === row.conversationUuid)"
-                :data-conversation-uuid="row.conversationUuid"
-                class="session-card group relative rounded-xl transition-all"
-                :class="[
-                  active === 'console' && activeConversationUuid === row.conversationUuid ? 'is-active' : 'is-inactive',
-                  row.pinned ? 'is-pinned' : '',
-                  isRunning(row) ? 'is-running' : '',
-                ]"
-                @contextmenu="openConversationMenu($event, row)"
-              >
-                <!-- 激活态左侧指示条 -->
-                <span v-if="active === 'console' && activeConversationUuid === row.conversationUuid" class="session-active-bar" aria-hidden="true"></span>
-
-                <button class="block w-full min-w-0 overflow-hidden px-3 py-1.5 text-left" @click="openConversation(row)">
-                  <!-- 标题行 -->
-                  <div class="flex min-w-0 items-center gap-1.5 leading-tight">
-                    <span v-if="row.pinned" class="session-pinned-star shrink-0" title="置顶会话">
-                      <el-icon :size="12"><StarFilled /></el-icon>
-                    </span>
-                    <span class="min-w-0 flex-1 truncate text-xs session-card-title font-medium leading-tight" :title="conversationTitle(row)">
-                      {{ conversationTitle(row) }}
-                    </span>
-                    <!-- 运行中指示器：呼吸绿点 + 标签 -->
-                    <span v-if="isRunning(row)" class="session-running-badge shrink-0" title="正在执行任务">
-                      <span class="running-ping-dot"></span>
-                      <span>运行中</span>
-                    </span>
-                  </div>
-
-                  <!-- 第二行信息元数据：创建时间 + 统计指标 (消息数、花费) -->
-                  <div class="mt-0.5 flex min-w-0 items-center justify-between text-[10.5px] leading-tight text-ob-muted">
-                    <span class="shrink-0 session-date">{{ createdTime(row) }}</span>
-                    <span class="session-metrics-pill shrink-0" :title="conversationStats(row)">
-                      <span class="truncate">{{ conversationStats(row) }}</span>
-                      <el-icon v-if="isRunning(row)" :size="11" class="shrink-0 animate-spin text-emerald-600 ml-0.5" title="正在运行"><Loading /></el-icon>
-                    </span>
-                  </div>
-                </button>
-
-                <!-- 悬停快捷操作组 -->
-                <div class="session-hover-actions absolute right-1.5 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                  <button
-                    type="button"
-                    class="session-hover-btn"
-                    :title="row.pinned ? '取消置顶' : '置顶会话'"
-                    @click.stop="togglePinConversation(row)"
-                  >
-                    <el-icon :size="12"><component :is="row.pinned ? StarFilled : Star" /></el-icon>
-                  </button>
-                  <button
-                    type="button"
-                    class="session-hover-btn conversation-menu-trigger"
-                    title="会话菜单"
-                    @click.stop="openConversationMenu($event, row)"
-                  >
-                    <el-icon :size="13"><MoreFilled /></el-icon>
-                  </button>
-                </div>
-              </div>
-            </template>
-          </draggable>
-        </div>
+            <Settings :size="16" aria-hidden="true" />
+          </button>
         </div>
       </div>
-      <footer class="sidebar-desktop-footer">
-        <button
-          type="button"
-          class="sidebar-footer-settings"
-          :class="{ 'is-active': active === 'settings' }"
-          :aria-current="active === 'settings' ? 'page' : undefined"
-          title="系统与通道设置"
-          @click="closeReferenceShelf(); selectNav('settings')"
-        >
-          <el-icon :size="15"><Setting /></el-icon>
-          <span>系统设置</span>
-        </button>
-        <div class="sidebar-footer-status">
-          <button type="button" class="version-entry sidebar-version" :class="{'has-update': versionInfo?.updateAvailable}" :title="versionInfo?.updateAvailable ? '有新版本，点击查看' : '查看版本'" @click="openVersionDialog">v{{ appVersion || '…' }}<span v-if="versionInfo?.updateAvailable" class="version-dot" aria-hidden="true"></span></button>
+      <div class="sidebar-pane" :inert="!sidebarVisible">
+        <div class="sidebar-heading flex items-center gap-2">
+          <strong class="min-w-0 flex-1 truncate">OpenBear</strong>
+          <div class="sidebar-meta-actions flex shrink-0 items-center gap-1">
+            <button type="button" class="theme-entry" title="搜索会话" aria-label="搜索会话" @click="conversationTreeRef?.showSearch()"><Search :size="17" /></button>
+            <div class="sidebar-create" role="group" aria-label="新建">
+              <button type="button" class="theme-entry sidebar-new-session" :title="(selectedFolderId ? `新会话 · ${conversationTreeRef?.selectedTargetLabel || '所选目录'}` : '新会话') + (newChatShortcut ? `（${newChatShortcut.label}）` : '')" aria-label="新会话" @click="startConsoleNewSession"><SquarePen :size="17" /></button>
+              <el-dropdown trigger="click" placement="bottom-end">
+                <button type="button" class="theme-entry sidebar-create-options" title="其他新建选项" aria-label="其他新建选项"><ChevronDown :size="14" /></button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item @click="conversationTreeRef?.createFolder()">
+                      <FolderPlus :size="16" class="mr-2" />
+                      <span class="create-folder-label">{{ selectedFolderId ? `新建目录 · ${conversationTreeRef?.selectedTargetLabel || '所选目录'}` : '新建根级目录' }}</span>
+                    </el-dropdown-item>
+                    <el-dropdown-item @click="handleTreeNewConversation('')"><MessageSquareText :size="16" class="mr-2" />新建临时会话</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
+            <button type="button" class="sidebar-close theme-entry" aria-label="关闭导航" title="关闭导航" @click="closeSidebar"><X :size="17" /></button>
+          </div>
         </div>
-      </footer>
-      <MobileSidebarResources :items="listedNav.filter(item => !item.headerOnly)" :active="active" :sidebar-open="sidebarOpen" @select="closeReferenceShelf(); selectNav($event)">
-        <template #footer><div class="sidebar-mobile-status"><span class="status-indicator-dot"></span><span>{{ channelStatsText }}</span><button type="button" class="version-entry sidebar-version" :class="{'has-update': versionInfo?.updateAvailable}" :title="versionInfo?.updateAvailable ? '有新版本，点击查看' : '查看版本'" @click="openVersionDialog">v{{ appVersion || '…' }}<span v-if="versionInfo?.updateAvailable" class="version-dot" aria-hidden="true"></span></button></div></template>
-      </MobileSidebarResources>
+
+        <div class="sidebar-conversations flex min-h-0 flex-1 flex-col" @contextmenu.self="conversationTreeRef?.openRootMenu($event)">
+          <ConversationTree
+            ref="conversationTreeRef"
+            @open-app="openSidebarApp"
+            @show-sidebar="showConversationSidebar"
+            :active-conversation-uuid="activeConversationUuid"
+            :draft-conversation="currentDraftConversation()"
+            :auto-open-selected="active === 'console'"
+            @open="handleTreeOpen"
+            @activity-status="treeActivityStatus = $event"
+            @show-pending="pendingConversationsOpen = true"
+            @new-conversation="handleTreeNewConversation"
+            @rows="handleTreeRows"
+            @selected-folder="handleTreeSelectedFolder"
+            @refresh-list="handleConsoleRefreshList"
+            @delete-conversation="deleteConversation"
+            @conversations-deleted="handleTreeConversationsDeleted"
+            @folder-removed="handleTreeFolderRemoved"
+            @conversation-properties="openConversationProperties"
+            @view-resources="viewConversationResources"
+          />
+          <!-- legacy flat-list implementation retained below only as source compatibility; hidden and not mounted -->
+          <div v-if="false">
+          <!-- 会话头部工具栏 -->
+          <div class="mb-1.5 flex items-center justify-between px-4">
+            <div class="flex items-center gap-1.5 text-xs font-semibold text-ob-subtle">
+              <el-icon :size="14" class="text-ob-muted"><ChatLineRound /></el-icon>
+              <span>会话</span>
+              <span class="text-[11px] font-normal text-ob-muted">({{ conversations.length }})</span>
+            </div>
+            <div class="flex items-center gap-0.5">
+              <button
+                type="button"
+                class="session-tool-btn"
+                :class="showArchivedConversations ? 'is-active' : ''"
+                :aria-pressed="showArchivedConversations"
+                :title="showArchivedConversations ? '隐藏已归档会话' : '显示已归档会话'"
+                @click="toggleShowArchivedConversations"
+              >
+                <el-icon :size="14"><Box /></el-icon>
+              </button>
+              <button
+                type="button"
+                class="session-tool-btn"
+                :disabled="conversationsLoading"
+                title="刷新会话列表"
+                @click="loadConversations"
+              >
+                <el-icon :size="14" :class="conversationsLoading && 'animate-spin'"><Refresh /></el-icon>
+              </button>
+            </div>
+          </div>
+
+          <!-- 快速搜索会话栏 -->
+          <div class="px-3 mb-2">
+            <div class="relative flex items-center">
+              <input
+                v-model="conversationSearchQuery"
+                class="session-search-input"
+                placeholder="搜索会话标题…"
+              />
+              <span class="session-search-icon" aria-hidden="true">🔍</span>
+              <button
+                v-if="conversationSearchQuery"
+                type="button"
+                class="session-search-clear"
+                title="清空搜索"
+                @click="conversationSearchQuery = ''"
+              >×</button>
+            </div>
+          </div>
+
+          <div ref="conversationListRef" class="min-h-0 flex-1 overflow-y-auto px-2 py-1 space-y-1 scrollbar-none" :class="conversationDragActive && 'select-none'">
+            <div v-if="conversationsLoading && !conversations.length" class="mx-2 rounded-xl bg-ob-soft/70 p-4 text-center text-xs text-ob-muted">加载中…</div>
+            <div v-else-if="!conversations.length" class="mx-2 rounded-xl bg-ob-soft/70 p-4 text-center text-xs text-ob-muted">暂无会话</div>
+            <div v-else-if="conversationSearchQuery && !displayedConversations.length" class="mx-2 rounded-xl bg-ob-soft/70 p-4 text-center text-xs text-ob-muted">未找到匹配「{{ conversationSearchQuery }}」的会话</div>
+            <draggable
+              v-else
+              v-model="conversations"
+              item-key="conversationUuid"
+              class="space-y-1"
+              :animation="160"
+              :disabled="Boolean(conversationSearchQuery) || conversationsLoading || conversationOrderSaving"
+              :move="canMoveConversation"
+              :filter="'.conversation-menu-trigger, .session-hover-btn'"
+              :prevent-on-filter="false"
+              :delay="120"
+              :delay-on-touch-only="true"
+              ghost-class="conversation-drag-ghost"
+              v-bind="dragAutoScrollOptions"
+              :scroll="conversationListRef"
+              @start="handleConversationDragStart"
+              @end="handleConversationDragEnd"
+            >
+              <template #item="{ element: row }">
+                <div
+                  v-show="!conversationSearchQuery || displayedConversations.some(c => c.conversationUuid === row.conversationUuid)"
+                  :data-conversation-uuid="row.conversationUuid"
+                  class="session-card group relative rounded-xl transition-all"
+                  :class="[
+                    active === 'console' && activeConversationUuid === row.conversationUuid ? 'is-active' : 'is-inactive',
+                    row.pinned ? 'is-pinned' : '',
+                    isRunning(row) ? 'is-running' : '',
+                  ]"
+                  @contextmenu="openConversationMenu($event, row)"
+                >
+                  <!-- 激活态左侧指示条 -->
+                  <span v-if="active === 'console' && activeConversationUuid === row.conversationUuid" class="session-active-bar" aria-hidden="true"></span>
+
+                  <button class="block w-full min-w-0 overflow-hidden px-3 py-1.5 text-left" @click="openConversation(row)">
+                    <!-- 标题行 -->
+                    <div class="flex min-w-0 items-center gap-1.5 leading-tight">
+                      <span v-if="row.pinned" class="session-pinned-star shrink-0" title="置顶会话">
+                        <el-icon :size="12"><Star fill="currentColor" /></el-icon>
+                      </span>
+                      <span class="min-w-0 flex-1 truncate text-xs session-card-title font-medium leading-tight" :title="conversationTitle(row)">
+                        {{ conversationTitle(row) }}
+                      </span>
+                      <!-- 运行中指示器：呼吸绿点 + 标签 -->
+                      <span v-if="isRunning(row)" class="session-running-badge shrink-0" title="正在执行任务">
+                        <span class="running-ping-dot"></span>
+                        <span>运行中</span>
+                      </span>
+                    </div>
+
+                    <!-- 第二行信息元数据：创建时间 + 统计指标 (消息数、花费) -->
+                    <div class="mt-0.5 flex min-w-0 items-center justify-between text-[10.5px] leading-tight text-ob-muted">
+                      <span class="shrink-0 session-date">{{ createdTime(row) }}</span>
+                      <span class="session-metrics-pill shrink-0" :title="conversationStats(row)">
+                        <span class="truncate">{{ conversationStats(row) }}</span>
+                        <el-icon v-if="isRunning(row)" :size="11" class="shrink-0 animate-spin text-ob-success ml-0.5" title="正在运行"><Loading /></el-icon>
+                      </span>
+                    </div>
+                  </button>
+
+                  <!-- 悬停快捷操作组 -->
+                  <div class="session-hover-actions absolute right-1.5 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <button
+                      type="button"
+                      class="session-hover-btn"
+                      :title="row.pinned ? '取消置顶' : '置顶会话'"
+                      @click.stop="togglePinConversation(row)"
+                    >
+                      <el-icon :size="12"><Star :fill="row.pinned ? 'currentColor' : 'none'" /></el-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="session-hover-btn conversation-menu-trigger"
+                      title="会话菜单"
+                      @click.stop="openConversationMenu($event, row)"
+                    >
+                      <el-icon :size="13"><MoreFilled /></el-icon>
+                    </button>
+                  </div>
+                </div>
+              </template>
+            </draggable>
+          </div>
+          </div>
+        </div>
+        <MobileSidebarResources :items="listedNav.filter(item => !item.headerOnly && item.key !== 'innerApps')" :active="active" :sidebar-open="sidebarOpen" @select="closeReferenceShelf(); selectNav($event)">
+          <template #footer>
+            <div class="sidebar-mobile-status"><span class="status-indicator-dot"></span>{{ linkState === 'online' ? channelStatsText : connectionTitle }}</div>
+          </template>
+        </MobileSidebarResources>
+      </div>
     </aside>
+    <el-tooltip v-if="sidebarHint" ref="sidebarTooltip" :visible="true" :virtual-ref="sidebarHint.reference || sidebarHint.anchor" virtual-triggering
+      :popper-class="railHint ? 'rail-status-popper' : ''" :placement="sidebarHint.anchor.closest('.sidebar-rail') ? 'right' : 'bottom'"
+      :show-arrow="false" :enterable="!!railHint" :role="railHint ? 'dialog' : 'tooltip'" :aria-label="railHint?.status" :offset="9">
+      <template #content>
+        <div v-if="railHint" ref="railHintContent" class="rail-status-hint" :class="{'has-progress': railHint.progress}" :data-kind="sidebarHint.kind"
+          @pointerenter="keepSidebarHint" @pointerleave="leaveSidebarHint" @focusin="keepSidebarHint" @focusout="leaveSidebarHint" @keydown="railHintKey">
+          <div v-if="railHint.action" class="rail-status-title"><strong>{{ railHint.status }}</strong><kbd v-if="railHint.key">{{ railHint.key }}</kbd></div>
+          <TransferProgress v-if="railHint.progress" :progress="railHint.progress" :label="railHint.status" />
+          <span v-for="line in railHint.versions" :key="line.label" class="rail-status-version">
+            <span v-if="line.label">{{ line.label }}</span>
+            <template v-if="line.from"><span>{{ line.from }}</span><ArrowRight class="ob-action-icon" aria-hidden="true" /><span class="sr-only">到</span></template>
+            <span :class="{'rail-status-target': line.from}">{{ line.to }}</span>
+          </span>
+          <div :class="railHint.action ? 'rail-status-actions' : 'rail-status-shortcut'">
+            <button type="button" class="rail-status-action" @click="openRailAction">
+              <template v-if="railHint.action">{{ railHint.action }}<ArrowRight class="ob-action-icon" aria-hidden="true" /></template>
+              <template v-else><strong>{{ railHint.status }}</strong><kbd v-if="railHint.key">{{ railHint.key }}</kbd></template>
+            </button>
+            <template v-if="sidebarHint.kind === 'version' && clientUpdateAction">
+              <button v-if="preferClientUpdate" type="button" @click="openControllerVersion">{{ versionInfo?.updateAvailable ? '主控更新' : '主控版本' }}</button>
+              <button v-else type="button" @click="openClientVersion">客户端版本</button>
+            </template>
+          </div>
+        </div>
+        <template v-else>{{ sidebarHint.text }}</template>
+      </template>
+    </el-tooltip>
+    <ReferencePicker :open="referenceShelf.open" :anchor="referenceShelf.anchor" :kind="referenceShelf.kind" :current-conversation="activeConversationUuid" placement="right-start" searchable allow-drag @select="insertShelfReference" @close="closeReferenceShelf" @enter="keepReferenceShelf" @leave="leaveReferenceShelf"/>
+    <ReferenceInspector :current-conversation="activeConversationUuid"/>
+    <ArtifactPreview :navigation-key="`${active}:${activeConversationUuid}`"/>
 
     <Teleport v-if="false" to="body">
       <div
@@ -1607,7 +2004,7 @@ onBeforeUnmount(() => {
             role="menuitem"
             @click="runConversationMenuAction('pin')"
           >
-            <el-icon><component :is="conversationMenu.row?.pinned ? Star : StarFilled" /></el-icon>
+            <el-icon><Star :fill="conversationMenu.row?.pinned ? 'none' : 'currentColor'" /></el-icon>
             <span>{{ conversationMenu.row?.pinned ? '取消置顶' : '置顶' }}</span>
           </button>
           <button
@@ -1649,6 +2046,7 @@ onBeforeUnmount(() => {
         ref="consoleViewRef"
         :conversation-uuid="activeConversationUuid"
         :canonical-title="activeConversationTitle"
+        :title-menu="conversationTreeRef?.titleMenu"
         :conversation-path="activeConversationPath"
         :navigation-obscured="sidebarOpen || pendingConversationsOpen"
         :folder-id="isLocalConversation(activeConversationUuid) ? draftFolderId : selectedFolderId"
@@ -1659,11 +2057,12 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="mobile-sidebar-toggle"
-            :aria-expanded="sidebarOpen"
+            :aria-expanded="sidebarVisible"
             aria-controls="openbear-sidebar"
-            aria-label="打开导航"
-            @click="sidebarOpen = true"
-          ><span></span><span></span><span></span></button>
+            :aria-label="isPhone ? '打开导航' : sidebarVisible ? '收起会话列表' : '展开会话列表'"
+            :title="isPhone ? '打开导航' : sidebarVisible ? '收起会话列表' : '展开会话列表'"
+            @click="toggleConversationList"
+          ><template v-if="isPhone"><span></span><span></span><span></span></template><PanelLeft v-else :size="18" /></button>
         </template>
       </ConsoleView>
       <MemoryView v-else-if="active === 'memory'" :active-type="memoryType" @type-changed="handleMemoryTypeChanged" @mobile-header-ready="pageHeaderReady = $event">
@@ -1671,11 +2070,12 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="mobile-sidebar-toggle"
-            :aria-expanded="sidebarOpen"
+            :aria-expanded="sidebarVisible"
             aria-controls="openbear-sidebar"
-            aria-label="打开导航"
-            @click="sidebarOpen = true"
-          ><span></span><span></span><span></span></button>
+            :aria-label="isPhone ? '打开导航' : sidebarVisible ? '收起会话列表' : '展开会话列表'"
+            :title="isPhone ? '打开导航' : sidebarVisible ? '收起会话列表' : '展开会话列表'"
+            @click="toggleConversationList"
+          ><template v-if="isPhone"><span></span><span></span><span></span></template><PanelLeft v-else :size="18" /></button>
         </template>
       </MemoryView>
       <FeatureDisabledView
@@ -1689,11 +2089,12 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="mobile-sidebar-toggle"
-            :aria-expanded="sidebarOpen"
+            :aria-expanded="sidebarVisible"
             aria-controls="openbear-sidebar"
-            aria-label="打开导航"
-            @click="sidebarOpen = true"
-          ><span></span><span></span><span></span></button>
+            :aria-label="isPhone ? '打开导航' : sidebarVisible ? '收起会话列表' : '展开会话列表'"
+            :title="isPhone ? '打开导航' : sidebarVisible ? '收起会话列表' : '展开会话列表'"
+            @click="toggleConversationList"
+          ><template v-if="isPhone"><span></span><span></span><span></span></template><PanelLeft v-else :size="18" /></button>
         </template>
       </FeatureDisabledView>
       <component
@@ -1702,6 +2103,7 @@ onBeforeUnmount(() => {
         :section="settingsSection"
         :navigation-obscured="sidebarOpen || pendingConversationsOpen"
         :folder-id="active === 'cron' ? cronFolderId : undefined"
+        @ask-from-library="askFromLibrary"
         @cron-leave-guard="cronLeaveGuard = $event"
         @folder-changed="handleCronFolderChanged"
         @open-conversation="openCronConversation"
@@ -1712,19 +2114,21 @@ onBeforeUnmount(() => {
       >
         <template #mobile-navigation>
           <button
-            v-if="['settings', 'secrets', 'docs', 'notes', 'cron', 'skills', 'mcp', 'instances', 'servers'].includes(active)"
+            v-if="['settings', 'secrets', 'docs', 'notes', 'innerApps', 'cron', 'skills', 'mcp', 'instances', 'servers'].includes(active)"
             type="button"
             class="mobile-sidebar-toggle"
-            :aria-expanded="sidebarOpen"
+            :aria-expanded="sidebarVisible"
             aria-controls="openbear-sidebar"
-            aria-label="打开导航"
-            @click="sidebarOpen = true"
-          ><span></span><span></span><span></span></button>
+            :aria-label="isPhone ? '打开导航' : sidebarVisible ? '收起会话列表' : '展开会话列表'"
+            :title="isPhone ? '打开导航' : sidebarVisible ? '收起会话列表' : '展开会话列表'"
+            @click="toggleConversationList"
+          ><template v-if="isPhone"><span></span><span></span><span></span></template><PanelLeft v-else :size="18" /></button>
         </template>
       </component>
       </KeepAlive>
     </main>
-    <AssistantDock :page="active" />
+    <AssistantDock :page="active" :composer-height="desktopClient && active === 'console' ? consoleViewRef?.composerHeight : 0"
+                   :overview-width="active === 'console' ? consoleViewRef?.overviewWidth : 0" :class="{ 'behind-navigation': sidebarOpen }" />
 
     <ConversationPropertiesDialog ref="conversationPropertiesRef" v-model="conversationPropertiesOpen" :conversation="conversationPropertiesRow" :initial-tab="conversationPropertiesTab" @persist="persistPropertyConversation" />
     <NoteCaptureDialog />
@@ -1740,22 +2144,32 @@ onBeforeUnmount(() => {
       <template #header>
         <div class="version-dialog-head">
           <div>
-            <div class="version-dialog-kicker">OpenBear</div>
+            <div class="version-dialog-kicker">OpenBear · {{ connectionTitle }}</div>
             <h2 class="version-dialog-title">版本与更新</h2>
           </div>
-          <span v-if="versionInfo?.updateAvailable" class="version-chip is-update">有可用更新</span>
-          <span v-else class="version-chip">已是最新</span>
+          <span v-if="versionInfo?.updateAvailable" class="version-chip is-update">{{ desktopClient ? '主控有更新' : '有可用更新' }}</span>
+          <span v-else-if="versionInfo && linkState === 'online'" class="version-chip">{{ desktopClient ? '主控已是最新' : '已是最新' }}</span>
         </div>
       </template>
       <div class="version-dialog-body">
-        <div class="version-hero">
+        <section v-if="clientVersion" class="version-client" :data-mode="clientHint.mode" aria-label="本机客户端">
+          <div>
+            <strong>本机客户端 <span>v{{ clientVersion }}</span></strong>
+            <div v-if="clientHint.text" role="status">{{ clientHint.text }}</div>
+          </div>
+          <button v-if="clientUpdateAction" class="version-btn" type="button" @click="openClientVersion">
+            {{ clientHint.action || '关于与更新' }}<ArrowRight :size="15" aria-hidden="true" />
+          </button>
+          <TransferProgress v-if="clientHint.progress" :progress="clientHint.progress" label="客户端更新进度" />
+        </section>
+        <div class="version-hero" :class="{'is-current': !versionInfo?.updateAvailable}">
           <div class="version-hero-item">
-            <span>当前</span>
+            <span>{{ desktopClient ? '当前主控' : '当前版本' }}</span>
             <strong>v{{ versionInfo?.version || appVersion || "…" }}</strong>
           </div>
-          <div class="version-hero-arrow" aria-hidden="true">→</div>
-          <div class="version-hero-item">
-            <span>{{ versionInfo?.updateAvailable ? "最新发行版" : "已安装" }}</span>
+          <div v-if="versionInfo?.updateAvailable" class="version-hero-arrow" aria-hidden="true"><ArrowRight :size="18" /></div>
+          <div v-if="versionInfo?.updateAvailable" class="version-hero-item">
+            <span>{{ desktopClient ? '最新主控' : '最新发行版' }}</span>
             <strong>v{{ versionInfo?.latest?.version || versionInfo?.version || appVersion || "…" }}</strong>
           </div>
         </div>
@@ -1764,6 +2178,7 @@ onBeforeUnmount(() => {
           <span v-if="updateEffectLabel">{{ updateEffectLabel }}，现场以本机文件对比为准</span>
           <a v-if="versionInfo?.latest?.htmlUrl" :href="versionInfo.latest.htmlUrl" target="_blank" rel="noreferrer">在 GitHub 查看</a>
         </div>
+        <ClientInstallers v-if="versionDialogOpen && !desktopClient && authMode === 'controller'"/>
         <div v-if="['managed', 'gateway'].includes(authMode)" class="version-callout">此受管实例不能自行升级或重启，请在主控实例的维护会话中操作容器，保留 /workspace 数据卷。</div>
         <div v-if="authMode === 'controller' && versionInfo?.dirtyWorktree" class="version-callout is-warn">
           当前是带未提交改动的 git 工作区，继续更新会用发行包覆盖这些文件。
@@ -1772,12 +2187,12 @@ onBeforeUnmount(() => {
           上次结果：{{ versionInfo.lastResult.message }}
         </div>
         <section class="version-notes">
-          <div class="version-notes-head">更新说明</div>
+          <div class="version-notes-head">{{ desktopClient ? '主控更新说明' : '更新说明' }}</div>
           <div v-if="releaseNotes" class="version-notes-md">
             <ConsoleMarkdown :text="releaseNotes" />
           </div>
           <div v-else class="version-notes-empty">
-            {{ versionInfo?.latest ? "这份发行版没有说明。" : "还没有正式发行版。打 tag 后，这里会直接显示 GitHub Release 的 Markdown。" }}
+            {{ versionInfo?.latest ? "这份发行版没有说明。" : "暂无发行说明。" }}
           </div>
         </section>
       </div>
@@ -1791,7 +2206,7 @@ onBeforeUnmount(() => {
             :disabled="versionBusy || versionUpdating"
             @click="startSystemUpdate"
           >
-            {{ versionBusy || versionUpdating ? "更新中…" : "更新到 v" + (versionInfo.latest?.version || "") }}
+            {{ versionBusy || versionUpdating ? "更新中…" : (desktopClient ? "更新主控到 v" : "更新到 v") + (versionInfo.latest?.version || "") }}
           </button>
         </div>
       </template>
@@ -1802,19 +2217,202 @@ onBeforeUnmount(() => {
 
 
 <style scoped>
-/* This top-level action is phone-only; desktop keeps the conversation tree actions. */
-.sidebar-new-session { display: none; }
-.app-sidebar { background: var(--ob-chat-sidebar); color: var(--ob-chat-text); border-color: var(--ob-chat-line); }
-.sidebar-heading { min-height: 53px; margin-bottom: 7px; padding-inline: 5px; }
-.sidebar-brand-logo { width: 29px; height: 29px; }
-.sidebar-conversations { border-color: var(--ob-chat-line); }
+.app-shell {
+  --rail-width: 60px;
+  --pane-width: 256px;
+  --connection-color: var(--ob-warning);
+  --sidebar-ease: var(--ob-shift) var(--ob-ease-space);
+  background: var(--ob-chat-sidebar);
+}
+.app-shell[data-link="online"] { --connection-color: var(--ob-success); }
+.app-shell:is([data-link="offline"], [data-link="expired"]) { --connection-color: var(--ob-danger); }
+.app-sidebar { position: relative; background: var(--ob-chat-sidebar); color: var(--ob-chat-text); }
+.sidebar-rail {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 0 0 var(--rail-width);
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0 8px;
+  background: var(--ob-rail);
+  border-right: 1px solid var(--ob-rail-divider);
+  color: var(--ob-rail-text);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.sidebar-brand-logo { flex: none; width: 28px; height: 28px; margin: 12px 0 10px; user-select: none; }
+.sidebar-brand-logo img { pointer-events: none; }
+.rail-controls { margin-top: auto; display: flex; flex: none; flex-direction: column; align-items: center; gap: 6px; }
+.sidebar-rail :is(button.theme-entry, button.sidebar-footer-settings) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  transition: color var(--ob-feedback), background-color var(--ob-feedback), box-shadow var(--ob-feedback), scale var(--ob-press);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-rail button:not(:disabled):active { scale: .925; }
+  .sidebar-rail button svg { transition: translate var(--ob-reveal) var(--ob-ease-out); }
+  @media (hover: hover) { .sidebar-rail button:hover svg { translate: 0 -1px; } }
+  .sidebar-shade-enter-active { transition: opacity var(--ob-reveal) ease; }
+  .sidebar-shade-leave-active { transition: opacity var(--ob-fold) ease; pointer-events: none; }
+  .sidebar-shade-enter-from, .sidebar-shade-leave-to { opacity: 0; }
+}
+.mobile-sidebar-toggle svg { stroke-width: 1.65; }
+.sidebar-rail button:is(:hover, :focus-visible, [aria-expanded="true"]:where([data-rail-hint])) { background: var(--ob-chat-hover); color: var(--ob-chat-text); }
+.sidebar-rail button[aria-current="page"] {
+  background: var(--ob-chat-panel);
+  color: var(--ob-chat-text);
+  box-shadow: var(--ob-shadow-panel), 0 0 0 1px var(--ob-border);
+}
+.sidebar-pane {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  background: var(--ob-chat-sidebar);
+  --sidebar-pane-padding: 12px;
+  padding: 0 var(--sidebar-pane-padding);
+}
+.sidebar-heading { flex: none; height: 56px; padding-left: 10px; }
+.sidebar-heading strong { font-size: 16px; font-weight: 600; letter-spacing: -.5px; }
+.sidebar-heading .theme-entry { width: 32px; height: 32px; }
 .theme-entry.sidebar-close { display: none; }
-.sidebar-version { display: inline-flex; flex: none; align-items: center; gap: 3px; border: 0; background: transparent; padding: 4px 0; color: var(--ob-chat-muted); font-size: 9px; cursor: pointer; }
-.sidebar-version.has-update { color: var(--ob-warning); }
-.sidebar-mobile-status { display: flex; align-items: center; gap: 6px; padding: 0 8px; color: var(--ob-chat-muted); font-size: 9px; }
-.sidebar-mobile-status .sidebar-version { margin-left: auto; }
-.sidebar-mobile-status .status-indicator-dot { width: 4px; height: 4px; }
-@media (min-width: 761px) and (max-width: 1250px) { .app-sidebar { width: 250px; } }
+.create-folder-label { max-width: min(280px, calc(100vw - 96px)); white-space: normal; overflow-wrap: anywhere; }
+.sidebar-create { display: flex; align-items: center; border-radius: 8px; }
+.sidebar-create:is(:hover, :focus-within) { background: var(--ob-chat-hover); }
+.sidebar-heading .sidebar-create-options { width: 21px; }
+.sidebar-meta-actions svg, .sidebar-rail svg { stroke-width: 1.7; }
+.sidebar-rail button.theme-entry.rail-pending { color: var(--ob-warning); }
+.rail-controls [data-rail-hint] { position: relative; }
+.rail-controls [data-rail-hint] > * { pointer-events: none; }
+.rail-controls [data-rail-hint]:focus-visible { outline: 2px solid var(--ob-chat-subtle); box-shadow: none; }
+/* Keep the number's outer edge part of the download button, even in the compact rail. */
+.rail-downloads::after { content: ''; position: absolute; inset: 0 -6px 0 auto; width: 6px; }
+.sidebar-rail button.sidebar-version[data-mode] { color: var(--ob-blue); }
+.sidebar-rail button.sidebar-version[data-mode="restart"] { color: var(--ob-warning); }
+.sidebar-rail button.sidebar-version[data-mode="error"] { color: var(--ob-danger); }
+.rail-controls .has-progress svg { margin-bottom: 3px; }
+.rail-controls .version-dot {
+  position: absolute; top: calc(50% - 15px); left: calc(50% + 9px);
+  width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+}
+.rail-downloads, .rail-status-hint[data-kind="downloads"] { --transfer-accent: var(--ob-success); }
+.rail-downloads .version-dot, .rail-downloads .rail-download-done { color: var(--transfer-accent); }
+.rail-download-count {
+  position: absolute; top: max(0px, 50% - 17px); left: calc(50% + 9px);
+  min-width: 14px; padding-inline: 1.5px; border-radius: 8px;
+  background: var(--transfer-accent); color: var(--ob-text-inverse);
+  font-size: 10px; line-height: 14px; font-weight: var(--ob-weight-title); font-variant-numeric: tabular-nums;
+}
+@keyframes rail-transfer-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-version.has-progress svg { animation: rail-transfer-spin 1.2s linear infinite; }
+}
+.rail-status-hint {
+  display: grid; gap: 4px; width: max-content; min-width: 160px; max-width: min(304px, 100vw - 76px); overflow-wrap: anywhere;
+  padding: 10px 12px 4px;
+  color: var(--ob-text-subtle); font-size: var(--ob-size-caption); line-height: var(--ob-line-caption);
+}
+.rail-status-hint.has-progress { min-width: 216px; gap: 6px; }
+.rail-status-title, .rail-status-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.rail-status-hint strong { color: var(--ob-text); font-size: var(--ob-size-control); font-weight: var(--ob-weight-title); line-height: var(--ob-line-control); }
+.rail-status-version { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; font-variant-numeric: tabular-nums; }
+.rail-status-target { color: var(--ob-text); font-weight: var(--ob-weight-medium); }
+.rail-status-hint kbd { font: inherit; }
+.rail-status-actions { margin: 3px -6px 0; padding-top: 4px; border-top: 1px solid var(--ob-border); }
+.rail-status-hint button {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 6px;
+  font: inherit; font-weight: var(--ob-weight-medium); color: inherit; background: transparent;
+  border: 0; border-radius: 6px; cursor: pointer;
+}
+.rail-status-actions .rail-status-action { color: var(--ob-blue); }
+.rail-status-action:only-child { width: 100%; justify-content: space-between; }
+.rail-status-shortcut { margin: -6px -6px 0; }
+.rail-status-shortcut button { gap: 16px; }
+.rail-status-hint button:is(:hover, :focus-visible) { background: var(--ob-hover); }
+.rail-status-hint button:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: -2px; }
+.sidebar-mobile-status { display: flex; align-items: center; gap: 5px; padding-inline: 6px; color: var(--ob-chat-muted); font-size: 12px; }
+.sidebar-mobile-status .status-indicator-dot { width: 6px; height: 6px; background: var(--connection-color); }
+.app-shell:not([data-link="online"]) .sidebar-mobile-status { color: var(--ob-text); }
+@media (min-width: 761px) {
+  .app-sidebar { width: var(--rail-width); transition: width var(--sidebar-ease); }
+  .app-sidebar.is-folded ~ .app-main,
+  .app-sidebar:not(.is-inline) ~ .app-main { margin-left: 8px; }
+  .sidebar-heading .theme-entry { border-radius: 8px; }
+  .sidebar-pane { padding-block: 8px; padding-inline-end: 0; }
+  .sidebar-heading,
+  .sidebar-conversations :deep(:is(.tree-toolbar, .sidebar-activity, .tree-search, .selection-bar, .app-search, .app-sidebar-list > footer)) {
+    margin-inline-end: var(--sidebar-pane-padding);
+  }
+  .sidebar-conversations :deep(:is(.tree-list, .app-scroll)) {
+    padding-inline-end: var(--sidebar-pane-padding);
+  }
+  .app-sidebar.is-inline:not(.is-folded) { width: calc(var(--rail-width) + var(--pane-width)); }
+  .sidebar-pane {
+    position: absolute;
+    inset: 0 auto 0 var(--rail-width);
+    width: var(--pane-width);
+    transition: transform var(--sidebar-ease), opacity var(--ob-reveal) ease, visibility 0s;
+  }
+  .app-sidebar.is-folded .sidebar-pane {
+    pointer-events: none;
+    opacity: 0;
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition-delay: 0s, 0s, var(--ob-shift);
+  }
+  .app-sidebar:not(.is-inline).is-open { z-index: 100; }
+  .app-sidebar:not(.is-inline) .sidebar-pane { box-shadow: var(--ob-shadow-popover); border-right: 1px solid var(--ob-border); }
+  .app-sidebar:not(.is-inline) .sidebar-close { display: grid; }
+  .app-shell > .app-sidebar-backdrop { position: absolute; z-index: 90; inset: 0; display: block; background: var(--ob-hover); }
+  .app-main {
+    position: relative;
+    margin: 8px 8px 8px 0;
+    transition: margin-left var(--sidebar-ease);
+    border: 1px solid var(--ob-chat-line);
+    border-radius: 16px;
+    background: var(--ob-chat-panel);
+    box-shadow: var(--ob-shadow-panel);
+    overflow: hidden;
+  }
+  .mobile-sidebar-toggle {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    border-radius: 8px;
+    color: var(--ob-chat-subtle);
+    transition: background-color .15s ease, color .15s ease;
+  }
+  .mobile-sidebar-toggle:is(:hover,:focus-visible) { color: var(--ob-chat-text); background: var(--ob-chat-hover); }
+}
+@media (min-width:761px) and (max-height:660px) {
+  html.obd .app-sidebar .sidebar-rail :deep(.sidebar-desktop-nav) {
+    flex:0 1 auto; min-height:38px; width:100%; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none;
+    gap:0; padding-block:2px;
+  }
+  html.obd .app-sidebar .sidebar-rail .sidebar-brand-logo { margin-block:4px 6px; }
+}
+@media (min-width: 761px) and (max-height: 660px) {
+  .sidebar-rail, .rail-controls { gap: 2px; }
+  .sidebar-rail { padding-block: 6px; }
+  .sidebar-rail .sidebar-brand-logo { margin: 16px 0 10px; }
+  .sidebar-rail :is(button.theme-entry, button.sidebar-footer-settings) { height: 32px; }
+}
+@media (min-width: 761px) and (max-width: 980px) {
+  .app-shell { --rail-width: 52px; --pane-width: 230px; }
+}
 
 .theme-entry {
   display: grid;
@@ -1844,16 +2442,6 @@ onBeforeUnmount(() => {
   border-color: var(--ob-focus);
   background: var(--ob-selected);
   color: var(--ob-blue);
-}
-.version-entry {
-  cursor: pointer;
-}
-.version-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--ob-warning);
-  box-shadow: 0 0 0 3px var(--ob-warning-soft);
 }
 .conversation-drag-ghost {
   opacity: .45;
@@ -1959,6 +2547,7 @@ onBeforeUnmount(() => {
   }
 }
 
+.behind-navigation :deep(.assistant-ball) { visibility: hidden; }
 .mobile-app-bar,
 .app-sidebar-backdrop {
   display: none;
@@ -2056,41 +2645,40 @@ onBeforeUnmount(() => {
     position: absolute;
     z-index: 100;
     inset: 0 auto 0 0;
-    padding-top: calc(12px + env(safe-area-inset-top, 0px));
-    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-    width: min(350px, calc(100vw - 48px)) !important;
-    max-width: calc(100vw - 48px);
+    --rail-width: 56px;
+    width: min(360px, 94vw);
+    max-width: calc(100vw - 20px);
     visibility: hidden;
     pointer-events: none;
     transform: translateX(-102%);
     box-shadow: 18px 0 52px rgb(var(--ob-shadow-rgb) / .18);
-    transition: transform .2s cubic-bezier(.2, .8, .2, 1), visibility 0s linear .2s;
-    will-change: transform;
+    transition: transform var(--ob-reveal) var(--ob-ease-out), visibility 0s linear var(--ob-reveal);
   }
 
-  /* Mobile sidebar hierarchy: compact identity + one primary action, tree,
-     then an on-demand resource launcher. Desktop classes remain untouched. */
-  .app-sidebar .sidebar-heading {
-    flex: 0 0 44px;
-    height: 44px;
-    margin-bottom: 4px;
-    padding: 0;
+  .sidebar-rail, .app-sidebar .sidebar-pane {
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   }
-  .app-sidebar .sidebar-brand-logo { width: 28px; height: 28px; padding: 0; }
-  .app-sidebar .sidebar-caption { display: block; }
-  .app-sidebar .sidebar-desktop-nav { display: none; }
-  .app-sidebar .sidebar-new-session {
-    display: flex;
-    flex: 0 0 44px;
-    height: 44px;
-    margin-bottom: 0;
-    padding: 0 8px;
-    gap: 10px;
-  }
-  .app-sidebar .sidebar-conversations { margin-top: 8px; }
+  .sidebar-rail { gap: 2px; }
+  .sidebar-meta-actions { gap: 0; }
+  .sidebar-rail .sidebar-brand-logo { margin: 8px 0 8px; }
+  .sidebar-rail :is(button.theme-entry, button.sidebar-footer-settings) { width: 44px; height: 44px; }
+  .app-sidebar .sidebar-heading { flex: 0 0 44px; height: 44px; padding: 0 0 0 6px; gap: 0; }
+  .app-sidebar .sidebar-pane { padding-inline: 10px; container: sidebar / size; }
+  .app-sidebar .sidebar-new-session { flex: 0 0 44px; height: 44px; }
+  .sidebar-heading .sidebar-create .sidebar-create-options { width: 32px; }
   .app-sidebar .theme-entry { width: 44px; height: 44px; border: 0; background: transparent; box-shadow: none; }
-  .app-sidebar .version-entry { min-height: 30px; padding: 0 4px; border: 0; background: transparent; box-shadow: none; }
   .app-sidebar .sidebar-close { display: grid; }
+  @media (max-width: 359px) {
+    .app-sidebar .sidebar-heading { padding-left: 2px; }
+    .app-sidebar .sidebar-heading strong { font-size: 14px; }
+    .app-sidebar .sidebar-meta-actions > .theme-entry { width: 38px; }
+    .sidebar-heading .sidebar-create .sidebar-create-options { width: 30px; }
+  }
+
+  @container sidebar (max-height: 460px) {
+    .sidebar-pane:has(.is-searching) :deep(.mobile-sidebar-resources) { display: none; }
+  }
 
   .app-sidebar.is-open {
     visibility: visible;
@@ -2110,6 +2698,10 @@ onBeforeUnmount(() => {
     backdrop-filter: blur(2px);
     -webkit-backdrop-filter: blur(2px);
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-main, .app-sidebar, .app-sidebar.is-folded .sidebar-pane, .sidebar-pane, .sidebar-rail button, .mobile-sidebar-toggle { transition: none; }
 }
 
 /* === 会话快速搜索栏 === */
@@ -2287,7 +2879,7 @@ onBeforeUnmount(() => {
 }
 .theme-menu-copy strong {
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
 }
 .theme-menu-copy small {
   color: var(--ob-text-muted);
@@ -2300,6 +2892,11 @@ onBeforeUnmount(() => {
   justify-self: end;
 }
 .theme-menu-check { color: var(--ob-blue); }
+.el-popper.rail-status-popper { padding: 0; border-radius: 10px; pointer-events: auto; }
+/* Span the popper offset so crossing slowly from the icon never leaves the hit area. */
+.rail-status-popper[data-popper-placement^="right"] .rail-status-hint::before {
+  content: ''; position: absolute; inset: 0 100% 0 auto; width: 10px;
+}
 .version-dialog.el-dialog {
   --el-dialog-padding-primary: 0;
   padding: 0 !important;
@@ -2314,8 +2911,12 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--ob-border);
 }
 .version-dialog .el-dialog__body {
+  min-height: 0;
+  overflow-y: auto;
   padding: 0;
 }
+.version-dialog.el-dialog { display: flex; flex-direction: column; max-height: 84dvh; }
+.version-dialog :is(.el-dialog__header, .el-dialog__footer) { flex: none; }
 .version-dialog .el-dialog__footer {
   padding: 12px 22px 16px;
   border-top: 1px solid var(--ob-border);
@@ -2329,16 +2930,14 @@ onBeforeUnmount(() => {
 }
 .version-dialog-kicker {
   color: var(--ob-text-subtle);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: .08em;
-  text-transform: uppercase;
+  font-size: var(--ob-size-caption);
+  font-weight: var(--ob-weight-medium);
 }
 .version-dialog-title {
   margin: 2px 0 0;
   color: var(--ob-text-strong);
   font-size: 17px;
-  font-weight: 680;
+  font-weight: 700;
   letter-spacing: -.02em;
 }
 .version-chip {
@@ -2350,8 +2949,9 @@ onBeforeUnmount(() => {
   background: var(--ob-surface);
   padding: 0 9px;
   color: var(--ob-text-subtle);
-  font-size: 11px;
-  font-weight: 650;
+  font-size: var(--ob-size-caption);
+  font-weight: var(--ob-weight-medium);
+  flex: none;
 }
 .version-chip.is-update {
   border-color: var(--ob-warning);
@@ -2361,6 +2961,18 @@ onBeforeUnmount(() => {
 .version-dialog-body {
   padding: 16px 22px 8px;
 }
+.version-client {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 12px; padding: 12px; margin-bottom: 14px; border-radius: 14px;
+  background: var(--ob-surface-soft); font-size: var(--ob-size-control); line-height: var(--ob-line-control);
+  color: var(--ob-text-subtle); overflow-wrap: anywhere;
+}
+.version-client[data-mode="restart"] { background: var(--ob-warning-soft); color: var(--ob-warning); }
+.version-client[data-mode="error"] { background: var(--ob-danger-soft); color: var(--ob-danger); }
+.version-client .transfer-progress { flex-basis: 100%; }
+.version-client > div > strong { color: var(--ob-text); font-size: var(--ob-size-body); font-weight: var(--ob-weight-title); }
+.version-client strong span { font-family: var(--ob-font-mono); font-weight: var(--ob-weight-medium); }
+.version-client .version-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
 .version-hero {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
@@ -2368,6 +2980,10 @@ onBeforeUnmount(() => {
   align-items: center;
   margin-bottom: 12px;
 }
+.version-hero.is-current { grid-template-columns: minmax(0, 1fr); }
+.version-hero.is-current .version-hero-item { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.version-hero.is-current .version-hero-item span { flex: none; }
+.version-hero.is-current .version-hero-item strong { margin: 0; text-align: right; font-size: var(--ob-size-section); }
 .version-hero-item {
   min-width: 0;
   border: 1px solid var(--ob-border);
@@ -2378,15 +2994,16 @@ onBeforeUnmount(() => {
 .version-hero-item span {
   display: block;
   color: var(--ob-text-subtle);
-  font-size: 11px;
+  font-size: var(--ob-size-caption);
 }
 .version-hero-item strong {
   display: block;
   margin-top: 3px;
   color: var(--ob-text-strong);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 18px;
-  font-weight: 700;
+  font-family: var(--ob-font-mono);
+  font-size: var(--ob-size-title);
+  font-weight: var(--ob-weight-bold);
+  overflow-wrap: anywhere;
   letter-spacing: -.03em;
 }
 .version-hero-arrow {
@@ -2401,6 +3018,7 @@ onBeforeUnmount(() => {
   color: var(--ob-text-subtle);
   font-size: 12px;
 }
+.version-meta:empty { display: none; }
 .version-meta a {
   color: var(--ob-blue);
   text-decoration: none;
@@ -2432,7 +3050,7 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--ob-border);
   color: var(--ob-text-subtle);
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 600;
 }
 .version-notes-md {
   max-height: min(48vh, 420px);
@@ -2472,6 +3090,15 @@ onBeforeUnmount(() => {
 }
 .version-btn.is-primary:hover:not(:disabled) {
   background: var(--ob-text-strong);
+}
+@media (max-width: 480px) {
+  .version-dialog .el-dialog__header, .version-dialog .el-dialog__body .version-dialog-body, .version-dialog .el-dialog__footer { padding-inline: 14px; }
+  .version-hero { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .version-hero .version-hero-arrow { display: none; }
+  .version-hero .version-hero-item { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .version-hero .version-hero-item span { flex: none; }
+  .version-hero .version-hero-item strong { margin: 0; text-align: right; font-size: var(--ob-size-nav); }
+  .version-dialog .version-btn { min-height: 40px; }
 }
 .version-btn:disabled {
   opacity: .55;

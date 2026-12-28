@@ -707,6 +707,14 @@ class WebAdminChatStateMixin:
         else:
             model_call_rows = await self._chat_model_calls(chat_id, session_uuid)
             tool_call_rows = await self._chat_tool_calls(chat_id, session_uuid)
+        pins = []
+        apps = getattr(self, 'inner_apps', None)
+        if (apps and conv_uuid and (conversation or {}).get('owner_chat_id') == apps.resources.owner
+                and not (conversation or {}).get('assistant')):
+            try:
+                pins = await asyncio.to_thread(lambda: apps.store.pinned(conv_uuid, limit=-1))
+            except (ValueError, OSError):
+                pass
         return {
             "ok": True,
             "chatId": chat_id,
@@ -720,6 +728,7 @@ class WebAdminChatStateMixin:
             "backgroundTasks": background_tasks,
             "live": live_snapshot,
             "operations": operations,
+            "pinnedApps": pins,
             "operationSource": operation_source,
             "messageVisibility": await visibility_snapshot(self.db, conv_uuid),
             "frameSeq": frame_seq,

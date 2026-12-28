@@ -460,33 +460,6 @@ detect_urls() {
     done
 }
 
-read_web_secret() {
-    local db="${CONFIG_DATABASE:-}" i
-    if [[ -z "$db" ]]; then
-        db="$(PYTHONPATH="$INSTALL_DIR/scripts" "$INSTALL_DIR/.venv/bin/python" -c \
-            'import sys; from pathlib import Path; from release_validation import resolve_storage_db_path; print(resolve_storage_db_path(Path(sys.argv[1]), Path(sys.argv[2]), home=sys.argv[3]))' \
-            "$INSTALL_DIR" "${CONFIG_PATH:-$INSTALL_DIR/openbear.json}" "$CONFIG_HOME")" || return 1
-    fi
-    WEB_SECRET=""
-    [[ -x "$INSTALL_DIR/.venv/bin/python" ]] || return 1
-    for i in $(seq 1 15); do
-        WEB_SECRET="$("$INSTALL_DIR/.venv/bin/python" - "$db" <<'PY'
-import sqlite3, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-if not p.exists():
-    raise SystemExit
-con = sqlite3.connect(p)
-row = con.execute("SELECT value FROM app_state WHERE key='web_secret_key'").fetchone()
-print((row[0] if row and row[0] else "").strip())
-PY
-)"
-        [[ -n "$WEB_SECRET" ]] && return 0
-        sleep 1
-    done
-    return 1
-}
-
 print_banner() {
     cat <<'EOF'
 
@@ -1565,13 +1538,7 @@ print_done() {
     fi
     port="${port:-$DEFAULT_PORT}"
     detect_urls "$port"
-    read_web_secret || true
-    local secret_line external_line
-    if [[ -n "${WEB_SECRET:-}" ]]; then
-        secret_line="$WEB_SECRET"
-    else
-        secret_line="（未读到，请用 Admin 账号给 Bot 发 /web 查看）"
-    fi
+    local external_line
     if [[ -n "${EXTERNAL_URL:-}" ]]; then
         external_line="$EXTERNAL_URL"
     else
@@ -1589,13 +1556,12 @@ ${C_GREEN}${C_BOLD}╔═══════════════════�
 
   内网地址 : ${INTERNAL_URL}
   外网地址 : ${external_line}
-  访问密钥 : ${secret_line}
 $(if [[ -n "${RELEASE_DB_BACKUP_PATH:-}" ]]; then printf '  数据库备份 : %s\n' "$RELEASE_DB_BACKUP_PATH"; fi)
 第一次登录：
   1. 用上面的 Telegram Admin 账号给 Bot 发一次 /start
   2. 浏览器打开内网或外网地址
-  3. 粘贴访问密钥
-  4. 回 Telegram 点确认登录
+  3. 点击「通过 Telegram 登录」
+  4. 核对网页与 Telegram 的四位确认码，一致后在 Telegram 点「确认登录」
 
   若外网打不开：检查云厂商安全组是否放行 ${port}/tcp。
   不想改本机防火墙：OPENBEAR_SKIP_FIREWALL=1 bash scripts/install.sh

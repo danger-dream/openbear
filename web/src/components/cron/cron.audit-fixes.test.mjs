@@ -40,7 +40,7 @@ function navigation(guard,urls=['/docs','/cron?folderId=F1'],position=urls.lengt
   locate();let ctx;
   const history={get state(){return entries[index].state;},pushState(state,_,url){entries.splice(index+1);entries.push({state,url});index++;locate();},replaceState(state,_,url){entries[index]={state,url};locate();},
     go(delta){moves.push(delta);queueMicrotask(()=>{const next=index+delta;if(next<0||next>=entries.length)return;index=next;locate();void vm.runInContext('handleHistoryNavigation()',ctx);});}};
-  ctx=vm.createContext({...Vue,URL,URLSearchParams,isInstalledMobile,window:{location,history},isLoginPath:false,active:Vue.ref('cron'),sidebarOpen:Vue.ref(true),
+  ctx=vm.createContext({...Vue,URL,URLSearchParams,isInstalledMobile,window:{location,history},desktopClient:false,isLoginPath:false,active:Vue.ref('cron'),sidebarOpen:Vue.ref(true),
     cronFolderId:Vue.ref('F1'),cronLeaveGuard:Vue.shallowRef(guard),assetLeaveGuard:Vue.shallowRef(null),activeConversationUuid:Vue.ref('old-chat'),memoryType:Vue.ref('identity'),settingsSection:Vue.ref('channels'),closeConversationMenu(){},
     suppressConversationOpenUntil:0,ElMessage:{error:assert.fail},apiError:e=>e});
   vm.runInContext(between(appSource,'const pageToPath =','const desktopNav =')+between(appSource,"const ROUTE_POSITION =",'function fmtTime(')

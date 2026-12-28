@@ -28,7 +28,7 @@ test('mesh port forwards: made, run, changed, node sections, phone light & dark'
 
     await tab(page, '端口转发').click();
     await page.getByText('还没有端口转发').waitFor();
-    await page.getByRole('button', {name: '＋ 新建端口转发'}).click();
+    await page.getByRole('button', {name: '新建端口转发', exact: true}).click();
     const dialog = editor(page, '新建端口转发');
     await pick(page, dialog, 0, 'Home');
     await dialog.getByRole('textbox', {name: '监听端口'}).fill('443');
@@ -96,7 +96,7 @@ test('mesh port forwards: made, run, changed, node sections, phone light & dark'
     await editor(page, '端口转发 Home :443').getByRole('button', {name: '完成'}).click();
 
     // Another forward on Home's 443: refused as typed.
-    await page.getByRole('button', {name: '＋ 新建端口转发'}).click();
+    await page.getByRole('button', {name: '新建端口转发', exact: true}).click();
     const second = editor(page, '新建端口转发');
     await pick(page, second, 0, 'Home');
     await second.getByRole('textbox', {name: '监听端口'}).fill('443');
@@ -111,7 +111,7 @@ test('mesh port forwards: made, run, changed, node sections, phone light & dark'
     const sec = page.locator('#m3-sec-forward');
     await sec.getByRole('button', {name: /:443 · UDP → LAX 本机 :8443/}).waitFor();
     await page.getByText('端口转发没有监听上：udp: listen udp :443: bind: address already in use').first().waitFor();
-    await sec.getByRole('button', {name: '＋ 新建端口转发'}).click();
+    await sec.getByRole('button', {name: '新建端口转发', exact: true}).click();
     await editor(page, '新建端口转发').locator('.m3-node-select').first().getByText('Home').waitFor();
     await editor(page, '新建端口转发').getByRole('button', {name: '取消'}).click();
     await noOverflow(page);
@@ -127,7 +127,7 @@ test('mesh port forwards: made, run, changed, node sections, phone light & dark'
       const h = await setup(t, {width: 390, height: 844, dark, v3: true});
       const {page, mesh} = h;
       await tab(page, '端口转发').tap();
-      await page.getByRole('button', {name: '＋ 新建端口转发'}).tap();
+      await page.getByRole('button', {name: '新建端口转发', exact: true}).tap();
       const sheet = editor(page, '新建端口转发');
       await pick(page, sheet, 0, 'Home', true);
       await sheet.getByRole('textbox', {name: '监听端口'}).fill('443');

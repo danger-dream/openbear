@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { X } from '@lucide/vue';
 import { Api } from '../api.js';
 import { ok } from '../instances/instanceHelpers.js';
 import AccessPicker from './AccessPicker.vue';
 import FrontExits from './FrontExits.vue';
 import SuggestInput from './SuggestInput.vue';
-import { Close } from '@element-plus/icons-vue';
 import RegionPicker from './RegionPicker.vue';
 import { addMonths, billingResetDay, cycleLabel, cycleOptions, cycleStart, noAutofill, safeError, trafficMode, trafficModes, trafficTypes } from './serverHelpers.js';
 
@@ -114,7 +114,7 @@ async function save(later = false) {
       <div class="ob-field"><span>标签</span>
         <div class="ob-ctl">
           <div ref="tagBox" class="sv-tags-edit" @click.self="focusTag">
-            <span v-for="tag in form.tags" :key="tag" class="sv-chip">{{ tag }}<button type="button" :aria-label="`删除标签 ${tag}`" @click="removeTag(tag)"><el-icon><Close /></el-icon></button></span>
+            <span v-for="tag in form.tags" :key="tag" class="sv-chip">{{ tag }}<button type="button" :aria-label="`删除标签 ${tag}`" @click="removeTag(tag)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
             <SuggestInput v-if="form.tags.length < 10" v-model="tagDraft" :options="tagChoices" :class="{'is-plain': !tagChoices.length}" maxlength="40" :placeholder="form.tags.length ? '再加一个' : '例如：独服、建站专用'" aria-label="添加标签"
               @pick="addTag" @keydown.enter.prevent="addTag" @keydown="tagKey" @blur="addTag" />
           </div>

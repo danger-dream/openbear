@@ -31,6 +31,11 @@ func newFileStage(path string) (*fileStage, error) {
 	if err != nil {
 		return nil, fileError(err)
 	}
+	return newFileStageAt(parent, path)
+}
+
+// Takes ownership of parent; all operations stay relative to this handle.
+func newFileStageAt(parent windows.Handle, path string) (*fileStage, error) {
 	name := ".obstage-" + randomHex(16)
 	objectName, err := windows.NewNTUnicodeString(name)
 	if err != nil {

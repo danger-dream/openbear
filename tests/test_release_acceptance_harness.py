@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import zipfile
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -697,6 +697,64 @@ def test_removed_file_probe_uses_actual_archive_difference(tmp_path):
     (root / "scripts").mkdir()
     (root / "scripts/obsolete.py").write_text("not removed")
     assert subprocess.run(command, capture_output=True).returncode == 1
+
+
+@pytest.mark.parametrize("before_upgrade,has_legacy_key", [(True, True), (True, False), (False, True), (False, False)])
+async def test_upgrade_login_uses_legacy_protocol_only_on_old_fresh_install(tmp_path, before_upgrade, has_legacy_key):
+    from scripts.release_support.acceptance_helpers.live_service_probe import start_login
+
+    (tmp_path / "data").mkdir()
+    with sqlite3.connect(tmp_path / "data/openbear.db") as db:
+        db.execute("CREATE TABLE app_state(key TEXT PRIMARY KEY, value TEXT)")
+        if has_legacy_key:
+            db.execute("INSERT INTO app_state VALUES ('web_secret_key','test-previous-install')")
+    db.close()
+    legacy = before_upgrade and has_legacy_key
+    reply = {"requestUuid": "fixture"}
+    if not legacy:
+        reply["confirmCode"] = "3HT7"
+    response = Mock(status=200, json=AsyncMock(return_value=reply))
+    session = Mock(post=AsyncMock(return_value=response))
+    base = "http://127.0.0.1:18961"
+    assert await start_login(session, base, tmp_path, before_upgrade=before_upgrade) == reply
+    session.post.assert_awaited_once_with(base + "/api/auth/login/start", allow_redirects=False,
+                                          json={"secret": "test-previous-install"} if legacy else {})
+    if not legacy:
+        response.json.return_value = {"confirmCode": ""}
+        with pytest.raises(AssertionError):
+            await start_login(session, base, tmp_path, before_upgrade=before_upgrade)
+
+
+async def test_refresh_upgrade_fourth_login_honors_one_retry_after(tmp_path, monkeypatch):
+    from scripts.release_support.acceptance_helpers import live_service_probe as probe
+
+    reply = {"confirmCode": "3HT7"}
+    success = Mock(status=200, json=AsyncMock(return_value=reply))
+    limited = Mock(status=429, headers={"Retry-After": "37"})
+    session = Mock(post=AsyncMock(side_effect=[success, success, success, limited, success]))
+    sleep = AsyncMock()
+    monkeypatch.setattr(probe, "asyncio", Mock(sleep=sleep))
+    (tmp_path / "data").mkdir()
+    db = sqlite3.connect(tmp_path / "data/openbear.db")
+    db.execute("CREATE TABLE app_state(key TEXT PRIMARY KEY, value TEXT)")
+    db.close()
+    base = "http://127.0.0.1:18961"
+    for label in ("b-old", "b-new", "b-first-boot", "b-second-boot"):
+        assert await probe.start_login(session, base, tmp_path, before_upgrade=label == "b-old") == reply
+    sleep.assert_awaited_once_with(37)
+    limited.release.assert_called_once()
+    assert session.post.await_count == 5
+    assert all(c.args == (base + "/api/auth/login/start",) and c.kwargs == {"json": {}, "allow_redirects": False}
+               for c in session.post.await_args_list)
+
+    # A second 429 is a gate failure; a malformed/unbounded delay must not stall the harness.
+    for header, attempts in (("60", 2), ("61", 1), ("", 1), ("no", 1), ("0", 1)):
+        limited.headers = {"Retry-After": header}
+        session.post = AsyncMock(return_value=limited)
+        with pytest.raises(AssertionError, match="429"):
+            await probe.start_login(session, base, tmp_path, before_upgrade=False)
+        assert session.post.await_count == attempts
+    assert sleep.await_count == 2
 
 
 def test_helpers_have_no_frozen_versions_host_paths_or_insecure_tls():

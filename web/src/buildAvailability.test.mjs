@@ -45,6 +45,7 @@ function checkBuild(dir) {
   const html = readFileSync(join(dir, "index.html"), "utf8");
   const {buildId} = JSON.parse(readFileSync(join(dir, "build-info.json"), "utf8"));
   assert.ok(html.includes(buildId));
+  assert.equal(readFileSync(join(dir, "assets/build-id.txt"), "utf8"), buildId);
   const entry = /src="\/(assets\/[^"/]+\.js)"/.exec(html)[1];
   const script = readFileSync(join(dir, entry));
   assert.ok(script.includes(buildId));

@@ -9,14 +9,37 @@ import subprocess
 import tarfile
 from pathlib import Path, PurePosixPath
 
-from .common import ReleaseError, atomic_json, fingerprint, sha
+from .common import ReleaseError, atomic_json, clean_environment, fingerprint, sha
 from .versions import versioning as versions
 from .versions import written
 
 VERSION_FILES = {"app/__init__.py", "pyproject.toml", "uv.lock", "web/package.json", "web/package-lock.json"}
 PUBLIC_ROOTS = {".githooks", ".gitignore", ".gitattributes", ".dockerignore", "Dockerfile", "README.md", "README", "LICENSE", "app", "docs",
                 "openbear.json.example", "openbear.service", "prompts", "pyproject.toml", "scripts", "tests", "uv.lock", "web", "gateway",
-                "mobile", "node", "desktop", "benchmark-package"}
+                "mobile", "node", "desktop", "client", "benchmark-package"}
+# This tree is copied into public history by *every* release line. Admit only
+# reviewed files, never local client/bin, dist, .generated, keys or dependencies.
+CLIENT_FILES = {"client/" + name for name in (
+    ".gitignore", "README.md", "RUNTIME_VERSION", "package.json", "package-lock.json",
+    "extension/README.md", "extension/icon.png", "extension/manifest.json", "extension/popup.css",
+    "extension/popup.html", "extension/popup.js", "extension/selection.js", "extension/share.css",
+    "extension/share.html", "extension/share.js", "pair/index.cjs", "pair/install.ps1", "pair/install.sh",
+    "runtime/launch.cjs", "runtime/store.cjs", "runtime/verify.cjs",
+    "scripts/assets.cjs", "scripts/core.cjs", "scripts/mac-sign.cjs", "scripts/pack.cjs", "scripts/package.cjs", "scripts/runtime.cjs",
+    "src/accounts.cjs", "src/bridge.cjs", "src/desktop-window.cjs", "src/downloads.cjs", "src/downloads-preload.cjs",
+    "src/html-preview.cjs", "src/frame.cjs", "src/installer.cjs", "src/install-win.cjs", "src/install-mac.cjs",
+    "src/install-linux.cjs", "src/install-posix.cjs", "src/local-preload.cjs", "src/login.cjs",
+    "src/main.cjs", "src/main-layout.cjs", "src/navigation.cjs", "src/notices.cjs", "src/policy.cjs",
+    "src/preferences.cjs", "src/settings-controller-preload.cjs", "src/settings-host.cjs",
+    "src/settings-preload.cjs", "src/settings-window.cjs", "src/shortcuts.cjs",
+    "src/updates.cjs", "src/window-actions.cjs", "test/contracts.cjs", "test/core.cjs", "test/desktop-size.cjs",
+    "test/desktop-window.cjs", "test/downloads.cjs", "test/extension.cjs", "test/layers.cjs", "test/lifecycle.cjs", "test/navigation.cjs",
+    "test/installer.cjs", "test/install-posix.cjs", "test/install-win.cjs",
+    "test/notices.cjs", "test/obd-pair.cjs", "test/settings.cjs", "test/settings-window.cjs", "test/unified-settings.cjs",
+    "test/smoke.cjs", "test/updates.cjs", "test/window-layout.cjs", "test/workspace.cjs",
+    "src/menus.cjs", "src/surface.cjs", "test/surface.cjs", "test/frozen.cjs",
+    "ui/login.html", "ui/login.js", "ui/shell.css", "ui/viewer.html",
+)}
 DESKTOP_FILES = {"desktop/VERSION", "desktop/USAGE.txt", "desktop/go.mod", "desktop/go.sum",
                  "desktop/mac/README.md", "desktop/mac/build.sh", "desktop/mac/tests/run.sh",
                  "desktop/mac/native/Info.plist", "desktop/mac/native/OpenBear.icns"}
@@ -25,6 +48,7 @@ DESKTOP_SOURCE = re.compile(r"desktop/(?:(?:linux|windows|mac|transport)/[\w-]+\
 # the modules it vendors under third_party; binaries and local build output
 # (node/bin, openbear-node-*) are never public source.
 NODE_FILES = {"node/desktop/mac/assets/display.zip", "node/desktop/mac/assets/source.sha256",
+              "node/desktop/windows/vdd/LICENSE", "node/desktop/windows/vdd/usbmmidd-x64.zip",
               "node/desktop/linux/assets/ffmpeg-amd64.gz", "node/desktop/linux/assets/ffmpeg-arm64.gz",
               "node/desktop/linux/assets/COPYING.GPLv2", "node/desktop/linux/assets/encoder-source.tar",
               "node/go.mod", "node/go.sum", "node/VERSION", "node/LICENSE",
@@ -81,6 +105,8 @@ def version(repo: Path) -> str:
 
 def valid_path(name: str) -> bool:
     p = PurePosixPath(name)
+    if p.parts and p.parts[0] == "client":
+        return name in CLIENT_FILES
     if p.parts and p.parts[0] == "desktop" and name not in DESKTOP_FILES and not DESKTOP_SOURCE.fullmatch(name):
         return False
     if name.startswith("benchmark-package/") and not benchmark_path(name):
@@ -96,6 +122,17 @@ def valid_path(name: str) -> bool:
                 and p.parts[0] in PUBLIC_ROOTS and not any(x in p.parts for x in ("__pycache__", "node_modules", ".venv", ".git"))
                 and not name.startswith(("web/dist/", "web/data/", "web/logs/", "web/.dist-before-"))
                 and not name.endswith((".db", ".db-wal", ".db-shm", ".pyc")))
+
+
+def moved_desktop_page(repo: Path, name: str) -> bool:
+    # Removed client paths are not valid public inputs. They may only appear as
+    # deletions in a change set which moves the page into the Web source tree.
+    if not re.fullmatch(r'client/ui/[a-z][a-z0-9-]*\.(js|html|css)', name):
+        return False
+    previous = repo / name
+    current = repo / 'web/desktop/ui' / previous.name
+    return (not previous.exists() and not previous.is_symlink() and current.is_file()
+            and not current.is_symlink() and current.resolve().is_relative_to(repo.resolve()))
 
 
 def changed_paths(git) -> set[str]:
@@ -135,11 +172,22 @@ def assert_public_candidate(candidate: dict) -> None:
             raise ReleaseError(f"Frozen candidate is not approved for public export: {name}")
 
 
+def source_digest(name: str, data: bytes) -> str:
+    if name.startswith("client/") and re.search(rb"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----", data):
+        raise ReleaseError("Private key material is never public client source: " + name)
+    return sha(data)
+
+
 def source_matches(source: Path, candidate: dict) -> bool:
-    # A cached export must not retain local evals, even outside its manifest.
+    # Cached exports are inputs to the runtime hash, core and installer builds.
+    # In particular, ignored/untracked client files are not part of the candidate.
+    if (source / "client").is_symlink() or any(
+            path.is_symlink() or (not path.is_dir() and path.relative_to(source).as_posix() not in candidate["files"])
+            for path in (source / "client").rglob("*")):
+        return False
     return bool((source / ".git").is_dir()
                 and not (source / "evals").exists() and not (source / "evals").is_symlink()
-                and all(valid_path(p) and (source / p).is_file() and sha((source / p).read_bytes()) == digest
+                and all(valid_path(p) and (source / p).is_file() and source_digest(p, (source / p).read_bytes()) == digest
                         for p, digest in candidate["files"].items()))
 
 
@@ -177,12 +225,20 @@ def freeze(repo: Path, directory: Path, state, command, versioning: Versioning =
     removals = {p for p in allowed & (deleted | prior_removals) if p not in indexed
                 and (p == "evals" or p.startswith("evals/"))
                 and ".." not in PurePosixPath(p).parts and "\\" not in p}
-    if any(not valid_path(p) for p in allowed - removals):
+    moved = {p for p in allowed - removals if not valid_path(p) and moved_desktop_page(repo, p)}
+    if any(not valid_path(p) for p in allowed - removals - moved):
         raise ReleaseError("--files contains an unsafe or non-public path")
     if changed - allowed:
         raise ReleaseError("Unreviewed changes: " + ", ".join(sorted(changed - allowed)))
     if changed and value.get("publicationIntent"):
         raise ReleaseError("Candidate already has publication effects; do not replace it or move its tag", code=2)
+    for name in changed:
+        if name.startswith("client/"):
+            path = repo / name
+            if path.is_symlink():
+                raise ReleaseError("Client source cannot be a symlink: " + name)
+            if path.is_file():
+                source_digest(name, path.read_bytes())
     if prior and not changed and not recovered_commit:
         if versioning.read(repo) != value["version"]:
             raise ReleaseError("Local release version drifted")
@@ -201,10 +257,10 @@ def freeze(repo: Path, directory: Path, state, command, versioning: Versioning =
     versioning.check(repo, value, command)
     unchanged = False
     if not recovered_commit:
-        git("add", "--all", "--", *sorted(allowed - removals))
+        git("add", "--all", "--", *sorted(allowed - removals - (moved - indexed)))
         staged = set(filter(None, git("diff", "--cached", "--name-only", "--no-renames", "-z").split("\0")))
         remaining = set(filter(None, git("ls-files", "-z").split("\0")))
-        if removals & remaining:
+        if (removals | moved) & remaining:
             raise ReleaseError("Local-only removal was replaced by staged content")
         if staged - allowed:
             raise ReleaseError("Index contains unrelated changes")
@@ -224,7 +280,7 @@ def freeze(repo: Path, directory: Path, state, command, versioning: Versioning =
             versioning.message.format(version=value["version"]))
     local = git("rev-parse", "HEAD")
     files = tree_files(git)
-    contents = {p: sha((repo / p).read_bytes()) for p in files}
+    contents = {p: source_digest(p, (repo / p).read_bytes()) for p in files}
     candidate = {"localCommit": local, "version": value["version"], "files": contents,
                  "sourceFingerprint": fingerprint(contents)}
     if value.get("candidate"):
@@ -272,7 +328,7 @@ def export(repo: Path, directory: Path, state, command, *, label: str | None = N
             shutil.rmtree(item)
         else:
             item.unlink()
-    archive = subprocess.check_output(["git", "archive", "--format=tar", candidate["localCommit"]], cwd=repo)
+    archive = subprocess.check_output(["git", "archive", "--format=tar", candidate["localCommit"]], cwd=repo, env=clean_environment())
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         for member in tar:
             if member.isdir():
@@ -282,7 +338,7 @@ def export(repo: Path, directory: Path, state, command, *, label: str | None = N
             target = source / member.name
             target.parent.mkdir(parents=True, exist_ok=True)
             data = tar.extractfile(member).read()
-            if sha(data) != candidate["files"][member.name]:
+            if source_digest(member.name, data) != candidate["files"][member.name]:
                 raise ReleaseError("Frozen source differs from local candidate")
             target.write_bytes(data)
             target.chmod(member.mode)

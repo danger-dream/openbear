@@ -909,7 +909,7 @@ defineExpose({ blurSearch });
 	display: inline-flex;
 	align-items: center;
 	gap: 5px;
-	font-size: 11.5px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-subtle);
 	white-space: nowrap;
 }
@@ -921,7 +921,7 @@ defineExpose({ blurSearch });
 	flex: 0 0 auto;
 }
 .rcm-topbar-hint {
-	font-size: 11.5px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
 	white-space: nowrap;
 	overflow: hidden;
@@ -989,7 +989,7 @@ defineExpose({ blurSearch });
 	border-radius: 8px;
 	background: transparent;
 	color: var(--ob-text-subtle);
-	font-size: 12.5px;
+	font-size: var(--ob-size-control);
 	font-weight: 500;
 	text-align: left;
 	cursor: pointer;
@@ -1031,7 +1031,7 @@ defineExpose({ blurSearch });
 	white-space: nowrap;
 }
 .rcm-rail-count {
-	font-size: 11px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
 	font-variant-numeric: tabular-nums;
 	flex: 0 0 auto;
@@ -1069,7 +1069,7 @@ defineExpose({ blurSearch });
 	font-size: 13px;
 	color: var(--ob-text-strong);
 }
-.rcm-search-bar input::placeholder { color: var(--ob-text-muted); }
+.rcm-search-bar input::placeholder { color: var(--ob-placeholder); }
 .rcm-search-clear {
 	width: 18px;
 	height: 18px;
@@ -1099,8 +1099,8 @@ defineExpose({ blurSearch });
 	padding: 4px 10px 8px;
 }
 .rcm-group-label {
-	font-size: 11px;
-	font-weight: 560;
+	font-size: var(--ob-size-caption);
+	font-weight: 600;
 	color: var(--ob-text-muted);
 	padding: 6px 8px 3px;
 }
@@ -1114,6 +1114,12 @@ defineExpose({ blurSearch });
 	padding: 2px 6px 2px 2px;
 	border-radius: 8px;
 	transition: background-color .1s ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.rcm-model-row, .rcm-channel-item, .rcm-rail-item {
+		transition: background-color var(--ob-feedback), color var(--ob-feedback), scale var(--ob-press);
+	}
+	.rcm-model-row:active:not(:has(button:active)), .rcm-rail-item:active, .rcm-channel-item:active { scale: .985; }
 }
 .rcm-model-row:hover { background: var(--ob-hover); }
 .rcm-model-row.is-selected { background: var(--ob-chat-selected); }
@@ -1138,12 +1144,12 @@ defineExpose({ blurSearch });
 }
 .rcm-model-name {
 	font-size: 13px;
-	font-weight: 480;
+	font-weight: 500;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.rcm-model-row.is-selected .rcm-model-name { font-weight: 580; }
+.rcm-model-row.is-selected .rcm-model-name { font-weight: 600; }
 .rcm-check {
 	width: 14px;
 	height: 14px;
@@ -1175,7 +1181,7 @@ defineExpose({ blurSearch });
 }
 .rcm-follow-icon svg { width: 15px; height: 15px; }
 .rcm-follow-pill {
-	font-size: 11px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
 	padding: 1px 6px;
 	border-radius: 4px;
@@ -1232,7 +1238,7 @@ defineExpose({ blurSearch });
 	text-align: center;
 	font-size: 13px;
 }
-.rcm-empty small { font-size: 11.5px; opacity: 0.85; }
+.rcm-empty small { font-size: var(--ob-size-caption); opacity: 0.85; }
 
 /* Right column: Channels + Specs */
 .rcm-right {
@@ -1251,13 +1257,13 @@ defineExpose({ blurSearch });
 	flex: 0 0 auto;
 }
 .rcm-right-title {
-	font-size: 12.5px;
-	font-weight: 560;
+	font-size: var(--ob-size-control);
+	font-weight: 600;
 	color: var(--ob-text-subtle);
 	flex: 0 0 auto;
 }
 .rcm-right-model {
-	font-size: 11.5px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -1299,15 +1305,15 @@ defineExpose({ blurSearch });
 }
 .rcm-channel-name {
 	font-size: 13px;
-	font-weight: 480;
+	font-weight: 500;
 	color: var(--ob-text-strong);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.rcm-channel-item.is-active .rcm-channel-name { font-weight: 580; }
+.rcm-channel-item.is-active .rcm-channel-name { font-weight: 600; }
 .rcm-channel-sub {
-	font-size: 11px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
 	display: inline-flex;
 	align-items: center;
@@ -1343,7 +1349,7 @@ defineExpose({ blurSearch });
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
-	font-size: 11px;
+	font-size: var(--ob-size-caption);
 }
 .rcm-spec-k { color: var(--ob-text-muted); white-space: nowrap; }
 .rcm-spec-v {
@@ -1377,7 +1383,7 @@ defineExpose({ blurSearch });
 	line-height: 20px;
 	color: var(--ob-text-strong);
 }
-.rcm-stacked-search input::placeholder { color: var(--ob-text-muted); font-size: 13.5px; }
+.rcm-stacked-search input::placeholder { color: var(--ob-placeholder); font-size: var(--ob-size-body); }
 
 .rcm-family-pills {
 	display: flex;
@@ -1431,9 +1437,9 @@ defineExpose({ blurSearch });
 	flex: 0 0 auto;
 }
 .rcm-stacked-ch-label {
-	font-size: 11.5px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
-	font-weight: 540;
+	font-weight: 500;
 	flex: 0 0 auto;
 }
 .rcm-stacked-ch-follow {
@@ -1469,7 +1475,7 @@ defineExpose({ blurSearch });
 	border-color: var(--ob-blue);
 	background: var(--ob-blue-soft);
 	color: var(--ob-blue);
-	font-weight: 580;
+	font-weight: 600;
 }
 
 /* Bottom Thinking Slider Dock */
@@ -1515,8 +1521,8 @@ defineExpose({ blurSearch });
 	min-width: 0;
 }
 .rcm-think-title {
-	font-size: 13.5px;
-	font-weight: 650;
+	font-size: var(--ob-size-body);
+	font-weight: 600;
 	color: var(--ob-text-strong);
 	transition: color .18s ease;
 	white-space: nowrap;
@@ -1528,9 +1534,9 @@ defineExpose({ blurSearch });
 	background-clip: text;
 	color: transparent;
 }
-.rcm-think-title.is-muted { color: var(--ob-text-muted); font-weight: 520; font-size: 12.5px; }
+.rcm-think-title.is-muted { color: var(--ob-text-muted); font-weight: 500; font-size: var(--ob-size-control); }
 .rcm-think-sub {
-	font-size: 11px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
 	margin-top: 1px;
 	white-space: nowrap;
@@ -1549,7 +1555,7 @@ defineExpose({ blurSearch });
 	border-radius: 7px;
 	background: transparent;
 	color: var(--ob-text-subtle);
-	font-size: 11.5px;
+	font-size: var(--ob-size-caption);
 	font-weight: 500;
 	cursor: pointer;
 	white-space: nowrap;
@@ -1586,8 +1592,8 @@ defineExpose({ blurSearch });
 	border-radius: 999px;
 	background: transparent;
 	color: var(--ob-text-subtle);
-	font-size: 11.5px;
-	font-weight: 520;
+	font-size: var(--ob-size-caption);
+	font-weight: 500;
 	cursor: pointer;
 	white-space: nowrap;
 	flex: 0 0 auto;
@@ -1700,12 +1706,28 @@ defineExpose({ blurSearch });
 .rcm-slider-disabled-text {
 	width: 100%;
 	text-align: center;
-	font-size: 11.5px;
+	font-size: var(--ob-size-caption);
 	color: var(--ob-text-muted);
 }
 
 .rcm-root button:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: -2px; }
 
+@media (max-width: 760px) {
+	/* A short visual viewport should scroll the settings, not collapse the results. */
+	.rcm-root.is-stacked { overflow-y: auto; overscroll-behavior: contain; }
+	.rcm-root.is-stacked .rcm-body { min-height: 116px; }
+	.rcm-root.is-stacked .rcm-model-list { overscroll-behavior-y: auto; }
+	.rcm-root.is-stacked .rcm-topbar { position: sticky; top: 0; z-index: 4; padding-block: 4px; }
+	.rcm-scope-tab { min-height: 34px; }
+	.rcm-close-btn { width: 40px; height: 40px; margin-right: -6px; background: radial-gradient(circle, var(--ob-surface-soft) 0 14px, transparent 14.5px); }
+	.rcm-running-pill { min-width: 0; }
+	.rcm-running-pill span { overflow: hidden; text-overflow: ellipsis; }
+	.rcm-stacked-search input::-webkit-search-cancel-button { display: none; }
+	.rcm-stacked-search .rcm-search-clear { width: 36px; height: 36px; margin: -8px -9px -8px 0; }
+	.rcm-stacked-search .rcm-search-clear svg { width: 16px; height: 16px; }
+	.rcm-strategy-btn, .rcm-reset-btn, .rcm-fast-btn, .rcm-ch-pill { min-height: 32px; }
+	.rcm-reset-btn { width: 32px; }
+}
 @media (max-height: 540px) {
 	.rcm-root.is-stacked .rcm-topbar { padding: 6px 12px; }
 	.rcm-root.is-stacked .rcm-stacked-search { margin: 6px 12px; padding: 6px 10px; }
@@ -1719,8 +1741,8 @@ defineExpose({ blurSearch });
 	.rcm-root.is-stacked .rcm-slider { height: 28px; }
 }
 @media (max-width: 360px) {
-	.rcm-strategy-btn { padding: 0 4px; font-size: 11px; }
-	.rcm-fast-btn { padding: 0 7px; font-size: 11px; }
+	.rcm-strategy-btn { padding: 0 4px; font-size: var(--ob-size-caption); }
+	.rcm-fast-btn { padding: 0 7px; font-size: var(--ob-size-caption); }
 	.rcm-think-sub { max-width: 120px; }
 }
 @media (prefers-reduced-motion: reduce) {

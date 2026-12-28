@@ -1,0 +1,842 @@
+.bear-md .md-table-shell {
+	--md-inset: 14px;
+	--md-cell: 10px;
+	--md-soft: var(--ob-sidebar);
+	--md-control: 30px;
+
+	max-width: 100%;
+	min-width: 0;
+	margin: 10px 0 12px;
+	border: 1px solid var(--ob-border-strong);
+	border-radius: 12px;
+	overflow: hidden;
+	background: var(--ob-surface);
+	font-variant-numeric: tabular-nums;
+	box-shadow: 0 1px 2px rgb(var(--ob-shadow-rgb) / 0.025);
+	line-height: 1.45;
+}
+
+html.dark .bear-md .md-table-shell {
+	--md-soft: var(--ob-surface-soft);
+}
+
+.bear-md .md-table-shell [hidden] {
+	display: none !important;
+}
+
+.bear-md .md-table-shell .md-table-bar,
+.bear-md .md-table-shell .md-table-modes,
+.bear-md .md-table-chart-bar,
+.bear-md .md-table-chart-cols {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+
+.bear-md .md-table-shell .md-table-bar {
+	height: 45px;
+	gap: 8px;
+	padding: 0 9px 0 8px;
+	user-select: none;
+	white-space: nowrap;
+	border-bottom: 1px solid var(--ob-border);
+	background: var(--ob-surface);
+	font-size: 12.5px;
+}
+
+.bear-md .md-table-modes {
+	gap: 2px;
+	flex: none;
+}
+
+.bear-md .md-table-btn,
+.bear-md .md-table-chip {
+	background: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	cursor: pointer;
+	min-height: var(--md-control);
+	border: 0;
+	border-radius: 7px;
+	padding: 0 9px;
+	font: inherit;
+	font-size: 12.5px;
+	font-weight: 500;
+	line-height: 1.25;
+	white-space: nowrap;
+	color: var(--ob-chat-subtle);
+	transition:
+		background-color 0.12s,
+		color 0.12s;
+	flex: none;
+}
+
+.bear-md .md-table-icon,
+.bear-md .md-table-icon svg {
+	display: block;
+	flex: none;
+}
+
+.bear-md .md-table-btn:disabled {
+	opacity: 0.42;
+	cursor: default;
+}
+@media (hover: hover) {
+	.bear-md .md-table-btn:where(:not(:disabled)):hover,
+	.bear-md .md-table-chip:hover {
+		background: var(--ob-hover);
+		color: var(--ob-text-strong);
+	}
+	.bear-md .md-table-row-data:hover td {
+		background-color: var(--ob-hover);
+	}
+}
+
+.bear-md .md-table-modes .md-table-btn[aria-pressed="true"],
+.bear-md .md-table-chip.is-active {
+	background: var(--ob-chat-selected);
+	color: var(--ob-text-strong);
+	font-weight: 600;
+}
+
+.bear-md .md-table-modes .md-table-chart-btn .md-table-icon svg {
+	width: 15px;
+}
+
+.bear-md .md-table-count {
+	color: var(--ob-text-muted);
+	font-size: 12px;
+	margin-left: 3px;
+	flex: none;
+}
+
+.bear-md .md-table-btn:is(.md-table-search-btn, .md-table-pill, .md-table-clear) {
+	width: var(--md-control);
+	padding: 0;
+	position: relative;
+}
+
+.bear-md .md-table-btn:is(.md-table-search-btn, .md-table-pill, .md-table-clear) .md-table-caption {
+	display: none;
+}
+
+.bear-md .md-table-btn.md-table-search-btn,
+.bear-md .md-table-btn.md-table-finish {
+	display: none;
+}
+
+.bear-md .md-table-shell.is-filtered .md-table-search-btn::after {
+	content: "";
+	position: absolute;
+	top: 5px;
+	right: 4px;
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--ob-blue);
+}
+
+.bear-md .md-table-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: clamp(160px, 25%, 205px);
+	min-width: 0;
+	height: 29px;
+	padding: 0 2px 0 8px;
+	border-radius: 7px;
+	margin-left: auto;
+	background: var(--md-soft);
+	color: var(--ob-text-muted);
+	border: 1px solid var(--ob-border);
+}
+
+.bear-md .md-table-search .md-table-icon svg {
+	width: 14px;
+	height: 14px;
+}
+
+.bear-md .md-table-search:focus-within {
+	border-color: var(--ob-border-strong);
+	box-shadow: 0 0 0 2px var(--ob-hover);
+	background: var(--ob-surface);
+}
+
+.bear-md .md-table-search .md-table-clear {
+	min-height: 24px;
+	width: 24px;
+	flex: none;
+}
+
+.bear-md .md-table-search input {
+	width: 100%;
+	min-width: 0;
+	border: 0;
+	outline: 0;
+	font: inherit;
+	color: var(--ob-text);
+	background: none;
+	appearance: none;
+	padding: 0;
+	line-height: 1.4;
+}
+
+.bear-md .md-table-search input::placeholder {
+	color: var(--ob-placeholder);
+}
+
+.bear-md .md-table-search input::-webkit-search-cancel-button {
+	-webkit-appearance: none;
+}
+
+.bear-md .md-table-save-btn {
+	gap: 6px;
+	padding-inline: 7px;
+}
+
+.bear-md .md-table-shell :is(button, th, tr, article, [data-row-index]):focus-visible {
+	outline: 2px solid var(--ob-chat-subtle);
+	outline-offset: -2px;
+}
+
+.bear-md
+	.md-table-shell
+	:is(button, .md-table-th-sortable, .md-table-row-data, .md-table-card, .md-table-chart-row) {
+	-webkit-tap-highlight-color: transparent;
+}
+
+/* Only the contents scroll. Wider comparisons keep the full width of each column. */
+.bear-md .md-table-shell[data-md-table-enhanced] > :is(.md-table-scroll, .md-table-cards, .md-table-chart) {
+	margin: 0;
+	max-width: 100%;
+	max-height: min(560px, 66vh);
+	overflow: auto;
+	scrollbar-width: thin;
+	scrollbar-color: var(--ob-scrollbar) transparent;
+	overscroll-behavior-x: contain;
+}
+
+.bear-md .md-table-shell .md-table-scroll table {
+	width: 100%;
+	border-collapse: separate;
+	font-size: 14px;
+	line-height: 20px;
+	text-align: left;
+}
+
+.bear-md .md-table-shell.is-wide .md-table-scroll table {
+	width: max-content;
+}
+
+.bear-md .md-table-shell .md-table-scroll :is(th, td) {
+	border: 0;
+	padding: 10px var(--md-cell);
+}
+
+.bear-md .md-table-shell .md-table-scroll :is(th, td):first-child {
+	padding-left: var(--md-inset);
+}
+
+.bear-md .md-table-shell .md-table-scroll :is(th, td):last-child {
+	padding-right: var(--md-inset);
+}
+
+.bear-md .md-table-shell .md-table-scroll td {
+	text-wrap: pretty;
+	word-break: normal;
+}
+
+.bear-md .md-table-shell.is-pair .md-table-scroll td {
+	text-wrap: balance;
+}
+
+.bear-md .md-table-shell .md-table-scroll td[style*="text-align:right"] {
+	white-space: nowrap;
+}
+
+.bear-md .md-table-shell .md-table-scroll thead th {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: var(--md-soft);
+	color: var(--ob-text-subtle);
+	font-weight: 500;
+	font-size: 12.5px;
+	line-height: 18px;
+	white-space: nowrap;
+	padding-block: 8px;
+	box-shadow: inset 0 -1px 0 var(--ob-border);
+	user-select: none;
+}
+
+.bear-md .md-table-shell .md-table-scroll tbody tr + tr td {
+	border-top: 1px solid var(--ob-border);
+}
+
+.bear-md .md-table-th-sortable,
+.bear-md .md-table-row-data {
+	cursor: pointer;
+}
+/* Keep the sort mark next to the label, on the inside of aligned columns. */
+.bear-md .md-table-th-sortable {
+	--md-sort-symbol: url("data:image/svg+xml,%3Csvg viewBox='0 0 12 16' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M2.5 6 6 2.5 9.5 6M2.5 10 6 13.5 9.5 10'/%3E%3C/svg%3E");
+}
+
+.bear-md .md-table-th-sortable:not([style*="text-align:right"])::after,
+.bear-md .md-table-th-sortable[style*="text-align:right"]::before {
+	content: "";
+	display: inline-block;
+	width: 10px;
+	height: 13px;
+	vertical-align: -2px;
+	background: currentColor;
+	opacity: 0.58;
+	-webkit-mask: var(--md-sort-symbol) center / contain no-repeat;
+	mask: var(--md-sort-symbol) center / contain no-repeat;
+}
+
+.bear-md .md-table-th-sortable::after {
+	margin-left: 5px;
+}
+
+.bear-md .md-table-th-sortable::before {
+	margin-right: 5px;
+}
+
+.bear-md
+	.md-table-shell
+	.md-table-scroll
+	thead
+	.md-table-th-sortable:is([data-md-sort="asc"], [data-md-sort="desc"]) {
+	--md-sort-symbol: url("data:image/svg+xml,%3Csvg viewBox='0 0 12 16' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1.5 7 6 2.5 10.5 7M6 3v10'/%3E%3C/svg%3E");
+	color: var(--ob-text-strong);
+	font-weight: 600;
+}
+
+.bear-md .md-table-th-sortable:not([data-md-sort=""])::before,
+.bear-md .md-table-th-sortable:not([data-md-sort=""])::after,
+.bear-md .md-table-th-sortable:hover::before,
+.bear-md .md-table-th-sortable:hover::after {
+	opacity: 1;
+}
+
+.bear-md .md-table-th-sortable[data-md-sort="desc"]::before,
+.bear-md .md-table-th-sortable[data-md-sort="desc"]::after {
+	transform: rotate(180deg);
+}
+
+.bear-md .md-table-row-hidden {
+	display: none;
+}
+
+.bear-md .md-table-shell .md-table-scroll .md-table-row-selected td {
+	background: var(--ob-chat-selected);
+}
+
+.bear-md .md-table-shell .md-table-scroll .md-table-row-summary td {
+	font-weight: 600;
+	background: var(--md-soft);
+}
+
+.bear-md .md-table-row-summary[data-md-table-filtered="1"] td:first-child::after {
+	content: "（原表汇总）";
+	font-size: 11px;
+	color: var(--ob-text-subtle);
+}
+
+.bear-md .md-table-empty {
+	text-align: center;
+	font-size: 13px;
+	color: var(--ob-chat-subtle);
+	padding: 28px 10px;
+}
+
+.bear-md .md-table-chart-bar {
+	border-bottom: 1px solid var(--ob-border);
+	padding: 6px 9px;
+	background: var(--md-soft);
+}
+
+.bear-md .md-table-chart-bar,
+.bear-md .md-table-chart-cols {
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.bear-md .md-table-chart-order {
+	margin-left: auto;
+}
+
+.bear-md .md-table-chip {
+	min-height: 27px;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.bear-md .md-table-btn-primary {
+	color: var(--ob-chat-button-text);
+	background: var(--ob-chat-button);
+	padding: 0 12px;
+}
+
+.bear-md .md-table-btn.md-table-btn-primary:hover {
+	color: var(--ob-chat-button-text);
+	background: var(--ob-chat-button);
+	opacity: 0.9;
+}
+
+/* On-demand bar chart view */
+.bear-md .md-table-chart-list {
+	display: flex;
+	flex-direction: column;
+}
+
+.bear-md .md-table-chart-row {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding: 11px var(--md-inset);
+	border-bottom: 1px solid var(--ob-chat-line, var(--ob-border));
+	cursor: pointer;
+	transition: background-color 0.14s ease;
+}
+
+.bear-md .md-table-chart-row:last-child {
+	border-bottom: 0;
+}
+
+.bear-md .md-table-chart-row:hover {
+	background: var(--ob-chat-hover, var(--ob-hover));
+}
+
+.bear-md .md-table-chart-row.is-selected {
+	background: var(--ob-chat-selected, var(--ob-selected));
+}
+
+.bear-md .md-table-chart-row-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 10px;
+	min-width: 0;
+}
+
+.bear-md .md-table-chart-name {
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--ob-text);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.bear-md .md-table-chart-value {
+	flex: none;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--ob-text-strong);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.bear-md .md-table-chart-value.is-negative {
+	color: var(--ob-danger);
+}
+
+.bear-md .md-table-chart-value.is-missing {
+	color: var(--ob-text-muted);
+	font-weight: 400;
+}
+
+.bear-md .md-table-chart-track {
+	position: relative;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--ob-chat-hover, var(--ob-surface-soft));
+	overflow: hidden;
+}
+
+.bear-md .md-table-chart-zero {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 1px;
+	background: var(--ob-border-strong, var(--ob-border));
+	z-index: 2;
+}
+
+.bear-md .md-table-chart-fill {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	border-radius: 999px;
+	background: rgb(var(--ob-blue-rgb) / 0.72);
+	transition:
+		width 0.18s ease,
+		left 0.18s ease;
+}
+
+.bear-md .md-table-chart-fill.is-negative {
+	background: rgb(var(--ob-danger-rgb) / 0.72);
+}
+
+.bear-md .md-table-chart-summary {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 11px var(--md-inset);
+	border-top: 1px solid var(--ob-border);
+	font-size: 12.5px;
+}
+
+.bear-md .md-table-chart-summary-label,
+.bear-md .md-table-chart-summary-value {
+	font-weight: 600;
+	color: var(--ob-text-strong);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* The selection belongs to the table: same edges, directly attached below it. */
+.bear-md .md-table-selection-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	user-select: none;
+	min-height: 45px;
+	border-top: 1px solid var(--ob-border);
+	background: var(--md-soft);
+	padding: 7px 9px 7px var(--md-inset);
+	gap: 4px;
+}
+
+.bear-md .md-table-selection-label {
+	font-size: 12.5px;
+	color: var(--ob-chat-subtle, var(--ob-text-subtle));
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.bear-md .md-table-selection-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+
+/* On-demand record list view: clean horizontal rules, compact grid */
+.bear-md .md-table-cards {
+	display: flex;
+	flex-direction: column;
+}
+
+.bear-md .md-table-card {
+	padding: 11px var(--md-inset);
+	border-bottom: 1px solid var(--ob-chat-line, var(--ob-border));
+	cursor: pointer;
+	transition: background-color 0.14s ease;
+}
+
+.bear-md .md-table-card:last-child {
+	border-bottom: 0;
+}
+
+.bear-md .md-table-card:hover {
+	background: var(--ob-chat-hover, var(--ob-hover));
+}
+
+.bear-md .md-table-card.is-selected {
+	background: var(--ob-chat-selected, var(--ob-selected));
+}
+
+.bear-md .md-table-card-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 5px;
+}
+
+.bear-md .md-table-card-title {
+	font-size: 13.5px;
+	font-weight: 600;
+	color: var(--ob-text-strong);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.bear-md .md-table-card-index {
+	flex: none;
+	font-size: 11px;
+	color: var(--ob-text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.bear-md .md-table-card-fields {
+	margin: 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+	gap: 4px 18px;
+}
+
+.bear-md .md-table-card-field {
+	display: grid;
+	grid-template-columns: fit-content(38%) minmax(0, 1fr);
+	align-items: baseline;
+	gap: 8px;
+	font-size: 12.5px;
+	line-height: 1.5;
+	min-width: 0;
+}
+
+.bear-md .md-table-card-field.is-long {
+	grid-column: 1 / -1;
+}
+
+.bear-md .md-table-card-field dt {
+	color: var(--ob-chat-subtle, var(--ob-text-subtle));
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.bear-md .md-table-card-field dd {
+	margin: 0;
+	min-width: 0;
+	color: var(--ob-text);
+	text-align: left;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+}
+
+.bear-md .md-table-card-more {
+	margin-top: 4px;
+	padding: 2px 0;
+	border: 0;
+	background: transparent;
+	color: var(--ob-chat-subtle, var(--ob-text-subtle));
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.bear-md .md-table-card-more:hover {
+	color: var(--ob-text-strong);
+}
+
+.bear-md .md-table-card-summary {
+	padding: 11px var(--md-inset);
+	border-top: 1px solid var(--ob-border);
+}
+
+.bear-md .md-table-card-summary-head {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--ob-text-strong);
+	margin-bottom: 4px;
+}
+
+/* The same answer can appear in a wide transcript or next to an open split pane. */
+.bear-md .md-table-shell.is-slim .md-table-bar {
+	--md-control: 34px;
+	gap: 4px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-modes .md-table-btn {
+	padding-inline: 5px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-save-btn .md-table-caption {
+	display: none;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-save-btn {
+	width: 34px;
+	padding: 0;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-search {
+	height: 32px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-search input {
+	font-size: 16px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-search input::placeholder {
+	font-size: 13px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-scroll table {
+	font-size: 13px;
+	--md-cell: 6px;
+	--md-inset: 11px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-scroll thead th {
+	font-size: 12px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-card-fields {
+	grid-template-columns: 1fr;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-card-field {
+	font-size: 13px;
+	grid-template-columns: minmax(4em, 6em) minmax(0, 1fr);
+}
+
+.bear-md .md-table-shell.is-slim .md-table-card-field.is-long {
+	grid-template-columns: 1fr;
+	gap: 3px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-card-more {
+	min-height: 34px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-selection-bar {
+	--md-inset: 11px;
+	--md-control: 34px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-selection-actions {
+	gap: 2px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-btn-primary {
+	padding: 0 10px;
+}
+
+.bear-md .md-table-shell.is-narrow .md-table-bar {
+	height: 46px;
+	padding: 0 6px;
+}
+
+.bear-md .md-table-shell.is-narrow .md-table-modes .md-table-btn {
+	font-size: 13px;
+	padding: 0 6px;
+}
+
+.bear-md .md-table-shell.is-narrow .md-table-btn.md-table-search-btn {
+	display: inline-flex;
+	margin-left: auto;
+}
+
+.bear-md .md-table-shell.is-narrow .md-table-bar .md-table-search {
+	display: none;
+}
+
+.bear-md .md-table-shell.is-narrow.is-searching .md-table-bar .md-table-search {
+	display: flex;
+	flex: auto;
+	order: -1;
+	margin: 0;
+}
+
+.bear-md .md-table-shell.is-narrow.is-searching .md-table-bar .md-table-finish {
+	display: inline-flex;
+}
+
+.bear-md
+	.md-table-shell.is-narrow.is-searching
+	.md-table-bar
+	:is(.md-table-modes, .md-table-search-btn, .md-table-save-btn, .md-table-pill) {
+	display: none;
+}
+
+.bear-md .md-table-shell.is-narrow .md-table-chart-order,
+.bear-md .md-table-shell.is-narrow .md-table-chip {
+	min-height: 34px;
+}
+
+.bear-md .md-table-shell.is-narrow.is-pair .md-table-scroll td:first-child {
+	width: 44%;
+}
+
+.bear-md .md-table-shell.is-narrow.is-wide .md-table-scroll table {
+	--md-cell: 9px;
+}
+
+.bear-md .md-table-shell.is-narrow.is-searching .md-table-count {
+	margin-inline: 5px;
+}
+
+.bear-md .md-table-shell.is-slim .md-table-modes .md-table-icon {
+	display: none;
+}
+
+.bear-md .md-table-shell.is-small .md-table-modes .md-table-btn {
+	padding-inline: 9px;
+}
+
+.bear-md .md-table-shell.is-small .md-table-scroll table {
+	--md-cell: 5px;
+	--md-inset: 10px;
+	font-size: 12.5px;
+}
+
+.bear-md .md-table-shell.is-small .md-table-scroll th.md-table-th-sortable::before {
+	margin-right: 3px;
+}
+
+.bear-md .md-table-shell.is-small .md-table-scroll th.md-table-th-sortable::after {
+	margin-left: 3px;
+}
+
+.bear-md .md-table-shell.is-small .md-table-bar {
+	column-gap: 2px;
+}
+
+.bear-md .md-table-shell.is-small.is-filtered:not(.is-searching) .md-table-count {
+	font-size: 11.5px;
+}
+
+.bear-md .md-table-shell.is-tight .md-table-modes { gap: 0; }
+.bear-md .md-table-shell.is-tight .md-table-modes .md-table-btn {
+	padding-inline: 5px;
+}
+
+.bear-md .md-table-shell.is-tight .md-table-bar .md-table-count,
+.bear-md .md-table-shell.is-small.is-sorted:not(.is-searching) .md-table-count {
+	display: none;
+}
+
+.bear-md .md-table-shell.is-tight .md-table-bar .md-table-btn.md-table-pill {
+	width: 29px;
+}
+
+.bear-md .md-table-shell.is-tight .md-table-selection-actions .md-table-btn {
+	padding: 0 7px;
+}
+
+.bear-md .md-table-btn.md-table-copy-btn {
+	position: relative;
+	width: var(--md-control, 34px);
+	min-height: var(--md-control, 34px);
+	padding: 0;
+}
+
+.bear-md .md-table-copy-btn .md-table-caption { display: none; }
+.bear-md .md-table-copy-btn[data-result="success"] { color: var(--ob-success); }
+.bear-md .md-table-copy-btn[data-result="error"] { color: var(--ob-danger); }
+.bear-md .md-table-copy-status {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.bear-md .md-table-copy-bar {
+	display: flex;
+	justify-content: flex-end;
+	margin-top: 6px;
+}
+
+.bear-md .md-table-copy-bar + .md-table-scroll { margin-top: 2px; }

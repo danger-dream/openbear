@@ -41,6 +41,85 @@ test('servers page layout: board, detail, background jobs, join requests, cards'
     await h.close();
   });
 
+  await t.test('board: individual network readings open their own explanations, on cards and rows', async t => {
+    for (const phone of [false, true]) {
+      const h = await setup(t, {width: phone ? 390 : 1440, touch: phone, dark: phone, tweak(items) {
+        const node = items[0].node;
+        const services = ['google', 'youtube', 'openai', 'anthropic', 'gemini', 'netflix', 'spotify', 'reddit', 'tiktok'];
+        node.unlock = {at: Date.now(), ips: [node.info.ipv4, ''], v4: Object.fromEntries(services.map(s => [s, {state: 'ok', region: 'SG'}]))};
+        items[0].profile.tags = ['双线'];
+        node.route = {at: Date.now(), ip: node.info.ipv4, results: {'bj-ct': {line: 'CN2 GIA', tier: 'gold', rttMs: 30}}};
+      }});
+      const {page} = h;
+      if (phone) {
+        await page.emulateMedia({reducedMotion: 'reduce'});
+        for (const s of ['.pb-expand .el-icon', '.pb-view button', '.pb-cell-bar b', '.sv-svc']) {
+          assert.equal(await page.locator(s).first().evaluate(el => getComputedStyle(el).transitionDuration), '0s', s);
+        }
+      }
+      for (const list of [false, true]) {
+        if (list) await page.getByRole('button', {name: '列表视图'}).click();
+        const host = page.locator(list ? '.pl-row' : '.pb-card').first();
+        assert.equal(await host.locator('.sv-svc').count(), 9);
+        if (phone && list) {
+          await host.locator('.pl-sparks .pb-spark').first().waitFor();
+          assert.ok((await host.boundingBox()).height <= 175, 'three full rows on a 390 × 800 screen');
+          assert.equal(await host.locator('.pl-sparks .pb-spark').count(), 2);
+        }
+        for (const [selector, text] of [['[data-service=google]', 'IPv4：可用'], ['[data-route=ct]', '北京：CN2 GIA · 30 ms'],
+          [list ? '[data-ping=latency]' : '[data-cell=latency]', '三网最近 10 分钟的平均延迟'],
+          [list ? '[data-ping=loss]' : '[data-cell=loss]', '三网最近 10 分钟的丢包率']]) {
+          const item = host.locator(selector);
+          assert.equal(await item.evaluate(el => el.tabIndex), 0, selector);
+          if (phone) await item.tap();
+          else {
+            await item.hover();
+            await page.getByRole('tooltip').filter({hasText: text}).waitFor();
+            await item.press(list ? 'Space' : 'Enter');
+          }
+          const layer = page.locator(phone ? '.mesh-sheet:visible' : '.el-dialog:visible');
+          await layer.getByText(text, {exact: false}).waitFor();
+          assert.equal(await page.locator('.sv-tab.is-server').count(), 0);
+          if (phone) await layer.getByRole('button', {name: '关闭'}).tap();
+          else await page.keyboard.press('Escape');
+          await layer.waitFor({state: 'hidden'});
+        }
+      }
+      await page.locator('.pl-name strong').first().click();
+      await page.locator('.sv-detail:visible').waitFor();
+      await h.close();
+    }
+  });
+
+  await t.test('board: a 906px workspace keeps its table; combined filters clear together without resetting sort', async t => {
+    // 1024px minus the app navigation, frame and horizontal padding.
+    const h = await setup(t, {width: 954, tweak(items) {
+      items.push(...['伦敦', '多伦多', '东京'].map((name, i) => server(`test-${i}`, name, {group: '入口', region: 'HK'})));
+    }});
+    const {page} = h;
+    await page.locator('.pb-sort').selectOption('name');
+    const group = page.locator('.pb-chips').getByText('入口', {exact: true});
+    await group.click();
+    assert.deepEqual(await names(page), ['东京', '多伦多', '伦敦']);
+    await page.locator('.pb-search').fill('多伦多');
+    await page.locator('.pb-regions').selectOption('JP');
+    await page.getByRole('button', {name: '清除筛选'}).click();
+    assert.equal((await names(page)).length, 9);
+    await group.click();
+    await page.locator('.pb-online').click();
+    assert.equal((await names(page)).length, 0);
+    await page.getByRole('button', {name: '显示全部'}).click();
+    assert.equal((await names(page)).length, 9);
+    assert.equal(await page.locator('.pb-sort').inputValue(), 'name');
+    await page.getByRole('button', {name: '列表视图'}).click();
+    assert.equal(await page.locator('.pl-head [role=columnheader]:visible').count(), 10);
+    assert.ok((await page.locator('.pl-ping .pb-strip').first().boundingBox()).width >= 89, 'thirty samples and their gaps fit');
+    assert.equal(await page.locator('.pb-stat').evaluateAll(l => new Set(l.map(el => el.getBoundingClientRect().top)).size), 1);
+    assert.ok((await page.locator('.pl-row').first().boundingBox()).height <= 90);
+    await noOverflow(page);
+    await h.close();
+  });
+
   await t.test('desktop detail: gauges, live charts, renew, logs and removing with uninstall', {timeout: 90000}, async t => {
     const h = await setup(t);
     await h.page.locator('.pb-card').filter({hasText: 'Edge-SG.Game'}).click();
@@ -246,6 +325,8 @@ test('servers page layout: board, detail, background jobs, join requests, cards'
 
   await t.test('cards: spec icons, tags without billing, no empty expiry text, long-term plans, centred summary', {timeout: 60000}, async t => {
     const h = await setup(t, {tweak: items => {
+      // Three cards per row: compare all three installed servers on the first row.
+      uninstalledLast(items);
       const bero = items.find(i => i.id === 'srv-bravo');
       bero.profile.group = '欧洲';
       bero.profile.billing = {price: 0, currency: '', cycle: 30, startedAt: '', expiresAt: '', autoRenew: false};

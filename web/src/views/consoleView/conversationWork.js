@@ -1,3 +1,4 @@
+import {hasPresentation, isPresentationOnly} from '../../innerApps/shell/answer.js';
 import {isUserInteractionEvent} from './userInteractionPresentation.js';
 import {toolDisplayLabel} from './toolCallPresentation.js';
 import {eventStartedAtMs, eventUpdatedAtMs} from '../../timelineProjection.js';
@@ -9,7 +10,7 @@ function isTextAnswer(event) {
 }
 
 function isReasoningOnlyEvent(event) {
-	return event?.kind === 'answer' && !String(event.message?.content || '').trim();
+	return event?.kind === 'answer' && !isTextAnswer(event) && !hasPresentation(event);
 }
 
 function isTrailingReasoningOnly(events, index) {
@@ -31,6 +32,7 @@ function isWorkActionEvent(event) {
 export function lastAnswerIndex(events = []) {
 	for (let index = events.length - 1; index >= 0; index--) {
 		const event = events[index];
+		if (hasPresentation(event)) return index;
 		if (!isTextAnswer(event)) continue;
 		// A cut marks a progress segment, not a final answer. Do not hide an
 		// interrupted run's only explanation behind a completed-work label.
@@ -63,9 +65,10 @@ export function finalAnswerIndices(events = []) {
 	const last = lastAnswerIndex(events);
 	if (last < 0) return new Set();
 	const indices = new Set([last]);
-	const visible = new Set([events[last].message.content.trim()]);
-	let visibleLength = events[last].message.content.length;
-	let contiguous = true, closingOnly = true, interrupted = false;
+	const lastText = events[last].message.content || '';
+	const visible = new Set([lastText.trim()]);
+	let visibleLength = lastText.length;
+	let contiguous = !isPresentationOnly(events[last]), closingOnly = true, interrupted = false;
 	let historical = -1;
 	for (let index = events.length - 1; index >= 0; index--) {
 		const event = events[index];
@@ -73,6 +76,11 @@ export function finalAnswerIndices(events = []) {
 			if (index < last) contiguous = false;
 			if (!isBookkeeping(event)) closingOnly = false;
 			if (event.interruption) interrupted = true;
+		}
+		if (hasPresentation(event)) {
+			indices.add(index);
+			if (isPresentationOnly(event)) contiguous = false;
+			continue;
 		}
 		if (index >= last || !isTextAnswer(event)) continue;
 		const op = event.operation;
@@ -113,7 +121,8 @@ function requestReplyIndex(events, last) {
 	let respond = -1;
 	for (let index = last - 1; index >= 0; index--) {
 		const event = events[index];
-		if (event?.kind === 'answer' && String(event.message?.content || '').trim()) {
+		if (isPresentationOnly(event)) continue;
+		if (isTextAnswer(event)) {
 			if (respond < 0) return last;
 			const lastText = String(events[last].message?.content || '').trim();
 			return lastText.length < Math.min(160, String(event.message.content).trim().length / 3) ? index : last;
@@ -132,33 +141,57 @@ function isRespondCall(event) {
 export function isInlineProcess(entry) {
 	const event = entry?.event;
 	if (isUserInteractionEvent(event) || event?.operation?.opType === 'agent') return false;
-	return entry?.part === 'reasoning' || (event?.kind === 'answer' && !String(event.message?.content || '').trim())
+	return entry?.part === 'reasoning' || isReasoningOnlyEvent(event)
 		|| ['tool', 'live_tool', 'tool_group'].includes(event?.kind);
+}
+
+export function workEntryKey(entry) {
+	const {event, index, part} = entry;
+	return `${event.presentationId || event.id || event.eventKey || event.message?.id || event.operation?.opId || index}:${part || 'event'}`;
 }
 
 export function conversationWorkChunks(entries = [], resultIndex = -1) {
 	const isResultIndex = index => (resultIndex instanceof Set ? resultIndex.has(index) : index === resultIndex);
 	const chunks = [];
+	let lastGroup = null;
 	for (const entry of entries) {
 		const event = entry.event;
-		const isResult = isResultIndex(entry.index) && entry.part !== 'reasoning' && event.kind === 'answer';
+		// The transient runner is a display slot, not another call or a new paragraph.
+		// Never pull it across a reply, interruption, approval or Agent card.
+		const indicator = event.kind === 'live_status' && event.persistentRunIndicator && entry === entries.at(-1)
+			&& !event.interruption && !event.runtimeNotice && !event.queued && !event.failure
+			&& Boolean(lastGroup || event.modelOutput);
+		const card = entry.part !== 'reasoning' && hasPresentation(event);
+		const isResult = card || (isResultIndex(entry.index) && entry.part !== 'reasoning' && event.kind === 'answer');
 		const agent = event.operation?.opType === 'agent' || ['Agent', 'AgentContinue', 'AgentMessage', 'AgentStop'].includes(event.calls?.[0]?.name || event.toolName);
 		const agentStatus = event.operation?.payload?.task?.status || event.operation?.status || '';
 		const activeAgent = agent && !['completed', 'partial', 'cancelled', 'interrupted', 'failed'].includes(agentStatus);
 		// Preserve the position and visibility of actionable cards and stop/error
 		// notices. Folding presentation is never acknowledgement of an action.
+		const interaction = isUserInteractionEvent(event);
 		const exposed = isResult || event.failure || event.message?.failure
-			|| isUserInteractionEvent(event) || event.kind === 'model_retry'
-			|| event.kind === 'live_agent' || event.kind === 'live_status' && !event.persistentRunIndicator
-			|| activeAgent;
+			|| interaction || event.kind === 'model_retry'
+			|| event.kind === 'live_agent' || (event.kind === 'live_status' && !indicator) || activeAgent;
 		const kind = exposed ? 'exposed' : 'work';
 		let chunk = chunks.at(-1);
-		if (!chunk || chunk.kind !== kind) {
-			chunk = {kind, key: `${kind}:${entry.event.id || entry.event.eventKey || entry.index}:${entry.part || 'event'}`, entries: []};
+		// Only the outer disclosure owns progress prose. Keep each result and
+		// interactive card mounted independently of changes in the preceding group.
+		if (!chunk || exposed || chunk.kind !== kind) {
+			chunk = {kind, key: `${kind}:${workEntryKey(entry)}`, entries: [], sections: []};
 			chunks.push(chunk);
 		}
 		chunk.entries.push(entry);
+		const grouped = !exposed && (indicator || agent || isInlineProcess(entry));
+		let section = chunk.sections.at(-1);
+		if (!grouped || !section?.grouped) {
+			section = {key: workEntryKey(entry), grouped, entries: []};
+			chunk.sections.push(section);
+		}
+		if (indicator && grouped) section.indicator = entry;
+		else section.entries.push(entry);
+		lastGroup = grouped ? section : null;
 	}
+	if (lastGroup) lastGroup.current = true;
 	return chunks;
 }
 

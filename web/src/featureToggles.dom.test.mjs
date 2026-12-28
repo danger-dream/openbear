@@ -26,11 +26,7 @@ async function menuLabels({page, phone}) {
   if (!phone) {
     await page.locator('.sidebar-desktop-nav').waitFor();
     const tiles = await page.locator('.sidebar-desktop-nav .sidebar-resource-label').allTextContents();
-    if (await page.getByRole('button', {name: '更多入口'}).count()) {
-      await page.getByRole('button', {name: '更多入口'}).click();
-      tiles.push(...await page.locator('.sidebar-more-go span').allTextContents());
-      await page.keyboard.press('Escape');
-    }
+    assert.equal(await page.getByRole('button', {name: '更多入口'}).count(), 0);
     return tiles.map(s => s.trim());
   }
   await page.getByRole('button', {name: '打开导航', exact: true}).filter({visible: true}).first().click();
@@ -41,7 +37,7 @@ async function menuLabels({page, phone}) {
   await page.keyboard.press('Escape');
   return labels;
 }
-// Desktop tiles use short labels, the mobile grid and "更多" panel full ones.
+// Desktop tiles use short labels, the mobile grid uses full ones.
 const KEYS = {'实例': 'instances', '实例管理': 'instances', '主机': 'servers', '服务器': 'servers'};
 const optional = labels => [...new Set(labels.map(l => KEYS[l]).filter(Boolean))].sort();
 const called = (h, path) => h.calls.some(c => c.path === path);

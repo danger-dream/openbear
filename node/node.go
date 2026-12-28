@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -172,12 +173,15 @@ type Agent struct {
 	buildOnce sync.Once
 	buildHash string
 	updateMu  sync.Mutex
+	replaced  bool
 
 	browserOnce sync.Once
 	browser     *browserHost
 
-	desktopOnce sync.Once
-	desktop     *desktopManager
+	desktopOnce    sync.Once
+	desktop        *desktopManager
+	desktopAction  atomic.Bool // never send input into another request's consent dialog
+	clientCoreBusy atomic.Bool // one writer to the signed inbox, independent of desktop input
 
 	jobsOnce sync.Once
 	jobStore *jobStore
@@ -198,6 +202,7 @@ type Agent struct {
 }
 
 type envelope struct {
+	Build    string          `json:"build,omitempty"`
 	T        string          `json:"t"`
 	ID       string          `json:"id,omitempty"`
 	Method   string          `json:"method,omitempty"`
@@ -580,6 +585,8 @@ func (a *Agent) session(parent context.Context) error {
 			continue
 		}
 		switch message.T {
+		case "build.confirmed":
+			a.confirmBuild(message.Build)
 		case "close":
 			return notice(message.Code, message.Reason)
 		case "call":
@@ -608,6 +615,11 @@ func (a *Agent) sendHello(ch *channel, address string, onBackup bool) error {
 	hello := map[string]any{"t": "hello", "info": info, "caps": a.config().Capabilities, "version": Version,
 		"build": a.build(), "endpoint": address, "backup": onBackup, "features": Features,
 		"protocol": ProtocolVersion, "protocolMin": ProtocolMin, "front": a.config().Front}
+	if exe, err := a.executable(); err == nil {
+		if _, err := os.Lstat(replacedPath(exe)); err == nil {
+			hello["confirmBuild"] = true
+		}
+	}
 	if status := a.frontStatus(); status != nil {
 		hello["frontAccess"] = status
 	}
@@ -784,7 +796,7 @@ func (a *Agent) dispatch(ctx context.Context, m envelope) (result any, next erro
 		switch m.Method {
 		case "exec", "update", "fs.list", "fs.stat", "fs.read", "fs.write", "fs.writeSafe", "fs.edit", "fs.transfer", "fs.hash", "fs.cancel",
 			"job.start", "job.list", "job.status", "job.stop", "front.serve",
-			"desktop.status", "desktop.guide",
+			"desktop.status", "desktop.guide", "desktop.userInfo", "desktop.userExec", "desktop.interact", "desktop.clientCore", "fs.accessGuide",
 			"mesh.status", "mesh.install", "mesh.apply", "mesh.tls", "mesh.upgrade", "mesh.uninstall",
 			"mesh.prepare", "mesh.activate", "mesh.confirm", "mesh.abort":
 			return nil, nil, errors.New("capability_disabled")
@@ -815,6 +827,20 @@ func (a *Agent) dispatch(ctx context.Context, m envelope) (result any, next erro
 		result, err = a.frontServe(m.Params)
 	case "desktop.status", "desktop.guide":
 		result, err = a.desktopCall(ctx, m.Method, m.Params)
+	case "desktop.userInfo", "desktop.userExec", "desktop.interact", "desktop.clientCore", "fs.accessGuide":
+		if m.Method == "desktop.clientCore" {
+			if !a.clientCoreBusy.CompareAndSwap(false, true) {
+				return nil, nil, errors.New("desktop_busy")
+			}
+			defer a.clientCoreBusy.Store(false)
+		}
+		if m.Method == "desktop.interact" || m.Method == "fs.accessGuide" {
+			if !a.desktopAction.CompareAndSwap(false, true) {
+				return nil, nil, errors.New("desktop_busy")
+			}
+			defer a.desktopAction.Store(false)
+		}
+		result, err = desktopUserCall(ctx, m.Method, m.Params)
 	case "mesh.status", "mesh.install", "mesh.apply", "mesh.tls", "mesh.upgrade", "mesh.uninstall",
 		"mesh.prepare", "mesh.activate", "mesh.confirm", "mesh.abort", "mesh.probe":
 		result, err = a.meshCall(ctx, m.Method, m.Params)

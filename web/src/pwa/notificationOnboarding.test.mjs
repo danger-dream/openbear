@@ -210,5 +210,5 @@ test('real onboarding component installs and removes visibility handling, with a
   assert.match(descriptor.template.content, /@click="onboarding\.enable\(\)"/);
   assert.match(descriptor.template.content, /@update:model-value="visibilityChanged"/);
   const app = readFileSync(new URL('../App.vue', import.meta.url), 'utf8');
-  assert.match(app, /<LoginView v-if="isLoginPath"\s*\/>\s*<div v-else[^>]*>\s*<NotificationOnboarding\s*\/>/);
+  assert.match(app, /<LoginView v-if="isLoginPath"\s*\/>\s*<div v-else[^>]*>\s*<NotificationOnboarding v-if="!desktopNotifications"\s*\/>/);
 });

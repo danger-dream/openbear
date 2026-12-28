@@ -143,7 +143,7 @@ async def add_node(e, name, **kwargs):
 @pytest.fixture
 def node_file(shipped):  # noqa: F811
     """The shipped amd64 build as a file, so updates get past fetching it."""
-    (shipped / NAME).write_bytes(b'x')
+    (shipped / NAME).write_bytes(b'a node build')
     return json.loads((shipped / 'manifest.json').read_text())['binaries'][NAME]['sha256']
 
 
@@ -496,7 +496,7 @@ async def test_auto_update_defers_during_desktop_use_and_rechecks_after_download
     assert await service.auto_update() == []
     session.terminals.clear()
 
-    async def begin_using(name):
+    async def begin_using(name, digest):
         session.desktop_status = {'busy': True}
         return True
     with monkeypatch.context() as patch:

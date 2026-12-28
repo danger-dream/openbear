@@ -183,20 +183,11 @@ func newDXGICapturer(mon monitor, dstW, dstH int) (*dxgiCapturer, error) {
 			break
 		}
 		var desc dxgiOutputDesc
-		if r := out.call(7, uintptr(unsafe.Pointer(&desc))); int32(r) >= 0 {
-			if (mon.handle != 0 && desc.monitor == mon.handle) ||
-				(int(desc.desktopCoordinates.left) == mon.left && int(desc.desktopCoordinates.top) == mon.top) {
-				matchedOutput = out
-				c.srcW = int(desc.desktopCoordinates.right - desc.desktopCoordinates.left)
-				c.srcH = int(desc.desktopCoordinates.bottom - desc.desktopCoordinates.top)
-				break
-			}
-			if matchedOutput == nil && desc.attachedToDesktop != 0 {
-				matchedOutput = out
-				c.srcW = int(desc.desktopCoordinates.right - desc.desktopCoordinates.left)
-				c.srcH = int(desc.desktopCoordinates.bottom - desc.desktopCoordinates.top)
-				continue
-			}
+		if r := out.call(7, uintptr(unsafe.Pointer(&desc))); int32(r) >= 0 && mon.matchesOutput(desc.monitor, desc.attachedToDesktop != 0) {
+			matchedOutput = out
+			c.srcW = int(desc.desktopCoordinates.right - desc.desktopCoordinates.left)
+			c.srcH = int(desc.desktopCoordinates.bottom - desc.desktopCoordinates.top)
+			break
 		}
 		out.release()
 	}
@@ -373,6 +364,9 @@ func (c *dxgiCapturer) AcquireFrame(timeoutMs uint32, wantGPU bool) error {
 	c.framePresented = info.lastPresentTime != 0
 	c.pointerMoved = info.lastMouseUpdateTime != 0
 	c.pointerSeparate = info.pointerPosition.visible != 0
+	if !c.framePresented {
+		return nil // Keep the last desktop texture for an idle comparison.
+	}
 
 	tex, qhr := res.qi(&iidID3D11Texture2D)
 	if int32(qhr) < 0 || tex == nil {
@@ -391,10 +385,9 @@ func (c *dxgiCapturer) AcquireFrame(timeoutMs uint32, wantGPU bool) error {
 	return nil
 }
 
-// UploadBGRA uploads a CPU BGRA image into bgraTex so a completely static desktop
-// can emit frame 0 immediately without abandoning the GPU DXGI+NVENC pipeline.
+// UploadBGRA keeps the GPU conversion and encoder alive while GDI supplies frames.
 func (c *dxgiCapturer) UploadBGRA(bgra []byte, stride int) bool {
-	if c.bgraTex == nil || len(bgra) < stride*c.srcH {
+	if c.bgraTex == nil || stride < c.srcW*4 || len(bgra) < stride*c.srcH {
 		return false
 	}
 	// ID3D11DeviceContext::UpdateSubresource = slot 48
@@ -418,8 +411,25 @@ func (c *dxgiCapturer) ConvertGPUNV12() error {
 	return nil
 }
 
-// ConvertCPUNV12 maps staging BGRA texture and converts (+ scales) into dstNV12.
+func (c *dxgiCapturer) matchLast(p *desktopProbe, pixels []byte, gpu bool) {
+	if gpu {
+		if c.ensureStaging() != nil {
+			return
+		}
+		c.ctx.call(47, uintptr(unsafe.Pointer(c.staging)), uintptr(unsafe.Pointer(c.bgraTex)))
+	}
+	_ = c.readStaging(func(src []byte, pitch int) {
+		p.matchesLast(pixels, src, c.srcW, c.srcH, pitch)
+	})
+}
+
 func (c *dxgiCapturer) ConvertCPUNV12(dstNV12 []byte) error {
+	return c.readStaging(func(src []byte, pitch int) {
+		bgraToNV12(src, c.srcW, c.srcH, pitch, dstNV12, c.dstW, c.dstH)
+	})
+}
+
+func (c *dxgiCapturer) readStaging(read func([]byte, int)) error {
 	if c.staging == nil {
 		return errors.New("no staging texture")
 	}
@@ -429,7 +439,7 @@ func (c *dxgiCapturer) ConvertCPUNV12(dstNV12 []byte) error {
 	}
 	defer c.ctx.call(15, uintptr(unsafe.Pointer(c.staging)), 0)
 	src := unsafe.Slice((*byte)(unsafe.Pointer(mapped.pData)), int(mapped.rowPitch)*c.srcH)
-	bgraToNV12(src, c.srcW, c.srcH, int(mapped.rowPitch), dstNV12, c.dstW, c.dstH)
+	read(src, int(mapped.rowPitch))
 	return nil
 }
 

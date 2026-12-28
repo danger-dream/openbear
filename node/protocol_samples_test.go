@@ -341,7 +341,7 @@ func TestProtocolSamplesCoverEveryOneOnce(t *testing.T) {
 		"call:fs.edit/failures", "call:fs.edit/not_text", "call:fs.list", "call:fs.read", "call:fs.read/missing", "call:fs.stat", "call:fs.write",
 		"call:fs.write/partial", "call:fs.writeSafe", "call:fs.writeSafe/exists", "call:job.list", "call:job.start", "call:job.status", "call:job.stop", "call:no.such.method", "call:ping",
 		"call:uninstall", "call:update", "enroll:error", "enroll:request", "enroll:response", "entry", "info", "job", "msg:auth", "msg:auth.params",
-		"msg:call", "msg:challenge", "msg:close", "msg:config", "msg:hello", "msg:reply", "msg:reply/error", "msg:report", "msg:term.ack",
+		"msg:call", "msg:challenge", "msg:close", "msg:config", "msg:hello", "msg:build.confirmed", "msg:reply", "msg:reply/error", "msg:report", "msg:term.ack",
 		"msg:term.close", "msg:term.closed", "msg:term.open", "msg:term.opened", "msg:term.resize", "msg:welcome", "refusal:capability_disabled",
 		"call:front.serve", "frontAccess", "msg:term.open/dial", "call:desktop.status", "call:desktop.guide"}
 	sort.Strings(want)
@@ -351,6 +351,7 @@ func TestProtocolSamplesCoverEveryOneOnce(t *testing.T) {
 }
 
 func TestProtocolSamplesHandshakeHelloAndReport(t *testing.T) {
+	mustMatch(t, "controller confirmation", map[string]any{"t": "build.confirmed", "build": fmt.Sprintf("%064x", 1)}, sample(t, "msg:build.confirmed", nil))
 	f := sampledFakeController(t)
 	f.welcome = func(base []byte, auth map[string]any) map[string]any {
 		bound := paramsBase(base, []byte(auth["params"].(string)))

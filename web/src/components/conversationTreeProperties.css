@@ -48,13 +48,17 @@
 .folder-properties-dialog .property-tab-panel { display:flex; min-width:0; flex-direction:column; gap:14px; }
 .folder-properties-dialog .property-section { display:flex; min-width:0; flex-direction:column; gap:9px; padding:15px 16px; border:1px solid var(--fp-line); border-radius:11px; background:var(--fp-group); }
 .folder-properties-dialog .property-field { display:block; min-width:0; }
-.folder-properties-dialog .property-field > span { display:block; margin-bottom:10px; color:var(--fp-text); font-size:14px; font-weight:550; line-height:1.5; }
+.folder-properties-dialog .legacy-device-entry { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.folder-properties-dialog .legacy-device-entry small { color:var(--ob-text-subtle); font-size:var(--ob-size-caption); line-height:var(--ob-line-caption); }
+.folder-properties-dialog .legacy-device-entry .el-button { flex:none; padding-inline:8px; min-height:36px; }
+.folder-properties-dialog .legacy-device-entry .ob-action-icon { margin-right:5px; }
+.folder-properties-dialog .property-field > span { display:block; margin-bottom:10px; color:var(--fp-text); font-size:14px; font-weight:600; line-height:1.5; }
 .folder-properties-dialog .property-section-head h3 { margin:0; color:var(--fp-text); font-size:14px; font-weight:600; line-height:1.5; }
 .folder-properties-dialog .property-section-head { margin-bottom:4px; }
 .folder-properties-dialog .property-section-head p { margin:2px 0 0; color:var(--fp-secondary); font-size:13px; line-height:1.5; }
 .folder-properties-dialog .property-switch { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:20px; min-width:0; cursor:pointer; }
 .folder-properties-dialog .property-switch-text { display:flex; min-width:0; flex-direction:column; gap:2px; }
-.folder-properties-dialog .property-switch-text > span { color:var(--fp-text); font-size:14px; font-weight:550; line-height:1.5; }
+.folder-properties-dialog .property-switch-text > span { color:var(--fp-text); font-size:14px; font-weight:600; line-height:1.5; }
 .folder-properties-dialog .property-switch-text small { color:var(--fp-secondary); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
 .folder-properties-dialog .property-field em { display:block; margin-top:2px; color:var(--fp-secondary); font-size:13px; font-style:normal; font-weight:400; }
 .folder-properties-dialog .el-input,.folder-properties-dialog .el-select { font-family:inherit; font-size:14px; }
@@ -67,7 +71,7 @@
 .folder-properties-dialog .run-grid-head,.folder-properties-dialog .run-setting-row { display:grid; grid-template-columns:70px minmax(0,1fr) minmax(0,1fr); column-gap:14px; }
 .folder-properties-dialog .run-grid-head { align-items:center; padding:13px 0 11px; color:var(--fp-secondary); }
 .folder-properties-dialog .run-grid-head > span { font-size:13px; }
-.folder-properties-dialog .run-grid-head h3 { margin:0; color:var(--fp-text); font-size:14px; font-weight:550; line-height:1.5; }
+.folder-properties-dialog .run-grid-head h3 { margin:0; color:var(--fp-text); font-size:14px; font-weight:600; line-height:1.5; }
 .folder-properties-dialog .run-setting-row { align-items:start; padding:13px 0; border-top:1px solid var(--fp-line); }
 .folder-properties-dialog .run-setting-row > h4 { margin:8px 0 0; color:var(--fp-text); font-size:14px; font-weight:400; line-height:1.5; }
 .folder-properties-dialog .run-default-cell { display:flex; min-width:0; flex-direction:column; gap:5px; }
@@ -125,13 +129,22 @@
   .folder-properties-dialog .run-grid-head { display:none; }
   .folder-properties-dialog .run-setting-row { grid-template-columns:minmax(0,1fr); row-gap:11px; padding:13px 0; }
   .folder-properties-dialog .run-setting-row:nth-child(2) { border-top:0; }
-  .folder-properties-dialog .run-setting-row > h4 { margin:0; font-weight:550; }
+  .folder-properties-dialog .run-setting-row > h4 { margin:0; font-weight:600; }
   .folder-properties-dialog .run-default-cell { display:grid; grid-template-columns:44px minmax(0,1fr); column-gap:8px; row-gap:4px; }
   .folder-properties-dialog .run-default-cell::before { content:attr(data-owner); align-self:center; color:var(--fp-secondary); font-size:14px; }
   .folder-properties-dialog .run-default-cell .el-select { grid-column:2; grid-row:1; }
   .folder-properties-dialog .run-field-hint { grid-column:2; }
   .folder-properties-dialog .property-footer { flex-wrap:wrap; gap:13px; }
   .folder-properties-dialog .property-footer-meta { width:100%; justify-content:space-between; gap:8px; }
+}
+/* At 320px the segmented control used to consume the entire heading.
+   Keep the folder name visible while choosing which machine to bind it to. */
+@media (max-width:440px) {
+  .folder-properties-dialog.has-work-device .el-dialog__header { grid-template-columns:minmax(0,1fr) 40px; padding-top:6px; gap:4px; }
+  .folder-properties-dialog.has-work-device .folder-properties-heading { display:flex; align-items:center; min-height:38px; }
+  .folder-properties-dialog.has-work-device .property-segmented { grid-column:1 / -1; }
+  .folder-properties-dialog.has-work-device .property-segmented button { flex:1 0 auto; min-height:34px; }
+  .folder-properties-dialog.has-work-device .property-footer-buttons .el-button { min-height:40px; }
 }
 @media (prefers-reduced-motion:reduce) {
   .folder-properties-dialog .property-segmented button,.folder-properties-dialog .el-dialog__headerbtn,.folder-properties-dialog .run-default-cell .el-select__wrapper { transition:none; }

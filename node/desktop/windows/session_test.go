@@ -267,3 +267,87 @@ func TestPauseAndDisconnect(t *testing.T) {
 		t.Fatalf("disconnect or duplicate resume: %s", p.data)
 	}
 }
+
+func TestBlockedCaptureRequiresSoftwareWorker(t *testing.T) {
+	// Native code ignores cancellation. The original worker must tell the
+	// service how to restart, not silently close its pipe. The replacement
+	// must give up with a visible error rather than request a third worker.
+	software := false
+	for attempt := range 2 {
+		ctx, stop := context.WithCancelCause(context.Background())
+		defer stop(io.EOF)
+		commands := make(chan message)
+		var wire bytes.Buffer
+		out := startOutput(ctx, stop, &wire)
+		started := make(chan bool, 1)
+		unblock := make(chan struct{})
+		defer close(unblock)
+		s := session{software: software, monitors: []monitor{{Width: 800, Height: 600}},
+			video: func(_ context.Context, _ videoSpec, soft bool, _ chan<- videoFrame) {
+				started <- soft
+				<-unblock
+			},
+		}
+		go s.run(ctx, stop, commands, out)
+		commands <- decode(t, `{"t":"config","monitor":0,"control":false,"audio":false,"height":600,"fps":30,"kbps":4500}`)
+		if recv(t, started) != (attempt == 1) {
+			t.Fatal("wrong initial capture path", attempt)
+		}
+		select {
+		case <-out.done:
+		case <-time.After(9 * time.Second):
+			t.Fatal("blocked capture did not terminate")
+		}
+		if attempt == 0 {
+			if wire.Len() < 5 || string(wire.Bytes()[5:]) != `{"t":"_retrySoftware"}` {
+				t.Fatalf("lost restart reason: %v wire=%q", context.Cause(ctx), wire.Bytes())
+			}
+			software = true
+		} else if !strings.Contains(wire.String(), "桌面采集无响应") || !strings.HasSuffix(wire.String(), `{"t":"stop"}`) {
+			t.Fatalf("no terminal error after software timeout: %q", wire.Bytes())
+		}
+	}
+}
+
+func TestCaptureStopsResponding(t *testing.T) {
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(io.EOF)
+	commands := make(chan message)
+	out := &output{queue: make(chan packet, 8)}
+	input := make(chan nativeInput, 8)
+	starts := make(chan bool, 3)
+	frames := make(chan videoFrame, 1)
+	s := session{monitors: []monitor{{Width: 800, Height: 600}}, in: inputs{send: func(b []nativeInput) int { input <- b[0]; return len(b) }}, forceIDR: func() {}, video: func(c context.Context, spec videoSpec, soft bool, ch chan<- videoFrame) {
+		starts <- soft
+		for {
+			select {
+			case f := <-frames:
+				ch <- f
+			case <-c.Done():
+				return
+			}
+		}
+	}}
+	go s.run(ctx, stop, commands, out)
+	commands <- decode(t, `{"t":"config","monitor":0,"control":true,"audio":false,"height":600,"fps":30,"kbps":4500}`)
+	if recv(t, starts) {
+		t.Fatal("unexpected initial fallback")
+	}
+	frame := func() { frames <- videoFrame{"test", []byte{1}}; recv(t, out.queue); recv(t, out.queue) }
+	frame()
+	key := decode(t, `{"t":"key","code":"KeyA","down":true}`)
+	commands <- key
+	recv(t, input)
+	commands <- decode(t, `{"t":"idr"}`)
+	if recv(t, input) != keyboard(0, 30, 10) || !recv(t, starts) {
+		t.Fatal("missing key release or encoder recovery")
+	}
+	commands <- key
+	commands <- message{Type: "metrics"}
+	if len(input) != 0 {
+		t.Fatal("blind input while frozen")
+	}
+	frame()
+	commands <- key
+	recv(t, input)
+}

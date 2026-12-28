@@ -1,0 +1,49 @@
+{
+  "activity": {
+    "history": 800,
+    "suppressWhen": {"selected":true, "focused":true, "visible":true},
+    "title": "{title}", "untitled": "OpenBear", "titleLimit": 80,
+    "groups": {
+      "result": {"field":"version", "key":"{conversationUuid}:result:{tag}", "open":"conversation"},
+      "ask": {"field":"interactionId", "key":"{conversationUuid}:ask:{tag}", "open":"interaction"}
+    },
+    "types": {
+      "completed": {"group":"result", "category":"completed", "body":"任务已完成"},
+      "failed": {"group":"result", "category":"failed", "body":"任务执行失败"},
+      "error": {"group":"result", "category":"failed", "body":"任务执行失败"},
+      "interrupted": {"group":"result", "category":"failed", "body":"任务已中断"},
+      "waiting": {"group":"ask", "category":"waiting", "body":"需要你的确认"},
+      "partial": {"group":"result", "category":"completed", "body":"部分完成"}
+    }
+  },
+  "updates": {
+    "replace": "update",
+    "open": "about",
+    "variants": [
+      {
+        "when": {"pending":true},
+        "version":"pending", "key":"ready:{version}",
+        "title":"客户端更新已就绪", "body":"v{version} · 重启客户端后生效"
+      },
+      {
+        "when": [
+          {"state":["runtime"], "skipped":false, "auto":false},
+          {"state":["runtime"], "skipped":false, "canInstall":false}
+        ],
+        "version":"target", "key":"available:{version}",
+        "title":"客户端需要新安装包", "body":"v{version} · 点击查看更新"
+      },
+      {
+        "when": {"state":["available","mismatch"], "auto":false, "skipped":false},
+        "version":"target", "key":"available:{version}",
+        "title":"客户端有可用更新", "body":"v{version} · 点击查看更新"
+      }
+    ]
+  },
+  "test": {"title":"OpenBear · 测试通知", "body":"桌面通知会显示在这里"},
+  "timing": {"duration":"preference", "pauseOnHover":true},
+  "layout": {
+    "display":"preference", "position":"preference", "limit":3,
+    "insetX":14, "insetY":18, "gap":4, "newestFirst":true
+  }
+}

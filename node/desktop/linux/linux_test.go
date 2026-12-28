@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -136,5 +137,37 @@ func TestContainerStatusDeadline(t *testing.T) {
 	start := time.Now()
 	if st := Options(cfg).Status(ctx); st.Ready || time.Since(start) > 500*time.Millisecond {
 		t.Fatalf("status did not honor deadline: %v, %v", st, time.Since(start))
+	}
+}
+
+func TestIDRPreservesHeldInputs(t *testing.T) {
+	ctrl, left := true, true
+	release := func() { ctrl, left = false, false }
+	if !restartVideoInputs("idr", true, release) || !ctrl || !left {
+		t.Fatal("refresh interrupted Ctrl+drag or blocked its real key/button up")
+	}
+	if restartVideoInputs("idr", false, release) {
+		t.Fatal("refresh enabled input before the first frame")
+	}
+	for _, reason := range []string{"pause", "config", "failure"} {
+		ctrl, left = true, true
+		if restartVideoInputs(reason, true, release) || ctrl || left {
+			t.Fatal("held input survived", reason)
+		}
+	}
+}
+
+func TestStalledFirstFrame(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nexec sleep 15\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(context.Background(), firstFrameTimeout+2*time.Second)
+	defer cancel()
+	started := time.Now()
+	got := captureViaX11Grab(ctx, x11Monitor{Width: 640, Height: 480}, 640, 480, 30, 4500, false, new(atomic.Uint64), make(chan videoEvent, 1))
+	if got || ctx.Err() != nil || time.Since(started) < firstFrameTimeout {
+		t.Fatal("silent encoder did not yield to backup on its own deadline")
 	}
 }

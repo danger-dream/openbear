@@ -97,7 +97,7 @@ func Uninstall(configPath string, fromCLI bool) error {
 			}
 		}
 	}
-	err := os.Remove(configPath)
+	err := removeNodeConfig(configPath, DefaultConfigPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -118,6 +118,7 @@ func Uninstall(configPath string, fromCLI bool) error {
 		}
 	}
 	if exe, err := os.Executable(); err == nil && exe == InstalledBinary {
+		RemoveReplaced(exe)
 		os.Remove(exe)
 	}
 	if service {

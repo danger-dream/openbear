@@ -20,9 +20,10 @@ const sections = computed(() => props.run.sections || []);
 const tabbed = computed(() => !props.compact && sections.value.length > 1);
 const running = computed(() => isActive(props.run));
 const meta = computed(() => [runTime(props.run.createdMs), props.run.label, props.run.package, took(props.run, props.now)].filter(Boolean).join(' · '));
+const downloadErrors = {download_failed: '主控没能下载评测用到的程序，请检查主控能否访问下载地址。', checksum_mismatch: '下载的评测程序校验不通过，已丢弃。'};
 const failure = computed(() => props.run.state !== 'failed' && props.run.state !== 'interrupted' ? ''
   // Stopped at its time limit: the reason names the limit.
-  : ['bench_timeout', 'bench_json_invalid'].includes(props.run.error) && props.run.detail ? props.run.detail : errorText(props.run.error || 'bench_internal'));
+  : ['bench_timeout', 'bench_json_invalid'].includes(props.run.error) && props.run.detail ? props.run.detail : downloadErrors[props.run.error] || errorText(props.run.error || 'bench_internal'));
 const links = computed(() => sections.value.filter(s => s.link).map(s => ({label: s.label ? `${s.label} 在线报告` : '在线报告', href: s.link})));
 
 // The job's last lines as a terminal would show them: each line from its last carriage return.
@@ -54,7 +55,7 @@ onBeforeUnmount(() => { alive = false; clearTimeout(timer); });
       </div>
       <span class="ix-pill" :data-tone="stateTone(run.state)">{{ stateText(run) }}</span>
       <div v-if="!compact" class="bn-rep-actions">
-        <a v-for="l in links" :key="l.href" class="ix-text-button bn-link" :href="l.href" target="_blank" rel="noopener noreferrer">{{ l.label }}<ExternalLink :size="13" aria-hidden="true" /></a>
+        <a v-for="l in links" :key="l.href" class="ix-text-button bn-link" :href="l.href" target="_blank" rel="noopener noreferrer">{{ l.label }}<ExternalLink aria-hidden="true" class="ob-action-icon" /></a>
         <el-button v-if="running" size="small" :loading="busy" :disabled="run.stopping" @click="emit('stop', run)">{{ run.stopping ? '正在停止' : run.state === 'queued' ? '取消' : '停止' }}</el-button>
         <el-button v-else size="small" :loading="busy" :disabled="run.stopPending" class="dd-danger" @click="emit('delete', run)">删除</el-button>
       </div>

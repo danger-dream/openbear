@@ -95,7 +95,7 @@ const usageLabel = computed(() => `本轮 Tokens ${fmtTokens(total.value)}，缓
 	min-height: 1.6rem;
 	padding: 0 .3rem .35rem;
 	color: var(--ob-chat-subtle);
-	font-size: 11.5px;
+	font-size: var(--ob-size-caption);
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
 }
@@ -182,13 +182,13 @@ const usageLabel = computed(() => `本轮 Tokens ${fmtTokens(total.value)}，缓
 
 .run-status-detail { padding: 14px; color: var(--work-text); font-size: 12px; line-height: 1.6; }
 .run-status-detail header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.run-status-detail strong { font-size: 13px; font-weight: 550; }
-.run-status-detail header > span { color: var(--work-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.run-status-detail strong { font-size: 13px; font-weight: 600; }
+.run-status-detail header > span { color: var(--work-muted); font-size: var(--ob-size-caption); font-variant-numeric: tabular-nums; }
 .run-status-detail dl { display: grid; gap: 6px; margin: 0; }
 .run-status-detail dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
 .run-status-detail dt { color: var(--work-muted); }
 .run-status-detail dd { margin: 0; font-variant-numeric: tabular-nums; }
-.run-status-detail p { margin: 10px 0 0; border-top: 1px solid var(--work-rule); padding-top: 8px; color: var(--work-faint); font-size: 11px; }
+.run-status-detail p { margin: 10px 0 0; border-top: 1px solid var(--work-rule); padding-top: 8px; color: var(--work-faint); font-size: var(--ob-size-caption); }
 
 @media (max-width: 760px) {
 	.run-status { min-height: 2rem; padding-bottom: .25rem; }

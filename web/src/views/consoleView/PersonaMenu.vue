@@ -1,4 +1,5 @@
 <script setup>
+import {X} from "@lucide/vue";
 import {computed, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import BearLogo from "../../components/BearLogo.vue";
 import {loadPromptTemplateChoices, normalizePromptTemplate, promptTemplateChoices, promptTemplateInitial, promptTemplateLabel, promptTemplateMeta, promptTemplateName, promptTemplateTint} from "./promptTemplate.js";
@@ -105,7 +106,7 @@ function sheetClosed() { sheetClosing.value = false; sheetOffset.value = 0; }
 				<li v-for="row in rows" :key="row.id" role="option" class="persona-row" :aria-selected="row.id === selected"
 				    :class="{'is-selected': row.id === selected, 'is-locked': locked}" :tabindex="locked ? -1 : 0"
 				    @click="choose(row)" @keydown.enter.prevent="choose(row)" @keydown.space.prevent="choose(row)">
-					<span class="persona-avatar" :class="row.logo ? 'is-logo' : `is-${row.tint}`" aria-hidden="true"><BearLogo v-if="row.logo"/><template v-else>{{ row.initial }}</template></span>
+					<span class="persona-avatar" :class="row.logo ? 'is-logo' : `is-${row.tint}`" aria-hidden="true"><BearLogo v-if="row.logo" class="bear-logo-inline"/><template v-else>{{ row.initial }}</template></span>
 					<div class="persona-text"><span class="persona-label">{{ row.name }}</span><span v-if="row.hint" class="persona-hint">{{ row.hint }}</span></div>
 					<svg v-if="row.id === selected" class="persona-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
 				</li>
@@ -123,13 +124,13 @@ function sheetClosed() { sheetClosing.value = false; sheetOffset.value = 0; }
 				<header class="persona-head persona-sheet-head" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="dragCancel">
 					<div class="persona-grip" aria-hidden="true"></div>
 					<span class="persona-title">人设</span><span class="persona-note">{{ note }}</span>
-					<button type="button" class="persona-close" aria-label="关闭人设" @click="open = false">×</button>
+					<button type="button" class="persona-close" aria-label="关闭人设" @click="open = false"><X class="ob-action-icon" aria-hidden="true"/></button>
 				</header>
 				<div v-if="loading" class="persona-empty">正在读取…</div>
 				<ul v-else class="persona-list" role="listbox" aria-label="人设" :aria-disabled="locked">
 					<li v-for="row in rows" :key="row.id" role="option" class="persona-row" :aria-selected="row.id === selected"
 					    :class="{'is-selected': row.id === selected, 'is-locked': locked}" @click="choose(row)">
-						<span class="persona-avatar" :class="row.logo ? 'is-logo' : `is-${row.tint}`" aria-hidden="true"><BearLogo v-if="row.logo"/><template v-else>{{ row.initial }}</template></span>
+						<span class="persona-avatar" :class="row.logo ? 'is-logo' : `is-${row.tint}`" aria-hidden="true"><BearLogo v-if="row.logo" class="bear-logo-inline"/><template v-else>{{ row.initial }}</template></span>
 					<div class="persona-text"><span class="persona-label">{{ row.name }}</span><span v-if="row.hint" class="persona-hint">{{ row.hint }}</span></div>
 						<svg v-if="row.id === selected" class="persona-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
 					</li>
@@ -161,7 +162,7 @@ function sheetClosed() { sheetClosing.value = false; sheetOffset.value = 0; }
 .persona-avatar.is-orange { --persona-tint: var(--ob-orange-rgb); }
 .persona-avatar.is-danger { --persona-tint: var(--ob-danger-rgb); }
 .persona-avatar.is-info { --persona-tint: var(--ob-info-rgb); }
-.persona-avatar.is-logo { background: transparent; }
+.persona-avatar.is-logo { overflow: visible; background: transparent; }
 .persona-text { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
 .persona-label { overflow: hidden; font-size: 13px; font-weight: 500; color: var(--ob-text); text-overflow: ellipsis; white-space: nowrap; }
 .persona-row.is-selected .persona-label { color: var(--ob-blue); }

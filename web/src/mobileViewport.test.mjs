@@ -285,6 +285,24 @@ test('actual ConsoleView anchor survives mobile safe-area/keyboard change withou
   stop();
 });
 
+test('only a focused table filter covered by the phone keyboard needs a new reading position', async () => {
+  const a=anchorHarness(), scroller=a.ctx.scroller.value;
+  let keyboard=false, top=475;
+  const bar={getBoundingClientRect:()=>({top,bottom:top+45})};
+  scroller.contains=el=>el===bar;
+  scroller.ownerDocument={documentElement:{hasAttribute:name=>keyboard&&name==='data-openbear-keyboard'},
+    activeElement:{closest:selector=>selector==='.md-table-bar'?bar:null}};
+  const resize=()=>a.run('restoreMobileViewportAnchor(captureMobileViewportAnchor())');
+  await resize();
+  keyboard=true;await resize();
+  assert.deepEqual(a.writes,[],'leave a visible toolbar in place');
+  scroller.getBoundingClientRect=()=>({top:100,bottom:350});
+  await resize();
+  assert.equal(a.writes.length,1);
+  assert.equal(top-(scroller.scrollTop-300),112,'show the filter with space for results below it');
+  assert.equal(a.ctx.autoScrollLocked.value,false);
+});
+
 test('keyboard opening and dismissal keep the latest message fully above the raised composer', async () => {
   const h=environment(),a=anchorHarness();
   a.run('autoScrollLocked.value=true;scroller.value.scrollTop=1900');

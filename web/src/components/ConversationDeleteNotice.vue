@@ -58,7 +58,7 @@ const kinds = {log: '工具日志', temporary: '专属临时文件', cache: '临
 .cleanup-head, .cleanup-head label, .cleanup-head button, .cleanup-row, .cleanup-note { display: flex; gap: 9px; align-items: center; }
 .cleanup-head { padding: 12px 10px 12px 13px; gap: 4px; }
 .cleanup-head label { flex: 1; min-width: 0; align-items: flex-start; cursor: pointer; font-size: 13.5px; }
-.cleanup-head b { display: block; text-wrap: balance; font-weight: 550; color: var(--ob-text-strong); }
+.cleanup-head b { display: block; text-wrap: balance; font-weight: 600; color: var(--ob-text-strong); }
 .cleanup-head input { width: 16px; height: 16px; margin: 4px 0 0; flex: none; appearance: auto; accent-color: var(--ob-blue); cursor: pointer; }
 .cleanup-head button { color: var(--ob-blue); gap: 0; flex: none; font-size: 13px; min-height: 36px; padding: 0 2px; }
 .cleanup-head button:hover { text-decoration: underline; }

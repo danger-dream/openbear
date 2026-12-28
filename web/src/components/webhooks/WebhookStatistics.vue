@@ -1,5 +1,6 @@
 <script setup>
 import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue';
+import {RefreshCw} from '@lucide/vue';
 import {Api} from '../../api.js';
 import WebhookStatisticsConfig from './WebhookStatisticsConfig.vue';
 import WebhookEventDialog from './WebhookEventDialog.vue';
@@ -76,7 +77,7 @@ async function navigate(event) { const target = event.currentTarget; tab.value =
 </script>
 <template>
   <div class="wh-statistics wh-form-scroll">
-    <div class="wh-editor-toolbar"><nav class="wh-inline-tabs" role="tablist" aria-label="统计分类" @keydown="navigate"><button v-for="[id,label] in tabs" :key="id" role="tab" :data-tab="id" :aria-selected="tab === id" :tabindex="tab === id ? 0 : -1" @click="tab = id">{{ label }}</button></nav><span class="wh-toolbar-spacer" /><el-select v-model="days" aria-label="统计时间范围" class="wh-range"><el-option :value="1" label="最近 24 小时" /><el-option :value="7" label="最近 7 天" /><el-option :value="30" label="最近 30 天" /></el-select><el-button link :disabled="loading" @click="refresh">刷新</el-button></div>
+    <div class="wh-editor-toolbar"><nav class="wh-inline-tabs" role="tablist" aria-label="统计分类" @keydown="navigate"><button v-for="[id,label] in tabs" :key="id" role="tab" :data-tab="id" :aria-selected="tab === id" :tabindex="tab === id ? 0 : -1" @click="tab = id">{{ label }}</button></nav><span class="wh-toolbar-spacer" /><el-select v-model="days" aria-label="统计时间范围" class="wh-range"><el-option :value="1" label="最近 24 小时" /><el-option :value="7" label="最近 7 天" /><el-option :value="30" label="最近 30 天" /></el-select><el-button link :icon="RefreshCw" :disabled="loading" @click="refresh">刷新</el-button></div>
     <p v-if="!endpointId && !global" class="wh-empty">保存入口后显示真实统计。当前没有事件样本，不以演示数据代替。</p>
     <div v-else-if="loading" role="status"><el-skeleton :rows="5" animated /></div>
     <div v-else-if="error" class="wh-alert" role="alert">{{ error }}<el-button @click="load(currentCursor)">重试查询</el-button><el-button v-if="tab === 'business' && (rankingField || Object.keys(appliedFilters).length)" @click="clearFilters">清除查询条件</el-button></div>

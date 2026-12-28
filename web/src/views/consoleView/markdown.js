@@ -132,6 +132,20 @@ function createMarkdownRenderer({highlightCode = true} = {}) {
 		return imageRule(tokens, idx, options, env, self);
 	};
 	renderer.renderer.rules.link_close = (tokens, idx, options, _env, self) => tokens[idx].meta?.referenceConsumed ? "" : tokens[idx].meta?.pendingArtifact ? "</span>" : self.renderToken(tokens, idx, options);
+	// Keep the inline source only when rendering would lose Markdown (links,
+	// code, emphasis, typography). Plain cells can be copied from textContent.
+	function tableCell(tokens, idx, options, env, self) {
+		const inline = tokens[idx + 1];
+		if (!env.streaming && inline?.type === "inline" && inline.content) {
+			const children = inline.children;
+			if (children?.length !== 1 || children[0].type !== "text" || children[0].content !== inline.content) {
+				tokens[idx].attrSet("data-md-source", inline.content);
+			}
+		}
+		return self.renderToken(tokens, idx, options);
+	}
+	renderer.renderer.rules.th_open = tableCell;
+	renderer.renderer.rules.td_open = tableCell;
 	renderer.renderer.rules.table_open = () => `<div class="md-table-scroll"><table>`;
 	renderer.renderer.rules.table_close = () => `</table></div>`;
 	return renderer;

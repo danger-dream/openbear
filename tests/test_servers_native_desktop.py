@@ -327,6 +327,44 @@ async def test_desktop_manifest_node_download_and_manage_endpoints(env, monkeypa
     assert env.servers.hub.sessions[sid].desktop_ready is False
 
 
+async def test_mac_file_guide_uses_the_unlocked_login_even_during_a_remote_session(env, monkeypatch):
+    sid = (await api(env, 'POST', '/api/servers', {'name': 'Mac'}))['item']['id']
+    url = f'/api/servers/{sid}/files/access-guide'
+    node = Session(sid, None, None, '')
+    node.info = {'platform': 'darwin', 'arch': 'arm64'}
+    node.caps = {'exec': True}
+    node.features = {'desktop.user'}
+    node.desktop_users = 1
+    env.servers.hub.sessions[sid] = node
+    calls = []
+    login = dict(kind='aqua', session='current-login', locked=True, username='tester', home='/Users/tester',
+                 downloads='/Users/tester/Downloads', desktop='/Users/tester/Desktop')
+
+    async def call(owner, server_id, method, params, timeout):
+        assert server_id == sid and owner == 123
+        calls.append((method, params))
+        if method == 'desktop.userInfo':
+            return login
+        assert method == 'fs.accessGuide' and params == {'session': 'current-login'}
+        return {'opened': True}
+
+    monkeypatch.setattr(env.servers, '_node_call', call)
+    assert (await api(env, 'POST', url, {}, status=409))['error'] == 'node_update_required'
+    node.features.add('fs.accessGuide')
+    await api(env, 'POST', url, {'path': '/tmp'}, status=400)
+    node.caps['exec'] = False
+    await api(env, 'POST', url, {}, status=403)
+    node.caps['exec'] = True
+    node.info['platform'] = 'windows'
+    await api(env, 'POST', url, {}, status=409)
+    node.info['platform'] = 'darwin'
+    assert not calls
+    assert (await api(env, 'POST', url, {}, status=409))['error'] == 'desktop_session_locked'
+    login['locked'] = False
+    assert await api(env, 'POST', url, {}) == {'ok': True, 'opened': True}
+    assert calls == [('desktop.userInfo', {}), ('desktop.userInfo', {}), ('fs.accessGuide', {'session': 'current-login'})]
+
+
 async def test_desktop_guide_only_on_explicit_open_for_an_idle_builtin_mac(env, monkeypatch):
     sid = (await api(env, 'POST', '/api/servers', {'name': 'Mac'}))['item']['id']
     node = Session(sid, None, None, '')

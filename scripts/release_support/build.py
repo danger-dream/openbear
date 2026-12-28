@@ -826,6 +826,30 @@ class Stage:
         inputs = identities({name: (self.source / name).read_bytes() for name in self.source_files if not name.startswith(".git/")})
         return build_identity(inputs["frontendStage"], env, self.config["version"])
 
+    def attach_desktop_surface(self, dist):
+        if self.config.get('verifyOnly') or not (self.source / 'web/desktopFiles.cjs').is_file():
+            return
+        found = re.search(r'<meta name="openbear-desktop" content="([0-9a-f]{16})"', (dist / 'index.html').read_text())
+        require(found, 'Missing desktop asset identity')
+        target = dist / 'assets' / f'desktop-{found[1]}.json'
+        envelope = self.config.get('desktopSurface')
+        if envelope:
+            require(envelope['id'] == found[1], 'Signed desktop UI differs from the frozen Web input')
+            data = envelope['asset'].encode('ascii')
+        else:
+            # An ordinary Web-only change can reuse the preceding signed asset.
+            self.previous_assets()
+            previous = self.config['previousAssets'] / f"openbear-{self.config['previousVersion']}.zip"
+            with zipfile.ZipFile(previous) as package:
+                name = 'web/dist/assets/' + target.name
+                require(name in package.namelist() and package.getinfo(name).file_size <= 2 << 20,
+                        'Desktop pages changed: set OPENBEAR_CLIENT_SIGNING_KEY on the local builder')
+                data = package.read(name)
+        require(not (dist / 'assets').is_symlink() and not target.is_symlink() and not target.exists(),
+                'Unexpected desktop asset in container output')
+        with target.open('xb') as f:
+            f.write(data)
+
     def build_outputs(self, dist, marker):
         # The canonical build is disposable; evidence paths must survive the next
         # candidate/environment's build without being moved or overwritten.
@@ -885,6 +909,7 @@ class Stage:
         self.run_container(image, self.execution_script(writable_node=True) + f"cd /work/source/web\n{build_cmd}",
             [(self.source, "/inputs/source", True), (node, "/inputs/node", True), (self.out, "/out", False)], timeout=600)
         require((self.out / "dist/index.html").is_file(), "Vite produced no index.html")
+        self.attach_desktop_surface(self.out / 'dist')
         files = tree_files(self.out / "dist")
         tools = read_json(self.out / "toolchain.json")
         require(not anomalies(self.log_path.read_text(errors="replace")), "build logged an unhandled exception")
@@ -998,7 +1023,7 @@ class Stage:
         def ignore(directory, names):
             result = {n for n in names if n == "__pycache__" or n.endswith((".pyc", ".pyo"))}
             if Path(directory) == self.source / "scripts":
-                result.update({"release.py", "release_local.py", "release_support"} & set(names))
+                result.update({"release.py", "release_local.py", "release_support", "build_client.py"} & set(names))
             return result
         for name in ("app", "prompts", "scripts"):
             shutil.copytree(self.source / name, package / name, ignore=ignore)
@@ -1147,6 +1172,9 @@ def audit_package(root):
                 f"private data or test/release harness in package: {relative}")
         # The node is released on its own (node-v* tags); controllers download it.
         require(parts[0] != "node" and not name.startswith("openbear-node"), f"node source or program in controller package: {relative}")
+        require(parts[0] != "client" and name not in {"build_client.py", "core.asar", "installers.json", "installers.sig"}
+                and not (name.startswith("obd-") and name.endswith((".exe", ".dmg", ".appimage", ".deb", ".rpm"))),
+                f"client source or program in controller package: {relative}")
         gateway_files = {"gateway/README.md", "gateway/bin/manifest.json", "gateway/bin/openbear-gateway-linux-amd64", "gateway/bin/openbear-gateway-linux-arm64"}
         require(parts[0] in {"app", "prompts", "scripts", "web"} or benchmark_path(relative) or relative in (*TOP_FILES, *OPTIONAL_FILES, "release-meta.json") or relative in gateway_files, f"unexpected package file: {relative}")
         require(parts[0] != "web" or relative.startswith("web/dist/"), f"non-built frontend in package: {relative}")

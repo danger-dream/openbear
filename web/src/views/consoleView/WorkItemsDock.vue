@@ -80,7 +80,7 @@ onBeforeUnmount(() => {
 			</div>
 		</div>
 		<div class="wi-dock-row-main">
-			<button type="button" class="wi-dock-main" :aria-expanded="open" :aria-label="open ? '收起本轮任务进度' : '展开本轮任务进度'" @click="open = !open">
+			<button type="button" class="wi-dock-main" :class="{'is-current-scope': current && focus.numbers.length === 1 && focus.numbers[0] === current.number}" :aria-expanded="open" :aria-label="open ? '收起本轮任务进度' : '展开本轮任务进度'" @click="open = !open">
 				<ListChecks class="wi-dock-icon" :stroke-width="1.7" aria-hidden="true"/>
 				<b>{{ label }}</b>
 				<span class="wi-dock-cnt">{{ done }}/{{ items.length }}</span>
@@ -98,7 +98,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .wi-dock { margin: -2px -2px 6px; padding: 0 0 4px; border-bottom: 1px solid var(--ob-chat-line); }
-.wi-dock-list { max-height: 212px; overflow: auto; overscroll-behavior: contain; padding: 2px 0 6px; }
+.wi-dock-list { max-height: min(212px, 32dvh); overflow: auto; overscroll-behavior: contain; padding: 2px 0 6px; }
 .wi-dock-cap { padding: 2px 6px 6px; overflow: hidden; font-size: 12px; color: var(--ob-chat-subtle); text-overflow: ellipsis; white-space: nowrap; }
 .wi-dock-row { display: flex; align-items: flex-start; gap: .45rem; min-height: 32px; padding: .3rem .5rem; font-size: 12.5px; line-height: 1.55; color: var(--ob-chat-text); cursor: pointer; }
 .wi-dock-row:hover { background: var(--ob-chat-hover); }
@@ -115,7 +115,7 @@ onBeforeUnmount(() => {
 .wi-dock-row-main { display: flex; align-items: center; gap: 6px; min-height: 36px; }
 .wi-dock-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; min-height: 36px; padding: 0 6px; border: 0; background: transparent; color: var(--ob-chat-text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
 .wi-dock-icon { width: 15px; height: 15px; flex: none; color: var(--ob-chat-subtle); }
-.wi-dock-main b { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.wi-dock-main b { min-width: 0; flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .wi-dock-cnt { flex: none; color: var(--ob-chat-subtle); font-variant-numeric: tabular-nums; }
 .wi-dock-bar { flex: none; width: 56px; height: 4px; border-radius: 2px; background: var(--ob-surface-soft); overflow: hidden; }
 .wi-dock-bar i { display: block; height: 100%; background: var(--ob-text-subtle); border-radius: 2px; }
@@ -127,15 +127,20 @@ onBeforeUnmount(() => {
 .wi-dock-chev { width: 14px; height: 14px; flex: none; color: var(--ob-chat-subtle); transform: rotate(-90deg); transition: transform .15s; }
 .wi-dock.open .wi-dock-chev { transform: rotate(90deg); }
 .wi-dock-main:hover .wi-dock-chev { color: var(--ob-chat-text); }
-.wi-dock-open { flex: none; height: 30px; padding: 0 6px; border: 0; background: transparent; color: var(--ob-blue); font: inherit; font-size: 12px; cursor: pointer; }
+.wi-dock-open { flex: none; height: 30px; padding: 0 6px; border: 0; background: transparent; color: var(--ob-text-subtle); font: inherit; font-size: 12px; cursor: pointer; }
+.wi-dock-open:hover { background: var(--ob-hover); color: var(--ob-chat-text); border-radius: 7px; }
 button:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: 1px; }
 @keyframes wi-dock-pulse { 50% { opacity: .35; } }
 @media (max-width: 760px) {
 	.wi-dock-bar, .wi-dock-sep { display: none; }
 	.wi-dock:not(.open) .wi-dock-open { display: none; }
-	.wi-dock-open { height: 36px; }
+	.wi-dock-open { height: 40px; }
+	.wi-dock-main { gap: 6px; min-height: 40px; }
+	.wi-dock-list { max-height: min(212px, calc(var(--mobile-viewport-height, 100dvh) * .28)); }
 	.wi-dock-row { min-height: 40px; }
 	.wi-dock-main b { max-width: 45%; }
+	.wi-dock-main.is-current-scope b { flex: 1; max-width: none; }
+	.wi-dock-main.is-current-scope .wi-dock-cur { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .wi-dock-dot { animation: none; } .wi-dock-chev { transition: none; } }
 </style>

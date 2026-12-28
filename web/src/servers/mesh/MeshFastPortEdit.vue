@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { ChevronDown, ChevronUp } from '@lucide/vue';
 import { relativeTime } from '../../instances/instanceHelpers.js';
 import { noAutofill } from '../serverHelpers.js';
 import { mesh, save } from './meshStore.js';
@@ -116,7 +117,7 @@ const unfolded = ref('');
               <span class="ob-dot" :data-tone="u.ready ? 'ok' : u.paths?.some(x => x.state === 'untested') ? 'warn' : 'bad'" aria-hidden="true"></span>
               <b>{{ nameOf(members, u.id) }}</b>
               <span class="m3-fast-user-now">{{ fastChannelText(members, u) }}</span>
-              <span class="m3-chev">{{ unfolded === u.id ? '⌃' : '⌄' }}</span>
+              <ChevronUp v-if="unfolded === u.id" class="ob-action-icon m3-chev" aria-hidden="true" /><ChevronDown v-else class="ob-action-icon m3-chev" aria-hidden="true" />
             </button>
             <div v-if="unfolded === u.id" class="m3-fast-paths">
               <div v-for="(x, i) in u.paths" :key="i" class="m3-fast-path">

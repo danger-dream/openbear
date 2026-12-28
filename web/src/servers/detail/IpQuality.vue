@@ -1,5 +1,6 @@
 <script setup>
-import { CopyDocument, DataAnalysis, InfoFilled } from '@element-plus/icons-vue';
+import { Copy } from '@lucide/vue';
+import { DataAnalysis, InfoFilled } from '@element-plus/icons-vue';
 import CardIcon from './CardIcon.vue';
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -327,7 +328,7 @@ const RING = 2 * Math.PI * 15;
         <section class="ipq-panel" aria-label="ASN / 运营商">
           <h4>ASN / 运营商</h4>
           <dl>
-            <div><dt>ASN</dt><dd v-if="asn" class="mono">AS{{ asn }}<button type="button" class="ix-icon-button ipq-copy" :aria-label="`复制 AS${asn}`" @click="copy(`AS${asn}`)"><el-icon><CopyDocument /></el-icon></button></dd>
+            <div><dt>ASN</dt><dd v-if="asn" class="mono">AS{{ asn }}<button type="button" class="ix-icon-button ipq-copy" :aria-label="`复制 AS${asn}`" @click="copy(`AS${asn}`)"><Copy class="ob-action-icon" aria-hidden="true" /></button></dd>
               <dd v-else class="instance-muted">{{ missing(null) || '—' }}</dd></div>
             <div><dt>ASN 归属</dt><dd>{{ report?.org || net?.rdap?.name || missing(net?.rdap) || '—' }}</dd></div>
             <div><dt>ASN 自报类型</dt>

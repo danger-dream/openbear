@@ -3,8 +3,8 @@ development checkout) when it can work with this controller; otherwise the newes
 GitHub Release tagged node-v<version> that the user takes (releases, plus beta and
 rc with 接收测试版 on), that speaks a protocol this controller speaks and that has
 every feature this controller needs. Its manifest is cached in the data directory
-and each binary is fetched when first needed, checked by size and sha256 against
-that manifest.
+and binaries are prepared in the background, checked by size and sha256 against
+that manifest before use.
 
 Withdrawing a node version: delete its GitHub Release (or turn it back into a draft).
 The next check no longer finds it, the controller stops installing it, and nodes
@@ -140,10 +140,13 @@ def valid_manifest(value, version=None, *, local=False):
         return False
     binaries = value.get('binaries')
     stated = value.get('version')
+    if not isinstance(stated, str) or len(stated) > 64:
+        return False
     return bool(value.get('schema') == 1 and protocol_range(value)
                 and (versioning.valid(stated) if local else versioning.publishable(stated))
+                and str(versioning.parse(stated)) == stated
                 and (version is None or stated == version) and isinstance(binaries, dict) and binaries
-                and all(name in NAMES and isinstance(b, dict) and _SHA.fullmatch(str(b.get('sha256', '')))
+                and all(name in NAMES and isinstance(b, dict) and isinstance(b.get('sha256'), str) and _SHA.fullmatch(b['sha256'])
                         and type(b.get('bytes')) is int and 0 < b['bytes'] <= MAX_BINARY for name, b in binaries.items()))
 
 
@@ -159,19 +162,61 @@ def state():
     return _read(_cache / 'state.json') if _cache else {}
 
 
+def offered(version, prerelease=None, *, index=None):
+    """A release marked as a prerelease can have a final-looking version."""
+    index = state() if index is None else index
+    take = taking_prereleases() if prerelease is None else prerelease
+    return (versioning.offered(version, take) and version not in (index.get('withdrawn') or [])
+            and (take or version not in (index.get('githubPrereleases') or [])))
+
+
 def cached_manifest(prerelease=None):
     """The release the last check picked, when its manifest is cached and the user still
     takes that kind of version; binaries may still be missing. A version that later checks
     no longer find (withdrawn) is never used, whatever is left in the cache."""
     if _cache is None:
         return {}
-    version = str(state().get('latest') or '')
-    if not versioning.offered(version, taking_prereleases() if prerelease is None else prerelease):
+    index = state()
+    version = str(index.get('latest') or '')
+    if not offered(version, prerelease, index=index):
         return {}
     value = _read(cache_dir(version) / 'manifest.json')
     if not valid_manifest(value, version) or problem(value):
         return {}
     return {**value, 'source': 'github'}
+
+
+def _cached_builds():
+    if not _cache or not _cache.is_dir():
+        return
+    for path in _cache.iterdir():
+        if path.is_symlink() or not versioning.publishable(path.name):
+            continue
+        value = _read(path / 'manifest.json')
+        if valid_manifest(value, path.name) and not problem(value):
+            yield {**value, 'source': 'github'}
+
+
+def retained():
+    index = state()
+    for build in _cached_builds():
+        if offered(build['version'], index=index):
+            yield build
+
+
+def matches(path, binary):
+    # Same-length rewrites can share both timestamps, even at nanosecond resolution.
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != binary['bytes']:
+            return False
+        with path.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest() == binary['sha256']
+    except OSError:
+        return False
+
+
+def has_link(version, name):
+    return _link(_read(cache_dir(version) / 'assets.json').get(name))
 
 
 def withdrawn():
@@ -263,13 +308,14 @@ async def check(*, api=None, prerelease=None, only_if_switched=False):
             return {'ok': True, **state()}  # a check that ran meanwhile already follows the setting
         previous = state()
         result = {'checkedAtMs': int(time.time() * 1000), 'prerelease': prerelease, 'latest': '', 'incompatible': '', 'lacking': '',
-                  'withdrawn': list(previous.get('withdrawn') or []), 'error': ''}
+                  'withdrawn': list(previous.get('withdrawn') or []), 'error': '',
+                  'githubPrereleases': list(previous.get('githubPrereleases') or [])}
         base = api or _api()
         try:
             async with _client(30) as http:
-                offered = sorted((v for v in await _tags(http, base) if versioning.offered(v, prerelease)), key=version_key, reverse=True)
+                candidates = sorted((v for v in await _tags(http, base) if versioning.offered(v, prerelease)), key=version_key, reverse=True)
                 visited = set()
-                for version in offered[:MAX_CANDIDATES]:
+                for version in candidates[:MAX_CANDIDATES]:
                     visited.add(version)
                     found = await _usable(http, base, version, prerelease, result)
                     if found:
@@ -278,19 +324,38 @@ async def check(*, api=None, prerelease=None, only_if_switched=False):
                         manifest, assets = found
                         result['latest'] = version
                         target = cache_dir(version)
-                        if not (target / 'manifest.json').is_file():
-                            _write(target / 'assets.json', {n: assets[n] for n in manifest['binaries']})
+                        existing = _read(target / 'manifest.json')
+                        if not valid_manifest(existing, version):
+                            existing = {}
+                        if existing and existing != manifest:
+                            raise RuntimeError('node_manifest_conflict')
+                        _write(target / 'assets.json', {n: assets[n] for n in manifest['binaries']})
+                        if not existing:
                             _write(target / 'manifest.json', manifest)
-                            log.info('节点新版本已就绪', 版本=version)
+                            log.info('已获取节点版本清单', 版本=version)
                         break
                 else:
                     result['error'] = 'no_compatible_node_release'
+                # A retained binary can be selected offline. Check its withdrawal even
+                # when a newer release already matched, but never infer it from a timeout.
+                for build in _cached_builds():
+                    old = build['version']
+                    # The tag may be gone too. Only an offline-only import lacks
+                    # a public release to check; assets.json records public provenance.
+                    folder = cache_dir(old)
+                    if old in visited or (folder / 'offline.json').is_file() and not (folder / 'assets.json').is_file():
+                        continue
+                    visited.add(old)
+                    try:
+                        await _usable(http, base, old, prerelease, dict(result, incompatible='', lacking=''))
+                    except (httpx.HTTPError, ValueError, RuntimeError):
+                        pass
                 # Selecting a newer version says nothing about an older withdrawal. Recheck
                 # only known withdrawals; absence from tags or a failed check cannot clear one.
                 for version in list(result['withdrawn']):
                     if version in visited:
                         continue
-                    status = {'withdrawn': [version], 'incompatible': '', 'lacking': ''}
+                    status = dict(result, withdrawn=[version], incompatible='', lacking='')
                     try:
                         restored = await _usable(http, base, version, True, status)
                     except (httpx.HTTPError, ValueError, RuntimeError):
@@ -307,8 +372,12 @@ async def check(*, api=None, prerelease=None, only_if_switched=False):
                     result[key] = list(dict.fromkeys([*(previous.get(key) or []), *result[key]]))
                 else:
                     result[key] = previous.get(key, result[key])
+        for build in _cached_builds():
+            v = build['version']
+            if ((cache_dir(v) / 'offline.json').is_file() and offered(v, prerelease, index=result) and newer(v, result['latest'])):
+                result['latest'] = v
         _write(_cache / 'state.json', result)
-        _prune(result)
+        await asyncio.to_thread(_prune, result)
         return {'ok': not result['error'], **result}
 
 
@@ -316,20 +385,27 @@ async def _usable(http, base, version, prerelease, result):
     """(manifest, asset links) of one release, or None after noting why it cannot be used."""
     response = await http.get(f'{base}/releases/tags/{TAG_PREFIX}{version}')
     if response.status_code == 404:
-        # The tag is there but its release is gone (or still a draft): withdrawn.
+        # The release is gone (or still a draft), whether or not its tag remains.
         if version not in result['withdrawn']:
             result['withdrawn'].append(version)
         return None
     if response.status_code != 200:
         raise RuntimeError(f'github_http_{response.status_code}')
     row = response.json()
-    if not isinstance(row, dict) or row.get('draft'):
+    if not isinstance(row, dict) or row.get('tag_name') != TAG_PREFIX + version:
+        raise ValueError('invalid_node_release')
+    if row.get('draft'):
         if version not in result['withdrawn']:
             result['withdrawn'].append(version)
         return None
-    if row.get('prerelease') and not prerelease:
-        # Marked pre-release on GitHub: only for those who take test versions.
-        return None
+    marked = result['githubPrereleases']
+    if row.get('prerelease'):
+        if version not in marked:
+            marked.append(version)
+        if not prerelease:
+            return None
+    elif version in marked:
+        marked.remove(version)
     assets = row.get('assets') if isinstance(row.get('assets'), list) else []
     links = {a.get('name'): a.get('browser_download_url') for a in assets if isinstance(a, dict)}
     if not _link(links.get('manifest.json')):
@@ -359,8 +435,26 @@ def _prune(result):
     versions = sorted((version_key(e.name), e) for e in _cache.iterdir() if e.is_dir() and version_key(e.name))
     others = [e.name for _, e in versions if e.name not in gone and e.name != result.get('latest')]
     keep = {result.get('latest'), *others[-1:]} if result.get('latest') else set(others[-2:])
+    # A newer manifest alone must not evict the last working offline file.
+    missing = set(NAMES)
+    headless = False
+    for _, entry in reversed(versions):
+        if entry.is_symlink() or not offered(entry.name, result.get('prerelease', False), index=result):
+            continue
+        value = _read(entry / 'manifest.json')
+        if not valid_manifest(value, entry.name) or problem(value):
+            continue
+        if not headless and entry.name != result.get('latest') and 'desktop.windows.headless' in value['features']:
+            name = 'openbear-node-windows-amd64.exe'
+            if name in value['binaries'] and matches(entry / name, value['binaries'][name]):
+                keep.add(entry.name)
+                headless = True
+        for name in missing.intersection(value['binaries']):
+            if entry.name != result.get('latest') and matches(entry / name, value['binaries'][name]):
+                keep.add(entry.name)
+                missing.remove(name)
     for _, entry in versions:
-        if entry.name in keep:
+        if entry.name in keep or entry.is_symlink() or any(entry.glob('*.partial')):
             continue
         for f in entry.iterdir():
             f.unlink(missing_ok=True)
@@ -375,8 +469,15 @@ async def fetch(name):
         return None
     target = cache_dir(value['version']) / name
     async with _locks.setdefault(name, asyncio.Lock()):
-        if target.is_file() and target.stat().st_size == binary['bytes']:
+        if value != cached_manifest():
+            return None
+        if await asyncio.to_thread(matches, target, binary):
             return target
+        if target.is_file() or target.is_symlink():
+            try:
+                target.replace(target.with_suffix(target.suffix + '.invalid'))
+            except OSError:
+                return None
         url = _read(cache_dir(value['version']) / 'assets.json').get(name, '')
         if not _link(url):
             return None
@@ -387,7 +488,8 @@ async def fetch(name):
             async with asyncio.timeout(DOWNLOAD_DEADLINE), _client(60) as http, http.stream('GET', url) as response:
                 if response.status_code != 200:
                     raise RuntimeError(f'github_http_{response.status_code}')
-                with partial.open('wb') as out:
+                partial.unlink(missing_ok=True)
+                with partial.open('xb') as out:
                     async for chunk in response.aiter_bytes(1 << 20):
                         size += len(chunk)
                         if size > binary['bytes']:
@@ -396,6 +498,8 @@ async def fetch(name):
                         out.write(chunk)
             if size != binary['bytes'] or digest.hexdigest() != binary['sha256']:
                 raise RuntimeError('node_download_checksum_mismatch')
+            if value != cached_manifest():
+                return None
             partial.chmod(0o755)
             partial.replace(target)
             log.info('节点程序已下载', 文件=name, 版本=value['version'])
@@ -404,12 +508,26 @@ async def fetch(name):
             log.warning('节点程序下载失败', 文件=name, 原因=str(exc)[:120] or type(exc).__name__)
             return None
         finally:
-            partial.unlink(missing_ok=True)
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning('节点临时文件清理失败', 文件=name, 原因=str(exc)[:120])
+
+
+async def prefetch():
+    value = cached_manifest()
+    for name in reversed(NAMES):
+        if name in value.get('binaries', {}) and has_link(value['version'], name):
+            try:
+                await fetch(name)
+            except OSError as exc:
+                log.warning('节点离线包准备失败', 文件=name, 原因=str(exc)[:120])
 
 
 async def loop(enabled=lambda: True):
     """Check once a day, and within SWITCH_POLL seconds of 接收测试版 changing; a restart does
     not check again before the day is over. Nothing is checked while enabled() is false (主机 off)."""
+    prepared = None
     while True:
         if not enabled():
             await asyncio.sleep(300)
@@ -425,6 +543,10 @@ async def loop(enabled=lambda: True):
                 log.warning('节点版本检查失败', 原因=str(exc)[:120])
                 await asyncio.sleep(3600)
                 continue
+        stamp = state().get('checkedAtMs', 0)
+        if prepared != stamp:
+            await prefetch()
+            prepared = stamp
         pause = min(300, max(60, CHECK_EVERY - (time.time() - state().get('checkedAtMs', 0) / 1000)))
         until = time.monotonic() + pause
         while time.monotonic() < until and not (enabled() and switched()):

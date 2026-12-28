@@ -45,6 +45,28 @@ test('calendar stays open while shared delete confirmation supports cancel and r
   assert.equal(h.run('deleteOpen.value'),false);assert.equal(h.run('refreshKey.value'),1);assert.equal(h.run('activeTab.value'),'calendar');h.close();
 });
 
+test('calendar details take focus after initial placement, not on subsequent scroll; Escape and focus return work',async()=>{
+  const doc={activeElement:null}, trigger={isConnected:true,focus(){doc.activeElement=trigger;}};
+  trigger.focus();
+  let update,resolvePosition;
+  const h=harness('./CronCalendarPopover.vue',{
+    props:{anchor:{getBoundingClientRect(){}}},document:doc,
+    autoUpdate(_anchor,_panel,fn){update=fn;void fn();return ()=>{};},
+    computePosition:()=>new Promise(resolve=>{resolvePosition=resolve;}),
+    flip(){},offset(){},shift(){},
+  });
+  const node=Vue.markRaw({contains:el=>el===node,querySelector:()=>null,focus(){doc.activeElement=node;}});
+  h.ctx.node=node;h.run('panel.value=node');h.mounts[0]();await flush();
+  assert.ok(doc.activeElement === trigger,'the hidden panel cannot yet be focused');
+  resolvePosition({x:10,y:12});await flush();
+  assert.ok(doc.activeElement === node, 'focus enters after placement');
+  const field={};doc.activeElement=field;
+  const reposition=update();resolvePosition({x:10,y:20});await reposition;
+  assert.equal(doc.activeElement,field,'a position update must not re-focus the panel');
+  h.run("keydown({key:'Escape',preventDefault(){},stopPropagation(){}})");
+  assert.equal(h.events.at(-1)[0],'close');h.close();assert.equal(doc.activeElement,trigger);
+});
+
 test('phone month selects a date without drag capture and keeps full task names in its daily agenda',async()=>{
   const name='这是一条应当完整显示而不是挤在七列日期里的很长任务名称';
   const item={id:'phone-task',jobId:'J',name,date:'2099-10-06',at:'2099-10-06T12:00:00Z',lastAt:'2099-10-06T12:00:00Z',count:1,status:'disabled'};

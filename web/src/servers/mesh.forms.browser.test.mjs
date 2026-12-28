@@ -246,7 +246,7 @@ test('mesh member settings and rule sides: tags, help tooltips, address, ports, 
       // Rules in the overview sheet: both boxes on each side, the hint gone with all gateway networks.
       const p = await setup(t, {width: 390, height: 844, dark});
       await p.page.locator('.mesh-dock').getByRole('button', {name: '网格设置与访问规则'}).tap();
-      await p.page.locator('.mesh-overview-sheet').getByRole('button', {name: '＋ 添加规则'}).tap();
+      await p.page.locator('.mesh-overview-sheet').getByRole('button', {name: '添加规则', exact: true}).tap();
       const box2 = p.page.getByRole('checkbox', {name: '目标：所有网关网段'});
       await box2.waitFor();
       const ruleSheet = p.page.locator('.mesh-sheet', {has: box2});

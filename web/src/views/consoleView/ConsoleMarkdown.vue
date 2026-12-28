@@ -1,11 +1,14 @@
 <script setup>
-import {computed, onBeforeUnmount, ref, watch} from "vue";
+import {computed, onBeforeUnmount, ref, shallowRef, watch} from "vue";
 import {renderMarkdown} from "./markdown.js";
 import {markdownLibsVersion} from "./markdownLibs.js";
 import {LIVE_CARET, renderLiveParagraph} from "./liveParagraph.js";
 import "./markdownLibsVue.js";
+import "./markdownTableEnhance.css";
 import {vMarkdownHtml} from "./markdownDom.js";
-import {artifactFromUrl, openArtifactPreview} from "../../artifacts/artifactFiles.js";
+import {messagePictures} from "../../artifacts/artifactCards.js";
+import {isChatImage} from "../../artifacts/chatImages.js";
+import {artifactFromUrl, loadArtifactMetadata, openArtifactPreview} from "../../artifacts/artifactFiles.js";
 import {onArtifactDownload} from "../../artifacts/artifactDownload.js";
 import ImageLightbox from "../../artifacts/ImageLightbox.vue";
 import {referenceFromUrl, referenceKey} from "../../references/codec.js";
@@ -18,16 +21,22 @@ const props = defineProps({
 	tag: {type: String, default: "div"},
 	live: {type: Boolean, default: false},
 	liveIntervalMs: {type: Number, default: 32},
+	enhanceTables: {type: Boolean, default: undefined},
 });
 
 const SOFT_PUNCT = new Set(["，", "、", "；", "：", ",", ";", ":"]);
 const HARD_PUNCT = new Set(["。", "！", "？", ".", "!", "?"]);
 const CLOSE_PUNCT = new Set([")", "]", "}", "）", "】", "》", "」", "』", "”", "’", "\""]);
 const componentTag = computed(() => props.tag || "div");
+const tableEnhance = computed(() => (props.live ? false : props.enhanceTables !== undefined ? props.enhanceTables : props.artifactCards ? "auto" : false));
 const displayedText = ref(String(props.text || ""));
-const imageViewerOpen = ref(false);
-const imageViewerUrls = ref([]);
-const imageViewerIndex = ref(0);
+const pictureList = shallowRef([]), selectedPicture = shallowRef(null);
+const viewerPictures = computed(() => pictureList.value.filter(item => item === selectedPicture.value || isChatImage(item)));
+const imageViewerIndex = computed(() => viewerPictures.value.indexOf(selectedPicture.value));
+function closeImages() {
+	selectedPicture.value = null;
+	pictureList.value = [];
+}
 let liveTimer = 0;
 let liveParagraph = null;
 let liveFrame = 0;
@@ -230,7 +239,7 @@ function onMarkdownClick(event) {
 		}
 		return;
 	}
-	const img = event.target?.closest?.("img");
+	const img = event.target?.closest?.("[data-picture]") || event.target?.closest?.("img");
 	const link = event.target?.closest?.("a[href]");
 	if (!img && link && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && (!event.button || event.button === 0)) {
 		const artifact = artifactFromUrl(link.getAttribute("href"));
@@ -241,27 +250,30 @@ function onMarkdownClick(event) {
 			return;
 		}
 	}
-	if (!img || img.dataset?.artifactMediaUpgraded) return;
+	if (!img) return;
+	const pictures = messagePictures(event.currentTarget);
+	const clicked = pictures.find(item => item.node === img || (item.key && item.key === img.dataset.picture));
+	if (!clicked) return;
 	event.preventDefault();
 	event.stopPropagation();
-	const root = event.currentTarget;
-	const images = Array.from(root?.querySelectorAll?.("img") || []).filter((item) => !item.dataset?.artifactMediaUpgraded && !item.closest?.(".artifact-card"));
-	const urls = images.map((item) => item.currentSrc || item.src).filter(Boolean);
-	const src = img.currentSrc || img.src || "";
-	if (!src) return;
-	imageViewerUrls.value = urls.length ? urls : [src];
-	imageViewerIndex.value = Math.max(0, imageViewerUrls.value.indexOf(src));
-	imageViewerOpen.value = true;
+	pictureList.value = pictures;
+	selectedPicture.value = clicked;
+	// Resolve links below the fold without blocking the picture already in view.
+	for (const {record} of pictures) {
+		if (record && !record.metadata && !record.metadataError) void loadArtifactMetadata(record).catch(() => {});
+	}
 }
 </script>
 
 <template>
-	<component :is="componentTag" class="bear-md" v-markdown-html="{html, artifactCards}" @click="onMarkdownClick" @keydown="($event.key === 'Enter' || $event.key === ' ') && $event.target?.closest?.('[data-reference]') && onMarkdownClick($event)"></component>
-	<ImageLightbox v-if="imageViewerOpen"
-	               :url-list="imageViewerUrls"
+	<component :is="componentTag" class="bear-md" :class="$attrs.class" v-markdown-html="{html, live: props.live, artifactCards, enhanceTables: tableEnhance}" @click="onMarkdownClick" @keydown="($event.key === 'Enter' || $event.key === ' ') && $event.target?.closest?.('[data-reference]') && onMarkdownClick($event)"></component>
+	<ImageLightbox v-if="selectedPicture"
+	               :url-list="viewerPictures.map(item => item.href)"
+	               :pictures="viewerPictures"
+	               @switch="selectedPicture = viewerPictures[$event]"
 	               :initial-index="imageViewerIndex"
 	               hide-on-click-modal
-	               @close="imageViewerOpen = false"/>
+	               @close="closeImages"/>
 </template>
 
 <style scoped>
@@ -269,12 +281,18 @@ function onMarkdownClick(event) {
 .bear-md :deep(h2),
 .bear-md :deep(h3),
 .bear-md :deep(h4) {
-	margin: 0.9rem 0 0.45rem;
+	margin: 1.5em 0 .6em;
 	color: var(--ob-text-strong);
-	font-weight: 760;
-	line-height: 1.35;
+	font-weight: 600;
+	line-height: 1.5;
 }
 
+.bear-md :deep(:is(h1,h2,h3,h4):first-child) { margin-top: 0; }
+.bear-md :deep(strong) { color: var(--ob-text-strong); font-weight: 600; }
+.bear-md :deep(li::marker) { color: var(--ob-text-muted); }
+@media (max-width: 760px) {
+	.bear-md :deep(:is(h1,h2,h3,h4)) { margin: 16px 0 4px; }
+}
 .bear-md :deep(h1) {
 	font-size: 1.28em;
 }
@@ -317,6 +335,10 @@ function onMarkdownClick(event) {
 	vertical-align: -0.16em;
 }
 
+@media (prefers-reduced-motion: reduce) {
+	.bear-md :deep(.md-live-caret) { animation: none; }
+}
+
 @keyframes md-live-caret-breathe {
 	0%, 100% {
 		opacity: 0.24;
@@ -331,12 +353,12 @@ function onMarkdownClick(event) {
 .bear-md :deep(img) {
 	display: block;
 	width: auto;
-	max-width: min(100%, 34rem);
-	max-height: min(58vh, 32rem);
+	max-width: min(100%, 480px);
+	max-height: min(38vh, 260px);
+	box-shadow: 0 0 0 1px rgb(var(--ob-border-rgb) / .23);
 	margin: 0.7rem 0;
-	border-radius: 14px;
+	border-radius: 12px;
 	object-fit: contain;
-	box-shadow: var(--ob-shadow-panel);
 	cursor: zoom-in;
 }
 
@@ -357,6 +379,14 @@ function onMarkdownClick(event) {
 	border-radius: 10px;
 }
 
+/* Let the gallery size itself to the answer. Its original slider, paging,
+   lightbox and file actions still own the layout inside the slot. */
+.bear-md :deep(.md-artifact-slot:has(.chat-gallery, .artifact-card--video)) {
+	max-width: 100%;
+	margin: 16px 0 12px;
+}
+.bear-md :deep(.artifact-card--video) { border-radius: 14px; }
+.bear-md :deep(.chat-gallery .chat-picture img) { margin: 0; border-radius: 0; box-shadow: none; }
 .bear-md :deep(.md-table-scroll) {
 	max-width: 100%;
 	margin: 0.72rem 0;
@@ -371,31 +401,31 @@ function onMarkdownClick(event) {
 	max-width: none;
 	border-collapse: collapse;
 	border-spacing: 0;
-	font-size: 12px;
+	font-size: 14px;
+	font-variant-numeric: tabular-nums;
 }
 
 .bear-md :deep(th),
 .bear-md :deep(td) {
-	border: 1px solid var(--ob-border);
-	padding: 0.42rem 0.55rem;
-	vertical-align: top;
-	line-height: 1.55;
+	border-bottom: 1px solid var(--ob-border);
+	padding: 12px 8px;
+	vertical-align: middle;
+	line-height: 20px;
 }
-
 .bear-md :deep(th) {
-	background: var(--ob-surface-soft);
-	color: var(--ob-text);
-	font-weight: 740;
+	border-top: 1px solid var(--ob-border);
+	text-align: start;
+	background: var(--ob-surface);
+	color: var(--ob-text-subtle);
+	font-size: 12px;
+	font-weight: 500;
+	padding-block: 8px;
 	white-space: nowrap;
 }
-
-.bear-md :deep(td) {
-	background: var(--ob-surface);
-	color: var(--ob-text);
-}
-
-.bear-md :deep(tr:nth-child(even) td) {
-	background: var(--ob-bg);
+.bear-md :deep(td) { color: var(--ob-chat-text); }
+@media (max-width: 760px) {
+	.bear-md :deep(table) { font-size: 12.5px; }
+	.bear-md :deep(th), .bear-md :deep(td) { padding: 10px 4px; }
 }
 
 .bear-md :deep(hr) {
@@ -431,7 +461,7 @@ function onMarkdownClick(event) {
 	padding: 0.85rem;
 	border: 1px solid var(--ob-border);
 	color: var(--ob-text);
-	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+	font-family: var(--ob-font-mono);
 	font-size: 13.5px;
 	line-height: 1.62;
 	scrollbar-width: thin;
@@ -442,7 +472,7 @@ function onMarkdownClick(event) {
 	background: var(--ob-code-bg);
 	padding: 0.1rem 0.3rem;
 	color: var(--ob-text);
-	font-size: 0.9em;
+	font-size: max(var(--ob-size-caption), 0.9em);
 }
 
 .bear-md :deep(pre code) {
@@ -471,8 +501,8 @@ function onMarkdownClick(event) {
 	background: transparent;
 	padding: .32rem .5rem .18rem;
 	color: var(--ob-text-muted);
-	font-size: 10px;
-	font-weight: 560;
+	font-size: var(--ob-size-caption);
+	font-weight: 600;
 }
 
 .bear-md :deep(.md-code-copy) {
@@ -481,10 +511,10 @@ function onMarkdownClick(event) {
 	background: transparent;
 	padding: .1rem .3rem;
 	color: var(--ob-text-muted);
-	font-size: 10px;
-	font-weight: 560;
+	font-size: var(--ob-size-caption);
+	font-weight: 600;
 	cursor: pointer;
-	opacity: .72;
+	min-height: 28px;
 	transition: background .14s ease, color .14s ease, opacity .14s ease;
 }
 

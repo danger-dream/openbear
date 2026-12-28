@@ -1,6 +1,6 @@
 <script setup>
 import {computed, onBeforeUnmount, onMounted, ref} from "vue";
-import {ArrowRight, Check, Folder, FolderOpened, MoreFilled} from "@element-plus/icons-vue";
+import {ChevronRight as ArrowRight, Check, Folder, FolderOpen as FolderOpened, Ellipsis as MoreFilled} from "@lucide/vue";
 import {activityLabel, activityState} from "../conversationActivity.js";
 import {referenceItem} from "../references/catalog.js";
 import AnimatedConversationTitle from "./AnimatedConversationTitle.vue";

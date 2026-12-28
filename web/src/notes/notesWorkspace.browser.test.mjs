@@ -346,6 +346,7 @@ test('global tree notes workspace: WYSIWYG table/code/source toggle, lossless ed
 
     // 1. Start on /chat, open sticky note, capture to global KB note & jump straight to /notes
     await page.goto(`${fixture.base}/chat?id=${uuid}`);
+    await page.getByRole('button', {name: '收起会话概览'}).click();
     await page.locator('.notes-entry').waitFor({ state: 'visible', timeout: 30000 });
     await page.locator('.notes-entry').click();
     const stickyPopover = page.locator('.notes-sticky-popover');

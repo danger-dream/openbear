@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {writeFile, unlink} from "node:fs/promises";
 import vm from "node:vm";
-import {compile, createSSRApp, h, ref} from "vue";
+import {compile, computed, createSSRApp, h, ref} from "vue";
 import {renderToString} from "vue/server-renderer";
 import {parse} from "@vue/compiler-sfc";
-import {Clock, Timer, Top, Bottom, Coin} from "@element-plus/icons-vue";
+import {ArrowDown as Bottom, ArrowUp as Top, Clock, Coins as Coin, Timer} from "@lucide/vue";
 import {Undo2, Play, StickyNote} from "@lucide/vue";
 import {artifactFormat, artifactFromUrl} from "../../artifacts/artifactFiles.js";
 import {projectOperationMessages, eventDisplayTimeMs, eventStartedAtMs, eventUpdatedAtMs} from "../../timelineProjection.js";
@@ -44,7 +44,7 @@ function turnList(turns, running = false, hiddenIds = [], runState = {}) {
   const hidden = new Set(hiddenIds);
   const visibility = {hiddenIds: ref(hidden), selecting: ref(false), selected: ref(new Set()), busy: ref(false), canTarget: () => true, isHidden: value => hidden.has(value?.operation?.opId || value?.opId || value?.eventKey || value?.id), assistantTargets: turn => (turn.events || []).filter(event => !hidden.has(event.id))};
   const previews = [];
-  const context = vm.createContext({contextResourceUrl,ref, artifactFormat, artifactFromUrl: url => artifactFromUrl(url, "https://openbear.test"), openArtifactPreview: (identity, label) => previews.push({identity, label}), conversationTimeParts, useConversationDay: () => day, ...display, isInlineProcess, conversationTimelineEntries, shouldRenderAssistantDivider, replyMarkdownText, visibilitySelectionClasses, selectVisibilityRow,
+  const context = vm.createContext({contextResourceUrl,ref,computed, artifactFormat, artifactFromUrl: url => artifactFromUrl(url, "https://openbear.test"), openArtifactPreview: (identity, label) => previews.push({identity, label}), conversationTimeParts, useConversationDay: () => day, ...display, isInlineProcess, conversationTimelineEntries, shouldRenderAssistantDivider, replyMarkdownText, visibilitySelectionClasses, selectVisibilityRow,
     useMessageVisibility: () => visibility,
     useWorkItems: () => null, formatTime, isClosed, leaves, topNumber, turnTaskNumbers,
     projectedEventDisplayTimeMs: eventDisplayTimeMs, projectedEventStartedAtMs: eventStartedAtMs, projectedEventUpdatedAtMs: eventUpdatedAtMs,
@@ -53,9 +53,10 @@ function turnList(turns, running = false, hiddenIds = [], runState = {}) {
     window: {clearTimeout() {}, setTimeout() { return 1; }},
   });
   vm.runInContext(script, context);
-  const app = createSSRApp({render, setup: () => vm.runInContext(`({props, emit, visibility, visibilitySelectionClasses, selectVisibilityRow, copiedMessageKey, notedTurnKey, fmtTokens, cachePct, ${setupNames.join(", ")}})`, context)});
+  const app = createSSRApp({render, setup: () => vm.runInContext(`({props, emit, lastIndex, visibility, visibilitySelectionClasses, selectVisibilityRow, copiedMessageKey, notedTurnKey, fmtTokens, cachePct, ${setupNames.join(", ")}})`, context)});
   for (const name of ["el-tooltip", "el-icon", "el-image", "Check", "CopyDocument", "Link", "Hide"]) app.component(name, slot);
   for (const [name, icon] of Object.entries({Clock, Timer, Top, Bottom, Coin, Undo2, Play, StickyNote})) app.component(name, icon);
+  app.component("TurnSurface", vm.runInContext("TurnSurface", context));
   app.component("MessageVisibilityAction", {render: () => null});
   app.component("PromptSuggestions", {props: ['items', 'collapsed'], setup: p => () => h('section', {class: 'prompt-suggestions', 'data-items': p.items.join('|'), 'data-collapsed': String(p.collapsed)})});
   app.component("AudioPlayer", {props: ['src', 'label'], setup: p => () => h('audio', {src: p.src, 'data-label': p.label})});
@@ -156,7 +157,7 @@ test('restart action renders a non-circular Undo2 icon while retaining its label
   assert.match(markup, /aria-label="从此处重来"/);
   assert.match(markup, /<svg[^>]*fill="none"[^>]*stroke="currentColor"/);
   assert.match(markup, /aria-hidden="true"/);assert.doesNotMatch(markup, /disabled/);
-  assert.match(descriptor.scriptSetup.content, /import \{Undo2\} from "@lucide\/vue"/);
+  assert.match(descriptor.scriptSetup.content, /import \{[^}]*\bUndo2\b[^}]*\} from "@lucide\/vue"/);
   component.run('deleteTurnSuffix(props.turns[0])');
   assert.equal(component.emitted.length, 1);assert.equal(component.emitted[0][0], 'delete-suffix');assert.equal(component.emitted[0][1].user.turnUuid, 'rewind');
   for (const state of [{running:true,deletingTurnUuid:''},{running:false,deletingTurnUuid:'rewind'}]) {
@@ -197,16 +198,40 @@ for (const strategy of ["historical", "sliding_window", "model_summary"]) {
 
 test("footer adds five decorative metric icons while retaining time, duration, token values and cache percentage", async () => {
   const html = footer(await turnList([{id:'icons',events:[answer()],stats:savedStats()}]).html());
-  assert.equal((html.match(/class="footer-meta-icon"/g) || []).length, 5);
+  assert.equal((html.match(/<svg\b[^>]*\bclass="[^"]*\bfooter-meta-icon\b[^"]*"/g) || []).length, 5);
   assert.equal((html.match(/aria-hidden="true"/g) || []).length, 5, 'decorative icons do not replace accessible metric names');
   assert.match(html, /aria-label="输入 Tokens：1\.32M"/);
-  assert.match(html, /aria-label="输出 Tokens：2\.6K"/);
+  assert.match(html, /aria-label="输出 Tokens：2,593"/);
   assert.match(html, /aria-label="缓存 Tokens：824\.4K，命中率 62\.4%"/);
   const text = html.replace(/<[^>]*>/g, '');
   assert.match(text, /\d{2}:\d{2}:\d{2}/);
   assert.match(text, /2m 9s/);
-  assert.match(text, /↑1\.32M · ↓2\.6K · 缓存 824\.4K（62\.4%）/);
+  assert.match(text, /↑1\.32M\s*↓2,593\s*缓存 62\.4%/);
+  assert.match(html, /title="本轮 Tokens：↑1\.32M · ↓2\.6K · 缓存 824\.4K（62\.4%）"/);
   assert.match(html, /aria-label="复制消息"/);assert.match(html, /aria-label="隐藏回复"/);
+});
+
+test('one native usage button covers the time and all turn metrics, not the adjacent message actions', async () => {
+  const stats = {durationMs:12705, costUsd:0.026735, usage:{inputTokens:2388, cacheReadTokens:5632, cacheWriteTokens:100, outputTokens:764}};
+  const component = turnList([{id:'usage',events:[answer()],stats}]);
+  const html = footer(await component.html());
+  const button = html.match(/<button [^>]*class="assistant-meta-details"[^>]*>[\s\S]*?<\/button>/)?.[0] || '';
+  assert.match(button,/aria-label="查看本轮用量" aria-haspopup="dialog"/);
+  assert.match(button,/assistant-message-time[\s\S]*8,120[\s\S]*764[\s\S]*69\.4%[\s\S]*\$0\.027/);
+  assert.equal((button.match(/<button /g)||[]).length,1);
+  assert.doesNotMatch(button,/message-footer-actions|aria-label="复制消息"/);
+  assert.ok(html.indexOf('message-footer-actions')>html.indexOf('</button>'));
+  component.run('showTurnUsage(props.turns[0])');
+  const [[name,detail]] = component.emitted;
+  assert.equal(name,'open-usage');
+  assert.deepEqual(detail.parts,{input:8120,output:764,cache:5632});
+  assert.equal(detail.durationMs,12705);
+  assert.equal(detail.costUsd,0.026735);
+  assert.match(detail.timestamp,/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  assert.equal(display.fmtUsageCost(detail.costUsd,true),'$0.026735');
+  assert.equal(display.fmtUsageCost(0.000014,true),'$0.000014');
+  assert.equal(display.fmtUsageCost(0.000014),'<$0.001');
+  assert.equal(display.fmtUsageDuration(detail.durationMs),'12.705 秒');
 });
 
 test("multiple replies and trailing compression produce one footer and copy only answer content", async () => {
@@ -302,6 +327,7 @@ test('message and process timestamps add their date when the local day changes',
   const component = turnList([turn]);
   const sameDay = await component.html();
   assert.doesNotMatch(sameDay, /class="message-time-date"|class="time-float-date"/);
+  assert.equal((sameDay.match(/class="message-today">\d{1,2}月\d{1,2}日/g)||[]).length,2,'the compact local day labels both messages');
   const originalDay = component.day.value;
   component.day.value = '2030-01-01';
   const older = await component.html();

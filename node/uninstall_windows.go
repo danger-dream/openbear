@@ -59,7 +59,7 @@ func Uninstall(configPath string, fromCLI bool) error {
 		}
 		m.Disconnect()
 	}
-	err := os.Remove(configPath)
+	err := removeNodeConfig(configPath, DefaultConfigPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}

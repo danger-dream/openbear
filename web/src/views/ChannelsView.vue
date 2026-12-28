@@ -1,5 +1,9 @@
 <script setup>
-import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { ArrowRight, ArrowRightLeft, ChevronDown, ClipboardPaste, Copy, GripVertical, Plus, RefreshCw, Search, SquarePen, Trash2, X, Zap } from "@lucide/vue";
+import { computed, h, markRaw, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from "vue";
+import DesktopChannels from './desktopChannels/DesktopChannels.vue';
+import DesktopModelFields from './desktopChannels/ModelFields.vue';
+import { priceTable, readChannelGroups } from './desktopChannels/channelData.js';
 import draggable from "vuedraggable";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Api, apiError } from "../api";
@@ -10,6 +14,17 @@ import { scrollModelListAbove } from "../components/modelDragAutoScroll.js";
 import { usePageSubject } from "../assistant/pageRegistry.js";
 import { useResourceChanges } from "../assistant/resourceChanges.js";
 
+const props = defineProps({ desktopSettings: { type: Boolean, default: false } });
+const desktopHost = ref(null);
+const desktopWorkspace = ref(null);
+const desktopFields = ref(null);
+const desktopActive = ref(true);
+const desktopFast = reactive({ body: '', headers: '' });
+const desktopError = ref("");
+const desktopActionPending = ref(false);
+const desktopProbe = reactive({ visible: false, running: false, total: 0, results: [] });
+let desktopRead = 0;
+let disposed = false;
 const loading = ref(false);
 const detailLoading = ref(false);
 const providers = ref([]);
@@ -43,6 +58,10 @@ const modelsDevMatchItems = ref([]);
 const modelsDevSourceMode = ref("same-id");
 const batchModelsDevDialog = ref(false);
 const batchModelsDevItems = ref([]);
+const batchPage = ref(0);
+const batchPageSize = 30;
+const batchPageCount = computed(() => Math.ceil(batchModelsDevItems.value.length / batchPageSize));
+const desktopBatchPage = computed(() => batchModelsDevItems.value.slice(batchPage.value * batchPageSize, (batchPage.value + 1) * batchPageSize));
 const batchModelsDevPreview = ref({ items: [] });
 const batchModelsDevLoading = ref(false);
 const batchModelsDevPreviewing = ref(false);
@@ -64,6 +83,7 @@ const modelCatalogDropdownOpen = ref(false);
 const modelMatchLoading = ref(false);
 const modelMatchSuggestion = ref(null);
 const modelSelectedSource = ref(null);
+const desktopCatalogOffline = computed(() => props.desktopSettings && !modelsDev.value?.available);
 let modelIdMatchTimer = 0;
 let modelCatalogSearchTimer = 0;
 let modelIdMatchSeq = 0;
@@ -251,7 +271,7 @@ const modelDefaultSourceCandidate = computed(() => defaultSourceCandidate(
   modelSourceCandidates.value,
   modelSourceMatch.value?.defaultProviderId,
 ));
-const batchModelsDevSelectedCount = computed(() => batchModelsDevItems.value.filter((item) => batchSourceFor(item)).length);
+const batchModelsDevSelectedCount = computed(() => batchModelsDevItems.value.filter((item) => (!props.desktopSettings || item.checked) && batchSourceFor(item)).length);
 const batchModelsDevUnresolvedCount = computed(() => batchModelsDevItems.value.filter((item) => !batchSourceFor(item)).length);
 const unboundModels = computed(() => (selectedProvider.value?.models || []).filter((m) => !m?.modelsDev?.bound));
 function isPlaceholderDefaultModel(row) {
@@ -671,11 +691,11 @@ function numericValue(label, value, { min = 0, integer = false } = {}) {
 }
 function validateModelForm() {
   if (!String(modelForm.id || "").trim()) throw new Error("模型 ID 不能为空");
-  if (!modelForm.capText && !modelForm.capImage && !modelForm.otherInputs.length) throw new Error("模型能力至少选择文本或图片之一");
+  if (!modelForm.capText && !modelForm.capImage && !modelForm.otherInputs.length) throw new Error(props.desktopSettings ? '请至少选择一种输入能力' : '模型能力至少选择文本或图片之一');
   const contextWindow = numericValue("上下文窗口", modelForm.contextWindow, { min: 1, integer: true });
   const maxTokens = numericValue("最大输出", modelForm.maxTokens, { min: 1, integer: true });
   const rolloverTriggerTokens = numericValue("压缩触发 Token", modelForm.rolloverTriggerTokens, { min: 0, integer: true });
-  const cost = {
+  const cost = props.desktopSettings ? priceTable(modelForm.cost, '标准费率') : {
     input: numericValue("输入费用", modelForm.cost.input, { min: 0 }),
     output: numericValue("输出费用", modelForm.cost.output, { min: 0 }),
     cacheRead: numericValue("缓存读费用", modelForm.cost.cacheRead, { min: 0 }),
@@ -804,6 +824,7 @@ function payloadWithMetadataForRow(row, meta) {
   };
 }
 async function pasteCopiedMetadataToModel(row) {
+  const provider = selectedName.value;
   if (!selectedName.value || !row?.id || !copiedModelMetadata.value || copiedModelMetadataSource.value === row.fullname) return;
   await ElMessageBox.confirm(
     `把已复制的模型元数据粘贴到「${modelDisplayName(row)}」？不会修改模型 ID 和显示名称。`,
@@ -811,7 +832,7 @@ async function pasteCopiedMetadataToModel(row) {
     { type: "warning", confirmButtonText: "确认粘贴", cancelButtonText: "取消" },
   );
   try {
-    okOrThrow(await Api.updateChannelModel(selectedName.value, row.id, payloadWithMetadataForRow(row, copiedModelMetadata.value)));
+    okOrThrow(await Api.updateChannelModel(provider, row.id, payloadWithMetadataForRow(row, copiedModelMetadata.value)));
     await loadList(selectedName.value);
     ElMessage.success("模型元数据已粘贴");
   } catch (error) { ElMessage.error(apiError(error)); }
@@ -933,10 +954,13 @@ function batchMatchKindFor(item) {
   if (item.matchConfidence === "suggested") return "suggested";
   return "";
 }
+const desktopPreviewMap = computed(() => new Map((batchModelsDevPreview.value?.items || []).map(item => [item.localModelId, { item, rows: humanPreviewRows(item) }])));
 function batchPreviewFor(modelId) {
+  if (props.desktopSettings) return desktopPreviewMap.value.get(modelId)?.item || null;
   return (batchModelsDevPreview.value?.items || []).find((item) => item?.localModelId === modelId) || null;
 }
 function batchPreviewRows(item) {
+  if (props.desktopSettings) return desktopPreviewMap.value.get(item.modelId)?.rows || [];
   return humanPreviewRows(batchPreviewFor(item?.modelId));
 }
 function modelsDevProviderLabel(provider) {
@@ -970,6 +994,7 @@ function batchSourceLabel(item) {
 }
 function batchPreviewPayload() {
   return batchModelsDevItems.value
+    .filter(item => !props.desktopSettings || item.checked)
     .map((item) => ({ item, source: batchSourceFor(item), matchKind: batchMatchKindFor(item) }))
     .filter(({ source }) => source)
     .map(({ item, source, matchKind }) => ({
@@ -1068,6 +1093,7 @@ function onBatchRowSelectChanged(item, key) {
   }
   const parsed = parseCatalogSourceKey(key);
   if (!parsed) return;
+  if (props.desktopSettings && (parsed.providerId !== item.currentSource?.providerId || parsed.modelId !== item.currentSource?.modelId)) item.currentSource = null;
   const cand = (item.candidates || []).find((c) => c?.providerId === parsed.providerId && c?.modelId === parsed.modelId);
   const searched = (batchRowSearchResults[item.modelId] || []).find((c) => c?.providerId === parsed.providerId && c?.modelId === parsed.modelId);
   if (cand && (!item.suggestedSource || item.matchConfidence === "exact")) {
@@ -1089,26 +1115,31 @@ function onBatchRowSelectChanged(item, key) {
     item.selectedProviderId = parsed.providerId;
   }
   item.searchQuery = "";
+  if (props.desktopSettings) item.checked = true;
   void refreshBatchModelsDevPreview();
 }
 async function runBatchRowSearch(item) {
   if (!item) return;
   const key = item.modelId;
   const seq = ++batchRowSearchSeq;
+  const session = batchSession;
+  if (props.desktopSettings) batchSearches.set(key, seq);
   batchRowSearching[key] = true;
   try {
     const data = okOrThrow(await Api.modelsDevSearch({ q: item.searchQuery || "", limit: 20 }));
+    if (props.desktopSettings && (session !== batchSession || batchSearches.get(key) !== seq)) return;
     if (data.catalog) modelsDev.value = data.catalog;
-    if (seq === batchRowSearchSeq || !batchRowSearchResults[key]) {
+    if (props.desktopSettings || seq === batchRowSearchSeq || !batchRowSearchResults[key]) {
       batchRowSearchResults[key] = Array.isArray(data.items) ? data.items : [];
     }
   } catch { /* keep silent during incremental search */ }
-  finally { batchRowSearching[key] = false; }
+  finally { if (!props.desktopSettings || batchSearches.get(key) === seq) batchRowSearching[key] = false; }
 }
 function clearBatchRowSource(item) {
   if (!item) return;
   item.manualSource = null;
   item.currentSource = null;
+  if (props.desktopSettings) item.checked = false;
   item.selectedProviderId = "";
   item.searchQuery = "";
   void refreshBatchModelsDevPreview();
@@ -1117,6 +1148,7 @@ async function refreshBatchModelsDevPreview() {
   const requestId = ++batchModelsDevPreviewRequest;
   const items = batchPreviewPayload();
   if (!items.length) {
+    if (props.desktopSettings) batchModelsDevPreviewing.value = false;
     batchModelsDevPreview.value = { items: [] };
     return;
   }
@@ -1136,13 +1168,31 @@ async function refreshBatchModelsDevPreview() {
 function onBatchSourceProviderChanged() {
   void refreshBatchModelsDevPreview();
 }
+let batchSession = 0;
+const batchSearches = new Map();
+function selectBatchRows(mode) {
+  for (const row of batchModelsDevItems.value) {
+    row.checked = !!batchSourceFor(row) && (mode === 'all' || (mode === 'new' && !row.wasBound));
+  }
+  void refreshBatchModelsDevPreview();
+}
 async function openModelsDevBatch() {
   if (!selectedName.value) return;
+  const session = ++batchSession;
+  if (props.desktopSettings) {
+    batchModelsDevItems.value = [];
+    batchPage.value = 0;
+    batchModelsDevPreviewing.value = false;
+    batchSearches.clear();
+    for (const key of Object.keys(batchRowSearchResults)) delete batchRowSearchResults[key];
+    for (const key of Object.keys(batchRowSearching)) delete batchRowSearching[key];
+  }
   batchModelsDevDialog.value = true;
   batchModelsDevLoading.value = true;
   batchModelsDevPreview.value = { items: [] };
   try {
     const data = okOrThrow(await Api.channelModelsDevMatches(selectedName.value));
+    if (props.desktopSettings && session !== batchSession) return;
     if (data.catalog) modelsDev.value = data.catalog;
     batchModelsDevItems.value = (Array.isArray(data.items) ? data.items : []).map((item) => {
       const candidates = Array.isArray(item.candidates) ? item.candidates : [];
@@ -1162,14 +1212,19 @@ async function openModelsDevBatch() {
         searchOpen: false,
         selectedProviderId: sameIdCurrent?.providerId || suggested?.providerId || automatic?.providerId || "",
       };
+      if (props.desktopSettings) {
+        row.wasBound = !!currentSource;
+        row.checked = !!batchSourceFor(row);
+      }
       row.remoteSearch = (q) => remoteSearchBatchRow(row, q);
       return row;
     });
     await refreshBatchModelsDevPreview();
   } catch (error) {
+    if (props.desktopSettings && session !== batchSession) return;
     ElMessage.error(apiError(error));
     batchModelsDevDialog.value = false;
-  } finally { batchModelsDevLoading.value = false; }
+  } finally { if (!props.desktopSettings || session === batchSession) batchModelsDevLoading.value = false; }
 }
 async function syncBatchModelsDev() {
   const selections = batchPreviewPayload();
@@ -1217,6 +1272,7 @@ async function refreshModelsDev() {
   finally { modelsDevRefreshing.value = false; }
 }
 async function loadList(preferred = selectedName.value) {
+  if (props.desktopSettings) return loadDesktopChannels();
   loading.value = true;
   try {
     const data = okOrThrow(await Api.channels());
@@ -1250,12 +1306,15 @@ async function loadProvider(name) {
   } finally { detailLoading.value = false; }
 }
 let providerFetchSeq = 0;
+// Between upstreams retain only checkbox choices, never the previous candidate objects.
+const providerCandidateChecks = new Map();
 function invalidateProviderFetch() {
   providerFetchSeq++;
   fetchingModels.value = false;
 }
 function openCreateProvider() {
   invalidateProviderFetch();
+  providerCandidateChecks.clear();
   providerMode.value = "create";
   Object.assign(providerForm, { name: "", baseUrl: "", apiKey: "", protocol: "chat", enabled: true, modelsText: "", modelsDevProviderId: "" });
   providerModelItems.value = [];
@@ -1289,6 +1348,7 @@ function existingProviderModelRow(m, extra = {}) {
 }
 function openEditProvider() {
   invalidateProviderFetch();
+  providerCandidateChecks.clear();
   const p = selectedProvider.value;
   if (!p) return;
   providerMode.value = "edit";
@@ -1300,8 +1360,9 @@ function openEditProvider() {
   providerNewPrimary.value = "";
   providerDialog.value = true;
 }
-function checkAllProviderModels(checked) {
-  for (const item of providerModelItems.value) {
+function checkAllProviderModels(checked, list = providerModelItems.value) {
+  for (const item of list) {
+    if (item.status === 'removed') continue;
     item.checked = checked;
   }
   ensureProviderNewPrimary();
@@ -1309,29 +1370,81 @@ function checkAllProviderModels(checked) {
 function onProviderItemChecked() {
   ensureProviderNewPrimary();
 }
+function providerRowsFromText() {
+  const previous = new Map(providerModelItems.value.map(item => [item.id, item]));
+  const rows = parseModelsTextLocal(providerForm.modelsText).map(entry => {
+    const prev = previous.get(entry.id);
+    if (!prev) return {...entry, checked: true, existing: false, manual: true, status: "new"};
+    // Opening text mode alone must not turn every checked suggestion into a manual row.
+    const edited = !prev.existing && (!prev.checked || entry.name !== prev.name);
+    return {...prev, name: entry.name, checked: true, manual: prev.manual || edited};
+  });
+  // The textarea shows only checked rows. Keep the others in place and treat deleting
+  // a configured model from the text as unchecking it, not forgetting its saved specs.
+  const typed = new Set(rows.map(item => item.id));
+  for (const [index, item] of providerModelItems.value.entries()) {
+    if (typed.has(item.id) || (item.manual && item.checked)) continue;
+    rows.splice(index, 0, {...item, checked: false});
+  }
+  return rows;
+}
 function toggleProviderTextMode() {
   invalidateProviderFetch();
   if (!providerTextMode.value) {
     providerForm.modelsText = modelsTextFromFetched(providerCheckedItems.value);
     providerTextMode.value = true;
   } else {
-    const parsed = parseModelsTextLocal(providerForm.modelsText);
-    const prevById = new Map(providerModelItems.value.map((item) => [item.id, item]));
-    providerModelItems.value = parsed.map((entry) => {
-      const prev = prevById.get(entry.id);
-      if (prev) return { ...prev, name: entry.name || prev.name, checked: true };
-      return { id: entry.id, name: entry.name || entry.id, checked: true, existing: false, existingBound: false, status: "new", match: null };
-    });
+    providerModelItems.value = providerRowsFromText();
     providerTextMode.value = false;
     void hydrateProviderItemMatches();
   }
   ensureProviderNewPrimary();
 }
+// null means the source changed, not a successful lookup with an empty list.
+function replaceProviderCandidates(fetched, autoCheck = false) {
+  const incoming = new Map((fetched || []).map(m => [m.id, m]));
+  const next = [];
+  const draft = providerTextMode.value ? providerRowsFromText() : providerModelItems.value;
+  for (const item of draft) {
+    if (!item.existing && !item.manual) {
+      providerCandidateChecks.set(item.id, item.checked);
+      continue;
+    }
+    const upstream = incoming.get(item.id);
+    if (item.existing) {
+      next.push({...item, status: fetched && !upstream ? "removed" : "existing"});
+    } else {
+      next.push({...item, upstreamMetadata: upstream?.upstreamMetadata || null, match: upstream?.match || null});
+    }
+    incoming.delete(item.id);
+  }
+  for (const m of incoming.values()) {
+    next.push({
+      id: m.id, name: m.name || m.id, checked: providerCandidateChecks.get(m.id) ?? autoCheck,
+      existing: false, status: "new", upstreamMetadata: m.upstreamMetadata || null, match: m.match || null,
+    });
+  }
+  if (fetched) providerCandidateChecks.clear();
+  providerModelItems.value = next;
+  providerForm.modelsText = modelsTextFromFetched(providerCheckedItems.value);
+  return incoming.size;
+}
+watch(() => [providerForm.baseUrl, providerForm.protocol, providerForm.apiKey], () => {
+  if (!providerDialog.value) return;
+  invalidateProviderFetch();
+  // Retire the last result on the first edit, even if the next request fails or never starts.
+  if (!providerFetchHint.value) return;
+  providerFetchHint.value = "";
+  replaceProviderCandidates(null);
+  ensureProviderNewPrimary();
+}, {flush: "sync"});
 async function hydrateProviderItemMatches() {
+  const seq = providerFetchSeq;
   const pending = providerModelItems.value.filter((item) => !item.existing && !item.match);
   if (!pending.length || !modelsDev.value?.available) return;
   try {
     const data = okOrThrow(await Api.modelsDevMatch({ modelIds: pending.map((item) => item.id) }));
+    if (seq !== providerFetchSeq || !providerDialog.value) return;
     const byId = new Map((data.items || []).map((entry) => [entry.modelId, entry]));
     for (const item of pending) {
       const matched = byId.get(item.id);
@@ -1367,66 +1480,21 @@ async function fetchProviderModels() {
     }));
     if (!current()) return;
     const fetched = Array.isArray(data.models) ? data.models : [];
+    const autoCheck = providerMode.value === "create" && fetched.length <= 15;
+    const added = replaceProviderCandidates(fetched, autoCheck);
     if (providerMode.value === "create") {
-      const autoCheck = fetched.length <= 15;
-      providerModelItems.value = fetched.map((m) => ({
-        id: m.id,
-        name: m.name || m.id,
-        checked: autoCheck,
-        existing: false,
-        existingBound: false,
-        status: "new",
-        upstreamMetadata: m.upstreamMetadata || null,
-        match: m.match || null,
-      }));
       providerFetchHint.value = autoCheck
-        ? `已获取 ${fetched.length} 个模型（≤15 个已默认全选），保存时将优先采用上游元数据并用目录补全费率。`
+        ? `已获取 ${fetched.length} 个模型（≤15 个时默认勾选新发现的模型），保存时将优先采用上游元数据并用目录补全费率。`
         : `上游返回 ${fetched.length} 个模型（超过 15 个默认不勾选，避免模型列表杂乱），请勾选要用的模型或点「全选」。`;
     } else {
-      const currentModels = selectedProvider.value?.models || [];
-      const existingById = new Map(currentModels.map((m) => [m.id, m]));
-      const fetchedIds = new Set(fetched.map((m) => m.id));
-      const nextItems = [];
-      for (const m of fetched) {
-        if (!existingById.has(m.id)) {
-          nextItems.push({
-            id: m.id,
-            name: m.name || m.id,
-            checked: true,
-            existing: false,
-            existingBound: false,
-            status: "new",
-            upstreamMetadata: m.upstreamMetadata || null,
-            match: m.match || null,
-          });
-        }
-      }
-      for (const m of fetched) {
-        const old = existingById.get(m.id);
-        if (old) {
-          nextItems.push(existingProviderModelRow(old, {
-            name: old.name || m.name || old.id,
-            upstreamMetadata: m.upstreamMetadata || null,
-            match: m.match || null,
-          }));
-        }
-      }
-      for (const old of currentModels) {
-        if (!fetchedIds.has(old.id)) {
-          nextItems.push(existingProviderModelRow(old, {
-            status: "removed",
-          }));
-        }
-      }
-      providerModelItems.value = nextItems;
-      const added = nextItems.filter((x) => x.status === "new").length;
-      const removed = nextItems.filter((x) => x.status === "removed").length;
-      providerFetchHint.value = `已获取 ${fetched.length} 个上游模型：新增 ${added} 个，上游本次未返回 ${removed} 个，已保留。`;
+      const removed = providerModelItems.value.filter((x) => x.status === "removed").length;
+      providerFetchHint.value = added
+        ? `已获取 ${fetched.length} 个上游模型：${added} 个新模型排在末尾（首次出现默认不勾选，重复获取保留勾选状态），原有模型顺序与规格不变${removed ? `；${removed} 个模型上游本次未返回，已保留` : ""}。`
+        : `已获取 ${fetched.length} 个上游模型：没有新模型，原有模型顺序保持不变${removed ? `（${removed} 个上游本次未返回，已保留）` : ""}。`;
     }
-    providerForm.modelsText = modelsTextFromFetched(providerCheckedItems.value);
     providerTextMode.value = false;
     ensureProviderNewPrimary();
-    ElMessage.success(`已获取 ${data.count || 0} 个模型`);
+    ElMessage.success(`已获取 ${data.count ?? fetched.length} 个模型`);
   } catch (error) {
     if (current()) ElMessage.error(apiError(error));
   } finally {
@@ -1794,9 +1862,10 @@ async function syncModelFromModelsDev(row, source = row?.modelsDev?.bound ? { pr
     openEditModel(row);
     return;
   }
+  const provider = selectedName.value;
   modelsDevSyncing.value = true;
   try {
-    const preview = okOrThrow(await Api.previewChannelModelModelsDev(selectedName.value, row.id, source));
+    const preview = okOrThrow(await Api.previewChannelModelModelsDev(provider, row.id, source));
     await ElMessageBox.confirm(
       modelsDevPreviewNode(preview),
       "应用元数据",
@@ -1804,7 +1873,7 @@ async function syncModelFromModelsDev(row, source = row?.modelsDev?.bound ? { pr
     );
     const metadataSha256 = String(preview.metadataSha256 || "").trim();
     if (!metadataSha256) throw new Error("元数据预览缺少版本标识，请重新预览");
-    okOrThrow(await Api.syncChannelModelModelsDev(selectedName.value, row.id, { ...source, metadataSha256 }));
+    okOrThrow(await Api.syncChannelModelModelsDev(provider, row.id, { ...source, metadataSha256 }));
     modelDialog.value = false;
     await loadList(selectedName.value);
     ElMessage.success("元数据已同步");
@@ -1825,10 +1894,17 @@ async function saveModel() {
   try {
     const validated = validateModelForm();
     const body = modelPayload(validated);
+    const provider = selectedName.value;
+    if (props.desktopSettings) {
+      Object.assign(body, desktopFields.value.validate());
+      body.id = body.id.trim();
+      if (selectedProvider.value?.models.some(m => m.id === body.id && m.id !== modelForm.oldId)) throw new Error('当前渠道已有此模型 ID');
+    }
     if (modelMode.value === "create") okOrThrow(await Api.createChannelModel(selectedName.value, body));
     else okOrThrow(await Api.updateChannelModel(selectedName.value, modelForm.oldId, body));
     modelDialog.value = false;
     await loadList(selectedName.value);
+    if (props.desktopSettings) desktopWorkspace.value?.saved(provider, body.id);
     ElMessage.success("模型已保存");
   } catch (error) { ElMessage.error(apiError(error)); }
   finally { modelSaving.value = false; }
@@ -1851,6 +1927,7 @@ async function confirmSetDefaultThinkingLevel(row, rawLevel) {
   if (!selectedName.value || !row?.id || !level || !supportedLevels.includes(level) || isDefaultThinkingLevel(row, level)) return;
 
   const key = defaultThinkingUpdateKey(row);
+  const provider = selectedName.value;
   if (defaultThinkingUpdating[key]) return;
   defaultThinkingUpdating[key] = true;
   try {
@@ -1859,7 +1936,7 @@ async function confirmSetDefaultThinkingLevel(row, rawLevel) {
       "确认默认思考档位",
       { type: "warning", confirmButtonText: "设为默认", cancelButtonText: "取消" },
     );
-    okOrThrow(await Api.updateChannelModel(selectedName.value, row.id, { defaultThinkingLevel: level }));
+    okOrThrow(await Api.updateChannelModel(provider, row.id, { defaultThinkingLevel: level }));
     await loadList(selectedName.value);
     ElMessage.success(`已将默认思考档位设为「${thinkingLevelLabel(level)}」`);
   } catch (error) {
@@ -1869,24 +1946,29 @@ async function confirmSetDefaultThinkingLevel(row, rawLevel) {
   }
 }
 async function removeModel(row) {
+  const provider = selectedName.value;
   await ElMessageBox.confirm(
     `确认删除模型「${row.fullname}」？这个操作会修改渠道配置。`,
     "确认删除模型",
     { type: "warning", confirmButtonText: "确认删除", cancelButtonText: "取消" },
   );
   try {
-    okOrThrow(await Api.deleteChannelModel(selectedName.value, row.id));
+    okOrThrow(await Api.deleteChannelModel(provider, row.id));
     await loadList(selectedName.value);
     ElMessage.success("模型已删除");
   } catch (error) { ElMessage.error(apiError(error)); }
 }
 async function setPrimary(row) {
-  try { okOrThrow(await Api.setPrimaryModel(row.fullname)); await loadList(selectedName.value); ElMessage.success("主力模型已更新"); }
+  try { okOrThrow(await Api.setPrimaryModel(row.fullname)); await loadList(selectedName.value); ElMessage.success(props.desktopSettings ? "全局默认模型已更新" : "主力模型已更新"); }
   catch (error) { ElMessage.error(apiError(error)); }
 }
 async function confirmSetPrimary(row) {
   if (row?.primary) return;
-  await ElMessageBox.confirm(`将「${modelDisplayName(row)}」设为主力模型？`, "确认设置主力", { type: "warning", confirmButtonText: "设为主力", cancelButtonText: "取消" });
+  if (props.desktopSettings) {
+    await ElMessageBox.confirm(`将「${row.fullname}」设为全局默认模型？`, "确认设置全局默认模型", { type: "warning", confirmButtonText: "设为全局默认", cancelButtonText: "取消" });
+  } else {
+    await ElMessageBox.confirm(`将「${modelDisplayName(row)}」设为主力模型？`, "确认设置主力", { type: "warning", confirmButtonText: "设为主力", cancelButtonText: "取消" });
+  }
   await setPrimary(row);
 }
 
@@ -1903,7 +1985,8 @@ async function testModel(row) {
     const data = okOrThrow(await Api.testChannelModel(selectedName.value, row.id));
     testTitle.value = `模型测试：${row.fullname}`;
     testResults.value = data.result ? [data.result] : [];
-    testDialog.value = true;
+    if (props.desktopSettings) desktopProbe.results = testResults.value;
+    else testDialog.value = true;
     ElMessage[data.result?.ok ? 'success' : 'warning'](data.result?.ok ? '模型测试通过' : '模型测试返回异常');
   } catch (error) { ElMessage.error(apiError(error)); }
   finally { testing[key] = false; }
@@ -1918,7 +2001,9 @@ function scheduleChannelTestPoll(provider, jobUuid, key) {
   channelTestPollers.set(key, window.setTimeout(async () => {
     try {
       const data = okOrThrow(await Api.channelTestStatus(provider, jobUuid));
+      if (disposed) return;
       testResults.value = data.results || [];
+      if (props.desktopSettings) desktopProbe.results = testResults.value;
       const done = data.status === "completed" || data.status === "failed" || data.status === "cancelled";
       if (!done) {
         scheduleChannelTestPoll(provider, jobUuid, key);
@@ -1926,10 +2011,12 @@ function scheduleChannelTestPoll(provider, jobUuid, key) {
       }
       testing[key] = false;
       clearChannelTestPoller(key);
+      if (props.desktopSettings) desktopProbe.running = false;
       ElMessage[data.okAll ? 'success' : 'warning'](data.okAll ? '渠道全部模型测试通过' : '渠道测试存在异常');
     } catch (error) {
       testing[key] = false;
       clearChannelTestPoller(key);
+      if (props.desktopSettings) Object.assign(desktopProbe, { running: false, error: apiError(error) });
       ElMessage.error(apiError(error));
     }
   }, 1200));
@@ -1944,7 +2031,9 @@ async function testChannel() {
     const data = okOrThrow(await Api.testChannel(provider));
     testTitle.value = `渠道测试：${provider}`;
     testResults.value = [];
-    testDialog.value = true;
+    if (disposed) return;
+    if (props.desktopSettings) desktopProbe.total = data.total || desktopProbe.total;
+    else testDialog.value = true;
     ElMessage.success(`渠道测试已开始（0/${data.total || 0}）`);
     scheduleChannelTestPoll(provider, data.jobUuid, key);
   } catch (error) {
@@ -1965,13 +2054,211 @@ async function persistModelOrder() {
   try { okOrThrow(await Api.reorderChannelModels(selectedName.value, models.map((m) => m.id))); await loadList(selectedName.value); }
   catch (error) { ElMessage.error(apiError(error)); await loadList(selectedName.value); }
 }
+// Independent desktop settings reuse the same API, payloads, validation and
+// dialogs. The grid owns browsing state; actions use the exact provider/model
+// that launched them, including a nonselected group's context menu.
+const desktopFormat = {
+  num: fmtNum, money: fmtMoney, compact: fmtCompact, rate: successRate, tokens: tokenTotals, tps: fmtTps,
+  protocol: protocolLabel, tiers: modelTiers, placeholder: isPlaceholderDefaultModel, modalities: formatModalities,
+  cost: formatCost, level: thinkingLevelLabel, isDefault: isDefaultThinkingLevel, thinkingBusy: isDefaultThinkingUpdating,
+};
+const desktopDialog = computed(() => providerDialog.value || modelDialog.value || batchModelsDevDialog.value);
+const desktopSaving = computed(() => modelSaving.value || providerSaving.value || batchModelsDevSyncing.value);
+const desktopBusy = computed(() => loading.value || desktopSaving.value || desktopActionPending.value);
+const desktopDialogAttrs = computed(() => props.desktopSettings ? {
+  appendToBody: false, modalClass: 'cw-overlay', lockScroll: false, destroyOnClose: true,
+  closeOnClickModal: false, beforeClose: closeDesktopDialog, onClosed: () => desktopWorkspace.value?.restoreFocus(),
+} : {});
+function desktopSelect(provider) {
+  if (desktopDialog.value) return;
+  selectedName.value = provider?.name || '';
+  detail.value = provider ? { provider: markRaw(provider) } : null;
+}
+async function loadDesktopChannels() {
+  const request = ++desktopRead;
+  const current = () => !disposed && request === desktopRead;
+  loading.value = true;
+  desktopError.value = '';
+  try {
+    const data = okOrThrow(await Api.channels());
+    if (!current()) return;
+    overview.value = data.overview || { stats: {} };
+    primaryModel.value = data.primaryModel || '';
+    if (data.modelsDev) modelsDev.value = data.modelsDev;
+    await readChannelGroups(items(data), primaryModel.value, current, snapshot => {
+      // Desktop snapshots are immutable. Do not deeply proxy thousands of price tables.
+      providers.value = markRaw(snapshot);
+      loading.value = false;
+    });
+  } catch (error) {
+    if (!current()) return;
+    desktopError.value = apiError(error);
+    ElMessage.error(desktopError.value);
+  } finally { if (current()) loading.value = false; }
+}
+let desktopDraft = '';
+function draftText() {
+  if (providerDialog.value) return JSON.stringify([providerForm, providerModelItems.value.map(m => [m.id, m.name, m.checked]), providerNewPrimary.value]);
+  if (modelDialog.value) return JSON.stringify([modelForm, desktopFast]);
+  return '';
+}
+function hasDesktopEdits() {
+  return (modelDialog.value || providerDialog.value) && desktopDraft && desktopDraft !== draftText();
+}
+function guardDesktopUnload(event) {
+  if (hasDesktopEdits()) event.preventDefault();
+}
+async function closeDesktopDialog(done) {
+  if (desktopSaving.value) return;
+  if (hasDesktopEdits()) {
+    try {
+      await ElMessageBox.confirm('尚未保存的表单内容将丢失。', '放弃本次编辑？', { type:'warning', confirmButtonText:'放弃编辑', cancelButtonText:'继续编辑' });
+    } catch { return; }
+  }
+  if (done) done();
+  else providerDialog.value = modelDialog.value = batchModelsDevDialog.value = false;
+}
+async function saveDesktopProvider() {
+  const name = providerForm.name.trim();
+  const rows = providerTextMode.value ? parseModelsTextLocal(providerForm.modelsText) : providerCheckedItems.value;
+  if (providerMode.value === 'edit' && rows.length) {
+    const keep = new Set(rows.map(m => m.id));
+    const removed = selectedProvider.value.models.filter(m => !keep.has(m.id));
+    if (removed.length) {
+      try {
+        await ElMessageBox.confirm(`将移除 ${removed.length} 个模型：${removed.slice(0,3).map(m => m.id).join('、')}${removed.length > 3 ? ' 等' : ''}。`,
+          '确认移除未选模型？', { type:'warning', confirmButtonText:'保存并移除', cancelButtonText:'取消' });
+      } catch { return; }
+    }
+  }
+  await saveProvider();
+  if (!providerDialog.value) desktopWorkspace.value?.saved(name);
+}
+async function runDesktopAction(action, provider, row, value) {
+  if (desktopDialog.value || desktopBusy.value) return;
+  if (provider && (!providers.value.includes(provider) || provider.pending || provider.readError || (row && !provider.models.includes(row)))) {
+    ElMessage.warning('渠道已变化或尚未就绪，请重新选择');
+    return;
+  }
+  if (provider) desktopSelect(provider);
+  if (action === 'probe' || action === 'test-channel') {
+    if (desktopProbe.running) return;
+    Object.assign(desktopProbe, { title: row?.fullname || provider.name, visible: true, running: true, total: row ? 1 : provider.models.length, results: [], error: '' });
+    if (row) await testModel(row); else await testChannel();
+    if (row || !testing[`channel:${provider.name}`]) {
+      desktopProbe.running = false;
+      if (!desktopProbe.results.length) desktopProbe.error = '未获得测试结果';
+    }
+    return;
+  }
+  desktopActionPending.value = true;
+  desktopDraft = '';
+  try {
+    switch (action) {
+      case 'new-channel': openCreateProvider(); break;
+      case 'edit-channel': case 'pull': openEditProvider(); break;
+      case 'delete-channel': if (!provider.primary) await removeProvider(); break;
+      case 'new-model': openCreateModel(); break;
+      case 'edit-model': case 'sync':
+        if (action === 'sync' && row.modelsDev?.bound) await syncModelFromModelsDev(row);
+        else {
+          openEditModel(row);
+          modelForm.cost = cloneCostTable(row.cost);
+        }
+        break;
+      case 'batch': void openModelsDevBatch(); break;
+      case 'copy': await copyModelMetadata(row); break;
+      case 'paste': if (canPasteMetadataTo(row)) await pasteCopiedMetadataToModel(row); break;
+      case 'delete-model': if (!row.primary) await removeModel(row); break;
+      case 'primary': if (provider.enabled) await confirmSetPrimary(row); break;
+      case 'level': await confirmSetDefaultThinkingLevel(row, value); break;
+      case 'refresh': await loadList(); break;
+      case 'catalog': await refreshModelsDev(); await loadList(); break;
+      case 'reorder':
+        if (provider) okOrThrow(await Api.reorderChannelModels(provider.name, value));
+        else okOrThrow(await Api.reorderChannels(value));
+        await loadList();
+        break;
+    }
+    if (modelDialog.value || providerDialog.value) {
+      await nextTick();
+      desktopDraft = draftText();
+      if (action === 'pull') {
+        void fetchProviderModels();
+        desktopHost.value?.querySelector('.provider-model-toolbar')?.scrollIntoView({block:'start'});
+      }
+    }
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(apiError(error));
+  } finally { desktopActionPending.value = false; }
+}
+if (props.desktopSettings) {
+  // Keep the actual draft (including invalid JSON text) here, not inside an
+  // active focus trap or a teleported select panel on a hidden settings tab.
+  let dialogScroll = 0, focusIndex = -1;
+  const fields = body => [...body.querySelectorAll('input,textarea,select')];
+  function rememberDialog(event) {
+    if (!desktopActive.value || !desktopDialog.value) return;
+    const body = event.target.closest('.channels-dialog .el-dialog__body');
+    if (!body) return;
+    dialogScroll = body.scrollTop;
+    if (event.type === 'focusin') focusIndex = fields(body).indexOf(event.target);
+  }
+  watch(desktopDialog, () => { dialogScroll = 0; focusIndex = -1; });
+  onMounted(() => {
+    desktopHost.value.addEventListener('scroll', rememberDialog, true);
+    desktopHost.value.addEventListener('focusin', rememberDialog);
+  });
+  onBeforeUnmount(() => {
+    desktopHost.value?.removeEventListener('scroll', rememberDialog, true);
+    desktopHost.value?.removeEventListener('focusin', rememberDialog);
+  });
+  onDeactivated(() => { desktopActive.value = false; });
+  onActivated(async () => {
+    desktopActive.value = true;
+    if (!desktopDialog.value) return;
+    await nextTick();
+    requestAnimationFrame(() => {
+      const body = desktopHost.value?.querySelector('.channels-dialog .el-dialog__body');
+      if (!body || !desktopActive.value) return;
+      body.scrollTop = dialogScroll;
+      fields(body)[focusIndex]?.focus({ preventScroll:true });
+    });
+  });
+  // null means legacy Fast; an explicitly empty overlay is different from null.
+  watch([modelDialog, () => modelForm.fastRequest], ([open, request]) => {
+    if (!open) return;
+    desktopFast.body = request ? JSON.stringify(request.body || {}, null, 2) : '';
+    desktopFast.headers = request ? JSON.stringify(request.headers || {}, null, 2) : '';
+  });
+  watch(batchModelsDevDialog, open => {
+    if (open) return;
+    ++batchSession;
+    ++batchModelsDevPreviewRequest;
+    batchModelsDevLoading.value = false;
+  });
+  watch(modelDialog, open => {
+    if (!open) cancelModelMatch();
+    ++modelCatalogSearchSeq;
+    modelCatalogSearching.value = false;
+    modelCatalogResults.value = [];
+  });
+}
 onMounted(() => {
+  if (props.desktopSettings) {
+    window.addEventListener('beforeunload', guardDesktopUnload);
+    void loadList();
+    return;
+  }
   void loadModelsDevProviders(); void loadList();
   window.addEventListener('resize', scheduleModelSearchViewport);
   window.visualViewport?.addEventListener('resize', scheduleModelSearchViewport);
   window.visualViewport?.addEventListener('scroll', scheduleModelSearchViewport);
 });
 onBeforeUnmount(() => {
+  disposed = true;
+  if (props.desktopSettings) window.removeEventListener('beforeunload', guardDesktopUnload);
+  ++desktopRead;
   invalidateProviderFetch();
   window.removeEventListener('resize', scheduleModelSearchViewport);
   window.visualViewport?.removeEventListener('resize', scheduleModelSearchViewport);
@@ -1987,7 +2274,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="channels-view settings-ui h-full flex flex-col bg-macbg" :class="{'is-model-search': modelSearchMode}" v-loading="loading">
+  <div ref="desktopHost" class="channels-view settings-ui h-full flex flex-col bg-macbg" :class="{'is-model-search': modelSearchMode, 'channels-window':props.desktopSettings}" v-loading="loading">
+    <component v-if="props.desktopSettings" :is="DesktopChannels" ref="desktopWorkspace"
+      :providers="providers" :primary="primaryModel" :overview="overviewStats" :catalog="modelsDev" :refreshing="modelsDevRefreshing"
+      :format="desktopFormat" :run="runDesktopAction" :busy="desktopBusy" :dialog="desktopDialog" :error="desktopError" :probe="desktopProbe"
+      :copied="copiedModelMetadataSource" @select="desktopSelect" @dismiss-probe="desktopProbe.visible = false" />
+    <template v-else>
     <header class="settings-page-header channels-header h-14 shrink-0 flex items-center justify-between px-3 sm:px-6 border-b border-macborder bg-ob-surface/75 backdrop-blur">
       <div class="channels-heading flex items-center gap-2 min-w-0">
         <h1 class="text-base font-semibold whitespace-nowrap">渠道管理</h1>
@@ -1995,7 +2287,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="channels-mobile-header-actions mobile-channel-only">
         <button type="button" class="channel-quiet-control text-xs" :class="{ 'is-selected': channelOverviewOpen }" :aria-expanded="channelOverviewOpen" aria-controls="channels-cumulative-stats" @click="channelOverviewOpen = !channelOverviewOpen">统计</button>
-        <button type="button" class="channel-quiet-control text-xs" :class="{ 'is-selected': channelToolsOpen }" :aria-expanded="channelToolsOpen" aria-controls="channels-management-tools" @click="channelToolsOpen = !channelToolsOpen">管理<svg class="channel-chevron" :class="{ 'is-open': channelToolsOpen }" viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 6.5 2.5 2.5 2.5-2.5" /></svg></button>
+        <button type="button" class="channel-quiet-control text-xs" :class="{ 'is-selected': channelToolsOpen }" :aria-expanded="channelToolsOpen" aria-controls="channels-management-tools" @click="channelToolsOpen = !channelToolsOpen">管理<ChevronDown class="channel-chevron ob-action-icon" :class="{ 'is-open': channelToolsOpen }" aria-hidden="true" /></button>
       </div>
       <div id="channels-management-tools" class="channels-toolbar flex items-center gap-1.5 sm:gap-2 shrink-0" :class="{ 'is-open': channelToolsOpen }">
         <!-- 元数据状态与刷新一体化：去歧义，状态清晰 -->
@@ -2008,7 +2300,7 @@ onBeforeUnmount(() => {
         >
           <span class="inline-block w-1.5 h-1.5 rounded-full" :class="modelsDev.available ? 'bg-ob-success' : 'bg-ob-muted'"></span>
           <span>元数据 · {{ modelsDevStatusText }}</span>
-          <span :class="{ 'animate-spin': modelsDevRefreshing }" class="text-ob-muted font-bold">↻</span>
+          <RefreshCw class="ob-action-icon" :class="{ 'animate-spin': modelsDevRefreshing }" aria-hidden="true" />
         </button>
         <!-- 刷新渠道数据按钮：带明确文字 -->
         <button
@@ -2018,43 +2310,43 @@ onBeforeUnmount(() => {
           title="重新加载渠道配置与调用统计"
           @click="loadList()"
         >
-          <span :class="{ 'animate-spin': loading }">↻</span>
+          <RefreshCw class="ob-action-icon" :class="{ 'animate-spin': loading }" aria-hidden="true" />
           <span class="channels-refresh-label hidden sm:inline">刷新渠道</span>
         </button>
         <!-- 添加渠道主按钮 -->
-        <button class="channels-add mac-toolbar-button mac-primary-button" @click="openCreateProvider">＋ 添加渠道</button>
+        <button class="channels-add mac-toolbar-button mac-primary-button" @click="openCreateProvider"><Plus class="ob-action-icon" aria-hidden="true" />添加渠道</button>
       </div>
     </header>
 
     <!-- 累计统计概览：扁平精简单行条，高度仅38px，极大释放主视区空间 -->
-    <section id="channels-cumulative-stats" class="channels-overview px-3 sm:px-6 pt-3 shrink-0" :class="{ 'is-open': channelOverviewOpen }" aria-label="渠道累计统计">
+    <section id="channels-cumulative-stats" class="channels-overview px-3 sm:px-6 shrink-0" :class="{ 'is-open': channelOverviewOpen }" aria-label="渠道累计统计">
       <div class="channels-overview-panel mac-panel mac-shadow px-3 sm:px-4 py-2 flex items-center justify-between gap-3 overflow-x-auto text-xs scrollbar-none bg-ob-surface/80">
         <div class="channels-overview-grid flex items-center gap-4 sm:gap-7 shrink-0 divide-x divide-ob-border/80">
           <div class="flex items-center gap-2">
-            <span class="text-macsub text-[11px]">模型总数</span>
+            <span class="text-macsub text-xs">模型总数</span>
             <strong class="font-semibold text-ob-strong">{{ fmtNum(totalModels) }}</strong>
           </div>
           <div class="flex items-center gap-2 pl-4 sm:pl-7">
-            <span class="text-macsub text-[11px]">调用质量</span>
+            <span class="text-macsub text-xs">调用质量</span>
             <strong class="font-semibold text-ob-strong">{{ successRate(overviewStats) }}</strong>
-            <span class="text-ob-muted text-[11px]">({{ fmtNum(overviewStats.calls || 0) }}次)</span>
+            <span class="text-ob-muted text-xs">({{ fmtNum(overviewStats.calls || 0) }}次)</span>
           </div>
           <div class="flex items-center gap-2 pl-4 sm:pl-7">
-            <span class="text-macsub text-[11px]">Tokens</span>
+            <span class="text-macsub text-xs">Tokens</span>
             <strong class="font-semibold text-ob-strong" :title="overviewCards[1]?.total?.title">{{ overviewCards[1]?.total?.compact || '0' }}</strong>
-            <span class="text-ob-muted text-[11px] hidden sm:inline">(入 {{ overviewCards[1]?.input?.compact }} · 缓 {{ overviewCards[1]?.pct }})</span>
+            <span class="text-ob-muted text-xs hidden sm:inline">(入 {{ overviewCards[1]?.input?.compact }} · 缓 {{ overviewCards[1]?.pct }})</span>
           </div>
           <div class="flex items-center gap-2 pl-4 sm:pl-7">
-            <span class="text-macsub text-[11px]">吞吐速度</span>
+            <span class="text-macsub text-xs">吞吐速度</span>
             <strong class="font-semibold text-ob-strong">{{ fmtTps(overviewStats.avg_tps) }}</strong>
-            <span class="text-ob-muted text-[11px] hidden sm:inline">(峰值 {{ fmtTps(overviewStats.peak_tps) }})</span>
+            <span class="text-ob-muted text-xs hidden sm:inline">(峰值 {{ fmtTps(overviewStats.peak_tps) }})</span>
           </div>
           <div class="flex items-center gap-2 pl-4 sm:pl-7">
-            <span class="text-macsub text-[11px]">总花费</span>
+            <span class="text-macsub text-xs">总花费</span>
             <strong class="font-semibold text-ob-success">{{ fmtMoney(overviewStats.cost_usd) }}</strong>
           </div>
         </div>
-        <div class="text-[11px] text-ob-muted shrink-0 hidden lg:block">全渠道累计</div>
+        <div class="text-xs text-ob-muted shrink-0 hidden lg:block">全渠道累计</div>
       </div>
     </section>
 
@@ -2075,22 +2367,22 @@ onBeforeUnmount(() => {
 
         <span v-if="!p.enabled" class="role-badge-dot is-muted" title="停用">停</span>
       </button>
-      <button class="mobile-channel-pill-add" title="添加渠道" @click="openCreateProvider">＋ 渠道</button>
+      <button class="mobile-channel-pill-add" title="添加渠道" aria-label="添加渠道" @click="openCreateProvider"><Plus class="ob-action-icon" aria-hidden="true" />渠道</button>
     </div>
 
     <!-- 主工作区 -->
-    <div class="channels-workspace flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[280px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)] gap-4 p-3 sm:p-4 lg:p-6 pb-6">
+    <div class="channels-workspace flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[248px_minmax(0,1fr)] xl:grid-cols-[270px_minmax(0,1fr)] gap-4 p-3 sm:p-4 lg:px-6 pb-6">
       <!-- 左侧渠道列表 -->
       <aside class="mac-panel mac-shadow min-h-0 overflow-hidden hidden lg:flex flex-col">
         <div class="p-3 border-b border-macborder/70 flex items-center justify-between text-xs font-semibold text-ob-text bg-ob-surface/50">
           <span>渠道列表 ({{ providers.length }})</span>
-          <span class="text-[11px] font-normal text-ob-muted">拖动排序</span>
+          <span class="text-xs font-normal text-ob-muted">拖动排序</span>
         </div>
         <div v-if="!providers.length" class="flex-1 min-h-0 p-6 text-center text-sm text-macsub">暂无渠道</div>
         <draggable v-else :list="providers" item-key="name" handle=".drag-handle" ghost-class="drag-ghost" class="channel-list-scroll" @end="persistProviderOrder">
           <template #item="{ element: p }">
             <div class="provider-row mb-1 rounded-xl transition-colors" :class="selectedName === p.name ? 'is-active' : ''">
-              <button class="drag-handle" title="拖动排序">⋮⋮</button>
+              <button class="drag-handle" title="拖动排序" aria-label="拖动排序"><GripVertical class="ob-action-icon" aria-hidden="true" /></button>
               <button class="provider-main" @click="loadProvider(p.name)">
                 <span class="provider-avatar" :class="providerTone(p)"><span>{{ providerInitial(p) }}</span></span>
                 <span class="min-w-0 flex-1">
@@ -2100,8 +2392,8 @@ onBeforeUnmount(() => {
                     <span v-if="p.primary" class="mini-chip is-highlight-primary">主力</span>
 
                   </span>
-                  <span class="mt-0.5 block truncate text-[11px] text-ob-subtle">{{ protocolLabel(p.protocol) }} · {{ p.modelCount }} 模型</span>
-                  <span class="mt-1 flex items-center justify-between gap-2 text-[11px] text-ob-muted">
+                  <span class="mt-0.5 block truncate text-xs text-ob-subtle">{{ protocolLabel(p.protocol) }} · {{ p.modelCount }} 模型</span>
+                  <span class="mt-1 flex items-center justify-between gap-2 text-xs text-ob-muted">
                     <span>{{ p.stats?.calls || 0 }} 调用 · {{ successRate(p.stats) }}</span>
                     <span>{{ fmtMoney(p.stats?.cost_usd) }}</span>
                   </span>
@@ -2118,7 +2410,7 @@ onBeforeUnmount(() => {
           选择渠道查看详情
           <div class="channel-empty-actions mobile-channel-only">
             <select v-if="providers.length" class="mac-input" aria-label="切换渠道" :value="selectedName" @change="loadProvider($event.target.value)"><option value="" disabled>选择渠道</option><option v-for="p in providers" :key="p.name" :value="p.name">{{ p.name }}{{ !p.enabled ? '（停用）' : '' }}</option></select>
-            <button class="mac-small-button mac-primary-button" @click="openCreateProvider">＋ 添加渠道</button>
+            <button class="mac-small-button mac-primary-button" @click="openCreateProvider"><Plus class="ob-action-icon" aria-hidden="true" />添加渠道</button>
           </div>
         </div>
         <div v-else ref="channelDetailStack" class="channel-detail-stack h-full min-h-0 flex flex-col gap-3 sm:gap-4">
@@ -2128,17 +2420,17 @@ onBeforeUnmount(() => {
               <div class="min-w-0 flex-1">
                 <div class="channel-identity flex flex-wrap items-center gap-2">
                   <span class="provider-avatar provider-avatar--lg" :class="providerTone(selectedProvider)"><span>{{ providerInitial(selectedProvider) }}</span></span>
-                  <h2 class="channel-desktop-name text-lg font-semibold text-ob-strong">{{ selectedProvider.name }}</h2>
+                  <h2 class="channel-desktop-name text-base font-semibold text-ob-strong break-all">{{ selectedProvider.name }}</h2>
                   <div class="channel-mobile-picker mobile-channel-only">
-                    <span class="text-[11px] text-macsub">当前渠道 · {{ providers.length }}</span>
+                    <span class="text-xs text-macsub">当前渠道 · {{ providers.length }}</span>
                     <label class="channel-provider-select">
                       <select class="text-sm font-semibold" aria-label="切换渠道" :value="selectedName" @change="loadProvider($event.target.value)">
                         <option v-for="p in providers" :key="p.name" :value="p.name">{{ p.name }}{{ !p.enabled ? '（停用）' : '' }}</option>
                       </select>
-                      <svg class="channel-switch-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10m-3-3 3 3-3 3M13 11H3m3-3-3 3 3 3" /></svg>
+                      <ArrowRightLeft class="ob-action-icon channel-switch-icon" aria-hidden="true" />
                     </label>
                   </div>
-                  <button type="button" class="channel-provider-toggle channel-quiet-control mobile-channel-only text-xs" :aria-expanded="providerDetailsOpen" aria-controls="channel-provider-details channel-provider-actions" @click="providerDetailsOpen = !providerDetailsOpen">详情<svg class="channel-chevron" :class="{ 'is-open': providerDetailsOpen }" viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 6.5 2.5 2.5 2.5-2.5" /></svg></button>
+                  <button type="button" class="channel-provider-toggle channel-quiet-control mobile-channel-only text-xs" :aria-expanded="providerDetailsOpen" aria-controls="channel-provider-details channel-provider-actions" @click="providerDetailsOpen = !providerDetailsOpen">详情<ChevronDown class="channel-chevron ob-action-icon" :class="{ 'is-open': providerDetailsOpen }" aria-hidden="true" /></button>
                   <div class="channel-identity-badges">
                     <span class="mini-chip" :class="selectedProvider.enabled ? 'is-enabled' : 'is-muted'">{{ selectedProvider.enabled ? '已启用' : '已停用' }}</span>
                     <span class="mini-chip">{{ protocolLabel(selectedProvider.protocol) }}</span>
@@ -2148,8 +2440,8 @@ onBeforeUnmount(() => {
                 <div id="channel-provider-details" class="channel-provider-details">
                 <!-- URL与Key并排在同一行，告别空旷 -->
                 <div class="channel-connection mt-2.5 grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1 text-xs text-ob-subtle">
-                  <div class="channel-kv truncate"><span>URL</span><code>{{ selectedProvider.baseUrl }}</code></div>
-                  <div class="channel-kv truncate"><span>Key</span><code>{{ selectedProvider.apiKeyMasked || '未配置' }}</code></div>
+                  <div class="channel-kv truncate"><span>URL</span><code :title="selectedProvider.baseUrl">{{ selectedProvider.baseUrl }}</code></div>
+                  <div class="channel-kv truncate"><span>Key</span><code :title="selectedProvider.apiKeyMasked">{{ selectedProvider.apiKeyMasked || '未配置' }}</code></div>
                 </div>
                 <!-- 渠道统计4块完全等高对齐 -->
                 <div class="metric-strip provider-metrics mt-3">
@@ -2177,9 +2469,9 @@ onBeforeUnmount(() => {
               </div>
               </div>
               <div id="channel-provider-actions" class="channel-actions flex flex-wrap sm:flex-nowrap justify-start sm:justify-end gap-2 shrink-0 pt-1">
-                <button class="mac-small-button" :disabled="testing[`channel:${selectedName}`]" @click="testChannel">{{ testing[`channel:${selectedName}`] ? '测试中…' : '⚡ 测试渠道' }}</button>
-                <button class="mac-small-button" @click="openEditProvider">编辑</button>
-                <button class="mac-small-button is-danger" @click="removeProvider">删除</button>
+                <button class="mac-small-button" :disabled="testing[`channel:${selectedName}`]" @click="testChannel"><Zap class="ob-action-icon" aria-hidden="true" />{{ testing[`channel:${selectedName}`] ? '测试中…' : '测试渠道' }}</button>
+                <button class="mac-small-button" @click="openEditProvider"><SquarePen class="ob-action-icon" aria-hidden="true" />编辑</button>
+                <button class="mac-small-button is-danger" @click="removeProvider"><Trash2 class="ob-action-icon" aria-hidden="true" />删除</button>
               </div>
             </div>
           </div>
@@ -2193,7 +2485,7 @@ onBeforeUnmount(() => {
             <div class="channel-models-header flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-macborder px-4 sm:px-5 py-3 shrink-0">
               <div class="channel-models-heading flex items-center gap-2.5 flex-wrap">
                 <div class="channel-models-title">
-                  <h3 class="text-sm font-semibold whitespace-nowrap">模型列表</h3>
+                  <h3 class="text-base font-semibold whitespace-nowrap">模型列表</h3>
                   <span class="mini-chip">{{ (selectedProvider.models || []).length }} 个模型</span>
                 </div>
                 <div class="channel-model-search relative min-w-[140px] sm:min-w-[190px]">
@@ -2206,28 +2498,28 @@ onBeforeUnmount(() => {
                     placeholder="搜索模型 ID / 名称…"
                     aria-label="搜索模型 ID / 名称"
                   />
-                  <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-ob-muted text-[11px] pointer-events-none"><span class="channel-desktop-search-icon">🔍</span><svg class="channel-search-icon mobile-channel-only" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.2" /><path d="m10 10 3.5 3.5" /></svg></span>
+                  <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-ob-muted text-xs pointer-events-none"><Search class="ob-action-icon" aria-hidden="true" /></span>
                   <button
                     v-if="modelSearchQuery"
                     aria-label="清空模型搜索"
                     class="absolute right-2 top-1/2 -translate-y-1/2 text-ob-muted hover:text-ob-subtle text-xs px-1"
                     @click="modelSearchQuery = ''"
-                  >×</button>
+                  ><X class="ob-action-icon" aria-hidden="true" /></button>
                 </div>
               </div>
               <div class="channel-models-actions flex items-center gap-2 flex-wrap">
-                <button class="channel-batch-sync mac-small-button" :class="{ 'is-highlight-sync': unboundModels.length }" :disabled="!modelsDev.available || batchModelsDevLoading" title="一键补全或批量同步元数据" aria-label="批量同步元数据" @click="openModelsDevBatch"><span class="channel-batch-desktop-label">{{ batchModelsDevLoading ? '匹配中…' : (unboundModels.length ? `一键补全元数据 (${unboundModels.length})` : '批量同步元数据') }}</span><span class="mobile-channel-only">{{ batchModelsDevLoading ? '匹配中…' : (unboundModels.length ? `补全元数据 (${unboundModels.length})` : '同步元数据') }}</span></button>
+                <button class="channel-batch-sync mac-small-button" :class="{ 'is-highlight-sync': unboundModels.length }" :disabled="!modelsDev.available || batchModelsDevLoading" title="一键补全或批量同步元数据" aria-label="批量同步元数据" @click="openModelsDevBatch"><RefreshCw class="ob-action-icon" aria-hidden="true" /><span class="channel-batch-desktop-label">{{ batchModelsDevLoading ? '匹配中…' : (unboundModels.length ? `一键补全元数据 (${unboundModels.length})` : '批量同步元数据') }}</span><span class="mobile-channel-only">{{ batchModelsDevLoading ? '匹配中…' : (unboundModels.length ? `补全元数据 (${unboundModels.length})` : '同步元数据') }}</span></button>
 
-                <button class="mac-small-button mac-primary-button" @click="openCreateModel">＋ 添加模型</button>
+                <button class="mac-small-button mac-primary-button" @click="openCreateModel"><Plus class="ob-action-icon" aria-hidden="true" />添加模型</button>
               </div>
             </div>
 
             <div v-if="placeholderDefaultModels.length && modelsDev.available" class="default-spec-banner">
               <span class="default-spec-banner-text">当前有 <strong>{{ placeholderDefaultModels.length }}</strong> 个模型正在使用默认规格（128K / 8.2K），可能影响长上下文与计费显示。</span>
-              <button type="button" class="default-spec-banner-btn" :disabled="batchModelsDevLoading" @click="openModelsDevBatch">去一键补全 →</button>
+              <button type="button" class="default-spec-banner-btn" :disabled="batchModelsDevLoading" @click="openModelsDevBatch">去一键补全<ArrowRight class="ob-action-icon" aria-hidden="true" /></button>
             </div>
 
-            <div v-if="!(selectedProvider.models || []).length" class="channel-model-empty flex-1 min-h-0 p-8 text-center text-sm text-macsub">该渠道暂无模型，点击右上角「＋ 添加模型」添加。</div>
+            <div v-if="!(selectedProvider.models || []).length" class="channel-model-empty flex-1 min-h-0 p-8 text-center text-sm text-macsub">该渠道暂无模型，点击右上角「添加模型」添加。</div>
             <div v-else-if="!filteredModels.length" class="channel-model-empty flex-1 min-h-0 p-8 text-center text-sm text-macsub">未找到匹配「{{ modelSearchQuery }}」的模型</div>
             <draggable
               v-else
@@ -2252,7 +2544,7 @@ onBeforeUnmount(() => {
                 <article class="model-card" :data-ob-key="'model:' + (row.fullname || `${selectedName}/${row.id}`)" :class="{ 'is-primary-card': row.primary }">
                   <!-- 1. 头部：把手 + 显示名与ID同行 + 状态药丸 -->
                   <div class="model-head">
-                    <button type="button" class="model-drag" :disabled="Boolean(modelSearchQuery)" :aria-label="`拖动排序：${modelDisplayName(row)}`" :title="modelSearchQuery ? '搜索状态下暂停拖动' : '拖动排序'"><span class="model-drag-desktop">⋮⋮</span><svg class="model-drag-grip mobile-channel-only" viewBox="0 0 16 20" aria-hidden="true"><circle cx="5" cy="4" r="1.3"/><circle cx="11" cy="4" r="1.3"/><circle cx="5" cy="10" r="1.3"/><circle cx="11" cy="10" r="1.3"/><circle cx="5" cy="16" r="1.3"/><circle cx="11" cy="16" r="1.3"/></svg></button>
+                    <button type="button" class="model-drag" :disabled="Boolean(modelSearchQuery)" :aria-label="`拖动排序：${modelDisplayName(row)}`" :title="modelSearchQuery ? '搜索状态下暂停拖动' : '拖动排序'"><GripVertical class="ob-action-icon model-drag-grip" aria-hidden="true" /></button>
                     <div class="model-title-block">
                       <div class="model-title-row">
                         <div class="min-w-0 flex-1 pr-2">
@@ -2300,7 +2592,7 @@ onBeforeUnmount(() => {
                   <div class="model-group-block model-specs-group mt-3" :class="{ 'is-open': modelSectionOpen[modelSectionId(row, 'specs')] }">
                     <button type="button" class="model-section-toggle mobile-channel-only" :aria-expanded="Boolean(modelSectionOpen[modelSectionId(row, 'specs')])" :aria-controls="modelSectionId(row, 'specs')" @click="modelSectionOpen[modelSectionId(row, 'specs')] = !modelSectionOpen[modelSectionId(row, 'specs')]">
                       <span class="model-specs-summary text-xs"><span>上下文 <strong>{{ fmtCompact(row.contextWindow) }}</strong></span><span>输出 <strong>{{ fmtCompact(row.maxTokens) }}</strong></span></span>
-                      <span class="model-section-label text-[11px]">规格与费率<svg class="channel-chevron" :class="{ 'is-open': modelSectionOpen[modelSectionId(row, 'specs')] }" viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 6.5 2.5 2.5 2.5-2.5" /></svg></span>
+                      <span class="model-section-label text-xs">规格与费率<ChevronDown class="channel-chevron ob-action-icon" :class="{ 'is-open': modelSectionOpen[modelSectionId(row, 'specs')] }" aria-hidden="true" /></span>
                     </button>
                     <div :id="modelSectionId(row, 'specs')" class="model-section-body">
                     <div class="group-header">规格与费率</div>
@@ -2337,8 +2629,8 @@ onBeforeUnmount(() => {
                   <!-- Runtime totals are secondary to model identity and configuration on phones. -->
                   <div class="model-group-block model-runtime-group mt-2.5" :class="{ 'is-open': modelSectionOpen[modelSectionId(row, 'runtime')] }">
                     <button type="button" class="model-section-toggle mobile-channel-only" :aria-expanded="Boolean(modelSectionOpen[modelSectionId(row, 'runtime')])" :aria-controls="modelSectionId(row, 'runtime')" @click="modelSectionOpen[modelSectionId(row, 'runtime')] = !modelSectionOpen[modelSectionId(row, 'runtime')]">
-                      <span class="model-runtime-summary text-[11px]">{{ fmtNum(row.stats?.calls || 0) }} 次调用<span aria-hidden="true">·</span><strong>{{ fmtMoney(row.stats?.cost_usd) }}</strong></span>
-                      <span class="model-section-label text-[11px]">运行数据<svg class="channel-chevron" :class="{ 'is-open': modelSectionOpen[modelSectionId(row, 'runtime')] }" viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 6.5 2.5 2.5 2.5-2.5" /></svg></span>
+                      <span class="model-runtime-summary text-xs">{{ fmtNum(row.stats?.calls || 0) }} 次调用<span aria-hidden="true">·</span><strong>{{ fmtMoney(row.stats?.cost_usd) }}</strong></span>
+                      <span class="model-section-label text-xs">运行数据<ChevronDown class="channel-chevron ob-action-icon" :class="{ 'is-open': modelSectionOpen[modelSectionId(row, 'runtime')] }" aria-hidden="true" /></span>
                     </button>
                     <div :id="modelSectionId(row, 'runtime')" class="model-section-body">
                     <div class="group-header">运行数据</div>
@@ -2378,16 +2670,17 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="model-action-row mt-3" :class="{ 'has-sync': row.modelsDev?.bound }">
                     <div class="model-action-group">
-                      <button class="model-action is-primary-action" :disabled="testing[`model:${row.fullname}`]" title="测试模型连通性" @click="testModel(row)">{{ testing[`model:${row.fullname}`] ? '测试中…' : '⚡ 测试' }}</button>
-                      <button class="model-action model-edit-action" title="编辑模型参数" @click="openEditModel(row)">编辑</button>
-                      <button :id="modelSectionId(row, 'delete')" class="model-action is-danger" title="删除该模型" @click="removeModel(row)">删除</button>
+                      <button class="model-action is-primary-action" :disabled="testing[`model:${row.fullname}`]" title="测试模型连通性" @click="testModel(row)"><Zap class="ob-action-icon" aria-hidden="true" />{{ testing[`model:${row.fullname}`] ? '测试中…' : '测试' }}</button>
+                      <button class="model-action model-edit-action" title="编辑模型参数" @click="openEditModel(row)"><SquarePen class="ob-action-icon" aria-hidden="true" />编辑</button>
+                      <button :id="modelSectionId(row, 'delete')" class="model-action is-danger" title="删除该模型" @click="removeModel(row)"><Trash2 class="ob-action-icon" aria-hidden="true" />删除</button>
                     </div>
                     <div :id="modelSectionId(row, 'actions')" class="model-action-group is-meta">
                       <button v-if="row.modelsDev?.bound" class="model-action model-sync-action" :disabled="modelsDevSyncing" title="从元数据目录同步配置" @click="syncModelFromModelsDev(row)">
+                        <RefreshCw class="ob-action-icon" aria-hidden="true" />
                         {{ row.modelsDev.needsSync ? '首次同步' : (row.modelsDev.updateAvailable ? '同步更新' : '同步') }}
                       </button>
-                      <button class="model-action model-copy-action" title="复制模型配置元数据" @click="copyModelMetadata(row)">复制</button>
-                      <button v-if="canPasteMetadataTo(row)" :id="modelSectionId(row, 'paste')" class="model-action model-paste-action" title="粘贴元数据到该模型" @click="pasteCopiedMetadataToModel(row)">粘贴</button>
+                      <button class="model-action model-copy-action" title="复制模型配置元数据" @click="copyModelMetadata(row)"><Copy class="ob-action-icon" aria-hidden="true" />复制</button>
+                      <button v-if="canPasteMetadataTo(row)" :id="modelSectionId(row, 'paste')" class="model-action model-paste-action" title="粘贴元数据到该模型" @click="pasteCopiedMetadataToModel(row)"><ClipboardPaste class="ob-action-icon" aria-hidden="true" />粘贴</button>
                     </div>
                   </div>
                 </article>
@@ -2397,7 +2690,9 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </div>
-    <el-dialog append-to-body v-model="providerDialog" @close="invalidateProviderFetch" top="6vh" class="settings-ui channels-dialog mac-dialog admin-dialog provider-editor-dialog" :title="providerMode === 'create' ? '添加渠道' : '编辑渠道'" width="760px">
+    </template>
+    <template v-if="desktopActive">
+    <el-dialog append-to-body v-bind="desktopDialogAttrs" v-model="providerDialog" @close="invalidateProviderFetch" top="6vh" class="settings-ui channels-dialog mac-dialog admin-dialog provider-editor-dialog" :title="providerMode === 'create' ? '添加渠道' : props.desktopSettings ? `${selectedName} 渠道属性` : '编辑渠道'" width="760px">
       <div class="dialog-grid">
         <label class="mac-field"><span>渠道名称</span><input v-model="providerForm.name" class="mac-input" placeholder="openai" @input="ensureProviderNewPrimary" /></label>
         <label class="mac-field"><span>协议</span><select v-model="providerForm.protocol" class="mac-input"><option value="chat">OpenAI Chat</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic</option></select></label>
@@ -2418,9 +2713,10 @@ onBeforeUnmount(() => {
           <template v-else>
             <div v-if="providerModelItems.length" class="provider-checklist-bar">
               <input v-model="providerModelSearch" class="mac-input provider-checklist-search" placeholder="筛选模型 ID / 名称…" />
-              <button type="button" class="mac-inline-button" @click="checkAllProviderModels(true)">全选</button>
-              <button type="button" class="mac-inline-button" @click="checkAllProviderModels(false)">清空</button>
+              <button type="button" class="mac-inline-button" @click="checkAllProviderModels(true, props.desktopSettings ? providerVisibleModelItems : providerModelItems)">全选</button>
+              <button type="button" class="mac-inline-button" @click="checkAllProviderModels(false, props.desktopSettings ? providerVisibleModelItems : providerModelItems)">清空</button>
             </div>
+            <p v-if="props.desktopSettings && providerModelItems.length" class="field-help">只保存勾选项。全选和清空仅作用于筛选结果，不含上游本次未返回的项。</p>
             <p v-if="providerFetchHint" class="provider-fetch-hint">{{ providerFetchHint }}</p>
             <div v-if="providerVisibleModelItems.length" class="provider-checklist">
               <label v-for="item in providerVisibleModelItems" :key="item.id" class="provider-check-row" :class="{ 'is-removed': item.status === 'removed' }">
@@ -2429,7 +2725,7 @@ onBeforeUnmount(() => {
                   <span class="provider-check-info">
                     <span class="provider-check-title">
                       <strong>{{ item.name || item.id }}</strong>
-                      <span v-if="item.status === 'new'" class="mini-chip is-info">新增</span>
+                      <span v-if="item.status === 'new'" class="mini-chip is-info">{{ item.manual ? '手填' : '新增' }}</span>
                       <span v-else-if="item.status === 'removed'" class="mini-chip is-danger-chip">本次未返回</span>
                       <span v-if="providerCurrentPrimaryId && item.id === providerCurrentPrimaryId" class="mini-chip is-highlight-primary">当前主力</span>
                     </span>
@@ -2441,6 +2737,10 @@ onBeforeUnmount(() => {
                     <span class="mini-chip is-enabled" :title="item.existingSource ? `已绑定 ${item.existingSource.providerId}/${item.existingSource.modelId}` : '已绑定元数据'">
                       已绑定 {{ item.existingSource ? (item.existingSource.modelId === item.id ? item.existingSource.providerId : `${item.existingSource.providerId}/${item.existingSource.modelId}`) : '目录' }}
                     </span>
+                    <em v-if="item.existingSummary?.contextWindow">{{ fmtCompact(item.existingSummary.contextWindow) }} / {{ fmtCompact(item.existingSummary.maxTokens) }}<template v-if="item.existingSummary.reasoning"> · 推理</template></em>
+                  </template>
+                  <template v-else-if="item.existing">
+                    <span class="mini-chip" :class="{ 'is-warn-chip': item.existingSummary?.placeholder }">{{ item.existingSummary?.placeholder ? '默认规格 · 未绑目录' : '已有规格 · 未绑目录' }}</span>
                     <em v-if="item.existingSummary?.contextWindow">{{ fmtCompact(item.existingSummary.contextWindow) }} / {{ fmtCompact(item.existingSummary.maxTokens) }}<template v-if="item.existingSummary.reasoning"> · 推理</template></em>
                   </template>
                   <template v-else-if="item.upstreamMetadata && item.match?.source">
@@ -2458,10 +2758,6 @@ onBeforeUnmount(() => {
                   <template v-else-if="item.match?.confidence === 'suggested'">
                     <span class="mini-chip is-info">建议 {{ item.match.source?.providerName || item.match.source?.providerId }} · 去后缀</span>
                     <em v-if="item.match.summary?.contextWindow">{{ fmtCompact(item.match.summary.contextWindow) }} / {{ fmtCompact(item.match.summary.maxTokens) }}</em>
-                  </template>
-                  <template v-else-if="item.existing && !item.existingSummary?.placeholder && item.existingSummary?.contextWindow">
-                    <span class="mini-chip">已有规格 · 未绑目录</span>
-                    <em>{{ fmtCompact(item.existingSummary.contextWindow) }} / {{ fmtCompact(item.existingSummary.maxTokens) }}<template v-if="item.existingSummary.reasoning"> · 推理</template></em>
                   </template>
                   <template v-else>
                     <span class="mini-chip is-warn-chip">未匹配 · 默认规格</span>
@@ -2489,8 +2785,8 @@ onBeforeUnmount(() => {
         <div class="dialog-footer">
           <label class="mac-checkbox"><input v-model="providerForm.enabled" type="checkbox" @change="ensureProviderNewPrimary" /><span>启用渠道</span></label>
           <div class="dialog-actions">
-            <button class="mac-dialog-button" @click="providerDialog = false">取消</button>
-            <button class="mac-dialog-button is-primary" :disabled="providerSaving" @click="saveProvider">{{ providerSaving ? '保存中…' : (providerMode === 'create' ? '创建并应用元数据' : '保存') }}</button>
+            <button class="mac-dialog-button" @click="props.desktopSettings ? closeDesktopDialog() : providerDialog = false">取消</button>
+            <button class="mac-dialog-button is-primary" :disabled="providerSaving || (props.desktopSettings && fetchingModels)" @click="props.desktopSettings ? saveDesktopProvider() : saveProvider()">{{ providerSaving ? '保存中…' : (providerMode === 'create' ? '创建并应用元数据' : '保存') }}</button>
           </div>
         </div>
       </template>
@@ -2511,14 +2807,15 @@ onBeforeUnmount(() => {
       <template #footer><div class="dialog-footer is-right"><div class="dialog-actions"><button class="mac-dialog-button is-primary" @click="testDialog = false">知道了</button></div></div></template>
     </el-dialog>
 
-    <el-dialog append-to-body v-model="modelDialog" class="settings-ui channels-dialog mac-dialog admin-dialog" :title="modelMode === 'create' ? '添加模型' : '编辑模型'" width="820px">
+    <el-dialog append-to-body v-bind="desktopDialogAttrs" v-model="modelDialog" class="settings-ui channels-dialog mac-dialog admin-dialog" :title="props.desktopSettings ? `${modelMode === 'create' ? '添加模型' : (modelForm.name || modelForm.oldId) + ' 属性'} — ${selectedName}` : modelMode === 'create' ? '添加模型' : '编辑模型'" width="820px">
       <div class="dialog-grid">
         <label class="mac-field"><span>模型 ID</span><input v-model="modelForm.id" class="mac-input" placeholder="gpt-5.4 或 gemini-4-neon-low" @input="scheduleModelIdAutoMatch" /></label>
         <label class="mac-field"><span>显示名</span><input v-model="modelForm.name" class="mac-input" placeholder="留空则自动填充或同 ID" /></label>
-        <div class="mac-field span-2"><span>模型能力</span><div class="capability-row"><label><input v-model="modelForm.capText" type="checkbox" />文本</label><label><input v-model="modelForm.capImage" type="checkbox" />图片</label><label><input v-model="modelForm.reasoning" type="checkbox" @change="onReasoningChanged" />推理</label><label><input v-model="modelForm.supportsFast" type="checkbox" />Fast</label></div></div>
+        <div v-if="!props.desktopSettings" class="mac-field span-2"><span>模型能力</span><div class="capability-row"><label><input v-model="modelForm.capText" type="checkbox" />文本</label><label><input v-model="modelForm.capImage" type="checkbox" />图片</label><label><input v-model="modelForm.reasoning" type="checkbox" @change="onReasoningChanged" />推理</label><label><input v-model="modelForm.supportsFast" type="checkbox" />Fast</label></div></div>
         <div class="mac-field span-2 models-dev-source-field">
           <div class="field-row">
-            <span>元数据匹配与全目录搜索</span>
+            <span v-if="desktopCatalogOffline">公共模型目录暂不可用，可手动填写参数</span>
+            <span v-else>元数据匹配与全目录搜索</span>
             <div class="source-toolbar">
               <button v-if="modelSelectedSource" type="button" class="mac-inline-button" @click="clearModelSelectedSource">解除绑定</button>
             </div>
@@ -2530,7 +2827,7 @@ onBeforeUnmount(() => {
               <template v-if="modelSelectedSource.reason">（{{ modelSelectedSource.reason }}）</template>
             </span>
           </div>
-          <div v-else-if="modelMatchSuggestion?.source" class="catalog-match-status is-suggested">
+          <div v-else-if="!desktopCatalogOffline && modelMatchSuggestion?.source" class="catalog-match-status is-suggested">
             <span>
               <strong>发现推荐来源：</strong>
               {{ modelMatchSuggestion.source.providerName || modelMatchSuggestion.source.providerId }} · <code>{{ modelMatchSuggestion.source.modelId }}</code>
@@ -2538,10 +2835,11 @@ onBeforeUnmount(() => {
             </span>
             <button type="button" class="mac-inline-button is-accent-inline" @click="applyModelMatchSuggestion">一键填入</button>
           </div>
-          <div v-else class="catalog-match-status is-empty">
+          <div v-else-if="!desktopCatalogOffline" class="catalog-match-status is-empty">
             <span>{{ modelMatchLoading ? '正在自动匹配元数据…' : '未匹配到目录来源；可在下方下拉框输入关键词（如 neon、sonnet、glm）选择。' }}</span>
           </div>
           <el-select
+            v-if="!desktopCatalogOffline"
             :model-value="modelCatalogSelectValue"
             class="catalog-el-select"
             popper-class="catalog-select-popper"
@@ -2576,8 +2874,10 @@ onBeforeUnmount(() => {
               </div>
             </el-option>
           </el-select>
-          <p class="field-help">选定目录条目会立即把上下文、输出、推理、多模态与费率填入下方表单；点击「保存」将一次完成模型保存与来源绑定，不会改变你的上游模型 ID。</p>
+          <p v-if="!desktopCatalogOffline" class="field-help">选定目录条目会立即把上下文、输出、推理、多模态与费率填入下方表单；点击「保存」将一次完成模型保存与来源绑定，不会改变你的上游模型 ID。</p>
         </div>
+        <component v-if="props.desktopSettings" :is="DesktopModelFields" ref="desktopFields" :form="modelForm" :overlay="desktopFast" :level-labels="THINKING_LEVEL_LABELS" :modalities="MODALITY_LABELS" />
+        <template v-else>
         <div v-if="modelForm.reasoning" class="dialog-grid span-2 compact-grid">
           <label class="mac-field"><span>支持思考强度</span><input v-model="modelForm.thinkingLevels" class="mac-input" placeholder="high,xhigh,max" @blur="syncThinkingLevelsFromText({ forceLast: true })" /></label>
           <label class="mac-field"><span>默认思考强度</span><select v-model="modelForm.defaultThinkingLevel" class="mac-input" :disabled="!modelThinkingLevelOptions.length"><option value="">{{ modelThinkingLevelOptions.length ? '自动=最后一档' : '先填写支持思考强度' }}</option><option v-for="lv in modelThinkingLevelOptions" :key="lv" :value="lv">{{ lv }}</option></select></label>
@@ -2588,6 +2888,7 @@ onBeforeUnmount(() => {
           <label class="mac-field"><span>最大输出</span><input v-model.number="modelForm.maxTokens" class="mac-input" type="number" min="1" /></label>
         </div>
         <div class="mac-field span-2"><span>费用 / 1M tokens</span><div class="price-grid"><label><em>输入</em><input v-model.number="modelForm.cost.input" type="number" min="0" step="0.0001" /></label><label><em>输出</em><input v-model.number="modelForm.cost.output" type="number" min="0" step="0.0001" /></label><label><em>缓存读</em><input v-model.number="modelForm.cost.cacheRead" type="number" min="0" step="0.0001" /></label><label><em>缓存写</em><input v-model.number="modelForm.cost.cacheWrite" type="number" min="0" step="0.0001" /></label></div></div>
+        </template>
       </div>
       <template #footer>
         <div class="dialog-footer">
@@ -2595,14 +2896,14 @@ onBeforeUnmount(() => {
             <button v-if="copiedModelMetadata && copiedModelMetadataSource !== `${selectedName}/${modelForm.oldId || modelForm.id}`" class="mac-dialog-button" @click="pasteModelMetadata">粘贴元数据</button>
           </div>
           <div class="dialog-actions">
-            <button class="mac-dialog-button" @click="modelDialog = false">取消</button>
+            <button class="mac-dialog-button" @click="props.desktopSettings ? closeDesktopDialog() : modelDialog = false">取消</button>
             <button class="mac-dialog-button is-primary" :disabled="modelSaving" @click="saveModel">{{ modelSaving ? '保存中…' : (modelSelectedSource && modelMode === 'create' ? '保存并绑定' : '保存') }}</button>
           </div>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog append-to-body v-model="batchModelsDevDialog" class="settings-ui channels-dialog mac-dialog admin-dialog batch-models-dev-dialog" width="1060px" :show-close="false">
+    <el-dialog append-to-body v-bind="desktopDialogAttrs" v-model="batchModelsDevDialog" class="settings-ui channels-dialog mac-dialog admin-dialog batch-models-dev-dialog" width="1060px" :show-close="false">
       <template #header="{ close, titleId, titleClass }">
         <div class="batch-dialog-header">
           <div class="batch-dialog-title-group">
@@ -2610,27 +2911,39 @@ onBeforeUnmount(() => {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6.5 12 3l8 3.5-8 3.5-8-3.5Z"/><path d="M4 12 12 15.5 20 12M4 17.5 12 21l8-3.5"/></svg>
             </span>
             <div>
-              <h2 :id="titleId" :class="titleClass">一键补全与批量同步元数据</h2>
+              <h2 :id="titleId" :class="titleClass">{{ props.desktopSettings ? `批量同步 · ${selectedName}` : '一键补全与批量同步元数据' }}</h2>
               <p>精确匹配与去后缀建议已自动预选；未匹配项可直接在行内搜索全目录指定来源。</p>
             </div>
           </div>
           <div class="batch-dialog-header-state">
             <span class="batch-dialog-ready-count">{{ batchModelsDevSelectedCount }} 项已就绪<span v-if="batchModelsDevUnresolvedCount"> · 待选 {{ batchModelsDevUnresolvedCount }} 项</span></span>
-            <button class="batch-dialog-close" type="button" title="关闭" aria-label="关闭" @click="close">×</button>
+            <button class="batch-dialog-close" type="button" title="关闭" aria-label="关闭" @click="close"><X class="ob-action-icon" aria-hidden="true" /></button>
           </div>
         </div>
       </template>
       <div class="batch-sync-shell" v-loading="batchModelsDevLoading">
-        <div class="batch-sync-quiet-intro">
+        <div v-if="props.desktopSettings" class="cw-batch-tools">
+          <button type="button" class="mac-inline-button" @click="selectBatchRows('all')">全选已匹配</button>
+          <button type="button" class="mac-inline-button" @click="selectBatchRows('new')">仅选未绑定</button>
+          <button type="button" class="mac-inline-button" @click="selectBatchRows('none')">清空</button>
+          <span v-if="batchModelsDevPreviewing">正在更新预览…</span>
+          <template v-if="batchPageCount > 1">
+            <button type="button" class="mac-inline-button" :disabled="!batchPage" @click="batchPage--">上一页</button>
+            <span>{{ batchPage + 1 }} / {{ batchPageCount }}</span>
+            <button type="button" class="mac-inline-button" :disabled="batchPage + 1 >= batchPageCount" @click="batchPage++">下一页</button>
+          </template>
+        </div>
+        <div v-else class="batch-sync-quiet-intro">
           <span><strong>一键同步当前预览。</strong> 唯一匹配与官方默认已自动选好。</span>
           <span class="batch-sync-fresh" :class="{ 'is-loading': batchModelsDevPreviewing }"><i></i>{{ batchModelsDevPreviewing ? '正在更新预览' : '预览已是最新' }}</span>
         </div>
         <div v-if="!batchModelsDevItems.length && !batchModelsDevLoading" class="batch-empty">该渠道暂无可匹配的模型。</div>
         <div v-else class="batch-sync-list">
-          <article v-for="item in batchModelsDevItems" :key="item.modelId" class="batch-sync-card">
+          <article v-for="item in props.desktopSettings ? desktopBatchPage : batchModelsDevItems" :key="item.modelId" class="batch-sync-card">
             <div class="batch-sync-card-top">
               <div class="batch-sync-model">
-                <span class="batch-sync-model-label">本地模型</span>
+                <label v-if="props.desktopSettings" class="cw-include"><input v-model="item.checked" type="checkbox" :disabled="!batchSourceFor(item)" @change="refreshBatchModelsDevPreview" />同步</label>
+                <span v-else class="batch-sync-model-label">本地模型</span>
                 <strong>{{ item.name || item.modelId }}</strong>
                 <code>{{ item.modelId }}</code>
               </div>
@@ -2683,7 +2996,8 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="batch-sync-change-block">
-              <template v-if="batchPreviewFor(item.modelId)">
+              <div v-if="props.desktopSettings && !item.checked" class="batch-sync-no-change">本次跳过</div>
+              <template v-else-if="batchPreviewFor(item.modelId)">
                 <div class="batch-sync-change-heading">
                   {{ batchPreviewRows(item).length ? '将同步' : '来源已就绪' }}
                   <span>{{ batchPreviewRows(item).length ? `${batchPreviewRows(item).length} 项公共元数据` : '本次不改公共字段' }}</span>
@@ -2691,7 +3005,7 @@ onBeforeUnmount(() => {
                 <div v-if="batchPreviewRows(item).length" class="batch-sync-change-grid">
                   <div v-for="change in batchPreviewRows(item)" :key="change.label" class="batch-sync-change">
                     <span class="batch-sync-change-name">{{ change.label }}</span>
-                    <span class="batch-sync-change-value"><span class="old" :title="change.current">{{ change.current }}</span><span class="arrow">→</span><span class="new" :title="change.proposed">{{ change.proposed }}</span></span>
+                    <span class="batch-sync-change-value"><span class="old" :title="change.current">{{ change.current }}</span><ArrowRight class="ob-action-icon arrow" aria-hidden="true" /><span class="new" :title="change.proposed">{{ change.proposed }}</span></span>
                   </div>
                 </div>
                 <div v-else class="batch-sync-no-change">将只记录来源绑定，不会覆盖现有配置。</div>
@@ -2708,10 +3022,11 @@ onBeforeUnmount(() => {
       <template #footer>
         <div class="dialog-footer">
           <span class="batch-footer-status">{{ batchModelsDevPreviewing ? '正在更新预览…' : `将同步 ${batchModelsDevSelectedCount} 项；未选择的模型不会改动` }}</span>
-          <div class="dialog-actions"><button class="mac-dialog-button" @click="batchModelsDevDialog = false">取消</button><button class="mac-dialog-button is-primary" :disabled="batchModelsDevSyncing || batchModelsDevPreviewing || !batchModelsDevSelectedCount || (batchModelsDevPreview.items || []).length !== batchModelsDevSelectedCount" @click="syncBatchModelsDev">{{ batchModelsDevSyncing ? '同步中…' : `确认同步 ${batchModelsDevSelectedCount} 项` }}</button></div>
+          <div class="dialog-actions"><button class="mac-dialog-button" :disabled="props.desktopSettings && batchModelsDevSyncing" @click="batchModelsDevDialog = false">取消</button><button class="mac-dialog-button is-primary" :disabled="batchModelsDevSyncing || batchModelsDevPreviewing || !batchModelsDevSelectedCount || (batchModelsDevPreview.items || []).length !== batchModelsDevSelectedCount" @click="syncBatchModelsDev">{{ batchModelsDevSyncing ? '同步中…' : `确认同步 ${batchModelsDevSelectedCount} 项` }}</button></div>
         </div>
       </template>
     </el-dialog>
+    </template>
   </div>
 </template>
 
@@ -2723,18 +3038,20 @@ onBeforeUnmount(() => {
 .mac-dialog-button,
 .mac-inline-button {
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ob-chat-subtle);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   transition: background-color .15s ease, color .15s ease, opacity .15s ease;
 }
 .mac-circle-button { width: 32px; height: 32px; }
 .mac-toolbar-button { height: 32px; padding: 0 13px; }
-.mac-small-button { height: 30px; padding: 0 12px; }
-.model-action { height: 27px; padding: 0 11px; font-size: 11px; }
-.mac-inline-button { height: 24px; padding: 0 9px; font-size: 11px; }
+.mac-toolbar-button, .mac-small-button, .mobile-channel-pill-add, .default-spec-banner-btn, .model-action {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+}
+.mac-small-button { height: 32px; padding: 0 9px; }
+.mac-inline-button { height: 28px; padding: 0 9px; font-size: var(--ob-size-caption); }
 .mac-dialog-button { height: 30px; padding: 0 15px; }
 .mac-circle-button:hover:not(:disabled),
 .mac-toolbar-button:hover:not(:disabled),
@@ -2744,7 +3061,9 @@ onBeforeUnmount(() => {
 .mac-inline-button:hover:not(:disabled) {
   background: var(--ob-chat-hover);
   color: var(--ob-chat-text); }
-.mac-dialog-button.is-primary { border-color: transparent; background: var(--ob-chat-selected); color: var(--ob-chat-text); font-weight: 500; }
+.mac-dialog-button.is-primary, .channels-view .channels-toolbar .channels-add { border-color: transparent; background: var(--ob-chat-button); color: var(--ob-chat-button-text); font-weight: 500; }
+.mac-dialog-button.is-primary:hover:not(:disabled), .channels-view .channels-toolbar .channels-add:hover:not(:disabled) { background: var(--ob-chat-button); color: var(--ob-chat-button-text); opacity: .87; }
+.channels-view .channel-model-search .mac-input { border-radius: 9px; text-overflow: ellipsis; }
 .is-danger { color: var(--ob-danger); border-color: transparent; background: var(--ob-danger-soft); }
 .is-danger:hover:not(:disabled) { color: var(--ob-danger); background: var(--ob-danger-soft); border-color: var(--ob-danger); }
 button:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
@@ -2753,54 +3072,73 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .provider-row { display: flex; align-items: stretch; gap: 3px; }
 .provider-row:hover { background: var(--ob-chat-hover); }
 .provider-row.is-active { background: var(--ob-chat-selected); }
-.provider-main { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; padding: 10px 9px 10px 3px; text-align: left; }
+.provider-main { display: flex; flex: 1; min-width: 0; overflow-wrap: anywhere; align-items: center; gap: 12px; padding: 10px 9px 10px 3px; text-align: left; }
 .drag-handle,
-.model-drag { width: 25px; flex: 0 0 auto; color: var(--ob-text-muted); cursor: grab; font-size: 14px; letter-spacing: -3px; }
+.model-drag { width: 25px; flex: 0 0 auto; display: grid; place-items: center; color: var(--ob-text-subtle); cursor: grab; }
 .drag-handle:active,
 .model-drag:active { cursor: grabbing; }
 .drag-ghost { opacity: .45; }
-.provider-avatar { position: relative; display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: 8px; background: var(--ob-hover); color: var(--ob-text); font-size: 11px; font-weight: 600; letter-spacing: .03em; }
+.provider-avatar { position: relative; display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: 8px; background: var(--ob-hover); color: var(--ob-text); font-size: var(--ob-size-caption); font-weight: 600; letter-spacing: .03em; }
 .provider-avatar::after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border: 2px solid var(--ob-surface); border-radius: 999px; background: var(--ob-text-muted); }
 .provider-avatar.is-enabled::after { background: var(--ob-success); }
 .provider-avatar.is-primary::after { background: var(--ob-blue); }
 .provider-avatar.is-disabled { opacity: .62; }
 .provider-avatar.is-disabled::after { background: var(--ob-danger); }
 .provider-avatar--lg { width: 38px; height: 38px; border-radius: 8px; }
-.mini-chip { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 4px; background: var(--ob-hover); color: var(--ob-text); font-size: 11px; }
+.mini-chip { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 4px; background: var(--ob-hover); color: var(--ob-text); font-size: var(--ob-size-caption); }
 .mini-chip.is-muted { color: var(--ob-text-muted); }
 .channel-kv { display: flex; min-width: 0; gap: 8px; align-items: baseline; }
-.channel-kv > span { width: 48px; flex: 0 0 auto; color: var(--ob-text-muted); font-size: 11px; letter-spacing: .02em; }
+.channel-kv > span { width: 48px; flex: 0 0 auto; color: var(--ob-text-muted); font-size: var(--ob-size-caption); letter-spacing: .02em; }
 .channel-kv > code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text); }
-.overview-token-value { margin-top: 4px; color: var(--ob-text-strong); font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.overview-token-lines { display: grid; gap: 1px; margin-top: 3px; color: var(--ob-text-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.overview-token-value { margin-top: 4px; color: var(--ob-text-strong); font-size: 20px; font-weight: var(--ob-weight-title); font-variant-numeric: tabular-nums; }
+.overview-token-lines { display: grid; gap: 1px; margin-top: 3px; color: var(--ob-text-muted); font-size: var(--ob-size-caption); font-variant-numeric: tabular-nums; }
 .overview-token-line { display: flex; min-width: 0; align-items: center; gap: 5px; white-space: nowrap; }
 .overview-token-line span { min-width: 0; }
-.overview-token-line b { color: var(--ob-text-subtle); font-weight: 620; }
+.overview-token-line b { color: var(--ob-text-subtle); font-weight: var(--ob-weight-title); }
 .overview-token-line i { color: var(--ob-border); font-style: normal; }
 .metric-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.provider-metrics { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); }
+.provider-metrics { grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr)); }
 .metric-card { min-width: 0; border: 1px solid var(--ob-border); border-radius: 8px; background: var(--ob-surface); padding: 9px 10px; }
-.metric-card span { display: block; color: var(--ob-text-muted); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
-.metric-card strong { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text); font-size: 14px; font-weight: 650; }
-.metric-card em { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text-muted); font-size: 10px; font-style: normal; }
+.metric-card span { display: block; color: var(--ob-text-muted); font-size: var(--ob-size-caption); letter-spacing: .04em; text-transform: uppercase; }
+.metric-card strong { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text); font-size: 14px; font-weight: var(--ob-weight-title); }
+.metric-card em { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text-muted); font-size: var(--ob-size-caption); font-style: normal; }
 .provider-token-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 5px; }
 .provider-token-value { min-width: 0; }
 .provider-token-value em { margin: 0; color: var(--ob-text-muted); font-size: 9px; letter-spacing: .03em; }
-.provider-token-value strong { margin-top: 1px; color: var(--ob-text); font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.provider-token-value strong { margin-top: 1px; color: var(--ob-text); font-size: 14px; font-weight: var(--ob-weight-title); font-variant-numeric: tabular-nums; }
 .provider-token-cache { display: flex; min-width: 0; align-items: baseline; gap: 4px; margin-top: 4px; border-top: 1px solid var(--ob-border-strong); padding-top: 4px; white-space: nowrap; }
 .provider-token-cache em { display: inline; margin: 0; overflow: visible; color: var(--ob-text-muted); font-size: 9px; }
-.provider-token-cache strong { display: inline; margin: 0; overflow: visible; color: var(--ob-text-subtle); font-size: 10px; font-weight: 630; font-variant-numeric: tabular-nums; }
+.provider-token-cache strong { display: inline; margin: 0; overflow: visible; color: var(--ob-text-subtle); font-size: var(--ob-size-caption); font-weight: var(--ob-weight-title); font-variant-numeric: tabular-nums; }
 .provider-token-cache i { color: var(--ob-border); font-size: 9px; font-style: normal; }
-@media (max-width: 1399px) {
-  .provider-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .provider-metrics .metric-card--tokens { grid-column: 1 / -1; }
+@media (min-width: 761px) {
+  .channels-view.settings-ui .channels-overview-panel { border-radius: 10px; }
+  .channels-overview-grid { flex-wrap: wrap; gap: 6px 16px; flex-shrink: 1; }
+  .channels-overview-grid > div + div { padding-left: 16px; }
+  .channels-view.settings-ui .channel-models-panel { border: 0; background: transparent; border-radius: 0; }
+  .channel-models-panel .channel-models-header { flex-wrap: wrap; padding: 0 0 12px; border: 0; }
+  .channel-models-heading h3 { font-size: 16px; }
+  .channel-models-heading .mini-chip { color: var(--ob-text-subtle); padding: 0; background: transparent; font-size: 12px; }
+  .model-list-scroll { padding: 0 0 48px; }
+  .channels-view .channel-detail-stack { overflow-y: auto; }
+  .channels-view .channel-models-panel { flex-basis: 260px; flex-shrink: 0; }
+  .channels-view .channel-overview-card { padding: 16px 18px; }
+  .channel-overview-layout { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+  .channel-overview-layout > div:first-child { display: contents; }
+  .channel-overview-layout .channel-actions { grid-area: 1 / 2; padding: 0; }
+  .channel-connection, .provider-metrics { grid-column: 1 / -1; margin: 0; }
+  .channel-kv > span { width: auto; }
+  .channels-view .channel-model-search input { background: var(--ob-surface-soft); border-color: transparent; }
+  .channels-view .channel-model-search input:focus { border-color: var(--ob-border-strong); box-shadow: 0 0 0 2px var(--ob-focus); }
+  .channels-view .default-spec-banner { margin: 0 0 12px; }
+  .channels-overview-panel .channels-overview-grid span { font-size: 12px; }
+  .channels-view .channel-overview-layout .provider-avatar { width: 32px; height: 32px; }
 }
 
 .channel-list-scroll,
 .model-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .channel-list-scroll { padding: 8px; }
 .model-list-scroll { align-content: start; }
-.model-card { border: 1px solid var(--ob-border); border-radius: 12px; background: var(--ob-surface); padding: 14px; transition: border-color .15s ease; }
+.model-card { container: channel-model / inline-size; min-width: 0; border: 1px solid var(--ob-border-soft); border-radius: 16px; background: var(--ob-sidebar); padding: 16px; transition: border-color .15s ease; }
 .model-card:hover { border-color: var(--ob-border-strong); }
 .model-head { display: flex; min-width: 0; align-items: flex-start; gap: 9px; }
 .model-title-block { min-width: 0; flex: 1; }
@@ -2817,7 +3155,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .feature-primary:not(.is-inactive) { color: var(--ob-blue); background: var(--ob-blue-soft); }
 .feature-multimodal { color: var(--ob-success); background: var(--ob-success-soft); }
 .feature-fast { color: var(--ob-warning); background: var(--ob-warning-soft); }
-.thinking-row { display: flex; min-width: 0; align-items: center; gap: 8px; margin-top: 8px; color: var(--ob-text-subtle); font-size: 11px; }
+.thinking-row { display: flex; min-width: 0; align-items: center; gap: 8px; margin-top: 8px; color: var(--ob-text-subtle); font-size: var(--ob-size-caption); }
 .thinking-row-bottom { margin-top: 12px; }
 .thinking-row > span { flex: 0 0 auto; color: var(--ob-text-muted); letter-spacing: .04em; }
 .thinking-row > div { display: flex; min-width: 0; flex-wrap: wrap; gap: 5px; }
@@ -2826,48 +3164,48 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .thinking-level-chip:focus-visible { outline: 2px solid rgb(var(--ob-blue-rgb) / .45); outline-offset: 2px; }
 .thinking-level-chip.is-default { background: var(--ob-chat-selected); color: var(--ob-chat-text); cursor: default; box-shadow: inset 0 0 0 1px var(--ob-border-strong); }
 .thinking-level-chip:disabled { cursor: wait; }
-.thinking-level-chip b { border-radius: 999px; background: rgb(var(--ob-surface-rgb) / .7); padding: 0 4px; font-size: 9px; font-weight: 700; letter-spacing: .04em; }
-.soft-stat { border-radius: 13px; background: rgb(var(--ob-surface-rgb) / .68); padding: 8px 10px; }
-.soft-stat span { display: block; color: var(--ob-text-muted); font-size: 10px; }
-.soft-stat strong { display: block; margin-top: 2px; color: var(--ob-text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+.thinking-level-chip b { border-radius: 999px; background: rgb(var(--ob-surface-rgb) / .7); padding: 0 4px; font-size: var(--ob-size-caption); font-weight: 700; letter-spacing: .04em; }
+.soft-stat { min-width: 0; overflow-wrap: anywhere; border-radius: 8px; background: var(--ob-surface); padding: 8px 10px; }
+.soft-stat span { display: block; color: var(--ob-text-muted); font-size: var(--ob-size-caption); }
+.soft-stat strong { display: block; margin-top: 2px; color: var(--ob-text); font-family: var(--ob-font-mono); }
 .model-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .model-metrics .metric-card { border-radius: 11px; padding: 6px 7px; background: var(--ob-hover); }
 .model-metrics .metric-card span { font-size: 9px; letter-spacing: .035em; }
-.model-metrics .metric-card strong { margin-top: 2px; font-size: 11px; font-weight: 650; }
+.model-metrics .metric-card strong { margin-top: 2px; font-size: var(--ob-size-caption); font-weight: var(--ob-weight-title); }
 .model-metrics .metric-card em { margin-top: 1px; font-size: 9px; }
 .model-metrics .metric-card--tokens { display: grid; grid-column: 1 / -1; grid-template-columns: 50px repeat(3, minmax(0, 1fr)); align-items: center; gap: 0; padding: 7px 9px; }
 .model-metrics .model-token-label { color: var(--ob-text-muted); font-size: 9px; letter-spacing: .035em; }
 .model-token-value { min-width: 0; border-left: 1px solid var(--ob-border); padding-left: 9px; }
 .model-metrics .model-token-value em { display: block; margin: 0; color: var(--ob-text-muted); font-size: 8.5px; letter-spacing: .02em; }
-.model-metrics .model-token-value strong { display: inline; margin: 0; overflow: visible; color: var(--ob-text); font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.model-metrics .model-token-value strong { display: inline; margin: 0; overflow: visible; color: var(--ob-text); font-size: var(--ob-size-caption); font-weight: var(--ob-weight-title); font-variant-numeric: tabular-nums; }
 .model-token-value small { margin-left: 3px; color: var(--ob-text-muted); font-size: 8.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .model-action-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 12px; margin-top: 12px; border-top: 1px solid var(--ob-border); padding-top: 12px; }
 .model-action-group { display: inline-flex; flex-wrap: wrap; gap: 8px; }
 .model-action-group.is-meta { margin-left: auto; justify-content: flex-end; }
 .rate-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.rate-row span { min-width: 0; border-radius: 6px; background: var(--ob-hover); padding: 6px 7px; }
-.rate-row em { display: block; color: var(--ob-text-muted); font-size: 10px; font-style: normal; }
-.rate-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text); font-size: 10px; font-weight: 600; }
-.tier-row { display: flex; flex-wrap: wrap; gap: 5px 8px; margin-top: 8px; color: var(--ob-text-subtle); font-size: 10px; }
+.rate-row span { min-width: 0; border-radius: 6px; background: var(--ob-surface-soft); padding: 6px 7px; }
+.rate-row em { display: block; color: var(--ob-text-muted); font-size: var(--ob-size-caption); font-style: normal; }
+.rate-row strong { display: block; overflow-wrap: anywhere; color: var(--ob-text); font-size: var(--ob-size-caption); font-weight: 600; }
+.tier-row { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 5px 8px; margin-top: 8px; color: var(--ob-text-subtle); font-size: var(--ob-size-caption); }
 .tier-row > span { color: var(--ob-text-muted); letter-spacing: .04em; }
 .tier-row em { border-radius: 999px; background: rgb(var(--ob-surface-rgb) / .88); padding: 3px 7px; color: var(--ob-warning); font-style: normal; box-shadow: inset 0 0 0 1px rgb(var(--ob-orange-rgb) / .18); }
-.models-dev-row { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; border-radius: 10px; background: var(--ob-hover); padding: 6px 7px; color: var(--ob-text-subtle); font-size: 10px; border: 1px solid var(--ob-border); }
+.models-dev-row { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; border-radius: 10px; background: var(--ob-hover); padding: 6px 7px; color: var(--ob-text-subtle); font-size: var(--ob-size-caption); border: 1px solid var(--ob-border); }
 .models-dev-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.models-dev-row > span.is-update { color: var(--ob-warning); font-weight: 650; }
+.models-dev-row > span.is-update { color: var(--ob-warning); font-weight: var(--ob-weight-title); }
 :deep(.models-dev-preview) { display: grid; gap: 10px; color: var(--ob-text); font-size: 13px; line-height: 1.45; }
 :deep(.models-dev-preview p) { margin: 0; }
 :deep(.models-dev-preview ul) { display: grid; max-height: 240px; gap: 7px; overflow: auto; margin: 0; padding: 0; list-style: none; }
 :deep(.models-dev-preview-row) { display: grid; gap: 3px; border-radius: 8px; background: rgb(var(--ob-surface-rgb) / .82); padding: 7px 8px; }
 :deep(.models-dev-preview-row strong) { color: var(--ob-text); font-size: 12px; }
-:deep(.models-dev-preview-row span) { overflow-wrap: anywhere; color: var(--ob-text-subtle); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
-:deep(.models-dev-preview-note) { color: var(--ob-text-subtle); font-size: 11px; }
+:deep(.models-dev-preview-row span) { overflow-wrap: anywhere; color: var(--ob-text-subtle); font-family: var(--ob-font-mono); font-size: var(--ob-size-caption); }
+:deep(.models-dev-preview-note) { color: var(--ob-text-subtle); font-size: var(--ob-size-caption); }
 :global(.channels-dialog.mac-dialog.el-dialog) { --el-dialog-padding-primary: 0; padding: 0 !important; border-radius: 12px; background: var(--ob-surface-raised); box-shadow: var(--ob-shadow-dialog); overflow: hidden; }
 :global(.channels-dialog.mac-dialog .el-dialog__header) { margin: 0; border-bottom: 1px solid var(--ob-border); }
-:global(.channels-dialog.mac-dialog .el-dialog__title) { color: var(--ob-text-strong); font-size: 15px; font-weight: 650; }
+:global(.channels-dialog.mac-dialog .el-dialog__title) { color: var(--ob-text-strong); font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); }
 :global(.channels-dialog.mac-dialog .el-dialog__footer) { border-top: 1px solid var(--ob-border); }
 :global(.channels-dialog.batch-models-dev-dialog.el-dialog) { max-width: calc(100vw - 32px); border-radius: 12px; }
 :global(.channels-dialog.batch-models-dev-dialog .el-dialog__header) { border-bottom: 1px solid var(--ob-border); }
-:global(.channels-dialog.batch-models-dev-dialog .el-dialog__title) { color: var(--ob-text-strong); font-size: 17px; font-weight: 680; letter-spacing: -.015em; }
+:global(.channels-dialog.batch-models-dev-dialog .el-dialog__title) { color: var(--ob-text-strong); font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); letter-spacing: -.015em; }
 :global(.channels-dialog.batch-models-dev-dialog .el-dialog__footer) { background: rgb(var(--ob-surface-rgb) / .74); }
 @media (min-width: 761px) {
   :global(.channels-dialog.mac-dialog .el-dialog__header) { padding: 18px 20px 12px; }
@@ -2885,44 +3223,44 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .triple-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .span-2 { grid-column: span 2 / span 2; }
 .mac-field { display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--ob-border); border-radius: 8px; background: var(--ob-surface); padding: 9px 10px; }
-.mac-field > span, .field-row > span { color: var(--ob-text-subtle); font-size: 12px; font-weight: 520; }
+.mac-field > span, .field-row > span { color: var(--ob-text-subtle); font-size: 12px; font-weight: var(--ob-weight-medium); }
 .mac-field .dialog-grid > label { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
-.mac-field .dialog-grid > label em { color: var(--ob-text-muted); font-size: 10px; font-style: normal; }
+.mac-field .dialog-grid > label em { color: var(--ob-text-muted); font-size: var(--ob-size-caption); font-style: normal; }
 .field-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.mac-input, .mac-textarea, .price-grid input { width: 100%; border: 1px solid var(--ob-border-strong); border-radius: 6px; background: var(--ob-surface); color: var(--ob-text); outline: none; }
+.mac-input, .mac-textarea, .price-grid input { width: 100%; border: 1px solid var(--ob-border-strong); border-radius: 9px; background: var(--ob-surface); color: var(--ob-text); outline: none; }
 .mac-input { height: 34px; padding: 0 10px; }
 /* Desktop only: keep the search icon in its own gutter; the generic .mac-input
    padding is later in the cascade than this input's Tailwind utility classes. */
 @media (min-width: 761px) {
   .channel-model-search .mac-input { padding-left: 1.75rem; padding-right: 1.5rem; }
 }
-.mac-textarea { padding: 9px 10px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
+.mac-textarea { padding: 9px 10px; resize: vertical; font-family: var(--ob-font-mono); font-size: 12px; }
 .mac-input:focus, .mac-textarea:focus, .price-grid input:focus { border-color: rgb(var(--ob-blue-rgb) / .38); background: var(--ob-surface); box-shadow: 0 0 0 3px rgb(var(--ob-blue-rgb) / .08); }
 .mac-checkbox, .capability-row label { display: inline-flex; align-items: center; gap: 8px; color: var(--ob-text); font-size: 12px; }
 .mac-checkbox { min-height: 30px; }
-.field-help { margin-top: 6px; color: var(--ob-text-muted); font-size: 11px; }
+.field-help { margin-top: 6px; color: var(--ob-text-muted); font-size: var(--ob-size-caption); }
 .models-dev-source-field { background: var(--ob-surface); }
 .source-toolbar { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .source-match-grid { display: grid; grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr); gap: 9px; }
 .source-match-grid > label, .source-manual-grid > label { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
-.source-match-grid em, .source-manual-grid em, .source-model-lock em { color: var(--ob-text-subtle); font-size: 10px; font-style: normal; }
+.source-match-grid em, .source-manual-grid em, .source-model-lock em { color: var(--ob-text-subtle); font-size: var(--ob-size-caption); font-style: normal; }
 .source-model-lock { display: flex; min-width: 0; flex-direction: column; justify-content: center; gap: 4px; border: 1px dashed var(--ob-border-strong); border-radius: 6px; background: var(--ob-hover); padding: 7px 10px; }
-.source-model-lock strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text-strong); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; }
+.source-model-lock strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text-strong); font-family: var(--ob-font-mono); font-size: 12px; font-weight: 600; }
 .source-action-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--ob-border); padding-top: 9px; }
-.source-action-row > span { color: var(--ob-text-subtle); font-size: 11px; line-height: 1.4; }
+.source-action-row > span { color: var(--ob-text-subtle); font-size: var(--ob-size-caption); line-height: 1.4; }
 .batch-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 20px 26px 18px; }
 .batch-dialog-title-group { display: flex; min-width: 0; align-items: center; gap: 12px; }
 .batch-dialog-mark { display: grid; width: 31px; height: 31px; flex: 0 0 auto; place-items: center; border: 1px solid transparent; border-radius: 6px; color: var(--ob-chat-subtle); background: var(--ob-chat-hover); }
 .batch-dialog-mark svg { width: 17px; height: 17px; }
-.batch-dialog-title-group h2 { margin: 0; color: var(--ob-text-strong); font-size: 17px; font-weight: 680; letter-spacing: -.015em; }
+.batch-dialog-title-group h2 { margin: 0; color: var(--ob-text-strong); font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); letter-spacing: -.015em; }
 .batch-dialog-title-group p { margin: 3px 0 0; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.45; }
 .batch-dialog-header-state { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 10px; }
-.batch-dialog-ready-count { border: 1px solid var(--ob-success-soft); border-radius: 999px; background: var(--ob-success-soft); padding: 7px 11px; color: var(--ob-success); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.batch-dialog-ready-count { border: 1px solid var(--ob-success-soft); border-radius: 999px; background: var(--ob-success-soft); padding: 7px 11px; color: var(--ob-success); font-size: 12px; font-weight: var(--ob-weight-title); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .batch-dialog-close { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: 8px; color: var(--ob-text-muted); background: transparent; font-size: 19px; line-height: 1; transition: color .14s ease, background .14s ease; }
 .batch-dialog-close:hover { color: var(--ob-text); background: rgb(var(--ob-surface-rgb) / .9); }
 .batch-sync-shell { display: grid; gap: 14px; }
 .batch-sync-quiet-intro { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.5; }
-.batch-sync-quiet-intro strong { color: var(--ob-text); font-weight: 650; }
+.batch-sync-quiet-intro strong { color: var(--ob-text); font-weight: var(--ob-weight-title); }
 .batch-sync-fresh { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 7px; color: var(--ob-text-subtle); white-space: nowrap; }
 .batch-sync-fresh i { width: 6px; height: 6px; border-radius: 50%; background: var(--ob-success); box-shadow: 0 0 0 3px rgb(var(--ob-success-rgb) / .13); }
 .batch-sync-fresh.is-loading i { background: var(--ob-warning); box-shadow: 0 0 0 3px rgb(var(--ob-warning-rgb) / .14); }
@@ -2931,40 +3269,40 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .batch-sync-card { overflow: hidden; border: 1px solid var(--ob-border); border-radius: 14px; background: var(--ob-surface); box-shadow: 0 1px 2px rgb(var(--ob-shadow-rgb) / .025); }
 .batch-sync-card-top { display: grid; grid-template-columns: minmax(248px,.82fr) minmax(340px,1.18fr); align-items: stretch; gap: 30px; min-height: 118px; padding: 18px 20px; background: var(--ob-surface); }
 .batch-sync-model { display: grid; min-width: 0; align-content: center; gap: 5px; border-right: 1px solid var(--ob-border); padding: 3px 30px 3px 2px; }
-.batch-sync-model-label { color: var(--ob-text-muted); font-size: 10px; font-weight: 680; letter-spacing: .07em; line-height: 1.2; text-transform: uppercase; }
-.batch-sync-model strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text-strong); font-size: 15px; font-weight: 670; letter-spacing: -.012em; line-height: 1.35; }
-.batch-sync-model code { overflow: hidden; color: var(--ob-text-subtle); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.batch-sync-model-label { color: var(--ob-text-muted); font-size: var(--ob-size-caption); font-weight: var(--ob-weight-title); letter-spacing: .07em; line-height: 1.2; text-transform: uppercase; }
+.batch-sync-model strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ob-text-strong); font-size: 15px; font-weight: var(--ob-weight-title); letter-spacing: -.012em; line-height: 1.35; }
+.batch-sync-model code { overflow: hidden; color: var(--ob-text-subtle); font-family: var(--ob-font-mono); font-size: var(--ob-size-caption); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .batch-source-panel { display: grid; min-width: 0; align-content: center; gap: 9px; padding: 2px 0; }
 .batch-source-panel-head { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; }
 .batch-source-control { display: block; min-width: 0; }
-.batch-source-label { min-width: 0; color: var(--ob-text-subtle); font-size: 12px; font-weight: 620; letter-spacing: .01em; }
+.batch-source-label { min-width: 0; color: var(--ob-text-subtle); font-size: 12px; font-weight: var(--ob-weight-title); letter-spacing: .01em; }
 .batch-source-select { display: block; width: 100%; max-width: none; }
 :deep(.batch-source-select .el-select__wrapper) { min-height: 42px; border-radius: 11px; background: var(--ob-surface); box-shadow: 0 0 0 1px var(--ob-border) inset, 0 1px 2px rgb(var(--ob-shadow-rgb) / .025) !important; }
 :deep(.batch-source-select .el-select__wrapper:hover) { box-shadow: 0 0 0 1px var(--ob-border) inset, 0 1px 2px rgb(var(--ob-shadow-rgb) / .03) !important; }
 :deep(.batch-source-select .el-select__wrapper.is-focused) { box-shadow: 0 0 0 1px var(--ob-blue) inset, 0 0 0 3px rgb(var(--ob-blue-rgb) / .10) !important; }
-:deep(.batch-source-select .el-select__selected-item) { font-size: 13px; font-weight: 590; }
-.batch-source-static { display: inline-flex; width: 100%; min-height: 42px; min-width: 0; max-width: 100%; align-items: center; gap: 9px; overflow: hidden; border: 1px solid var(--ob-border); border-radius: 11px; background: var(--ob-surface); padding: 8px 12px; color: var(--ob-text); font-size: 13px; font-weight: 590; line-height: 1.35; white-space: nowrap; text-overflow: ellipsis; }
+:deep(.batch-source-select .el-select__selected-item) { font-size: 13px; font-weight: var(--ob-weight-title); }
+.batch-source-static { display: inline-flex; width: 100%; min-height: 42px; min-width: 0; max-width: 100%; align-items: center; gap: 9px; overflow: hidden; border: 1px solid var(--ob-border); border-radius: 11px; background: var(--ob-surface); padding: 8px 12px; color: var(--ob-text); font-size: 13px; font-weight: var(--ob-weight-title); line-height: 1.35; white-space: nowrap; text-overflow: ellipsis; }
 .batch-source-static.is-manual { color: var(--ob-text); }
-.batch-source-static-mark { display: grid; width: 17px; height: 17px; flex: 0 0 auto; place-items: center; border-radius: 50%; background: var(--ob-success-soft); color: var(--ob-success); font-size: 10px; font-style: normal; font-weight: 800; }
+.batch-source-static-mark { display: grid; width: 17px; height: 17px; flex: 0 0 auto; place-items: center; border-radius: 50%; background: var(--ob-success-soft); color: var(--ob-success); font-size: var(--ob-size-caption); font-style: normal; font-weight: var(--ob-weight-bold); }
 .batch-source-static.is-manual .batch-source-static-mark { background: var(--ob-surface-soft); color: var(--ob-text-subtle); }
-.batch-source-tag { display: inline-flex; flex: 0 0 auto; align-items: center; border: 1px solid var(--ob-blue-soft); border-radius: 999px; background: var(--ob-blue-soft); padding: 4px 9px; color: var(--ob-blue); font-size: 11px; font-weight: 630; line-height: 1.25; white-space: nowrap; }
+.batch-source-tag { display: inline-flex; flex: 0 0 auto; align-items: center; border: 1px solid var(--ob-blue-soft); border-radius: 999px; background: var(--ob-blue-soft); padding: 4px 9px; color: var(--ob-blue); font-size: var(--ob-size-caption); font-weight: var(--ob-weight-title); line-height: 1.25; white-space: nowrap; }
 .batch-source-tag.is-unique { border-color: var(--ob-success-soft); background: var(--ob-success-soft); color: var(--ob-success); }
 .batch-source-tag.is-manual { border-color: var(--ob-border); background: var(--ob-surface-soft); color: var(--ob-text-subtle); }
 .batch-source-missing { display: flex; min-height: 42px; align-items: center; border: 1px dashed var(--ob-border); border-radius: 11px; background: var(--ob-surface-soft); padding: 8px 12px; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.45; }
 .batch-sync-change-block { display: grid; grid-template-columns: 122px minmax(0,1fr); gap: 12px; border-top: 1px solid var(--ob-border); background: var(--ob-hover); padding: 12px 16px 13px; }
-.batch-sync-change-heading { padding-top: 4px; color: var(--ob-text-subtle); font-size: 11px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
-.batch-sync-change-heading span { display: block; margin-top: 4px; color: var(--ob-text-muted); font-size: 11px; font-weight: 480; letter-spacing: 0; text-transform: none; }
+.batch-sync-change-heading { padding-top: 4px; color: var(--ob-text-subtle); font-size: var(--ob-size-caption); font-weight: var(--ob-weight-title); letter-spacing: .04em; text-transform: uppercase; }
+.batch-sync-change-heading span { display: block; margin-top: 4px; color: var(--ob-text-muted); font-size: var(--ob-size-caption); font-weight: var(--ob-weight-medium); letter-spacing: 0; text-transform: none; }
 .batch-sync-change-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px 10px; }
 .batch-sync-change { display: grid; grid-template-columns: 82px minmax(0,1fr); align-items: center; gap: 8px; min-width: 0; border-radius: 9px; background: rgb(var(--ob-surface-rgb) / .82); padding: 7px 9px; }
-.batch-sync-change-name { color: var(--ob-text-subtle); font-size: 11px; white-space: nowrap; }
+.batch-sync-change-name { color: var(--ob-text-subtle); font-size: var(--ob-size-caption); white-space: nowrap; }
 .batch-sync-change-value { display: flex; min-width: 0; align-items: center; gap: 7px; color: var(--ob-text); font-size: 12px; white-space: nowrap; }
 .batch-sync-change-value .old, .batch-sync-change-value .new { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .batch-sync-change-value .old { color: var(--ob-text-muted); text-decoration: line-through; }
 .batch-sync-change-value .arrow { flex: 0 0 auto; color: var(--ob-text-muted); font-size: 13px; }
-.batch-sync-change-value .new { color: var(--ob-blue); font-weight: 630; }
+.batch-sync-change-value .new { color: var(--ob-blue); font-weight: var(--ob-weight-title); }
 .batch-sync-no-change { display: flex; align-items: center; gap: 7px; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.45; }
 .batch-sync-no-change::before { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--ob-text-muted); content: ""; }
-.batch-sync-note { display: flex; align-items: flex-start; gap: 8px; margin: 1px 0 0; color: var(--ob-text-muted); font-size: 11px; line-height: 1.5; }
+.batch-sync-note { display: flex; align-items: flex-start; gap: 8px; margin: 1px 0 0; color: var(--ob-text-muted); font-size: var(--ob-size-caption); line-height: 1.5; }
 .batch-sync-note svg { width: 14px; height: 14px; flex: 0 0 auto; margin-top: 1px; color: var(--ob-text-muted); }
 .batch-footer-status { color: var(--ob-text-subtle); font-size: 12px; }
 @media (max-width: 780px) { .source-match-grid, .batch-sync-card-top, .batch-sync-change-block { grid-template-columns: 1fr; } .batch-dialog-header, .batch-sync-quiet-intro, .source-action-row { align-items: flex-start; flex-direction: column; } .batch-dialog-header-state { width: 100%; justify-content: space-between; } .batch-sync-card-top > .batch-source-tag { justify-self: start; } .batch-sync-change-heading { padding-top: 0; } .batch-sync-change-grid { grid-template-columns: 1fr; } .batch-sync-list { max-height: 52vh; } }
@@ -2972,7 +3310,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .capability-row label { height: 30px; padding: 0 11px; border: 1px solid var(--ob-border); border-radius: 999px; background: rgb(var(--ob-surface-rgb) / .72); }
 .price-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .price-grid label { display: flex; flex-direction: column; gap: 5px; }
-.price-grid em { color: var(--ob-text-muted); font-size: 10px; font-style: normal; }
+.price-grid em { color: var(--ob-text-muted); font-size: var(--ob-size-caption); font-style: normal; }
 .price-grid input { height: 32px; padding: 0 8px; }
 .test-result { border: 1px solid var(--ob-border); border-radius: 15px; padding: 12px; background: rgb(var(--ob-surface-rgb) / .72); }
 .test-result.is-ok { box-shadow: inset 3px 0 0 rgb(var(--ob-success-rgb) / .68); }
@@ -3007,7 +3345,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   height: 23px;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: var(--ob-size-caption);
   font-weight: 600;
   border: 1px solid transparent;
   cursor: pointer;
@@ -3036,7 +3374,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   height: 20px;
   padding: 0 8px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: var(--ob-size-caption);
   font-weight: 600;
 }
 .role-badge--primary {
@@ -3052,8 +3390,8 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 }
 .model-sub-id code {
   color: var(--ob-text-subtle);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
+  font-family: var(--ob-font-mono);
+  font-size: var(--ob-size-caption);
   background: rgb(var(--ob-surface-rgb) / 0.8);
   padding: 1px 5px;
   border-radius: 4px;
@@ -3071,7 +3409,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   height: 18px;
   padding: 0 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--ob-size-caption);
   font-weight: 500;
 }
 .feature-tag svg { width: 10px; height: 10px; fill: currentColor; }
@@ -3132,7 +3470,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   border: 1px dashed var(--ob-border);
   background: transparent;
   color: var(--ob-text-subtle);
-  font-size: 11px;
+  font-size: var(--ob-size-caption);
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -3148,10 +3486,11 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .role-badge-dot.is-primary { background: var(--ob-blue); color: var(--ob-text-inverse); }
 .role-badge-dot.is-muted { background: var(--ob-surface-soft); color: var(--ob-text-subtle); }
 .provider-avatar-mini {
-  width: 18px;
-  height: 18px;
+  min-width: 20px;
+  height: 20px;
+  white-space: nowrap;
   border-radius: 6px;
-  font-size: 10px;
+  font-size: var(--ob-size-caption);
   display: grid;
   place-items: center;
   font-weight: bold;
@@ -3183,10 +3522,13 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   :global(.channels-dialog.mac-dialog.admin-dialog .el-dialog__footer) { flex: none; padding-block: 8px; }
   .batch-dialog-header { flex-direction: row; align-items: center; gap: 8px; padding: 10px max(14px, env(safe-area-inset-right, 0px)) 10px max(14px, env(safe-area-inset-left, 0px)); }
   .batch-dialog-mark, .batch-dialog-title-group p { display: none; }
+  .batch-dialog-close { width: 40px; height: 40px; }
   .batch-dialog-header-state { width: auto; gap: 6px; }
   .dialog-footer { gap: 8px; }
   .dialog-actions { gap: 6px; }
   .dialog-footer .mac-dialog-button { flex: none; padding-inline: 9px; }
+  .provider-editor-dialog .field-row { flex-wrap: wrap; gap: 6px; }
+  .provider-model-toolbar .mac-inline-button, .provider-checklist-bar .mac-inline-button { min-height: 36px; }
   .batch-footer-status { display: none; }
   .batch-sync-list { max-height: none; overflow: visible; }
 }
@@ -3221,26 +3563,27 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  height: 50px;
-  padding: 6px 8px;
+  min-height: 58px;
+  padding: 7px 10px;
   border-radius: 10px;
-  background: var(--ob-hover);
-  border: 1px solid var(--ob-border);
+  background: var(--ob-surface);
+  border: 0;
 }
 .metric-card--unified span {
   display: block;
   color: var(--ob-text-subtle);
-  font-size: 9px;
+  font-size: var(--ob-size-caption);
   font-weight: 600;
   letter-spacing: .05em;
   text-transform: uppercase;
   line-height: 1;
 }
+.metric-card--unified strong, .metric-card--unified em { white-space: normal; overflow-wrap: anywhere; }
 .metric-card--unified strong {
   display: block;
   margin-top: 2px;
   color: var(--ob-text-strong);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
@@ -3250,7 +3593,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   display: block;
   margin-top: 1px;
   color: var(--ob-text-subtle);
-  font-size: 9.5px;
+  font-size: var(--ob-size-caption);
   font-style: normal;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -3258,9 +3601,11 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 
 /* === 单模型卡片运行数据：2列空间充裕，自然不挤压截断 === */
 .model-stat-tile {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border-radius: 8px;
-  background: var(--ob-hover);
-  border: 1px solid var(--ob-border);
+  background: var(--ob-surface);
+  border: 0;
   padding: 5px 8px;
   display: flex;
   flex-direction: column;
@@ -3270,12 +3615,13 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .stat-k {
   display: block;
   color: var(--ob-text-subtle);
-  font-size: 9px;
-  font-weight: 550;
+  font-size: var(--ob-size-caption);
+  font-weight: var(--ob-weight-title);
   letter-spacing: .02em;
   line-height: 1.1;
 }
 .stat-v-row {
+  flex-wrap: wrap;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -3284,30 +3630,30 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 }
 .stat-v {
   color: var(--ob-text);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
-  white-space: nowrap;
+  white-space: normal;
 }
 .stat-v--money {
   color: var(--ob-success);
 }
 .stat-tag {
-  font-size: 9px;
+  font-size: var(--ob-size-caption);
   color: var(--ob-success);
   font-weight: 600;
   background: var(--ob-success-soft);
   padding: 0 4px;
   border-radius: 4px;
   line-height: 1.3;
-  white-space: nowrap;
+  white-space: normal;
 }
 .stat-sub {
-  font-size: 9.5px;
+  font-size: var(--ob-size-caption);
   color: var(--ob-text-subtle);
-  font-weight: 450;
-  white-space: nowrap;
+  font-weight: var(--ob-weight-medium);
+  white-space: normal;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3330,12 +3676,19 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   flex-wrap: nowrap !important;
 }
 .model-action {
-  height: 25px !important;
-  padding: 0 8px !important;
-  font-size: 11px !important;
-  font-weight: 500 !important;
+  min-height: 32px;
+  gap: 3px;
+  padding: 0 4px;
+  font-size: var(--ob-size-control);
+  line-height: var(--ob-line-caption);
+  font-weight: var(--ob-weight-medium);
   flex-shrink: 0 !important;
   white-space: nowrap !important;
+}
+
+/* Preserve the entire action row, even with sync and paste on a narrow card. */
+@container channel-model (max-width: 410px) {
+  .model-action { flex-direction: column; gap: 1px; min-height: 40px; }
 }
 
 /* === 模型 ID 药丸：同行显示，不浪费一整行 === */
@@ -3346,8 +3699,8 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   background: rgb(var(--ob-surface-rgb) / 0.88);
   border: 1px solid var(--ob-border);
   color: var(--ob-text-subtle);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
+  font-family: var(--ob-font-mono);
+  font-size: var(--ob-size-caption);
   line-height: 1.35;
   max-width: 220px;
   overflow: hidden;
@@ -3357,14 +3710,12 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 
 /* === 模型卡片分组：清晰归纳【配置】与【数据】 === */
 .model-group-block {
-  border-radius: 8px;
-  background: var(--ob-hover);
-  border: 1px solid var(--ob-border);
-  padding: 8px 9px;
+  border-top: 1px solid var(--ob-border);
+  padding-top: 10px;
 }
 .group-header {
-  font-size: 9.5px;
-  font-weight: 650;
+  font-size: 12px;
+  font-weight: var(--ob-weight-title);
   color: var(--ob-text-muted);
   letter-spacing: .05em;
   text-transform: uppercase;
@@ -3373,15 +3724,6 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   align-items: center;
   gap: 4px;
 }
-.group-header::before {
-  content: "";
-  display: inline-block;
-  width: 2.5px;
-  height: 8px;
-  background: var(--ob-text-muted);
-  border-radius: 1px;
-}
-
 /* These wrappers are layout-neutral on desktop; only phone disclosures collapse. */
 .channels-view .mobile-channel-only { display: none; }
 .channel-provider-details, .model-section-body, .channel-models-title, .channel-identity-badges { display: contents; }
@@ -3391,7 +3733,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
    scroller. Secondary data expands in flow, never in a clipped floating layer. */
 @media (max-width: 760px) {
   .channels-view {
-    --channel-surface: var(--ob-surface);
+    --channel-surface: var(--ob-sidebar);
     --channel-inset: var(--ob-surface-soft);
     --channel-line: var(--ob-border);
     --channel-ink: var(--ob-text);
@@ -3414,7 +3756,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
     min-width: 0;
     overflow: hidden;
   }
-  .channels-workspace { padding: 0 12px 8px; }
+  .channels-workspace { padding: 0 16px calc(8px + env(safe-area-inset-bottom, 0px)); }
   /* Keep the full channel card and a usable minimum model panel. A fixed
      flex basis (not auto/content height) leaves long lists scrolling inside
      the panel; only insufficient viewport space overflows the outer stack. */
@@ -3435,9 +3777,9 @@ button:disabled { cursor: not-allowed; opacity: .48; }
     gap: 12px;
   }
   .channels-view .mobile-channel-only { display: inline-flex; }
-  .channel-chevron, .channel-search-icon {
+  .channel-chevron {
     width: 16px; height: 16px; flex: 0 0 auto; fill: none;
-    stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+    stroke: currentColor; stroke-width: var(--ob-icon-stroke); stroke-linecap: round; stroke-linejoin: round;
   }
   .channel-chevron { transition: transform .16s ease; }
   .channel-chevron.is-open { transform: rotate(180deg); }
@@ -3468,7 +3810,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   .channels-view .channels-add { margin-left: auto; }
   .channels-view .mac-primary-button {
     background: var(--ob-chat-selected); border-color: transparent;
-    border-radius: 6px; color: var(--ob-chat-text);
+    border-radius: 9px; color: var(--ob-chat-text);
   }
   .channels-view .mac-toolbar-button:hover:not(:disabled),
   .channels-view .mac-small-button:hover:not(:disabled),
@@ -3481,7 +3823,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   .channels-view .channels-overview-panel {
     display: block; overflow: visible; padding: 12px;
     border: 1px solid var(--channel-line); border-radius: 14px;
-    background: var(--channel-surface); box-shadow: 0 2px 8px rgb(var(--ob-shadow-rgb) / .025);
+    background: var(--channel-surface); box-shadow: none;
   }
   .channels-overview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .channels-view .channels-overview-grid > div {
@@ -3494,7 +3836,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   .channel-empty-actions select { min-height: 44px; }
   .channels-view .channel-overview-card {
     padding: 12px 14px; border: 1px solid var(--channel-line); border-radius: 16px;
-    background: var(--channel-surface); box-shadow: 0 2px 8px rgb(var(--ob-shadow-rgb) / .025);
+    background: var(--channel-surface); box-shadow: none;
   }
   .channel-overview-layout { flex-direction: column; gap: 0; }
   .channel-overview-layout > div { width: 100%; }
@@ -3510,7 +3852,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
     padding: 0 34px 0 10px; border: 1px solid var(--channel-line); border-radius: 9px;
     background-color: var(--channel-inset); color: var(--channel-ink); cursor: pointer;
   }
-  .channel-switch-icon { position: absolute; right: 10px; top: calc(50% - 8px); width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; color: var(--channel-muted); }
+  .channel-switch-icon { position: absolute; right: 10px; top: calc(50% - 8px); width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: var(--ob-icon-stroke); stroke-linecap: round; stroke-linejoin: round; pointer-events: none; color: var(--channel-muted); }
   .channel-provider-toggle { align-self: end; height: 44px; }
   .channel-identity .mini-chip { box-shadow: none; background: var(--channel-inset); color: var(--channel-muted); }
   .channel-identity .role-badge { margin: 0; }
@@ -3533,6 +3875,9 @@ button:disabled { cursor: not-allowed; opacity: .48; }
     overflow: visible; white-space: normal; overflow-wrap: anywhere;
   }
   .channel-actions { padding: 8px 0 0; margin-top: 10px; gap: 4px; border-top: 1px solid var(--channel-line); }
+  .channels-view .channel-actions .mac-small-button { padding-inline: 6px; }
+  .channels-view .channel-batch-sync { padding-inline: 6px; }
+  .channels-view button.feature-tag { min-height: 32px; }
   .channel-actions .is-danger { margin-left: auto; }
   .channels-view .channel-models-panel { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
   .channel-models-header {
@@ -3544,7 +3889,8 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   .channel-models-title .mini-chip { background: transparent; box-shadow: none; padding: 0; color: var(--channel-muted); }
   .channel-models-actions .mac-primary-button { grid-area: 1 / 2; }
   .channel-model-search { grid-area: 2 / 1; min-width: 0; }
-  .channel-model-search input { min-height: 44px; border-radius: 10px; background: var(--channel-surface); padding-left: 30px; padding-right: 36px; font-size: 16px; }
+  .channel-model-search input { min-height: 44px; border-radius: 10px; background: var(--channel-inset); border-color: transparent; padding-left: 30px; padding-right: 36px; font-size: 16px; }
+  .channel-model-search input:placeholder-shown { padding-right: 8px; }
   .channel-model-search button { min-width: 44px; min-height: 44px; right: 0; }
   .channel-batch-sync { grid-area: 2 / 2; }
   /* Search is a local workspace, not another scrollable page around the list.
@@ -3564,9 +3910,9 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   .channel-search-context > button { flex: 0 0 auto; color: var(--channel-accent); }
   .channels-view.is-model-search .channel-model-empty { overflow-y: auto; padding: 16px; }
   .channels-view.is-model-search .model-list-scroll { overscroll-behavior: contain; }
-  .channel-batch-desktop-label, .channel-desktop-search-icon { display: none; }
+  .channel-batch-desktop-label { display: none; }
   .channels-view .model-card {
-    min-width: 0; padding: 14px 14px 6px; border: 1px solid var(--channel-line); border-radius: 12px;
+    min-width: 0; padding: 12px 14px 6px; border: 1px solid var(--ob-border-soft); border-radius: 16px;
     background: var(--channel-surface);
   }
   .channels-view .model-card.is-primary-card {
@@ -3578,8 +3924,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   /* A real grid cell, not an absolute button beneath the following title's
      padding box. Only this target captures sorting; the card scrolls normally. */
   .channels-view .model-drag { display: grid; place-items: center; grid-area: 1 / 2; position: relative; z-index: 1; align-self: start; width: 44px; min-height: 44px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; border-radius: 8px; }
-  .model-drag-desktop { display: none; }
-  .channels-view .model-drag-grip { width: 14px; height: 18px; fill: currentColor; pointer-events: none; }
+  .channels-view .model-drag-grip { width: var(--ob-icon-touch); height: var(--ob-icon-touch); pointer-events: none; }
   .channels-view .model-sort-chosen .model-drag { color: var(--channel-accent); background: var(--channel-accent-wash); }
   .channels-view .model-drag:disabled { touch-action: pan-y pinch-zoom; }
   .model-title-row { flex-wrap: wrap; gap: 0 8px; }
@@ -3613,9 +3958,9 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   /* Legacy desktop groups use display:flex !important. Flatten them explicitly
      on phones so the four everyday actions share one row, in both disclosure states. */
   .channels-view .model-action-row { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) 44px; gap: 2px !important; margin-top: 4px; padding-top: 6px !important; border-top-color: var(--channel-line) !important; }
-  .channels-view .model-action-row.has-sync { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.3fr) minmax(0, .8fr) 44px; }
+  .channels-view .model-action-row.has-sync { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.1fr) minmax(0, .8fr) 44px; }
   .channels-view .model-action-row .model-action-group { display: contents !important; }
-  .channels-view .model-action { display: inline-flex; align-items: center; min-width: 0; min-height: 44px; height: auto !important; justify-content: center; margin: 0; padding: 0 4px !important; border: 0; border-radius: 9px; background: transparent; box-shadow: none; }
+  .channels-view .model-action { display: inline-flex; align-items: center; min-width: 0; min-height: 44px; height: auto !important; justify-content: center; margin: 0; padding: 0 !important; border: 0; border-radius: 9px; background: transparent; box-shadow: none; }
   .channels-view .model-action.is-primary-action { order: 0; color: var(--ob-chat-text); background: var(--ob-chat-selected); }
   .model-edit-action { order: 1; }
   .model-sync-action { order: 2; }
@@ -3624,6 +3969,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
      Paste remains conditional on a compatible copied configuration. */
   .model-action-row .is-danger { order: 4; grid-column: -2 / -1; }
   .model-paste-action { order: 5; grid-column: 1 / -1; justify-self: end; }
+  .channels-view .model-paste-action { min-width: 88px; flex-direction: row; gap: 5px; background: var(--ob-surface-soft); }
   .channels-view.is-model-search .default-spec-banner { display: none; }
 }
 
@@ -3632,7 +3978,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   background: var(--ob-blue-soft);
   color: var(--ob-blue);
   border-color: rgb(var(--ob-blue-rgb) / .24);
-  font-weight: 560;
+  font-weight: var(--ob-weight-title);
 }
 .default-spec-banner {
   margin: 10px 16px 0;
@@ -3648,14 +3994,14 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   flex-shrink: 0;
 }
 .default-spec-banner-text { color: var(--ob-text); font-size: 12px; line-height: 1.45; }
-.default-spec-banner-text strong { color: var(--ob-warning); font-weight: 650; }
+.default-spec-banner-text strong { color: var(--ob-warning); font-weight: var(--ob-weight-title); }
 .default-spec-banner-btn {
   border: 1px solid rgb(var(--ob-blue-rgb) / .24);
   border-radius: 6px;
   background: var(--ob-blue-soft);
   color: var(--ob-blue);
-  font-size: 11.5px;
-  font-weight: 580;
+  font-size: var(--ob-size-caption);
+  font-weight: var(--ob-weight-title);
   padding: 4px 10px;
   white-space: nowrap;
 }
@@ -3680,7 +4026,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   background: var(--ob-blue-soft);
   color: var(--ob-blue);
   border-color: rgb(var(--ob-blue-rgb) / .22);
-  font-weight: 560;
+  font-weight: var(--ob-weight-title);
 }
 .provider-checklist-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .provider-checklist-search { flex: 1; min-width: 140px; height: 30px; font-size: 12px; }
@@ -3690,7 +4036,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   border-radius: 7px;
   background: var(--ob-blue-soft);
   color: var(--ob-blue);
-  font-size: 11.5px;
+  font-size: var(--ob-size-caption);
   line-height: 1.45;
 }
 .provider-checklist {
@@ -3723,10 +4069,10 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .provider-check-left { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1; }
 .provider-check-left input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; }
 .provider-check-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.provider-check-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--ob-text-strong); }
-.provider-check-id { font-size: 11px; color: var(--ob-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-check-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--ob-size-control); color: var(--ob-text-strong); }
+.provider-check-id { font-size: var(--ob-size-caption); color: var(--ob-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .provider-check-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0; }
-.provider-check-meta em { font-style: normal; font-size: 10.5px; color: var(--ob-text-subtle); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.provider-check-meta em { font-style: normal; font-size: var(--ob-size-caption); color: var(--ob-text-subtle); font-family: var(--ob-font-mono); }
 .mini-chip.is-info { background: var(--ob-blue-soft); color: var(--ob-blue); }
 .mini-chip.is-warn-chip { background: var(--ob-warning-soft); color: var(--ob-warning); }
 .mini-chip.is-danger-chip { background: var(--ob-danger-soft); color: var(--ob-danger); }
@@ -3741,7 +4087,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   flex-direction: column;
   gap: 8px;
 }
-.provider-primary-guard-title { color: var(--ob-warning); font-size: 12px; font-weight: 620; }
+.provider-primary-guard-title { color: var(--ob-warning); font-size: 12px; font-weight: var(--ob-weight-title); }
 .provider-primary-guard-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--ob-text); }
 .provider-primary-guard-row select { flex: 1; min-width: 180px; height: 32px; font-size: 12px; }
 
@@ -3787,7 +4133,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: var(--ob-size-control);
   color: var(--ob-text-strong);
 }
 :global(.catalog-popper-title strong) {
@@ -3802,12 +4148,12 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   border-radius: 999px;
   background: var(--ob-blue-soft);
   color: var(--ob-blue);
-  font-size: 10px;
+  font-size: var(--ob-size-caption);
   font-style: normal;
   font-weight: 600;
 }
 :global(.catalog-popper-sub) {
-  font-size: 11px;
+  font-size: var(--ob-size-caption);
   color: var(--ob-text-subtle);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3815,9 +4161,9 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 }
 :global(.catalog-popper-specs) {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--ob-size-caption);
   color: var(--ob-text-subtle);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--ob-font-mono);
   white-space: nowrap;
 }
 .batch-source-tag.is-warn { border-color: rgb(var(--ob-warning-rgb) / .24); background: var(--ob-warning-soft); color: var(--ob-warning); }
@@ -3834,4 +4180,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 
 @media (prefers-reduced-motion: reduce) { .channel-chevron { transition: none; } }
 
+@media (prefers-reduced-motion: reduce) {
+  .channel-chevron, .model-card, .thinking-level-chip, .status-icon { transition: none; }
+}
 </style>

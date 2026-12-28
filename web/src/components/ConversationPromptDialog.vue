@@ -140,5 +140,5 @@ onBeforeUnmount(() => { generation++; });
 .prompt-refresh-tools { margin: -4px 0 10px; padding-left: 18px; color: var(--el-text-color-primary); overflow-wrap: anywhere; }
 .prompt-refresh-diff { margin-top: 12px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-fill-color-lighter); }
 .prompt-refresh-diff summary { padding: 8px 10px; cursor: pointer; color: var(--el-text-color-primary); }
-.prompt-refresh-diff pre { max-height: 40vh; overflow: auto; margin: 0; padding: 10px; border-top: 1px solid var(--el-border-color-light); color: var(--el-text-color-primary); white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.prompt-refresh-diff pre { max-height: 40vh; overflow: auto; margin: 0; padding: 10px; border-top: 1px solid var(--el-border-color-light); color: var(--el-text-color-primary); white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.6 var(--ob-font-mono); }
 </style>

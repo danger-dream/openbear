@@ -14,7 +14,8 @@ export function createBuildInfo(webRoot) {
     });
   }
   const inputs = [
-    ...files("src", true), ...files("public"),
+    ...files("src", true), ...files("public"), ...files("desktop"),
+    ...(existsSync(path.join(webRoot, "desktopFiles.cjs")) ? ["desktopFiles.cjs"] : []),
     "index.html", "package.json", "package-lock.json", "vite.config.js", "buildIdentity.mjs",
   ].sort();
   const hash = createHash("sha256");

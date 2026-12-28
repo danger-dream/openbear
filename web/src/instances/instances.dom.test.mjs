@@ -56,7 +56,7 @@ test('managed password form uses only password endpoint; errors do not echo secr
 
 test('controller login page shows Telegram at once, without a mode request', async t => {
   const h = await setup(t, {view: 'login'}); await h.goto();
-  await h.page.getByText('输入 Web Secret Key 后，需要在 Telegram 中二次确认。').waitFor();
+  await h.page.getByText('通过 Telegram 登录').waitFor();
   assert.equal(await h.page.getByText('正在确认登录方式', {exact: false}).count(), 0);
   assert.ok(!h.calls.some(c => c.path === '/api/auth/mode')); assert.equal(h.calls.filter(c => c.method === 'POST').length, 0); await h.close();
 });
@@ -71,48 +71,24 @@ test('real App role routing hides only instances on managed and retains controll
       assert.equal(h.calls.filter(c => c.path === '/api/instances').length, 0);
     } else {
       await h.page.locator('.instances-page').waitFor();
-      assert.equal(await h.page.locator('.sidebar-desktop-nav').getByRole('button', {name: '更多入口'}).getAttribute('aria-current'), 'page');
+      assert.equal(await h.page.locator('[data-page="instances"]').getAttribute('aria-current'), 'page');
     }
+    assert.equal(await h.page.locator('#conversation-apps-tab').innerText(), '内应用');
     const dock = h.page.locator('.sidebar-desktop-nav');
-    if (mode === 'managed') {
-      assert.deepEqual(await dock.locator('.sidebar-resource-label').allInnerTexts(), ['记忆', '凭证', '文档', '笔记', '更多']);
-      await dock.getByRole('button', {name: '更多入口'}).click();
-      const mMenu = h.page.getByRole('region', {name: '更多入口'});
-      await mMenu.locator('.sidebar-more-go').first().waitFor();
-      assert.equal(await mMenu.getByText('实例管理', {exact: true}).count(), 0);
-      await h.page.keyboard.press('Escape');
-    } else {
-      // More than six destinations: five pinned, the rest under More.
-      assert.deepEqual(await dock.locator('.sidebar-resource-label').allInnerTexts(), ['记忆', '凭证', '文档', '笔记', '主机', '更多']);
-      await dock.getByRole('button', {name: '更多入口'}).click();
-      const menu = h.page.getByRole('region', {name: '更多入口'});
-      await menu.locator('.sidebar-more-go').first().waitFor();
-      const names = pressed => menu.locator(`.sidebar-more-row:has(.sidebar-more-pin[aria-pressed="${pressed}"]) .sidebar-more-go`).allInnerTexts();
-      assert.deepEqual(await names(false), ['定时任务', 'Skills', 'MCP 管理', '实例管理']);
-      assert.deepEqual(await names(true), ['记忆管理', '凭证库', '文档库', '笔记', '服务器']);
-      assert.match(await menu.locator('.sidebar-more-caption').nth(1).innerText(), /已固定 5\/5 · 已满/);
-      assert.ok(await menu.getByRole('button', {name: '固定 定时任务'}).isDisabled(), 'five pinned is the limit');
-      // What was unpinned can be pinned again, or replaced with 实例管理.
-      await menu.getByRole('button', {name: '取消固定 笔记'}).click();
-      assert.deepEqual(await names(false), ['笔记', '定时任务', 'Skills', 'MCP 管理', '实例管理']);
-      assert.ok(await menu.getByRole('button', {name: '固定 实例管理'}).isEnabled());
-      await menu.getByRole('button', {name: '固定 实例管理'}).click();
-      assert.deepEqual(await dock.locator('.sidebar-resource-label').allInnerTexts(), ['记忆', '凭证', '文档', '实例', '主机', '更多']);
-      await menu.getByRole('button', {name: '取消固定 实例管理'}).click();
-      await menu.getByRole('button', {name: '固定 定时任务'}).click();
-      assert.deepEqual(await dock.locator('.sidebar-resource-label').allInnerTexts(), ['记忆', '凭证', '文档', '定时', '主机', '更多']);
-      await menu.getByRole('button', {name: '实例管理', exact: true}).click();
-      await menu.waitFor({state: 'hidden'});
-      await h.page.locator('.instances-page').waitFor();
-      assert.equal(await dock.getByRole('button', {name: '更多入口'}).getAttribute('aria-current'), 'page');
-      // A reload keeps the pins.
-      await h.goto({keepStorage: true}); await h.page.locator('.sidebar-desktop-nav').waitFor();
-      const again = h.page.locator('.sidebar-desktop-nav');
-      assert.deepEqual(await again.locator('.sidebar-resource-label').allInnerTexts(), ['记忆', '凭证', '文档', '定时', '主机', '更多']);
-      await again.getByRole('button', {name: '更多入口'}).click();
-      const reopened = h.page.getByRole('region', {name: '更多入口'});
-      await reopened.waitFor();
-      await h.page.keyboard.press('Escape'); await reopened.waitFor({state: 'hidden'});
+    const labels = await dock.locator('.sidebar-resource-label').allInnerTexts();
+    assert.equal(await dock.getByRole('button', {name: '更多入口'}).count(), 0);
+    const common = ['会话', '记忆', '凭证', '文档', '笔记', '内应用', '定时', 'Skills', 'MCP'];
+    assert.deepEqual(labels, mode === 'managed' ? common : [...common.slice(0,5), '主机', ...common.slice(5), '实例']);
+    if (mode === 'controller') {
+      const cron = dock.locator('[data-page="cron"]');
+      await cron.press('Alt+ArrowUp');
+      const moved = labels.slice();
+      moved.splice(labels.indexOf('内应用'), 0, ...moved.splice(labels.indexOf('定时'), 1));
+      assert.deepEqual(await dock.locator('.sidebar-resource-label').allInnerTexts(), moved);
+      assert.equal(await dock.locator('[data-page="instances"]').getAttribute('aria-current'), 'page');
+      await h.goto({keepStorage:true});
+      await h.page.locator('[data-page="instances"]').waitFor();
+      assert.deepEqual(await h.page.locator('.sidebar-desktop-nav .sidebar-resource-label').allInnerTexts(), moved);
     }
     await h.close();
   }
@@ -232,7 +208,7 @@ for (const width of [1280, 390]) {
     assert.deepEqual(await panel.locator('.ss-caption').allInnerTexts(), ['已在使用', '其他服务器']);
     const rows = await panel.locator('.ss-option').evaluateAll(els => els.map(el => [el, el.getAttribute('aria-disabled') === 'true']));
     const texts = await panel.locator('.ss-option').allInnerTexts();
-    assert.deepEqual(texts.map((text, i) => [oneLine(text), rows[i][1]]), [['🇸🇬 Edge-SG 主控 网关', false], ['🇯🇵 云服务器 1 个实例 SSH', false], ['🇺🇸 洛杉矶节点机 节点', false], ['🇩🇪 柏林节点机 节点离线', true], ['＋ 添加服务器…', false]]);
+    assert.deepEqual(texts.map((text, i) => [oneLine(text), rows[i][1]]), [['🇸🇬 Edge-SG 主控 网关', false], ['🇯🇵 云服务器 1 个实例 SSH', false], ['🇺🇸 洛杉矶节点机 节点', false], ['🇩🇪 柏林节点机 节点离线', true], ['添加服务器…', false]]);
     assert.equal(await panel.locator('.ss-tag').filter({hasText: '1 个实例'}).getAttribute('title'), '实例甲');
     if (width < 761) {
       await panel.locator('.ss-option').filter({hasText: '云服务器'}).evaluate(el => {
@@ -270,7 +246,7 @@ test('detail: overview, notifications toggle immediately, sessions link the fold
   // Was a 20 × 50 ms poll: wait for the PATCH itself.
   await h.page.waitForFunction(() => h.calls.some(c => c.method === 'PATCH' && c.body?.notifications?.loginSuccess === true));
   assert.deepEqual(h.calls.find(c => c.method === 'PATCH').body, {notifications: {loginSuccess: true, loginFailure: true, health: true}});
-  await click(h.page, '部署记录'); await click(h.page, '打开目录 →'); await h.page.waitForFunction(() => h.folders.length === 1); assert.deepEqual(h.folders, ['deploy-folder']);
+  await click(h.page, '部署记录'); await click(h.page, '打开目录'); await h.page.waitForFunction(() => h.folders.length === 1); assert.deepEqual(h.folders, ['deploy-folder']);
   await click(h.page, '维护…');
   const dialog = h.page.getByRole('dialog', {name: '维护「实例甲」'}); await dialog.waitFor();
   assert.equal(await dialog.getByRole('button', {name: '开始维护', exact: true}).isDisabled(), true);

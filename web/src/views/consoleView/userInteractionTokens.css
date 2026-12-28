@@ -15,3 +15,35 @@
 	--ob-interaction-focus: var(--ob-focus);
 	--ob-interaction-shadow: var(--ob-shadow-panel);
 }
+
+.pi-sheet, .pi-dock-pill {
+	--pi-accent: var(--ob-apricot-text);
+	--pi-swatch: rgb(var(--ob-apricot-rgb));
+	--pi-tint: var(--ob-apricot-tint);
+	--pi-wash: var(--ob-apricot-wash);
+	--pi-line: var(--ob-apricot-edge);
+	--pi-footer: rgb(var(--ob-apricot-rgb) / .05);
+	--pi-button: rgb(var(--ob-apricot-rgb));
+	--pi-button-ink: var(--ob-apricot-ink);
+	--pi-banner: linear-gradient(108deg, var(--pi-wash), rgb(var(--ob-apricot-rgb) / .055) 48%, var(--pi-tint));
+}
+:is(.pi-sheet, .pi-dock-pill):is([data-kind="select"], [data-tone="success"]) {
+	--pi-rgb: var(--ob-jade-rgb);
+}
+:is(.pi-sheet, .pi-dock-pill):is([data-kind="questionnaire"], [data-kind="prompt"], [data-kind="group_proposal"]) {
+	--pi-rgb: var(--ob-indigo-rgb);
+}
+:is(.pi-sheet, .pi-dock-pill)[data-urgent="true"] {
+	--pi-rgb: var(--ob-danger-rgb);
+}
+:is(.pi-sheet, .pi-dock-pill):is(:not([data-kind="confirm"]), [data-tone="success"], [data-urgent="true"]) {
+	--pi-accent: rgb(var(--pi-rgb));
+	--pi-swatch: rgb(var(--pi-rgb) / .64);
+	--pi-footer: rgb(var(--pi-rgb) / .02);
+	--pi-banner: linear-gradient(108deg, var(--pi-wash), rgb(var(--pi-rgb) / .03) 48%, var(--pi-tint));
+	--pi-tint: rgb(var(--pi-rgb) / .12);
+	--pi-wash: rgb(var(--pi-rgb) / .05);
+	--pi-line: rgb(var(--pi-rgb) / .24);
+	--pi-button: var(--pi-accent);
+	--pi-button-ink: var(--ob-text-inverse);
+}

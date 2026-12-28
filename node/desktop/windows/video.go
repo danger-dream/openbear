@@ -1,6 +1,7 @@
 package windesk
 
 import (
+	"bytes"
 	"sync/atomic"
 	"time"
 
@@ -16,9 +17,16 @@ type monitor struct {
 	handle    uintptr
 }
 
+// The D3D device's adapter may not drive this monitor. Coordinates alone
+// can also be reused during hotplug; without a matching HMONITOR stay on GDI.
+func (m monitor) matchesOutput(handle uintptr, attached bool) bool {
+	return attached && m.handle != 0 && handle == m.handle
+}
+
 type captureMode struct {
-	control atomic.Bool
-	kbps    atomic.Int32
+	control  atomic.Bool
+	verified atomic.Bool
+	kbps     atomic.Int32
 }
 
 type videoSpec struct {
@@ -77,6 +85,71 @@ func (s videoSpec) refinement(remaining int, changed, requested bool, aus [][]by
 		}
 	}
 	return max(0, remaining-1)
+}
+
+// A disconnected output can keep returning WAIT_TIMEOUT even as the desktop
+// changes. Sample GDI sparsely until motion warrants the normal frame clock.
+type desktopProbe struct {
+	previous                   []byte
+	next, activeUntil, retryAt time.Time
+}
+
+func (p *desktopProbe) retry(now time.Time) bool {
+	if now.Before(p.retryAt) {
+		return false
+	}
+	p.retryAt = now.Add(2 * time.Second)
+	return true
+}
+
+func (p *desktopProbe) presented(now time.Time) {
+	// Never compare across a DXGI frame: the desktop may have changed back.
+	p.previous = p.previous[:0]
+	p.next = now.Add(350 * time.Millisecond)
+	p.activeUntil = time.Time{}
+}
+
+func (p *desktopProbe) due(now time.Time, refresh bool) bool {
+	return refresh || !now.Before(p.next)
+}
+
+// DXGI and GDI can give the same RGB pixels different padding and alpha.
+func sameDesktop(pixels, mapped []byte, width, height, pitch int) bool {
+	stride := width * 4
+	if pitch < stride || len(pixels) != stride*height || len(mapped) < pitch*height {
+		return false
+	}
+	for y := 0; y < height; y++ {
+		a, b := pixels[y*stride:][:stride], mapped[y*pitch:][:stride]
+		if bytes.Equal(a, b) {
+			continue
+		}
+		for i := 0; i < stride; i += 4 {
+			if a[i] != b[i] || a[i+1] != b[i+1] || a[i+2] != b[i+2] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (p *desktopProbe) matchesLast(pixels, mapped []byte, width, height, pitch int) {
+	if sameDesktop(pixels, mapped, width, height, pitch) {
+		p.previous = append(p.previous[:0], pixels...)
+	}
+}
+
+func (p *desktopProbe) sample(now time.Time, pixels []byte) bool {
+	changed := !bytes.Equal(p.previous, pixels)
+	if changed {
+		p.activeUntil = now.Add(600 * time.Millisecond)
+		p.previous = append(p.previous[:0], pixels...)
+	}
+	p.next = now
+	if !now.Before(p.activeUntil) {
+		p.next = now.Add(200 * time.Millisecond)
+	}
+	return changed
 }
 
 func captureTimeout(period, until time.Duration, idle, refining, requested bool) uint32 {

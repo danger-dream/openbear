@@ -334,7 +334,7 @@ test('settings: access points with test, default and guide', async t => {
   assert.ok(await dialog.locator('.ap-row').nth(1).getByRole('button', {name: '删除'}).isDisabled());
   await dialog.locator('.ap-row').nth(1).getByRole('button', {name: '测试'}).click();
   await dialog.getByText('✓ 可用 · 48 ms').waitFor();
-  await dialog.getByRole('button', {name: '＋ 添加接入点'}).click();
+  await dialog.getByRole('button', {name: '添加接入点', exact: true}).click();
   await dialog.getByLabel('第 3 个接入点名称').fill('WG 内网');
   await dialog.getByLabel('第 3 个接入点地址').fill('https://broken.example.com');
   await dialog.locator('.ap-row').nth(2).getByRole('button', {name: '测试'}).click();

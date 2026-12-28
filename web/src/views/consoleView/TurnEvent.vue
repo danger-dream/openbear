@@ -1,9 +1,16 @@
 <script setup>
-import {computed, inject} from "vue";
-import {ArrowRight, Bell, CircleCheck, CircleClose, MagicStick, Refresh, Tools} from "@element-plus/icons-vue";
+import {computed, inject, ref} from "vue";
+import {Brain, MessageSquarePlus, ChevronRight} from "@lucide/vue";
+import WorkDisclosure from "./WorkDisclosure.vue";
+import {
+  Bell, CircleCheck, CircleX as CircleClose, WandSparkles as MagicStick,
+  RefreshCw as Refresh, Wrench as Tools,
+} from "@lucide/vue";
 import {AGENT_LOCATOR} from "./agentPanelState.js";
 import AgentEventCard from "./AgentEventCard.vue";
 import ConsoleMarkdown from "./ConsoleMarkdown.vue";
+import AppAnswerBlock from "../../innerApps/shell/AppAnswerBlock.vue";
+import {answerDisplays, hasPresentation} from "../../innerApps/shell/answer.js";
 import ConsoleToolEvent from "./ConsoleToolEvent.vue";
 import ModelOutputProgress from "./ModelOutputProgress.vue";
 import ConsoleUserInteractionEvent from "./ConsoleUserInteractionEvent.vue";
@@ -32,11 +39,13 @@ const props = defineProps({
 	activeToolResultIndex: {type: Function, required: true},
 	agentPreviewOnly: {type: Boolean, default: false},
 	processRow: {type: Boolean, default: false},
+	groupedStatus: Boolean,
 	compact: {type: Boolean, default: false},
 	showReasoning: {type: Boolean, default: true},
 });
 const emit = defineEmits(["details-toggle", "reasoning-toggle", "select-tool-result", "cancel-retry", "retry-now"]);
 const agentLocator = inject(AGENT_LOCATOR, null);
+const interjectionOpen = ref(false);
 const waitingAgents = computed(() => Array.isArray(props.event?.waitingAgents) ? props.event.waitingAgents : []);
 
 function scrollReasoningBodyToEnd(el, active) {
@@ -152,7 +161,7 @@ function isFailureAnswer(event = {}) {
 			<summary @click="props.event.reasoningActive && $event.preventDefault()">
 				<MagicStick class="inline-icon"/>
 				<span>思考过程</span>
-				<span class="disclosure-icon"><ArrowRight/></span>
+				<span class="disclosure-icon"><ChevronRight/></span>
 			</summary>
 			<div v-if="props.event.reasoningActive || isOpen('reasoning')" class="reasoning-body"
 			     v-reasoning-autoscroll="props.reasoningAutoscroll">
@@ -166,6 +175,11 @@ function isFailureAnswer(event = {}) {
 		<ConsoleMarkdown v-if="hasMeaningfulAnswerText(props.event.message.content || '')" class="answer-text"
 		                 :text="answerContent(props.event.message.content || '')"
 		                 :live="props.liveTextTarget === 'answer'"/>
+		<template v-if="hasPresentation(props.event)">
+			<AppAnswerBlock v-for="display in answerDisplays(props.event.message.presentations)" :key="display.displayId"
+				:display="display" :conversation-uuid="props.conversationUuid" :data-search-op-id="props.event.presentationId"
+				:caption="props.event.message.content"/>
+		</template>
 	</div>
 	
 	<div v-else-if="props.event.kind === 'model_retry'" class="tool-event retry-inline-event" :class="{'process-live': props.event.retry?.active}" role="status" aria-live="polite">
@@ -195,10 +209,25 @@ function isFailureAnswer(event = {}) {
 
 	<ModelOutputProgress v-else-if="props.event.kind === 'live_status' && props.event.modelOutput" :progress="props.event.modelOutput"/>
 
+	<div v-else-if="props.event.kind === 'live_status' && (props.event.queued || props.event.interruption)" class="tool-event live-status-event">
+		<button type="button" class="live-process-summary user-interjection" :disabled="!props.event.preview"
+		        :aria-expanded="interjectionOpen" @click="interjectionOpen = !interjectionOpen">
+			<span class="tool-icon"><MessageSquarePlus :stroke-width="1.75" aria-hidden="true"/></span>
+			<span class="tool-name">{{ props.event.status }}</span>
+			<span class="tool-preview">{{ interjectionOpen ? '' : props.event.preview || (props.event.queued ? '等待当前运行处理' : '已交给主会话') }}</span>
+			<ChevronRight v-if="props.event.preview" class="interjection-arrow" :stroke-width="1.75" aria-hidden="true"/>
+		</button>
+		<WorkDisclosure :open="interjectionOpen" reveal-on-open><div class="interjection-text">{{ props.event.preview }}</div></WorkDisclosure>
+	</div>
+
 	<div v-else-if="props.event.kind === 'live_status'" class="tool-event live-status-event"
 	     :class="{ 'process-live': props.event.active !== false && !props.event.queued, 'agent-notice-event': props.event.agentNotice, 'thinking-only-event': props.event.persistentRunIndicator }">
 		<div class="live-process-summary" :class="{ 'thinking-only-summary': props.event.persistentRunIndicator }">
 			<template v-if="props.event.persistentRunIndicator">
+				<template v-if="props.groupedStatus && !props.event.waitingLabel">
+					<Brain :size="15" :stroke-width="1.75" aria-hidden="true"/>
+					<span class="group-waiting">正在思考</span>
+				</template>
 				<span v-if="props.event.waitingLabel" class="run-waiting-label work-status-sweep" :class="{'has-agents': waitingAgents.length}" role="status">{{ props.event.waitingLabel }}</span>
 				<span v-if="props.event.waitingLabel && waitingAgents.length" class="run-waiting-agents">
 					<span class="run-waiting-sep" aria-hidden="true">·</span>
@@ -217,8 +246,7 @@ function isFailureAnswer(event = {}) {
 				<span v-else-if="props.event.notification" class="tool-icon notification-icon"><CircleCheck/></span>
 				<span v-else class="live-tool-dot"></span>
 				<span class="tool-name">{{ props.event.status || '正在思考 ...' }}</span>
-				<span v-if="props.event.queued || props.event.interruption" class="tool-preview">{{ props.event.preview || (props.event.queued ? '等待当前运行处理' : '已交给主会话') }}</span>
-				<span v-else-if="props.event.active !== false" class="thinking-dots" aria-label="正在思考">
+				<span v-if="props.event.active !== false" class="thinking-dots" aria-label="正在思考">
 					<span></span><span></span><span></span>
 				</span>
 				<span v-else-if="props.event.preview" class="tool-preview">{{ props.event.preview }}</span>
@@ -260,7 +288,7 @@ function isFailureAnswer(event = {}) {
 		<summary>
 			<span class="tool-group-icon"><Tools/></span>
 			<strong>连续工具调用</strong>
-			<span class="disclosure-icon"><ArrowRight/></span>
+			<span class="disclosure-icon"><ChevronRight/></span>
 			<em>共 {{ groupEvents().length }} 次</em>
 		</summary>
 		<div v-if="isOpen('tool_group')" class="tool-group-stack">
@@ -561,6 +589,7 @@ details[open] > summary > .disclosure-icon {
 	.run-waiting-agent { min-height: 32px; }
 }
 
+.group-waiting { color: var(--work-muted); font-size: 13px; }
 .live-process-summary.thinking-only-summary {
 	display: inline-flex;
 	align-items: center;
@@ -607,7 +636,7 @@ details[open] > summary > .disclosure-icon {
 	overflow: hidden;
 	color: var(--ob-text-subtle);
 	font-size: inherit;
-	font-weight: 520;
+	font-weight: 500;
 	letter-spacing: 0;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -624,6 +653,30 @@ details[open] > summary > .disclosure-icon {
 	white-space: nowrap;
 }
 
+.live-process-summary.user-interjection {
+	width: 100%;
+	border: 0;
+	border-radius: 6px;
+	text-align: left;
+	background: none;
+	cursor: pointer;
+	grid-template-columns: var(--work-icon-size, 15px) auto minmax(0, 1fr) auto;
+	gap: var(--work-inline-gap, 8px);
+	min-height: var(--work-row-height, 26px);
+	padding: 0;
+	font-size: 13px;
+	line-height: 20px;
+}
+.user-interjection .tool-icon { width: var(--work-icon-size, 15px); height: var(--work-icon-size, 15px); margin-bottom: 1px; }
+.user-interjection .tool-icon svg { width: 100%; height: 100%; }
+.user-interjection:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
+.interjection-arrow { width: 13px; height: 13px; color: var(--ob-text-muted); opacity: 0; transition: opacity .16s, transform .2s; }
+.user-interjection:is(:hover, :focus-visible) .interjection-arrow { opacity: 1; }
+.user-interjection[aria-expanded=true] .interjection-arrow { transform: rotate(90deg); }
+.interjection-text { margin: 4px 0 4px 7px; padding: 2px 14px; border-left: 1px solid var(--ob-border); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+@media (max-width: 760px), (hover: none) { .interjection-arrow { opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { .interjection-arrow { transition: none; } }
+.user-interjection .tool-name { font-weight: 400; }
 .retry-inline-summary {
 	grid-template-columns: .92rem minmax(0, auto) minmax(4rem, 1fr) auto auto;
 }
@@ -790,7 +843,7 @@ details[open] > summary > .disclosure-icon {
 .tool-group-event > summary strong {
 	color: var(--ob-text-subtle);
 	font-size: 11.5px;
-	font-weight: 520;
+	font-weight: 500;
 	white-space: nowrap;
 }
 

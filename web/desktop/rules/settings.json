@@ -1,0 +1,21 @@
+{
+  "initialSection": "general",
+  "updateSection": "about",
+  "local": [
+    {"id":"general", "title":"通用", "icon":"sliders", "terms":"开机启动 后台运行 托盘 窗口大小 布局 上次位置"},
+    {"id":"appearance", "title":"外观", "icon":"contrast", "terms":"主题 浅色 深色 跟随系统 配色"},
+    {"id":"notifications", "title":"通知", "icon":"bell", "terms":"桌面提醒 任务完成 失败 确认 停留时间 显示屏幕 位置"},
+    {"id":"shortcuts", "title":"快捷键", "icon":"keyboard", "terms":"键盘 组合键 呼出 唤起 新会话"},
+    {"id":"about", "title":"关于与更新", "icon":"info", "terms":"版本 开发通道 恢复 更新说明 自动下载 升级 回退"}
+  ],
+  "controller": [
+    {"id":"channels", "view":"ChannelsView", "title":"渠道设置", "icon":"network", "terms":"模型 费用 接口 Key API 计价 元数据"},
+    {"id":"templates", "view":"TemplateView", "title":"提示词模板", "icon":"scroll", "terms":"系统提示词 人设 模板 渲染"},
+    {"id":"agents", "view":"RathAgentsView", "title":"Agent 预设", "icon":"bot", "terms":"协作 子任务 代理 工具权限"},
+    {"id":"system-settings", "view":"SettingsView", "title":"系统设置", "icon":"controls", "terms":"主控 设置 扩展 重启 运行", "indexed":true},
+    {"id":"sessions", "view":"SessionsView", "title":"登录设备", "icon":"laptop", "terms":"退出 登录 撤销 会话"},
+    {"id":"logs", "view":"LogsView", "title":"系统日志", "icon":"list", "terms":"审计 记录 渲染"},
+    {"id":"client", "view":"ClientDownloadsView", "title":"客户端下载", "icon":"download", "terms":"安装包 ASAR 核心 校验 Mac Linux Windows", "pageTitle":true},
+    {"id":"controller-version", "view":"DesktopVersion", "title":"主控版本", "parent":"about", "heading":"主控更新"}
+  ]
+}

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { ArrowUp, Plus, X } from '@lucide/vue';
 import { flag, regionName } from '../serverHelpers.js';
 import { mesh, save } from './meshStore.js';
 import { errorMessage, errorsUnder, nameOf, TRANSPORTS, transportLabel } from './meshHelpers.js';
@@ -63,7 +64,7 @@ function remove() { rules.value.splice(index.value, 1); commit(); emit('close');
         <span v-if="!tags.length" class="instance-muted">还没有节点打标签。</span>
       </div>
       <div v-else-if="r[side].kind === 'machines'" class="m3-chips">
-        <span v-for="id in r[side].ids || []" :key="id" class="sv-chip">{{ name(id) }}<button type="button" :aria-label="`去掉 ${name(id)}`" @click="toggle(side, 'ids', id)">✕</button></span>
+        <span v-for="id in r[side].ids || []" :key="id" class="sv-chip">{{ name(id) }}<button type="button" :aria-label="`去掉 ${name(id)}`" @click="toggle(side, 'ids', id)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
         <MeshNodeSelect :options="members.filter(x => !(r[side].ids || []).includes(x.serverId)).map(m => ({value: m.serverId, label: m.name, region: regionOf(m.serverId)}))"
           placeholder="添加节点…" :aria-label="`${label}：添加节点`" width="200px" @change="id => id && toggle(side, 'ids', id)" />
       </div>
@@ -72,9 +73,9 @@ function remove() { rules.value.splice(index.value, 1); commit(); emit('close');
       <label class="ob-check"><input type="checkbox" :checked="r.order != null" @change="use('order', $event.target.checked)" /><span>按这个顺序选协议</span></label>
       <div v-if="r.order" class="m3-order">
         <span v-for="(t, i) in r.order" :key="t" class="m3-orderbox"><span class="m3-no">{{ i + 1 }}</span>{{ transportLabel(t) }}
-          <button type="button" class="ix-icon-button" :disabled="!i" title="往前" :aria-label="`${transportLabel(t)} 往前`" @click="moveOrder(i)">↑</button>
-          <button type="button" class="ix-icon-button" :disabled="r.order.length < 2" title="去掉" :aria-label="`去掉 ${transportLabel(t)}`" @click="dropOrder(i)">✕</button></span>
-        <el-button v-for="[t, l] in TRANSPORTS.filter(([x]) => !r.order.includes(x))" :key="t" size="small" @click="addOrder(t)">＋ {{ l }}</el-button>
+          <button type="button" class="ix-icon-button" :disabled="!i" title="往前" :aria-label="`${transportLabel(t)} 往前`" @click="moveOrder(i)"><ArrowUp class="ob-action-icon" aria-hidden="true" /></button>
+          <button type="button" class="ix-icon-button" :disabled="r.order.length < 2" title="去掉" :aria-label="`去掉 ${transportLabel(t)}`" @click="dropOrder(i)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
+        <el-button v-for="[t, l] in TRANSPORTS.filter(([x]) => !r.order.includes(x))" :key="t" size="small" @click="addOrder(t)"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />{{ l }}</el-button>
       </div>
       <small class="instance-muted">用被连那一端开着的、排在最前的协议。去掉某个协议就是不用它，比如只留 TLS。</small></div>
     <div class="m3-field"><span>选路偏好</span>

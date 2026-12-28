@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import * as Vue from "vue";
+import {native} from '../native/index.js';
+import {desktopProfile} from '../desktopClient.js';
 import { parse, compileTemplate } from "@vue/compiler-sfc";
 
 // Execute the real SettingsHub setup and shared lazy helper. Only the dynamic
@@ -13,9 +15,10 @@ test("SettingsHub keeps section order/default/events and loads only the selected
   const props = Vue.reactive({ section: "channels" });
   const loads = [], emitted = [];
   const context = vm.createContext({
-    ...Vue,
+    ...Vue, native, desktopProfile, authMode: Vue.ref('controller'),
     onBeforeUnmount() {},
     usePageSubject() {},
+    controllerRestart: () => () => {},
     LazyViewState: { name: "loading-state" },
     defineProps: () => props,
     defineEmits: () => (...args) => emitted.push(args),
@@ -30,7 +33,7 @@ test("SettingsHub keeps section order/default/events and loads only the selected
   const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); await Vue.nextTick(); };
   try {
     assert.equal(loads.length, 0, "definitions alone must not request modules");
-    assert.deepEqual(Array.from(run("sections.map(item => item.key)")), ["channels", "templates", "agents", "system-settings", "sessions", "logs", "install-app"]);
+    assert.deepEqual(Array.from(run("sections.map(item => item.key)")), ["channels", "templates", "agents", "system-settings", "sessions", "logs", "client", "install-app"]);
     const first = run("activeComponent.value");
     const view = first.setup({}, { attrs: {}, slots: {} });
     await flush();
@@ -49,6 +52,11 @@ test("SettingsHub keeps section order/default/events and loads only the selected
     first.setup({}, { attrs: {}, slots: {} });
     await flush();
     assert.equal(loads.length, 2, "successful module stays cached");
+    run("selectSection('client')");
+    run("activeComponent.value").setup({}, {attrs: {}, slots: {}});
+    await flush();
+    assert.deepEqual(emitted.at(-1), ['section-changed', 'client']);
+    assert.equal(loads.at(-1), './ClientDownloadsView.vue');
     props.section = "logs";
     await Vue.nextTick();
     assert.equal(run("activeSection.value"), "logs");

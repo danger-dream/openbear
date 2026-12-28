@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
+import { ChevronRight, Plus } from '@lucide/vue';
 import { mesh } from './meshStore.js';
 import { errorsUnder, fastProtoText, forwardLineText, forwardState, forwardTargetText, nameOf } from './meshHelpers.js';
 import MeshForwardEdit from './MeshForwardEdit.vue';
@@ -25,15 +26,15 @@ const editing = ref(null);
         <span class="ob-grow"><b class="mono">:{{ f.listen }}</b> · {{ fastProtoText(f.proto) }} → {{ forwardTargetText(members, f) }} · {{ forwardLineText(f.line) }}
           <span v-if="bad(i)" class="m3-tag" data-kind="bad">需修改</span>
           <small class="m3-block m3-faint"><span class="ob-dot" :data-tone="forwardState(mesh.data, f)[0]" aria-hidden="true"></span> {{ forwardState(mesh.data, f)[1] }}<template v-if="f.note"> · {{ f.note }}</template></small></span>
-        <span class="m3-chev">›</span></button>
+        <ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /></button>
       <span v-if="!out.length" class="m3-faint">没有从这台转出的端口</span>
-      <div class="m3-ctl"><el-button size="small" @click="editing = {create: true, entry: id}">＋ 新建端口转发</el-button></div>
+      <div class="m3-ctl"><el-button size="small" @click="editing = {create: true, entry: id}"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建端口转发</el-button></div>
     </MeshFr>
     <MeshFr label="转到这台">
       <button v-for="{f, i} in into" :key="f.id" type="button" class="m3-rel" @click="editing = {id: f.id}">
         <span class="ob-grow">{{ nameOf(members, f.entry) }} <b class="mono">:{{ f.listen }}</b> → {{ f.host === '127.0.0.1' ? '本机' : f.host }} <span class="mono">:{{ f.port }}</span> · {{ forwardLineText(f.line) }}
           <span v-if="bad(i)" class="m3-tag" data-kind="bad">需修改</span><span v-if="!f.enabled" class="m3-tag">已停用</span></span>
-        <span class="m3-chev">›</span></button>
+        <ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /></button>
       <span v-if="!into.length" class="m3-faint">没有转到这台的端口</span>
       <template v-if="target">
         <small v-for="e in target.errors" :key="e" class="ob-bad m3-block">隧道端口没有监听上：{{ e }}</small>

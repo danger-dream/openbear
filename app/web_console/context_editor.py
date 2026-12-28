@@ -518,7 +518,8 @@ class WebAdminContextEditorMixin:
                                         'context_strategy': row.get('context_strategy', 'sliding_window'),
                                         'image_one_turn': row.get('image_one_turn', ''),
                                         'prompt_template': row.get('prompt_template', '')},
-                            folder_uuid=str(row.get('folder_uuid') or ''), create_lock_held=True, extensions=extensions)
+                            folder_uuid=str(row.get('folder_uuid') or ''), create_lock_held=True, extensions=extensions,
+                            copy_work_device_from=row['conversation_uuid'])
                         bid, chat = branch['conversation_uuid'], int(branch['internal_chat_id'])
                         dao = MessageDAO(self.db)
                         sid = await dao.get_or_create_session_uuid(chat)

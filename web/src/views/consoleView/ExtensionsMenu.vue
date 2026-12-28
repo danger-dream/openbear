@@ -1,4 +1,5 @@
 <script setup>
+import {X} from "@lucide/vue";
 import {computed, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import {Api} from "../../api.js";
 import {fmtTokens} from "./display.js";
@@ -168,7 +169,7 @@ function sheetClosed() { sheetClosing.value = false; sheetOffset.value = 0; }
 					<header class="ext-head ext-sheet-head" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="dragCancel">
 						<div class="ext-grip" aria-hidden="true"></div>
 						<span class="ext-title">扩展</span><span class="ext-note">{{ note }}</span>
-						<button type="button" class="ext-close" aria-label="关闭扩展" @click="open = false">×</button>
+						<button type="button" class="ext-close" aria-label="关闭扩展" @click="open = false"><X class="ob-action-icon" aria-hidden="true"/></button>
 					</header>
 					<div v-if="loading && !state" class="ext-empty">正在读取…</div>
 					<ul v-else class="ext-list">

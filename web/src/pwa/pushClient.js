@@ -1,4 +1,5 @@
 import {installationEnvironment} from "./install.js";
+import {native} from '../native/index.js';
 import {notificationTarget} from "../loginRedirect.js";
 import { contextFetch, isGateway, pageSession, notificationInstanceMatches, assertSession, onSessionEnd } from '../sessionBoundary.js';
 const PUSH_OWNER = 'openbear.gateway.push-owner';
@@ -52,6 +53,7 @@ function notifyPushChanged(win) {
 }
 
 export function pushSupport(win) {
+  if (native(win).supports('notifications.post')) return {supported: false, reason: '请在 OpenBear Desktop 的托盘菜单中设置桌面通知。'};
   const env = installationEnvironment(win);
   if (!env.secure) return {supported: false, reason: "当前浏览器环境不提供后台系统通知，可继续使用网页；不影响登录和其他功能。"};
   if (env.ios && !env.standalone) return {supported: false, reason: "iPhone / iPad 需 iOS 16.4 或更新版本，并先将 OpenBear 添加到主屏幕，再从图标打开。"};

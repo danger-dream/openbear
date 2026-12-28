@@ -50,6 +50,7 @@ from app.tools.notes import register_notes_tool
 from app.tools.system_config import register_system_config_tool
 from app.tools.openbear_control import register_openbear_control_tool
 from app.tools.extensions import register_extension_tool
+from app.inner_apps.service import InnerApps
 from app.extensions import ExtensionService
 from app.tools.webhook import register_webhook_tool
 from app.tools.collab import register_collab_tools
@@ -183,6 +184,8 @@ class Services:
             self.servers.browsers.on_change = lambda: self._rebuild_tools_and_context(
                 include_mcp=bool(self.mcp.available_tools()), preserve_file_state=True)
         self.web_admin.servers = self.servers
+        self.inner_apps = InnerApps(self)
+        self.web_admin.inner_apps = self.inner_apps
 
         # 工具注册
         self.file_state = FileStateStore(config.tools.file_state_max_entries)
@@ -210,6 +213,7 @@ class Services:
         register_history_tools(self.tools, self.db)
         register_agent_history_tool(self.tools, self.db)
         register_user_interaction_tools(self.tools, self.interactions)
+        self.inner_apps.register(self.tools)
         register_wait_tool(self.tools)
         register_openbear_control_tool(self.tools, self)
         register_extension_tool(self.tools, self.extensions)
@@ -364,6 +368,7 @@ class Services:
             await self.instances.start()
         if self.servers is not None:
             await self.servers.start()
+        await self.inner_apps.start()
         await self.web_admin.start()
         await self.webhook_worker.start()
         await self.cron.start()
@@ -817,6 +822,7 @@ class Services:
         register_history_tools(self.tools, self.db)
         register_agent_history_tool(self.tools, self.db)
         register_user_interaction_tools(self.tools, self.interactions)
+        self.inner_apps.register(self.tools)
         register_wait_tool(self.tools)
         register_openbear_control_tool(self.tools, self)
         register_extension_tool(self.tools, self.extensions)
@@ -1180,6 +1186,7 @@ class Services:
         if self.update:
             await close("update", self.update.stop)
         await close("web", self.web_admin.stop)
+        await close("inner-apps", self.inner_apps.close)
         if self.servers is not None:
             await close("servers", self.servers.close)
         if self.instances is not None:

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { ElMessage, useZIndex } from "element-plus";
 import { ChevronDown, CornerUpLeft, Eye, EyeOff, ListTodo, PanelRight, PictureInPicture2, Plus, Sparkles, SquareArrowOutUpRight, X } from "@lucide/vue";
 import ConsoleView from "../views/consoleView/ConsoleView.vue";
+import {desktopClient} from '../desktopClient.js';
 import { Api, apiError } from "../api";
 import { userStorage } from "../sessionBoundary.js";
 import { assistantSettings } from "./assistantSettings.js";
@@ -36,7 +37,7 @@ const SUGGESTIONS = {
 };
 const DEFAULT_SUGGESTIONS = ["这个页面是做什么的？", "帮我看看当前页面有没有问题"];
 
-const props = defineProps({page: {type: String, default: ""}});
+const props = defineProps({page: {type: String, default: ""}, composerHeight: Number, overviewWidth: Number});
 const {nextZIndex} = useZIndex();
 
 function readState() {
@@ -46,7 +47,7 @@ function placementOf(state) {
 	return {
 		layout: state.layout === "dock" ? "dock" : "float",
 		dockWidth: Math.min(720, Math.max(340, Number(state.dockWidth) || 420)),
-		ball: {side: state.side === "left" ? "left" : "right", y: Number.isFinite(state.y) ? state.y : null},
+		ball: {side: state.side === "left" ? "left" : "right", x: Number.isFinite(state.x) ? state.x : null, y: Number.isFinite(state.y) ? state.y : null},
 		panel: Number.isFinite(state.panel?.x) && Number.isFinite(state.panel?.y) ? {x: state.panel.x, y: state.panel.y} : null,
 		size: Number.isFinite(state.size?.w) && Number.isFinite(state.size?.h) ? {w: state.size.w, h: state.size.h} : null,
 	};
@@ -83,6 +84,8 @@ const summary = ref(contextSummary());
 const panelZ = ref(0);
 const phone = ref(false);
 const viewport = ref({w: window.innerWidth, h: window.innerHeight});
+const drawerLeft = ref(null), drawerRight = ref(0);
+let stopWatchingDrawers;
 const consoleRef = ref(null);
 const panelRef = ref(null);
 const dragging = ref(false);
@@ -116,15 +119,46 @@ function onStorage(event) {
 const enabled = computed(() => assistantSettings.enabled);
 const docked = computed(() => open.value && layout.value === "dock" && !phone.value);
 const showBall = computed(() => enabled.value && !open.value);
-const ballY = computed(() => {
-	const max = viewport.value.h - BALL - EDGE;
-	return Math.min(max, Math.max(EDGE, ball.value.y ?? viewport.value.h - BALL - 96));
+function clampBall({x, y}) {
+	return {
+		x: Math.max(0, Math.min(viewport.value.w - BALL, x)),
+		y: Math.max(0, Math.min(viewport.value.h - BALL, y)),
+	};
+}
+const preferredBall = computed(() => {
+	if (ballDrag.value) return ballDrag.value;
+	const {x, y, side} = ball.value;
+	// Older saved positions only have an edge and a vertical coordinate.
+	return clampBall({
+		x: x ?? (side === 'left' ? EDGE : viewport.value.w - BALL - EDGE),
+		y: y ?? Math.max(EDGE, viewport.value.h - BALL - 96),
+	});
 });
-const ballStyle = computed(() => ({
-	top: `${ballY.value}px`,
-	[ball.value.side]: `${EDGE}px`,
-	...(dragging.value && ballDrag.value ? {left: `${ballDrag.value.x}px`, top: `${ballDrag.value.y}px`, right: "auto"} : {}),
-}));
+// Only the rendered point moves with a drawer. Saving or broadcasting it would move the ball in other tabs.
+const ballPosition = computed(() => {
+	const point = preferredBall.value;
+	if (desktopClient && phone.value) {
+		// The snapped shell is a containing block below the title bar. Wide windows use the side gutter instead.
+		const height = document.querySelector('.app-shell')?.clientHeight || viewport.value.h;
+		const limit = height - BALL - (props.composerHeight ? props.composerHeight + 4 : 0);
+		return {x: point.x, y: Math.max(EDGE, Math.min(point.y, limit))};
+	}
+	const overviewLeft = props.overviewWidth ? viewport.value.w - props.overviewWidth - (desktopClient ? 0 : 9) : Infinity;
+	const edge = Math.min(drawerLeft.value ?? Infinity, overviewLeft);
+	if (phone.value || point.x + BALL <= edge) return point;
+	const right = drawerRight.value + EDGE;
+	if (drawerRight.value && right + BALL <= Math.min(overviewLeft, viewport.value.w - EDGE)
+		&& point.x + BALL / 2 >= (drawerRight.value + edge) / 2) {
+		return {x: Math.max(right, Math.min(point.x, overviewLeft - BALL - EDGE)), y: point.y};
+	}
+	const x = edge - BALL - EDGE;
+	return {x, y: point.y, hidden: x < 60 + EDGE};
+});
+const ballStyle = computed(() => {
+	const {x, y, hidden} = ballPosition.value;
+	// OBd dev.5 forces left:12px!important whenever a right drawer opens.
+	return {left: desktopClient ? `${x}px !important` : `${x}px`, top: `${y}px`, visibility: hidden ? 'hidden' : undefined};
+});
 const floatSize = computed(() => {
 	const maxW = viewport.value.w - 2 * EDGE, maxH = viewport.value.h - 2 * EDGE;
 	const {w, h} = panelSize.value || {w: 440, h: 680};
@@ -134,12 +168,12 @@ const panelStyle = computed(() => {
 	if (phone.value) return {zIndex: panelZ.value, ...(sheetOffset.value ? {transform: `translateY(${sheetOffset.value}px)`} : {})};
 	if (layout.value === "dock") return {zIndex: panelZ.value, width: `${dockWidth.value}px`};
 	const {w, h} = floatSize.value;
-	if (panelPos.value) {
-		const {x, y} = clampPanel(panelPos.value);
-		return {zIndex: panelZ.value, width: `${w}px`, height: `${h}px`, top: `${y}px`, left: `${x}px`};
-	}
-	const top = Math.min(viewport.value.h - h - EDGE, Math.max(EDGE, ballY.value + BALL - h));
-	return {zIndex: panelZ.value, width: `${w}px`, height: `${h}px`, top: `${top}px`, [ball.value.side]: `${EDGE}px`};
+	const origin = ballPosition.value;
+	const {x, y} = clampPanel(panelPos.value || {
+		x: origin.x + BALL / 2 < (drawerLeft.value ?? viewport.value.w) / 2 ? origin.x : origin.x + BALL - w,
+		y: origin.y + BALL - h,
+	});
+	return {zIndex: panelZ.value, width: `${w}px`, height: `${h}px`, top: `${y}px`, left: `${x}px`};
 });
 const currentTitle = computed(() => {
 	if (isLocal(conversationUuid.value)) return "新对话";
@@ -327,29 +361,25 @@ function handlePageRequest(request) {
 	return runPageRequest(request, {visibleChars: assistantSettings.contextChars});
 }
 
-// Ball: a tap opens the panel, a drag moves it and it settles on the nearer side.
+// A tap opens the panel. A drag keeps the exact drop point, even across tabs.
 function ballDown(event) {
 	if (event.button > 0) return;
-	const box = event.currentTarget.getBoundingClientRect();
-	ballGesture = {id: event.pointerId, startX: event.clientX, startY: event.clientY, dx: event.clientX - box.left, dy: event.clientY - box.top};
+	const {x, y} = ballPosition.value;
+	ballGesture = {id: event.pointerId, startX: event.clientX, startY: event.clientY, dx: event.clientX - x, dy: event.clientY - y};
 	event.currentTarget.setPointerCapture?.(event.pointerId);
 }
 function ballMove(event) {
 	if (!ballGesture || event.pointerId !== ballGesture.id) return;
 	if (!dragging.value && Math.hypot(event.clientX - ballGesture.startX, event.clientY - ballGesture.startY) < 5) return;
 	dragging.value = true;
-	const {w, h} = viewport.value;
-	ballDrag.value = {
-		x: Math.min(w - BALL, Math.max(0, event.clientX - ballGesture.dx)),
-		y: Math.min(h - BALL, Math.max(0, event.clientY - ballGesture.dy)),
-	};
+	ballDrag.value = clampBall({x: event.clientX - ballGesture.dx, y: event.clientY - ballGesture.dy});
 }
 function ballUp(event) {
 	if (!ballGesture || event.pointerId !== ballGesture.id) return;
 	if (dragging.value) {
-		const at = ballDrag.value || {x: event.clientX - BALL / 2, y: event.clientY - BALL / 2};
-		ball.value = {side: at.x + BALL / 2 < viewport.value.w / 2 ? "left" : "right", y: at.y};
-		save({side: ball.value.side, y: ball.value.y});
+		const {x, y} = ballDrag.value;
+		ball.value = {side: x + BALL / 2 < viewport.value.w / 2 ? "left" : "right", x, y};
+		save(ball.value);
 		dragging.value = false;
 		ballDrag.value = null;
 		ballGesture = null;
@@ -470,6 +500,56 @@ function sheetEnd() {
 	else sheetOffset.value = 0;
 }
 
+function watchDrawers() {
+	// Desktop drawers are teleported to body. Observe their boxes, not chat mutations.
+	const drawers = new Set();
+	const motions = new Set(['transform', '--obd-slide']);
+	let frame = 0;
+	function measure() {
+		let left = window.innerWidth, right = 0, moving = false;
+		for (const drawer of drawers) {
+			if (!drawer.classList.contains('rtl')) continue;
+			const rect = drawer.getBoundingClientRect();
+			if (!rect.width || !rect.height) continue;
+			left = Math.min(left, rect.left);
+			right = Math.max(right, rect.right);
+			moving ||= drawer.getAnimations().some(a => motions.has(a.transitionProperty) && a.playState === 'running');
+		}
+		drawerLeft.value = left < window.innerWidth ? left : null;
+		drawerRight.value = right;
+		if (moving && !frame) frame = requestAnimationFrame(() => { frame = 0; measure(); });
+	}
+	const sizes = new ResizeObserver(measure);
+	function sync() {
+		for (const drawer of drawers) {
+			if (drawer.isConnected) continue;
+			sizes.unobserve(drawer);
+			drawers.delete(drawer);
+		}
+		for (const drawer of document.querySelectorAll('body > .el-overlay.is-drawer > .el-drawer')) {
+			if (drawers.has(drawer)) continue;
+			drawers.add(drawer);
+			sizes.observe(drawer);
+		}
+		measure();
+	}
+	function slide(event) {
+		if (motions.has(event.propertyName) && drawers.has(event.target)) measure();
+	}
+	const mounts = new MutationObserver(sync);
+	mounts.observe(document.body, {childList: true});
+	const transitions = ['transitionrun', 'transitionend', 'transitioncancel'];
+	for (const event of transitions) document.addEventListener(event, slide);
+	window.addEventListener('resize', measure);
+	sync();
+	return () => {
+		mounts.disconnect();
+		sizes.disconnect();
+		cancelAnimationFrame(frame);
+		for (const event of transitions) document.removeEventListener(event, slide);
+		window.removeEventListener('resize', measure);
+	};
+}
 function onResize() {
 	viewport.value = {w: window.innerWidth, h: window.innerHeight};
 }
@@ -482,7 +562,13 @@ function keepFocus(event) {
 }
 function onOpenRequest() { void show(); }
 
-watch(enabled, (on) => { if (!on) hide(); });
+watch(enabled, (on) => {
+	if (!on) hide();
+	if (desktopClient) {
+		stopWatchingDrawers?.();
+		stopWatchingDrawers = on ? watchDrawers() : null;
+	}
+}, {immediate: true});
 // A page switch is followed at once rather than at the next refresh.
 watch(() => props.page, () => { if (open.value) void nextTick(() => refreshSummary()); });
 // The list keeps up with runs starting and finishing while it can be seen.
@@ -516,6 +602,7 @@ onBeforeUnmount(() => {
 	window.removeEventListener("focusout", keepFocus, true);
 	window.removeEventListener("openbear:open-assistant", onOpenRequest);
 	stopSelection?.();
+	stopWatchingDrawers?.();
 	document.documentElement.classList.remove("assistant-docked");
 });
 </script>
@@ -524,6 +611,7 @@ onBeforeUnmount(() => {
 	<div v-if="enabled" class="assistant-root" data-assistant-root>
 		<button v-if="showBall" type="button" class="assistant-ball" :class="{'is-dragging': dragging, 'is-busy': runningCount > 0}" :style="ballStyle"
 		        :aria-label="ballLabel" :title="`${ballLabel}（可拖动）`"
+		        @click="$event.detail === 0 && show()"
 		        @pointerdown="ballDown" @pointermove="ballMove" @pointerup="ballUp" @pointercancel="ballCancel">
 			<Sparkles :stroke-width="1.8" aria-hidden="true"/>
 			<span v-if="runningCount" class="assistant-ball-count" aria-hidden="true">{{ runningCount }}</span>
@@ -618,8 +706,25 @@ onBeforeUnmount(() => {
 	</div>
 </template>
 
+<style>
+/* Sample the drawer and its floating neighbor on the same animation clock. A compositor-only
+   transform can otherwise outrun the measured edge by several frames during a busy render. */
+@property --obd-slide { syntax: '<percentage>'; initial-value: 0%; inherits: false; }
+@media (min-width:761px) and (prefers-reduced-motion:no-preference) {
+	html.obd .el-overlay:is(.el-drawer-fade-enter-active,.el-drawer-fade-leave-active) > .el-drawer.rtl {
+		transition: --obd-slide var(--el-transition-duration) ease;
+		transform: translateX(var(--obd-slide));
+	}
+	html.obd :is(.el-drawer-fade-enter-from,.el-drawer-fade-leave-to) > .el-drawer.rtl { --obd-slide:100%; }
+}
+</style>
+
 <style scoped>
-/* Above every dialog and popup: a modal must not hide the way to ask about it. */
+/* Desktop dialogs leave the assistant available. On phones the transformed
+   app shell is already below the modal backdrop and can't receive taps. */
+@media (max-width: 760px) {
+	:global(html[data-openbear-mobile-viewport] body.el-popup-parent--hidden .assistant-ball) { visibility: hidden; }
+}
 .assistant-ball {
 	position: fixed;
 	z-index: 2147483000;
@@ -627,17 +732,18 @@ onBeforeUnmount(() => {
 	place-items: center;
 	width: 44px;
 	height: 44px;
-	border: 1px solid var(--ob-border);
+	border: 1px solid var(--ob-rail-divider);
 	border-radius: 50%;
-	background: var(--ob-surface-raised);
-	color: var(--ob-text);
-	box-shadow: var(--ob-shadow-popover);
+	background: var(--ob-chat-panel);
+	color: var(--ob-chat-text);
+	box-shadow: 0 3px 16px rgb(var(--ob-shadow-rgb) / .09);
 	cursor: grab;
 	touch-action: none;
 	user-select: none;
 	transition: box-shadow .15s ease, transform .15s ease;
 }
 .assistant-ball:hover { transform: scale(1.04); }
+.assistant-ball:focus-visible { outline: 2px solid var(--ob-chat-text); outline-offset: 3px; }
 .assistant-ball.is-dragging { cursor: grabbing; transition: none; transform: scale(1.06); }
 .assistant-ball svg { width: 20px; height: 20px; }
 .assistant-ball.is-busy { border-color: var(--ob-blue); }
@@ -650,7 +756,7 @@ onBeforeUnmount(() => {
 	padding: 0 4px;
 	border-radius: 9px;
 	background: var(--ob-blue);
-	color: #fff;
+	color: var(--ob-text-inverse);
 	font-size: 10px;
 	font-weight: 600;
 	line-height: 17px;
@@ -713,7 +819,7 @@ onBeforeUnmount(() => {
 }
 .assistant-panel.is-float {
 	border: 1px solid var(--ob-border);
-	border-radius: 14px;
+	border-radius: 16px;
 	box-shadow: var(--ob-shadow-dialog);
 }
 .assistant-panel.is-dock {
@@ -761,8 +867,8 @@ onBeforeUnmount(() => {
 	flex: none;
 	align-items: center;
 	gap: 8px;
-	min-height: 44px;
-	padding: 6px 6px 6px 14px;
+	min-height: 50px;
+	padding: 6px 8px 6px 16px;
 	border-bottom: 1px solid var(--ob-border-soft);
 }
 .is-sheet .assistant-head { padding-top: 14px; touch-action: none; }
@@ -785,13 +891,17 @@ onBeforeUnmount(() => {
 .assistant-icon {
 	display: grid;
 	place-items: center;
-	width: 30px;
-	height: 30px;
+	width: 32px;
+	height: 32px;
 	border: 0;
 	border-radius: 8px;
 	background: transparent;
 	color: var(--ob-text-subtle);
 	cursor: pointer;
+}
+.assistant-icon:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+	.assistant-icon, .assistant-chips button { transition: background-color .15s ease, color .15s ease; }
 }
 .assistant-icon:hover { background: var(--ob-hover); color: var(--ob-text); }
 .assistant-icon svg { width: 16px; height: 16px; }

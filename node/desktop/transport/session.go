@@ -51,6 +51,48 @@ func extractTimingID(p []byte) uint64 {
 	return id
 }
 
+// Kind 6 is negotiated by the viewer. Tag at the worker boundary, before
+// control and media get separate queues (and possibly separate transports).
+const taggedVideo = 6
+
+func videoPayload(p []byte) []byte {
+	if p[0] == taggedVideo {
+		return p[5:] // kind + big-endian display id
+	}
+	return p[1:]
+}
+
+type displayStream struct {
+	id      uint32
+	monitor int
+}
+
+// Only a new target starts a generation. Audio or encoder updates also
+// produce display messages, but don't necessarily produce a keyframe.
+func (d *displayStream) observe(p []byte, tagged bool) ([]byte, bool) {
+	var event Envelope
+	if !bytes.Contains(p[1:], []byte(`"display`)) || json.Unmarshal(p[1:], &event) != nil {
+		return p, false
+	}
+	if event["t"] == "displayProgress" {
+		d.monitor = -1 // the replacement may reuse the same index
+	}
+	if event["t"] != "display" {
+		return p, false
+	}
+	monitor, _ := event["monitor"].(float64)
+	list, _ := event["monitors"].([]any)
+	if tagged {
+		if d.id == 0 || d.monitor != int(monitor) {
+			d.id++
+			d.monitor = int(monitor)
+		}
+		event["displayId"] = d.id
+		p = append([]byte{3}, JSONBytes(event)...)
+	}
+	return p, monitor == 0 && len(list) == 1
+}
+
 type MediaQueue struct {
 	mu         sync.Mutex
 	paused     atomic.Bool
@@ -79,37 +121,35 @@ func (q *MediaQueue) pause(paused bool) bool {
 	}
 }
 
+func (q *MediaQueue) needsKey() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.paused.Load() && (q.lost || q.waitingKey) && len(q.Packets) < cap(q.Packets)
+}
+
 func (q *MediaQueue) Offer(p []byte) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.paused.Load() {
 		return
 	}
-	if q.waitingKey {
-		if !KeyFrame(p) {
+	if q.waitingKey || q.lost {
+		if !KeyFrame(videoPayload(p)) {
+			if q.lost {
+				q.Dropped.Add(1)
+			}
 			return
 		}
-		q.waitingKey = false
-	}
-	if p[0] == 1 {
-		if q.lost && !KeyFrame(p) {
-			q.Dropped.Add(1)
-			return
-		}
-		if q.lost {
-			q.lost = false
-		}
+		q.waitingKey, q.lost = false, false
 	}
 	select {
 	case q.Packets <- p:
 	default:
 		q.Dropped.Add(1)
-		if p[0] == 1 {
-			q.lost = true
-			select {
-			case q.Request <- struct{}{}:
-			default:
-			}
+		q.lost = true
+		select {
+		case q.Request <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -171,14 +211,14 @@ func (s *call) session(ws *WorkerSession) {
 			s.stop(fmt.Sprintf("sending to the viewer over %s: %v", s.route.Load(), err))
 			return err
 		}
-		if p[0] == 1 {
+		if p[0] == 1 || p[0] == taggedVideo {
 			lastTxUs.Store(txUs)
-			if KeyFrame(p) {
+			if KeyFrame(videoPayload(p)) {
 				keys.Add(1)
 			}
 			frames.Add(1)
 			fnum := totalFrames.Add(1)
-			if id := extractTimingID(p); id > 0 && (id <= 30 || fnum%5 == 0) {
+			if id := extractTimingID(videoPayload(p)); id > 0 && (id <= 30 || fnum%5 == 0) {
 				ev := append([]byte{3}, JSONBytes(Envelope{"t": "timing", "id": id, "txUs": txUs})...)
 				select {
 				case events <- ev:
@@ -191,7 +231,7 @@ func (s *call) session(ws *WorkerSession) {
 	}
 	send := func(p []byte) error { return sendPacket(writer, s.tx, p) }
 	status := func(v any) error { return send(append([]byte{3}, JSONBytes(v)...)) }
-	policy := Envelope{"t": "policy", "platform": runtime.GOOS, "control": s.control}
+	policy := Envelope{"t": "policy", "platform": runtime.GOOS, "control": s.control, "displayIds": true}
 	if s.opts.Capabilities != nil {
 		for k, v := range s.opts.Capabilities() {
 			policy[k] = v
@@ -206,7 +246,8 @@ func (s *call) session(ws *WorkerSession) {
 	audio := make(chan []byte, 4)
 	var audioDropped atomic.Uint64
 	done := make(chan struct{})
-	var finishing atomic.Bool
+	var finishing, displayIDs atomic.Bool
+	onlyPrimary := make(chan struct{}, 1)
 	stopped := make(chan struct{}, 1)
 	switches := make(chan handoff)
 	// cursor holds the latest pointer message only: one replaces the last,
@@ -215,6 +256,7 @@ func (s *call) session(ws *WorkerSession) {
 	go func() {
 		defer close(done)
 		var codec IMA
+		var display displayStream
 		b := bufio.NewReaderSize(out, 65536)
 		for {
 			var hdr [5]byte
@@ -225,9 +267,17 @@ func (s *call) session(ws *WorkerSession) {
 			if n == 0 || n > MaxPacketSize || hdr[0] < 1 || hdr[0] > 3 {
 				return
 			}
-			p := make([]byte, n+1)
+			prefix := 1
+			if hdr[0] == 1 && display.id != 0 {
+				prefix = 5
+			}
+			p := make([]byte, int(n)+prefix)
 			p[0] = hdr[0]
-			if _, err := io.ReadFull(b, p[1:]); err != nil {
+			if prefix == 5 {
+				p[0] = taggedVideo
+				binary.BigEndian.PutUint32(p[1:5], display.id)
+			}
+			if _, err := io.ReadFull(b, p[prefix:]); err != nil {
 				return
 			}
 			if p[0] == 3 && bytes.Contains(p[1:], []byte("disconnectAck")) {
@@ -260,7 +310,7 @@ func (s *call) session(ws *WorkerSession) {
 				}
 				continue
 			}
-			if p[0] == 1 {
+			if hdr[0] == 1 {
 				q.Offer(p)
 				continue
 			}
@@ -272,6 +322,13 @@ func (s *call) session(ws *WorkerSession) {
 				}
 				cursor <- p
 				continue
+			}
+			p, single := display.observe(p, displayIDs.Load())
+			if single {
+				select {
+				case onlyPrimary <- struct{}{}:
+				default:
+				}
 			}
 			select {
 			case events <- p:
@@ -408,6 +465,10 @@ func (s *call) session(ws *WorkerSession) {
 		select {
 		case <-s.ctx.Done():
 			return
+		case <-onlyPrimary:
+			// The worker moved to the only remaining screen. Congestion and
+			// recovery must not replay an unplugged monitor from either copy.
+			active.Monitor, desired.Monitor = 0, 0
 		case <-q.Request:
 			if !finishing.Load() && !q.paused.Load() {
 				askIDR()
@@ -416,6 +477,11 @@ func (s *call) session(ws *WorkerSession) {
 			if time.Since(last) > stallLimit {
 				s.stop(fmt.Sprintf("nothing from the viewer for %s", stallLimit))
 				return
+			}
+			// A replacement keyframe may itself have overflowed the queue while
+			// requests were throttled. Retry even if the desktop is now idle.
+			if !finishing.Load() && q.needsKey() {
+				askIDR()
 			}
 			fps, idrs := frames.Swap(0), keys.Swap(0)
 			kbps := sent.Swap(0) * 8 / 1000
@@ -474,6 +540,7 @@ func (s *call) session(ws *WorkerSession) {
 				Queue, SessionID      int
 				Time, Rtt             int64
 				Paused                *bool
+				DisplayIDs            bool
 			}
 			if len(p) > 130<<10 || json.Unmarshal(p, &msg) != nil || len(msg.Text) > 65536 || len(msg.Code) > 48 {
 				continue
@@ -544,6 +611,9 @@ func (s *call) session(ws *WorkerSession) {
 				var c Config
 				if json.Unmarshal(p, &c) != nil {
 					continue
+				}
+				if msg.DisplayIDs {
+					displayIDs.Store(true)
 				}
 				c.Limit(s.control)
 				c.Metrics = lines

@@ -180,3 +180,174 @@ func TestWorkerBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestDisplayBoundary(t *testing.T) {
+	for _, tagged := range []bool{true, false} {
+		t.Run(map[bool]string{true: "split", false: "legacy"}[tagged], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			box := func(dir string) *Box { return Derive("sample", "nonce", dir) }
+			s := &call{ctx: ctx, cancel: cancel, rx: box("in"), tx: box("out"), mediaTx: box("media"), in: make(chan packet, 8), end: &endReason{}}
+			s.route.Store("")
+			worker, app := net.Pipe()
+			defer worker.Close()
+			defer app.Close()
+			app.SetDeadline(time.Now().Add(3 * time.Second))
+			go s.session(&WorkerSession{In: worker, Out: worker})
+			tx, rx, media := box("in"), box("out"), box("media")
+			ctrl, frames := make(chan []byte, 8), make(chan []byte, 8)
+			s.accept(packet{via: "rtc", body: tx.Seal([]byte("start")), write: func(p []byte) error { ctrl <- p; return nil }, media: func(p []byte) error { frames <- p; return nil }})
+			read := func(ch chan []byte, b *Box) []byte {
+				t.Helper()
+				select {
+				case enc := <-ch:
+					p, err := b.Open(enc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return p
+				case <-ctx.Done():
+					t.Fatal("missing packet")
+					return nil
+				}
+			}
+			read(ctrl, rx) // policy
+			s.accept(packet{via: "rtc", body: tx.Seal(JSONBytes(Envelope{"t": "config", "displayIds": tagged}))})
+			if !bufio.NewScanner(app).Scan() {
+				t.Fatal("missing config")
+			}
+			for i, msg := range []string{`{"t":"display","monitor":0}`, `{"t":"display","monitor":1}`, `{"t":"display","monitor":1,"audio":true}`, `{"t":"displayProgress"}`, `{"t":"display","monitor":1}`} {
+				h := binary.BigEndian.AppendUint32([]byte{3}, uint32(len(msg)))
+				if _, err := app.Write(append(h, msg...)); err != nil {
+					t.Fatal(err)
+				}
+				var status struct {
+					T         string
+					DisplayID uint32
+				}
+				if json.Unmarshal(read(ctrl, rx)[1:], &status) != nil {
+					t.Fatal("invalid display")
+				}
+				if status.T == "displayProgress" {
+					continue
+				}
+				if _, err := app.Write([]byte{1, 0, 0, 0, 4, 0, 0, 1, 0x65}); err != nil {
+					t.Fatal(err)
+				}
+				p := read(frames, media)
+				if !tagged {
+					if len(p) != 5 || p[0] != 1 || !KeyFrame(p) || status.DisplayID != 0 {
+						t.Fatal("changed legacy video", p)
+					}
+					continue
+				}
+				want := []uint32{1, 2, 2, 0, 3}[i]
+				if status.DisplayID != want || len(p) != 9 || p[0] != 6 || binary.BigEndian.Uint32(p[1:]) != want || !KeyFrame(p[5:]) {
+					t.Fatalf("want display %d, status=%+v video=%v", want, status, p)
+				}
+			}
+		})
+	}
+}
+
+func TestOnlyRemainingDisplaySurvivesAdaptation(t *testing.T) {
+	host, app := net.Pipe()
+	defer app.Close()
+	app.SetDeadline(time.Now().Add(6 * time.Second))
+	ep := peer(t, func(context.Context, bool) (*WorkerSession, bool, error) {
+		return &WorkerSession{In: host, Out: host}, true, nil
+	})
+	v := openRelay(t, ep)
+	defer ep.Close()
+	scan := bufio.NewScanner(app)
+	config := func() Config {
+		t.Helper()
+		for scan.Scan() {
+			var c Config
+			if json.Unmarshal(scan.Bytes(), &c) == nil && c.T == "config" {
+				return c
+			}
+		}
+		t.Fatal("no config", scan.Err())
+		return Config{}
+	}
+	config()
+	v.send(Envelope{"t": "config", "monitor": 1, "fps": 30, "height": 1080, "kbps": 4500, "control": true})
+	if config().Monitor != 1 {
+		t.Fatal("did not switch")
+	}
+	msg := []byte(`{"t":"display","monitor":0,"monitors":[{"name":"only"}]}`)
+	if _, err := app.Write(append(binary.BigEndian.AppendUint32([]byte{3}, uint32(len(msg))), msg...)); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		v.send(Envelope{"t": "feedback", "queue": 5})
+	}
+	if c := config(); c.Monitor != 0 || c.Kbps >= 4500 || !c.Control || c.Height != 1080 {
+		t.Fatalf("adaptation after recovery: %+v", c)
+	}
+}
+
+func TestRetryLostReplacementFrame(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	box := func(dir string) *Box { return Derive("sample", "nonce", dir) }
+	s := &call{ctx: ctx, cancel: cancel, rx: box("in"), tx: box("out"), mediaTx: box("media"), in: make(chan packet, 8)}
+	s.route.Store("")
+	worker, other := net.Pipe()
+	defer worker.Close()
+	defer other.Close()
+	requests := make(chan struct{}, 8)
+	sent := make(chan struct{}, 16)
+	resume := make(chan struct{})
+	go func() {
+		scan := bufio.NewScanner(other)
+		for scan.Scan() {
+			if scan.Text() == `{"t":"idr"}` {
+				requests <- struct{}{}
+			}
+		}
+	}()
+	go s.session(&WorkerSession{In: worker, Out: worker})
+	s.accept(packet{via: "lan", body: box("in").Seal([]byte("start")), write: func([]byte) error { return nil }, media: func([]byte) error {
+		sent <- struct{}{}
+		select {
+		case <-resume:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}})
+	wait := func(ch chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(2400 * time.Millisecond):
+			t.Fatal(what)
+		}
+	}
+	frame := func(kind byte) {
+		t.Helper()
+		other.SetWriteDeadline(time.Now().Add(time.Second))
+		if _, e := other.Write([]byte{1, 0, 0, 0, 4, 0, 0, 1, kind}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	frame(0x65)
+	wait(sent, "first frame")
+	for range 7 {
+		frame(0x41)
+	}
+	wait(requests, "missing initial request")
+	frame(0x65)
+	frame(0x41) // ensure the second overflow is processed before unblocking the writer
+	close(resume)
+	for range 6 {
+		wait(sent, "queue did not drain")
+	}
+	wait(requests, "no retry after the replacement keyframe was dropped")
+	frame(0x65)
+	frame(0x41)
+	wait(sent, "replacement")
+	wait(sent, "delta")
+}

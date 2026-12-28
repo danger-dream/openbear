@@ -34,12 +34,12 @@ for (const width of [1440, 320]) test(`${width}px: waiting work is listed, opens
   await page.locator('.pi-sheet button[aria-label="下一条交互"]').click();
   const questionnaire = page.locator('[data-questionnaire-id="questionnaire-three"]');
   await questionnaire.waitFor({state: 'visible'});
-  await questionnaire.locator('textarea').fill('未提交的问卷回答');
+  await questionnaire.locator('[data-q-note-input]').fill('未提交的问卷回答');
   if (phone) await page.locator('.pi-fold-btn').click();
   if (phone) await page.getByRole('button', {name: '打开导航', exact: true}).filter({visible: true}).click();
   if (phone) await page.locator('.sidebar-new-session').click();
   else {
-    await page.getByRole('button', {name: '新建会话或目录', exact: true}).click();
+    await page.getByRole('button', {name: '其他新建选项', exact: true}).click();
     await page.getByRole('menuitem', {name: '新建临时会话', exact: true}).click();
   }
   await page.waitForFunction(() => here().searchParams.get('id') === 'local:new');
@@ -49,7 +49,7 @@ for (const width of [1440, 320]) test(`${width}px: waiting work is listed, opens
   await panel.locator('[data-interaction-id="questionnaire-three"]').click();
   await page.waitForFunction(() => here().searchParams.get('id') === 'background');
   await page.waitForFunction(() => document.activeElement?.dataset.interactionId === 'questionnaire-three');
-  assert.equal(await questionnaire.locator('textarea').inputValue(), '未提交的问卷回答');
+  assert.equal(await questionnaire.locator('[data-q-note-input]').inputValue(), '未提交的问卷回答');
   assert.equal(await page.locator('.pi-sheet .pi-queue-idx').textContent(), '3/3');
   assert.equal(await page.locator('.recent-waiting-count').textContent(), '待处理 1');
   if (phone) await page.locator('.pi-fold-btn').click();

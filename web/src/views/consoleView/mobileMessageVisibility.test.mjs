@@ -50,12 +50,12 @@ test('phone footer uses full-width wrapping statistics with actions directly bel
     const row=css('TurnList.vue','.assistant-message-meta',width);
     assert.equal(row.display,'grid');assert.equal(row['grid-template-columns'],'minmax(0, 1fr)');
     assert.equal(row.gap,'2px');assert.equal(row['align-items'],'start');
-    assert.equal(row['white-space'],'normal');assert.equal(row['font-size'],'10.5px','do not shrink statistics to force a fit');
+    assert.equal(row['white-space'],'normal');assert.equal(row['font-size'],'var(--ob-size-caption)','do not shrink statistics to force a fit');
     const details=css('TurnList.vue','.assistant-meta-details',width);
     assert.equal(details.display,'flex');assert.equal(details['flex-direction'],undefined);assert.equal(details['min-width'],'0');
     assert.equal(details['flex-wrap'],'wrap');assert.equal(details.gap,'3px 8px');
     assert.equal(css('TurnList.vue','.assistant-message-time',width)['white-space'],'nowrap');
-    assert.equal(css('TurnList.vue','.assistant-meta-separator',width).display,'none');
+    assert.equal(css('TurnList.vue','.assistant-message-time',width)['flex-basis'],'100%');
     const icon=css('TurnList.vue','.footer-meta-icon',width);
     assert.equal(icon.display,'block');assert.equal(icon.width,'11px');assert.equal(icon.height,'11px');
     assert.equal(css('TurnList.vue','.footer-metric',width)['white-space'],'nowrap','keep each value and its icon together');
@@ -68,7 +68,7 @@ test('phone footer uses full-width wrapping statistics with actions directly bel
     assert.equal(css('TurnList.vue','.message-footer-actions .message-icon-action',width).height,'32px');
   }
   assert.equal(css('TurnList.vue','.assistant-message-meta',1440).display,'flex');
-  assert.equal(css('TurnList.vue','.assistant-meta-details',1440).display,'contents');
+  assert.equal(css('TurnList.vue','.assistant-meta-details',1440).display,'flex','one continuous hit area, separate from the message controls');
   assert.equal(css('TurnList.vue','.footer-meta-icon',1440).display,'none');
   assert.equal(css('TurnList.vue','.footer-token-arrow',1440).display,undefined);
   assert.equal(css('TurnList.vue','.assistant-meta-separator',1440).display,undefined);

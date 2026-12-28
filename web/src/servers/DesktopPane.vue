@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus';
 import { Api } from '../api.js';
 import { ok } from '../instances/instanceHelpers.js';
 import { desktopReason, noAutofill, safeError } from './serverHelpers.js';
+import { desktopWindow } from './desktopWindow.js';
 import {
   pointerButtonMask, charToKeyCode, clipboardSignature, formatIronError,
   isPasteShortcut, LOCK_KEY_CODES, lockKeysEqual, RDP_COMBOS, RDP_SCANCODES,
@@ -49,7 +50,8 @@ const stage = ref(null), vncMount = ref(null), rdpCanvas = ref(null), mobileInpu
 const state = ref('connecting'), reason = ref(''), loadingText = ref('正在准备远程桌面…');
 // 'width' fills the available width (great for 1080p macOS so it isn't tiny),
 // 'fit' fits both width and height, 'original' is 100% 1:1, 'custom' uses zoomPct.
-const scaleMode = ref(props.platform === 'darwin' ? 'width' : 'fit');
+const viewer = desktopWindow(props.serverId, isMac.value ? 'vnc' : 'rdp');
+const scaleMode = ref(isMac.value && !viewer ? 'width' : 'fit');
 const zoomPct = ref(100);
 // On phones, trackpad mode is much more accurate for small desktop targets; users can toggle anytime.
 const touchMode = ref(props.phone ? 'trackpad' : 'direct'); // 'direct' | 'trackpad'
@@ -57,6 +59,22 @@ const keyboardOpen = ref(false), ctrlArmed = ref(false), altArmed = ref(false), 
 const presetResolution = ref('auto'); // 'auto' | '1280x720' | '1440x900' | '1920x1080'
 const remoteSize = reactive({width: 1280, height: 720});
 const canvasBox = reactive({width: '100%', height: '100%'});
+let lastRdpSize;
+if (viewer) {
+  const {mode, zoom, resolution, width, height} = viewer.saved;
+  if (['fit', 'width', 'original', 'custom'].includes(mode)) scaleMode.value = mode;
+  if (Number.isInteger(zoom) && zoom >= 25 && zoom <= 250) zoomPct.value = zoom;
+  if (['1280x720', '1440x900', '1920x1080'].includes(resolution)) presetResolution.value = resolution;
+  if (resolution === 'auto' && [width, height].every(n => Number.isInteger(n) && n >= 200 && n <= 8192)) lastRdpSize = {width, height};
+  watch([state, () => remoteSize.width, () => remoteSize.height, scaleMode, zoomPct], () => {
+    if (state.value !== 'open' || (isMac.value && !rfb?._fbWidth)) return;
+    const {width, height} = remoteSize;
+    if (!isMac.value) lastRdpSize = {width, height};
+    viewer.save({width, height, resolution: presetResolution.value, mode: scaleMode.value,
+      zoom: scaleMode.value === 'custom' ? zoomPct.value : undefined});
+    viewer.report(stage.value, remoteSize);
+  }, {flush: 'post'});
+}
 const pointer = reactive({x: 640, y: 360});
 const cursorPos = reactive({x: 0, y: 0, visible: false});
 
@@ -404,7 +422,7 @@ function startVncSession(RFB, gen) {
 async function startRdpSession(mod, gen) {
   const canvas = rdpCanvas.value;
   if (!canvas) return;
-  const target = computeTargetResolution();
+  const target = presetResolution.value === 'auto' && lastRdpSize ? lastRdpSize : computeTargetResolution();
   remoteSize.width = target.width;
   remoteSize.height = target.height;
   canvas.width = target.width;
@@ -1625,7 +1643,10 @@ function onFullscreenChange() {
 }
 
 onMounted(() => {
-  observer = new ResizeObserver(() => updateCanvasScale());
+  observer = new ResizeObserver(() => {
+    updateCanvasScale();
+    if (state.value === 'open' && (!isMac.value || rfb?._fbWidth)) viewer?.report(stage.value, remoteSize);
+  });
   if (stage.value) observer.observe(stage.value);
   window.addEventListener('blur', onWindowBlur);
   window.addEventListener('focus', onWindowFocus);

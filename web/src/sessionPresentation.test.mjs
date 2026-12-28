@@ -7,6 +7,8 @@ import {
 } from "./sessionPresentation.js";
 
 test("session user agents are reduced to useful device and browser labels", () => {
+  assert.equal(describeSessionUserAgent('Macintosh Chrome/154 Electron/45 OpenBearDesktop/0.1.0-dev.6').label,
+    'macOS · OpenBear Desktop 0.1.0-dev.6');
   assert.deepEqual(
     describeSessionUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/153.0.0.0 Safari/537.36"),
     {os: "Windows", browser: "Chrome 153", deviceKind: "desktop", label: "Windows · Chrome 153"},

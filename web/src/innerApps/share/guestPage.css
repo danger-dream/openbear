@@ -1,0 +1,7 @@
+html, body, #app { height: 100%; margin: 0; }
+body { background: var(--ob-chat-panel); color: var(--ob-chat-text); font-family: var(--ob-font-ui); }
+*, *::before, *::after { box-sizing: border-box; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+p { margin: 0; }

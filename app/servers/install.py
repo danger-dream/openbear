@@ -3,6 +3,7 @@ fetch them: install.sh for Linux and macOS, install.ps1 for Windows. None
 contains a secret: the one-time code is an argument."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -171,9 +172,9 @@ if stage check; then
 fi
 fetch() {
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL ${FRONT:+-k} --connect-timeout 15 "$1/api/server-nodes/v1/download/openbear-node-$OS-$ARCH" -o "$2"
+    curl -fsSL ${FRONT:+-k} --connect-timeout 15 "$1/api/server-nodes/v1/download/openbear-node-$OS-$ARCH?sha256=$SUM" -o "$2"
   else
-    wget -q ${FRONT:+--no-check-certificate} -T 15 -O "$2" "$1/api/server-nodes/v1/download/openbear-node-$OS-$ARCH"
+    wget -q ${FRONT:+--no-check-certificate} -T 15 -O "$2" "$1/api/server-nodes/v1/download/openbear-node-$OS-$ARCH?sha256=$SUM"
   fi
 }
 if stage download; then
@@ -324,6 +325,8 @@ def local_problem(value=None):
         return ''
     if not releases.valid_manifest(value, local=True):
         return 'invalid'
+    if value['version'] in releases.withdrawn():
+        return 'withdrawn'
     if reason := releases.problem(value, local=True):
         return reason
     picked = releases.cached_manifest().get('version', '')
@@ -401,7 +404,7 @@ if (Test-Stage 'check') {
   }
 }
 function Get-Node($base, $to) {
-  $uri = "$base/api/server-nodes/v1/download/openbear-node-windows-$arch.exe"
+  $uri = "$base/api/server-nodes/v1/download/openbear-node-windows-$arch.exe?sha256=$sum"
   if (-not $Front) { Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -Uri $uri -OutFile $to; return }
   if ($PSVersionTable.PSVersion.Major -ge 6) { Invoke-WebRequest -UseBasicParsing -SkipCertificateCheck -TimeoutSec 120 -Uri $uri -OutFile $to; return }
   [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
@@ -421,7 +424,7 @@ if (Test-Stage 'download') {
         'primary address failed, trying backup'
         Get-Node $Backup $tmp
       }
-    } catch { throw 'cannot download the node from the controller' }
+    } catch { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $tmp; throw 'cannot download the node from the controller' }
   }
   if ((Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLower() -ne $sum) { Remove-Item -Force $tmp; throw 'download checksum mismatch' }
   $service = Get-Service $name -ErrorAction SilentlyContinue
@@ -481,43 +484,84 @@ def binary_name(platform, arch):
     return f'openbear-node-{platform}-{arch}' + ('.exe' if platform == 'windows' else '')
 
 
-def _sums(text):
-    binaries = manifest().get('binaries') or {}
+# Fixed slots in the optional builds query. No names, paths, URLs or script
+# fragments come from a request. Old commands without it still pick on GET.
+_UNIX = ('openbear-node-linux-amd64', 'openbear-node-linux-arm64', 'openbear-node-darwin-arm64')
+_WINDOWS = ('openbear-node-windows-amd64.exe',)
+
+
+def selections(windows=None):
+    """Freeze the file digests together, once per command/install, off the event loop."""
+    from app.servers import node_packages
+    build = manifest()
+    sums = {}
+    for name in (_UNIX + _WINDOWS if windows is None else _WINDOWS if windows else _UNIX):
+        selected, _ = node_packages.resolve(build, name)
+        sums[name] = selected.get('binaries', {}).get(name, {}).get('sha256', '')
+    return sums
+
+
+def _render(text, sums):
     for platform in PLATFORMS:
         for arch in ('amd64', 'arm64'):
-            text = text.replace(f'@SUM_{platform}_{arch}@', (binaries.get(binary_name(platform, arch)) or {}).get('sha256', ''))
+            text = text.replace(f'@SUM_{platform}_{arch}@', sums.get(binary_name(platform, arch), ''))
     return text
 
 
-def script():
-    return _sums(SCRIPT)
+def script(sums=None):
+    return _render(SCRIPT, selections(False) if sums is None else sums)
 
 
-def windows_script():
-    return _sums(WINDOWS_SCRIPT)
+def windows_script(sums=None):
+    return _render(WINDOWS_SCRIPT, selections(True) if sums is None else sums)
 
 
-def binary(name):
-    """Path of a shipped binary, only for names the manifest lists."""
-    value = manifest()
-    if name not in (value.get('binaries') or {}):
+def requested_script(windows, builds):
+    if builds is None:
+        return windows_script() if windows else script()
+    from app.servers import node_packages
+    names = _WINDOWS if windows else _UNIX
+    pins = builds.split(',')
+    if len(pins) != len(names) or not all(pin == '-' or re.fullmatch('[0-9a-f]{64}', pin) for pin in pins):
         return None
-    if value.get('source') == 'local':
-        path = BIN / name
-    else:
-        from app.servers import releases
-        path = releases.cache_dir(value['version']) / name
-    return path if path.is_file() else None
+    preferred = manifest()
+    sums = {}
+    for name, pin in zip(names, pins):
+        if pin == '-':
+            continue
+        # Same policy as download/?sha256=. Check membership only here; the
+        # binary itself is verified at download, not four times for SSH stages.
+        if pin != preferred.get('binaries', {}).get(name, {}).get('sha256') and not any(
+                pin == other['binaries'][name]['sha256'] for other in node_packages.alternatives(preferred, name)):
+            return None
+        sums[name] = pin
+    return windows_script(sums) if windows else script(sums)
 
 
-async def fetch_binary(name):
-    """binary(), downloading a release binary on its first use."""
-    if path := binary(name):
+def _script_url(base, windows, sums):
+    path = base + '/api/server-nodes/v1/install.' + ('ps1' if windows else 'sh')
+    if sums is None:
         return path
-    if manifest().get('source') != 'github':
-        return None
+    return path + '?builds=' + ','.join(sums[name] or '-' for name in (_WINDOWS if windows else _UNIX))
+
+
+def binary(name, digest=''):
+    from app.servers import node_packages
+    _, path = node_packages.resolve(manifest(), name, digest)
+    return path
+
+
+async def fetch_binary(name, digest=''):
     from app.servers import releases
-    return await releases.fetch(name)
+    if path := await asyncio.to_thread(binary, name, digest):
+        return path
+    value = manifest()
+    meta = value.get('binaries', {}).get(name)
+    if not meta or value['source'] != 'github' or digest and meta['sha256'] != digest:
+        return None
+    if await releases.fetch(name):
+        return await asyncio.to_thread(binary, name, digest or meta['sha256'])
+    return None
 
 
 STAGES = ('check', 'download', 'enroll', 'service')
@@ -560,11 +604,16 @@ def arguments(url, code, backup='', stage='all', *, browser=False, node='', forc
     return ' '.join(shlex.quote(p) for p in parts)
 
 
-def command(url, code, *, backup='', sudo=False, stage='all', browser=False, node='', force=False, fingerprint=''):
+def command(url, code, *, backup='', sudo=False, stage='all', browser=False, node='', force=False, fingerprint='', sums=None):
     base = url.rstrip('/')
     shell = 'sudo sh' if sudo else 'sh'
-    return (f'curl -fsSL {shlex.quote(base + "/api/server-nodes/v1/install.sh")} | {shell} -s -- '
-            + arguments(base, code, backup, stage, browser=browser, node=node, force=force, fingerprint=fingerprint))
+    fetch = f'curl -fsSL {shlex.quote(_script_url(base, False, sums))}'
+    run = f'{shell} -s -- ' + arguments(base, code, backup, stage, browser=browser, node=node, force=force, fingerprint=fingerprint)
+    if sums is None:
+        return f'{fetch} | {run}'
+    # A pinned script can expire (withdrawal/channel change). Don't run an
+    # empty or partial response, or mask curl's failure with sh's exit status.
+    return f'''( s=$({fetch}) && printf '%s\\n' "$s" | {run} )'''
 
 
 def ps(value):
@@ -598,22 +647,23 @@ def windows_arguments(url, code, backup='', stage='all', *, browser=False, node=
     return parts
 
 
-def windows_command(url, code, *, backup='', browser=False, node='', fingerprint=''):
+def windows_command(url, code, *, backup='', browser=False, node='', fingerprint='', sums=None):
     """What to paste into an elevated PowerShell."""
     base = url.rstrip('/')
-    return (f'[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm {ps(base + "/api/server-nodes/v1/install.ps1")}))) '
+    return (f'[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((irm {ps(_script_url(base, True, sums))}))) '
             + windows_arguments(base, code, backup, browser=browser, node=node, fingerprint=fingerprint))
 
 
-def front_command(url, code, *, backup='', browser=False, node='', fingerprint='', pin='', backup_pin=''):
+def front_command(url, code, *, backup='', browser=False, node='', fingerprint='', pin='', backup_pin='', sums=None):
     """A front's command: install.sh comes through its exit, whose self-signed certificate is not
     checked, so the script's checksum is before it runs."""
     base = url.rstrip('/')
-    digest = hashlib.sha256(script().encode()).hexdigest()
+    sums = selections(False) if sums is None else sums
+    digest = hashlib.sha256(script(sums).encode()).hexdigest()
     # A subshell keeps a pasted command's exit/trap out of the login shell. Cleanup
     # must preserve failures from mktemp, curl, checksum verification and the installer.
     return ('( f=$(mktemp) || exit $?; trap \'r=$?; rm -f "$f" || :; exit "$r"\' 0; '
-            'curl -fsSk --connect-timeout 15 ' + shlex.quote(base + '/api/server-nodes/v1/install.sh') + ' -o "$f" || { r=$?; echo '
+            'curl -fsSk --connect-timeout 15 ' + shlex.quote(_script_url(base, False, sums)) + ' -o "$f" || { r=$?; echo '
             + shlex.quote(f'cannot fetch install.sh through the exit at {base}; if it does not answer, allow this machine in on the exit\'s firewall '
                           'for that TCP port (over a dedicated line it may come from a private address)') + ' >&2; exit "$r"; }; '
             '[ "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d" " -f1)" = ' + digest + ' ] '
@@ -621,11 +671,12 @@ def front_command(url, code, *, backup='', browser=False, node='', fingerprint='
             + arguments(base, code, backup, browser=browser, node=node, fingerprint=fingerprint, pin=pin, backup_pin=backup_pin, front=True) + ' )')
 
 
-def windows_front_command(url, code, *, backup='', browser=False, node='', fingerprint='', pin='', backup_pin=''):
+def windows_front_command(url, code, *, backup='', browser=False, node='', fingerprint='', pin='', backup_pin='', sums=None):
     """front_command for an elevated PowerShell, 5.1 or 7."""
     base = url.rstrip('/')
-    digest = hashlib.sha256(windows_script().encode()).hexdigest()
-    source = ps(base + '/api/server-nodes/v1/install.ps1')
+    sums = selections(True) if sums is None else sums
+    digest = hashlib.sha256(windows_script(sums).encode()).hexdigest()
+    source = ps(_script_url(base, True, sums))
     return ('[Net.ServicePointManager]::SecurityProtocol=3072; '
             f'if ($PSVersionTable.PSVersion.Major -ge 6) {{ $s = irm -SkipCertificateCheck {source} }} '
             'else { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; '

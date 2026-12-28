@@ -1,7 +1,7 @@
 <script setup>
 import {computed} from "vue";
 import {groupConversationTimes, useConversationDay} from '../../conversationTime.js';
-import {ArrowRight} from "@element-plus/icons-vue";
+import {ChevronRight as ArrowRight} from "@lucide/vue";
 import ConsoleMarkdown from "./ConsoleMarkdown.vue";
 import ToolArgumentsView from "./ToolArgumentsView.vue";
 import {toolArgumentsSummary} from "./toolArgumentsPresentation.js";
@@ -180,7 +180,7 @@ const presentedLines = computed(() => groupConversationTimes(props.lines.map((li
 .activity-list::before { content: ""; position: absolute; left: 62px; top: 6px; bottom: 6px; width: 1px; background: var(--ob-surface-soft); }
 .activity-date { margin: 8px 0 2px 67px; color: var(--ob-text-subtle); font-size: 10.5px; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .activity-row { position: relative; display: grid; grid-template-columns: 48px 12px minmax(0, 1fr); gap: 7px; align-items: baseline; padding: 5px 0; }
-.activity-row time { width: 48px; color: var(--ob-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; white-space: nowrap; }
+.activity-row time { width: 48px; color: var(--ob-text-muted); font-family: var(--ob-font-mono); font-size: 11px; white-space: nowrap; }
 .activity-dot { z-index: 1; width: 7px; height: 7px; border: 2px solid var(--ob-border); border-radius: 50%; background: var(--ob-text-muted); box-shadow: 0 0 0 1px rgb(var(--ob-border-rgb) / 0.05); }
 .activity-row.is-control .activity-dot { background: var(--ob-warning); }
 .activity-row.tone-active .activity-dot { background: var(--ob-blue); box-shadow: 0 0 0 1px var(--ob-blue); }
@@ -197,7 +197,7 @@ const presentedLines = computed(() => groupConversationTimes(props.lines.map((li
 .activity-tool-call > summary, .activity-model-call { display: flex; max-width: 100%; min-width: 0; align-items: center; gap: 6px; overflow: hidden; padding: 0; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.5; }
 .activity-tool-call > summary { cursor: pointer; list-style: none; }
 .activity-tool-call > summary::-webkit-details-marker { display: none; }
-.activity-process-name { min-width: max-content; flex: 0 0 auto; overflow: visible; color: var(--ob-text); font-weight: 620; text-overflow: clip; white-space: nowrap; }
+.activity-process-name { min-width: max-content; flex: 0 0 auto; overflow: visible; color: var(--ob-text); font-weight: 600; text-overflow: clip; white-space: nowrap; }
 .activity-process-separator { flex: 0 0 auto; color: var(--ob-text-muted); font-style: normal; }
 .activity-tool-description { min-width: 0; flex: 0 1 auto; overflow: hidden; color: var(--ob-text-muted); text-overflow: ellipsis; white-space: nowrap; }
 .activity-model-description { min-width: 0; flex: 0 1 auto; color: var(--ob-text-muted); white-space: normal; overflow-wrap: anywhere; }
@@ -229,7 +229,7 @@ const presentedLines = computed(() => groupConversationTimes(props.lines.map((li
 .activity-compaction > summary svg { width: 10px; flex: 0 0 auto; color: var(--ob-text-muted); transition: transform .14s ease; }
 .activity-compaction[open] > summary svg { transform: rotate(90deg); }
 .activity-compaction-body { max-height: 360px; overflow: auto; margin: 7px 0 4px; border-left: 1px solid var(--ob-border); padding: 2px 0 2px 9px; }
-.activity-compaction-id { margin-bottom: 5px; color: var(--ob-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; overflow-wrap: anywhere; }
+.activity-compaction-id { margin-bottom: 5px; color: var(--ob-text-muted); font-family: var(--ob-font-mono); font-size: 13px; overflow-wrap: anywhere; }
 .activity-compaction-facts { margin: 0 0 9px; padding: 0; list-style: none; color: var(--ob-text-subtle); font-size: 13px; line-height: 1.7; }
 .activity-compaction-output :deep(p) { font-size: 14px; }
 .activity-compaction .activity-compaction-empty { font-size: 13px; }

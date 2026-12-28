@@ -53,7 +53,15 @@ func encodeScript(script string) string {
 // powershellCommand runs script non-interactively; the returned cleanup
 // removes the script file when one was needed.
 func powershellCommand(script string) (*exec.Cmd, func(), error) {
-	args := []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text"}
+	return psCommand(script, false)
+}
+
+func psCommand(script string, desktopUser bool) (*exec.Cmd, func(), error) {
+	args := []string{"-NoLogo", "-NoProfile", "-NonInteractive"}
+	if !desktopUser {
+		args = append(args, "-ExecutionPolicy", "Bypass")
+	}
+	args = append(args, "-OutputFormat", "Text")
 	cleanup := func() {}
 	if encoded := encodeScript(script); len(encoded) <= encodedLimit {
 		args = append(args, "-EncodedCommand", encoded)
@@ -101,6 +109,10 @@ func killJob(pid int) (windows.Handle, error) {
 
 // Exec runs one PowerShell command in its own job object.
 func Exec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
+	return execWindows(ctx, raw, false)
+}
+
+func execWindows(ctx context.Context, raw json.RawMessage, desktopUser bool) (ExecResult, error) {
 	var p ExecParams
 	if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Command) == "" || !validEnv(p.Env) {
 		return ExecResult{}, errors.New("invalid_params")
@@ -112,7 +124,7 @@ func Exec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
 	timeout = min(timeout, 3600)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
-	cmd, cleanup, err := powershellCommand(psPrologue + p.Command + psEpilogue)
+	cmd, cleanup, err := psCommand(psPrologue+p.Command+psEpilogue, desktopUser)
 	if err != nil {
 		return ExecResult{}, errors.New("start_failed")
 	}

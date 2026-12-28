@@ -18,7 +18,7 @@ try {
     assert.deepEqual(errors, []);
     const compiled = compileScript(descriptor, {id: `parameter-test-${name}`, inlineTemplate: true}).content
       .replace(/from ["']vue["']/g, `from ${JSON.stringify(import.meta.resolve("vue"))}`)
-      .replace(/import \{ArrowRight\} from "@element-plus\/icons-vue";/g, "const ArrowRight = {render: () => null};")
+      .replace(/import \{ChevronRight as ArrowRight\} from "@lucide\/vue";/g, "const ArrowRight = {render: () => null};")
       .replace(/import (ConsoleMarkdown|ToolArgumentsView) from "[^"\n]+";/g, "const $1 = {render: () => null};")
       .replace(/from "\.\/AgentActivityList.vue"/g, 'from "./AgentActivityList.mjs"')
       .replace(/from ['"]\.\.\/\.\.\/conversationTime\.js['"]/g, `from ${JSON.stringify(new URL('../../conversationTime.js', import.meta.url).href)}`)

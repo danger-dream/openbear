@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref, toRefs } from "vue";
+import { onBeforeUnmount, reactive, ref, toRefs, watch } from "vue";
 import { authMode } from '../authMode.js';
 import { pageSession, announceSessionChange, endPageSession } from '../sessionBoundary.js';
 import { retireGatewayPush } from '../pwa/pushClient.js';
@@ -7,14 +7,14 @@ import { ElMessage } from "element-plus";
 import { Api } from "../api";
 import { createLoginFlow } from "./loginFlow.js";
 import { loginSuccessTarget } from "../loginRedirect.js";
+import { Send } from "@lucide/vue";
 import BearLogo from "../components/BearLogo.vue";
 
-const state = reactive({secret: "", loading: false, requestUuid: "", status: "", retryAfter: 0, notice: ""});
-const { secret, loading, requestUuid, status, retryAfter, notice } = toRefs(state);
+const state = reactive({confirmCode: "", loading: false, requestUuid: "", status: "", retryAfter: 0, notice: ""});
+const { confirmCode, loading, status, retryAfter, notice } = toRefs(state);
 const flow = createLoginFlow({
   state,
   api: Api,
-  success: (message) => ElMessage.success(message),
   error: (message) => ElMessage.error(message),
   authenticated: () => window.location.replace(loginSuccessTarget(window.location)),
 });
@@ -52,7 +52,12 @@ async function submitPassword() {
   } finally { password.value = ''; passwordBusy.value = false; }
 }
 const submit = () => authMode.value === 'controller' && flow.submit();
-onBeforeUnmount(() => { alive = false; password.value = ''; state.secret = ''; flow.dispose(); });
+watch(() => retryAfter.value > 0, (limited, _, onCleanup) => {
+  if (!limited) return;
+  const timer = window.setInterval(flow.refreshCooldown, 1000);
+  onCleanup(() => window.clearInterval(timer));
+});
+onBeforeUnmount(() => { alive = false; password.value = ''; flow.dispose(); });
 </script>
 
 <template>
@@ -61,8 +66,7 @@ onBeforeUnmount(() => { alive = false; password.value = ''; state.secret = ''; f
       <div class="text-center space-y-2">
         <div class="mx-auto w-14 h-14"><BearLogo /></div>
         <h1 class="text-xl font-semibold">OpenBear 管理台登录</h1>
-        <p v-if="authMode === 'controller'" class="text-sm text-macsub">输入 Web Secret Key 后，需要在 Telegram 中二次确认。</p>
-        <p v-else-if="authMode === 'managed' || authMode === 'gateway'" class="text-sm text-macsub">{{ authMode === 'gateway' ? '使用你的账号登录，自动进入你的实例。' : '使用此实例的账号密码登录。' }}</p>
+        <p v-if="authMode === 'managed' || authMode === 'gateway'" class="text-sm text-macsub">{{ authMode === 'gateway' ? '使用你的账号登录，自动进入你的实例。' : '使用此实例的账号密码登录。' }}</p>
       </div>
 
       <div v-if="authMode === 'gateway' && pageSession.contextToken" class="space-y-4"><p>当前已登录：{{ pageSession.username }}。切换账号前请先退出。</p><a href="/" class="mac-text-button">进入当前实例</a><el-button :loading="passwordBusy" @click="logoutGateway">退出当前账号</el-button><p v-if="passwordError" role="alert">{{ passwordError }}</p></div>
@@ -73,35 +77,51 @@ onBeforeUnmount(() => { alive = false; password.value = ''; state.secret = ''; f
         <el-button v-if="logoutRequired" @click="logoutGateway">重新打开登录页并确认退出</el-button>
         <el-button type="primary" size="large" class="w-full" native-type="submit" :loading="passwordBusy" :disabled="passwordBusy || !username.trim() || !password">登录</el-button>
       </form>
-      <el-form v-else @submit.prevent="submit" class="space-y-4">
-        <el-input
-          v-model="secret"
-          type="password"
-          autocomplete="current-password"
-          placeholder="Web Secret Key"
-          size="large"
-          show-password
-          :disabled="loading"
-        />
-        <el-button type="primary" size="large" class="w-full" :loading="loading" :disabled="loading || !secret" native-type="submit">
-          {{ status === 'verifying' ? '正在确认登录…' : status === 'pending' ? '等待 Telegram 确认…' : '继续' }}
-        </el-button>
-      </el-form>
-
-      <div v-if="requestUuid" class="rounded-2xl bg-ob-surface/70 border border-macborder p-4 text-sm space-y-2">
-        <div class="font-medium">📲 {{ status === 'verifying' ? '正在确认登录会话' : '等待 Telegram 确认' }}</div>
-        <div class="text-macsub break-all">请求：<span class="font-mono">{{ requestUuid }}</span></div>
-        <div v-if="notice" class="text-macsub" role="status" aria-live="polite">{{ notice }}</div>
-      </div>
-      <div v-if="retryAfter" class="rounded-2xl bg-[var(--ob-danger-soft)] text-ob-danger border border-ob-danger/25 p-4 text-sm">
-        登录请求过于频繁，服务要求等待 {{ retryAfter }} 秒后再试。
-      </div>
+      <template v-else-if="authMode === 'controller'">
+        <div v-if="confirmCode" class="login-wait text-center text-sm text-macsub" role="status">
+          <p v-if="status === 'verifying'">{{ notice || '正在确认登录…' }}</p>
+          <template v-else>
+            <p>等待 Telegram 确认</p>
+            <div class="login-code" :aria-label="`确认码 ${confirmCode}`">
+              <span v-for="(char, index) in confirmCode" :key="index">{{ char }}</span>
+            </div>
+            <p>请核对 Telegram 消息中的确认码，<br>一致后点击「确认登录」。</p>
+            <p v-if="notice" class="mt-2">{{ notice }}</p>
+          </template>
+        </div>
+        <button v-else class="telegram-login" type="button" :disabled="loading || retryAfter > 0" @click="submit">
+          <Send v-if="!loading && !retryAfter" :size="18" aria-hidden="true" />
+          {{ retryAfter ? `请在 ${retryAfter} 秒后重试` : loading ? '正在发送…' : '通过 Telegram 登录' }}
+        </button>
+      </template>
     </section>
   </div>
 </template>
 
 <style scoped>
-.password-login label { display: grid; gap: 6px; font-size: 13px; }
+.login-screen { background: var(--ob-chat-sidebar); }
+.login-screen > section { max-width: 400px; border-radius: 16px; box-shadow: var(--ob-shadow-panel); }
+.login-screen h1 { color: var(--ob-text-strong); letter-spacing: -.02em; }
+.password-login :deep(.el-input__wrapper) { min-height: 40px; }
+@media (prefers-reduced-motion: no-preference) {
+  .telegram-login { transition: opacity .14s; }
+  .login-code { animation: show-code .18s ease-out; }
+  @keyframes show-code { from { opacity: 0; transform: translateY(4px); } }
+}
+.telegram-login {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; min-height: 44px; border-radius: 9px; font-size: 14px; font-weight: 500;
+  background: var(--ob-chat-button); color: var(--ob-chat-button-text);
+}
+.telegram-login:disabled { opacity: .65; cursor: default; }
+.telegram-login:enabled:hover { opacity: .85; }
+.login-wait { margin-top: 8px !important; }
+.login-code { display: flex; justify-content: center; gap: 8px; margin: 18px 0; }
+.login-code span {
+  width: 44px; border: 1px solid var(--ob-border); border-radius: 10px;
+  background: var(--ob-bg); color: var(--ob-text); font: 600 28px/52px var(--ob-font-mono);
+}
+.password-login label { display: grid; gap: 6px; font-size: var(--ob-size-control); font-weight: var(--ob-weight-medium); }
 /* Keep desktop sizing intact; a short mobile/keyboard viewport can scroll naturally. */
 @media (max-width: 767px) {
   .login-screen :deep(input) { font-size: 16px; }

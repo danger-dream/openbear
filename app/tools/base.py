@@ -18,6 +18,7 @@ from app.interaction_data import redact_result
 from app.logging import get_logger
 from app.runtime.lifecycle import current_session
 from app.runtime.tool_result import ToolOutcome
+from app.runtime.work_device import DEVICE_TOOLS, TurnDevice, run_on_device
 from app.tools.json_repair import extract_balanced_json
 from app.tools.truncate import truncate_tool_result
 
@@ -148,6 +149,8 @@ class ToolRuntimeContext:
     tool_call_id: str = ""
     # Transient structured media; never serialize base64 into tool text/audit/history.
     tool_images: list[dict[str, Any]] = field(default_factory=list)
+    presentations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    publish_presentation: Callable[[dict[str, Any], str], Awaitable[bool]] | None = None
     # Set only by the trusted interaction callback when a user submitted text.
     # A denied shared approval must not truncate that text with ordinary output.
     preserve_user_answer: bool = False
@@ -193,6 +196,8 @@ class ToolRuntimeContext:
     terminal_policy: Callable[[str], Awaitable[None]] | None = None
     # Last dispatch result, including cancellation when the await is interrupted.
     tool_outcome: ToolOutcome | None = None
+    # Frozen by the ordinary controller at turn entry, never supplied by the model.
+    work_device: TurnDevice | None = field(default=None, repr=False)
 
 
 _TOOL_CONTEXT: ContextVar[ToolRuntimeContext] = ContextVar(
@@ -416,7 +421,10 @@ class ToolRegistry:
         files_token = capture.start(execution_context, self.conversation_files)
         try:
             try:
-                result = await tool.handler(args)
+                if execution_context.work_device and tool.source == 'builtin' and tool.name in DEVICE_TOOLS:
+                    result = await run_on_device(tool.name, args, execution_context, tool.handler)
+                else:
+                    result = await tool.handler(args)
             except asyncio.CancelledError:
                 execution_context.tool_outcome = ToolOutcome(
                     "", "cancelled", "unknown",

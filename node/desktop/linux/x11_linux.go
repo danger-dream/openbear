@@ -49,12 +49,13 @@ var domKeyToX11 = func() map[string]byte {
 }()
 
 type x11Monitor struct {
-	output randr.Output
-	Name   string `json:"name"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	X      int    `json:"-"`
-	Y      int    `json:"-"`
+	output  randr.Output
+	primary bool
+	Name    string `json:"name"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	X       int    `json:"-"`
+	Y       int    `json:"-"`
 }
 
 func (m x11Monitor) scaledSize(capH int) (int, int) {
@@ -162,6 +163,63 @@ func openX11(display string) (*x11Session, error) {
 	}
 	s.initClipboard()
 	return s, nil
+}
+
+// OpenUserX11 is only for the short-lived, unprivileged desktop user worker.
+// In particular it never probes other displays, containers or authority files.
+func OpenUserX11(display string) (*x11Session, error) {
+	if display == "" || os.Geteuid() == 0 {
+		return nil, errors.New("desktop_permission_denied")
+	}
+	return openX11(display)
+}
+
+func (s *x11Session) userScreen() x11Monitor {
+	monitors := s.Monitors()
+	for _, m := range monitors {
+		if m.primary {
+			return m
+		}
+	}
+	return monitors[0]
+}
+
+func (s *x11Session) Still() ([]byte, int, int, error) {
+	mon := s.userScreen()
+	if mon.Width*mon.Height > 32<<20 || s.screen.RootDepth != 24 && s.screen.RootDepth != 32 {
+		return nil, 0, 0, errors.New("desktop_invalid_display")
+	}
+	// One frame only; no shared memory to keep alive after the session closes.
+	r, err := xproto.GetImage(s.conn, xproto.ImageFormatZPixmap, xproto.Drawable(s.root),
+		int16(mon.X), int16(mon.Y), uint16(mon.Width), uint16(mon.Height), 0xffffffff).Reply()
+	if err != nil || r == nil {
+		return nil, 0, 0, errors.New("desktop_capture_denied")
+	}
+	return r.Data, mon.Width, mon.Height, nil
+}
+
+// Unlike the continuous stream, a single request must report XTEST errors.
+func (s *x11Session) Tap(code string, x, y float64) error {
+	if !s.hasXTest {
+		return errors.New("desktop_xtest_unavailable")
+	}
+	press, release, detail := byte(xproto.KeyPress), byte(xproto.KeyRelease), domKeyToX11[code]
+	if code == "" {
+		mon := s.userScreen()
+		px := int16(mon.X + int(math.Round(x*float64(mon.Width-1))))
+		py := int16(mon.Y + int(math.Round(y*float64(mon.Height-1))))
+		if xtest.FakeInputChecked(s.conn, xproto.MotionNotify, 0, 0, s.root, px, py, 0).Check() != nil {
+			return errors.New("desktop_input_denied")
+		}
+		press, release, detail = xproto.ButtonPress, xproto.ButtonRelease, 1
+	}
+	if detail == 0 || xtest.FakeInputChecked(s.conn, press, detail, 0, s.root, 0, 0, 0).Check() != nil {
+		return errors.New("desktop_input_denied")
+	}
+	if xtest.FakeInputChecked(s.conn, release, detail, 0, s.root, 0, 0, 0).Check() != nil {
+		return errors.New("desktop_input_incomplete")
+	}
+	return nil
 }
 
 func (s *x11Session) internAtom(name string) xproto.Atom {
@@ -336,12 +394,13 @@ func (s *x11Session) Monitors() []x11Monitor {
 					output = m.Outputs[0]
 				}
 				list = append(list, x11Monitor{
-					output: output,
-					Name:   name,
-					Width:  int(m.Width),
-					Height: int(m.Height),
-					X:      int(m.X),
-					Y:      int(m.Y),
+					output:  output,
+					primary: m.Primary,
+					Name:    name,
+					Width:   int(m.Width),
+					Height:  int(m.Height),
+					X:       int(m.X),
+					Y:       int(m.Y),
 				})
 			}
 		}

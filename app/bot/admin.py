@@ -37,7 +37,6 @@ _WEB_SETTING_PATHS = {
     "web.customUrl",
     "web.sessionDays",
     "web.loginRequestTtlSeconds",
-    "web.failedLoginCooldownMinutes",
 }
 _MEMORY_SETTING_PATHS = {
     "memory.provider",
@@ -331,7 +330,7 @@ async def cb_status_refresh(query: CallbackQuery, svc: Services) -> None:
 
 
 # ---------------------------------------------------------------------------
-# /restart 与 Web 登录二次确认
+# /restart 与 Web 登录确认
 
 
 def _restart_keyboard() -> InlineKeyboardMarkup:
@@ -409,17 +408,16 @@ async def cb_web_login_decision(query: CallbackQuery, svc: Services) -> None:
         approved=approved,
         decided_by=query.from_user.id,
     )
-    await query.answer("已确认" if approved else "已拒绝")
+    label = {
+        "approved": "✅ 已确认登录", "rejected": "❌ 已拒绝登录", "denied": "❌ 已拒绝登录",
+        "expired": "登录请求已过期", "consumed": "本次登录已完成", "missing": "登录请求已失效",
+    }.get(status)
+    if not label:
+        await query.answer("未能处理登录请求", show_alert=True)
+        return
+    await query.answer(label)
     if query.message:
-        label = "✅ 已确认登录" if status == "approved" else f"❌ 登录状态：{status}"
-        if not approved:
-            label = "❌ 已拒绝登录" if status in {"denied", "rejected"} else f"❌ 登录状态：{status}"
-        await edit_rich(
-            query.bot,
-            query.message.chat.id,
-            query.message.message_id,
-            f"{label}\n\n请求：<code>{html.escape(req_uuid)}</code>",
-        )
+        await edit_rich(query.bot, query.message.chat.id, query.message.message_id, label)
 
 
 # ---------------------------------------------------------------------------
@@ -461,8 +459,7 @@ def _web_console_keyboard(svc: Services) -> InlineKeyboardMarkup:
     rows = [
         [tg_ui.btn("🔗 绑定地址", "web:edit:web.host"), tg_ui.btn("🔌 绑定端口", "web:edit:web.port")],
         [tg_ui.btn("🔗 自定义地址", "web:edit:web.customUrl"), tg_ui.btn("⏱ Session 有效期", "web:edit:web.sessionDays")],
-        [tg_ui.btn("⏱ 登录确认有效期", "web:edit:web.loginRequestTtlSeconds"), tg_ui.btn("⏱ 失败登录冷却时间", "web:edit:web.failedLoginCooldownMinutes")],
-        [tg_ui.btn("🔄 重置访问密钥", "web:reset_key_confirm"), tg_ui.btn("👥 当前登录会话", "web:sessions")],
+        [tg_ui.btn("⏱ 登录确认有效期", "web:edit:web.loginRequestTtlSeconds"), tg_ui.btn("👥 当前登录会话", "web:sessions")],
         [tg_ui.btn("🚪 踢出全部 Web 会话", "web:kick_confirm")],
     ]
     return tg_ui.kb(rows)
@@ -471,7 +468,6 @@ def _web_console_keyboard(svc: Services) -> InlineKeyboardMarkup:
 async def render_web_console_text(svc: Services) -> str:
     web = svc.config.web
     counts = await _web_counts(svc)
-    key = await svc.web_admin.ensure_secret_key()
     custom_url = web.custom_url.strip() or "未设置"
     status = "启用" if web.enabled else "停用（需改配置/重启恢复；TG 不提供关闭入口）"
     return "\n".join([
@@ -481,13 +477,11 @@ async def render_web_console_text(svc: Services) -> str:
         f"绑定：<code>{html.escape(web.host)}:{web.port}</code>",
         f"访问地址：<code>{html.escape(_web_access_url(svc))}</code>",
         f"访问地址（自定义地址）：<code>{html.escape(custom_url)}</code>",
-        f"访问密钥：<code>{html.escape(key)}</code>",
         f"当前 Web Session：<code>{counts['sessions']}</code>",
         f"待确认登录：<code>{counts['pending']}</code>",
         "",
         f"Web Session 有效期：<code>{web.session_days}天</code>",
         f"登录确认有效期：<code>{web.login_request_ttl_seconds}秒</code>",
-        f"失败登录冷却：<code>{web.failed_login_cooldown_minutes}分钟</code>",
     ])
 
 
@@ -543,36 +537,6 @@ async def cb_web_home(query: CallbackQuery, svc: Services) -> None:
     await edit_rich(query.bot, query.message.chat.id, query.message.message_id, await render_web_console_text(svc), reply_markup=_web_console_keyboard(svc))
 
 
-@router.callback_query(F.data == "web:reset_key_confirm")
-async def cb_web_reset_key_confirm(query: CallbackQuery, svc: Services) -> None:
-    if not query.message:
-        await query.answer("无法定位菜单消息", show_alert=True)
-        return
-    tg_ui.clear_pending(query.message.chat.id)
-    await query.answer("请确认重置")
-    await edit_rich(
-        query.bot,
-        query.message.chat.id,
-        query.message.message_id,
-        "⚠️ <b>重置访问密钥？</b>\n\n旧访问密钥会立即失效，所有已登录 Web Session 也会被踢出。",
-        reply_markup=tg_ui.kb([
-            [tg_ui.btn("✅ 确认重置", "web:reset_key")],
-            [tg_ui.btn("◀ 返回 Web 管理台", "web:home")],
-        ]),
-    )
-
-
-@router.callback_query(F.data == "web:reset_key")
-async def cb_web_reset_key(query: CallbackQuery, svc: Services) -> None:
-    if not query.message:
-        await query.answer("无法定位菜单消息", show_alert=True)
-        return
-    tg_ui.clear_pending(query.message.chat.id)
-    await svc.web_admin.reset_secret_key(actor="telegram", chat_id=query.from_user.id)
-    await query.answer("访问密钥已重置")
-    await edit_rich(query.bot, query.message.chat.id, query.message.message_id, "✅ 访问密钥已重置。\n\n" + await render_web_console_text(svc), reply_markup=_web_console_keyboard(svc))
-
-
 @router.callback_query(F.data == "web:sessions")
 async def cb_web_sessions(query: CallbackQuery, svc: Services) -> None:
     if not query.message:
@@ -603,7 +567,7 @@ async def cb_web_kick_confirm(query: CallbackQuery, svc: Services) -> None:
         query.bot,
         query.message.chat.id,
         query.message.message_id,
-        "⚠️ <b>踢出全部 Web Session？</b>\n\n所有已登录 Web 管理台的浏览器都会失效，访问密钥不会改变。",
+        "⚠️ <b>踢出全部 Web Session？</b>\n\n所有已登录 Web 管理台的浏览器都会退出。",
         reply_markup=tg_ui.kb([
             [tg_ui.btn("✅ 确认踢出", "web:kick_all")],
             [tg_ui.btn("◀ 返回 Web 管理台", "web:home")],

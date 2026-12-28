@@ -21,7 +21,7 @@ function rules(source, selector) {
   return out;
 }
 
-test('desktop sticky note sits above work-items on the right rail and uses neutral theme tokens', () => {
+test('desktop sticky note sits before work-items in the header and uses neutral theme tokens', () => {
   const notesSource = read('./ConversationNotes.vue');
   const selSource = read('./ConversationNotesSelection.vue');
   const consoleSource = read('./ConsoleView.vue');
@@ -30,10 +30,10 @@ test('desktop sticky note sits above work-items on the right rail and uses neutr
   // 1. Left conversation tree remains completely untouched by notes.
   assert.doesNotMatch(treeSource, /notesSettings|userNotes|note_uuid|便签/);
 
-  // 2. Rail entry sits at slot -4 above WorkItemsDrawer (-3), hidden on phones.
+  // 2. The note entry precedes WorkItemsDrawer in the header, hidden on phones.
   const entryWrap = rules(notesSource, '.notes-entry-wrap');
-  assert.match(entryWrap.top, /- 4 \* \(var\(--console-float-control-size/);
-  assert.equal(entryWrap.position, 'fixed');
+  assert.equal(entryWrap.position, 'relative');
+  assert.match(consoleSource, /<template #conversation-actions>[\s\S]*<ConversationNotes [\s\S]*<WorkItemsDrawer [\s\S]*<\/ConsoleHeader>/);
 
   // 3. Popover and selection overlays use OpenBear neutral surface tokens (no yellow paper tint).
   const pop = rules(notesSource, '.notes-sticky-popover');

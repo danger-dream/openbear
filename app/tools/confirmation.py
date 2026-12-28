@@ -15,7 +15,7 @@ from dataclasses import replace
 from app.runtime.tool_result import ToolOutcome
 
 APPROVAL_ARGUMENT = "_openbearApprovalId"
-GATED_TOOLS = {"OpenBearControl", "Browser", "Cron", "Webhook", "InstanceControl", "Servers", "RequestExtension"}
+GATED_TOOLS = {"OpenBearControl", "Browser", "Cron", "Webhook", "InstanceControl", "Servers", "RequestExtension", "Apps"}
 APPROVAL_DESCRIPTION = "approvalId from this tool's amendments_required result; rules in the system prompt."
 
 

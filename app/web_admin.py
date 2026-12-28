@@ -46,7 +46,6 @@ from app.web_console.core import (
     _COOKIE,
     _LOGIN_FAIL_LIMIT,
     _LOGIN_NONCE_COOKIE,
-    _STATE_WEB_SECRET,
     _WEB_FRONTEND_EVENT_LOG_DIR,
     _WEB_SESSION_KEY,
     _WEB_WS_AUDIT_LOG_DIR,
@@ -249,8 +248,6 @@ class WebAdminServer(
         if not self.config.web.enabled:
             return
         self._web_stopping = False
-        if not self.config.managed.enabled:
-            await self.ensure_secret_key()
         app = self.make_app()
         self._runner = web.AppRunner(app, access_log_class=access_logger(app))
         await self._runner.setup()
@@ -464,7 +461,6 @@ __all__ = [
     "_LOGIN_FAIL_LIMIT",
     "_LOGIN_NONCE_COOKIE",
     "_MCPServerNotFoundError",
-    "_STATE_WEB_SECRET",
     "_WEB_FRONTEND_EVENT_LOG_DIR",
     "_WEB_SESSION_KEY",
     "_WEB_WS_AUDIT_LOG_DIR",

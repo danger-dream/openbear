@@ -87,7 +87,7 @@ async function copyPath() {
 header, button, a { display: flex; align-items: center; gap: 10px; }
 header { padding: 0 0 4px 7px; }
 header div { flex: 1; min-width: 0; }
-b { font-size: 14px; color: var(--ob-text-strong); font-weight: 550; }
+b { font-size: 14px; color: var(--ob-text-strong); font-weight: 600; }
 small, p, code { display: block; font-size: 12px; color: var(--ob-text-subtle); line-height: 1.6; }
 small { margin-top: 2px; }
 p, code { margin: 8px 7px; }

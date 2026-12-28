@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, useId } from 'vue';
+import { Plus } from '@lucide/vue';
 import FloatingPanel from '../references/FloatingPanel.vue';
 import { flag, noAutofill, regionName } from '../servers/serverHelpers.js';
 import ServerForm from './ServerForm.vue';
@@ -107,7 +108,7 @@ function closeDialog(done) { if (!formRef.value?.busy) done(); }
           <li v-if="row.kind === 'caption'" class="ss-caption" role="presentation">{{ row.name }}</li>
           <li v-else-if="row.kind === 'add'" :id="`${listId}-${indexOf(row)}`" role="option" class="ss-option is-add" :class="{'is-active': indexOf(row) === active}"
             aria-selected="false" @pointerdown="keepFocus" @click="pick(row)" @pointerenter="active = indexOf(row)">
-            <span class="ss-flag" aria-hidden="true">＋</span><span class="ss-name">添加服务器…</span>
+            <span class="ss-flag" aria-hidden="true"><Plus class="ob-action-icon" aria-hidden="true" /></span><span class="ss-name">添加服务器…</span>
           </li>
           <li v-else :id="row.disabled ? undefined : `${listId}-${indexOf(row)}`" role="option" class="ss-option"
             :class="{'is-active': !row.disabled && indexOf(row) === active}" :aria-selected="row.server.id === modelValue" :aria-disabled="row.disabled || undefined"
@@ -125,7 +126,7 @@ function closeDialog(done) { if (!formRef.value?.busy) done(); }
       </ul>
     </div>
   </FloatingPanel>
-  <el-dialog v-model="adding" title="添加服务器" width="500px" class="admin-dialog instance-dialog instance-ui" append-to-body destroy-on-close :close-on-click-modal="false" :before-close="closeDialog">
+  <el-dialog v-model="adding" title="添加服务器" width="500px" class="admin-dialog instance-dialog instance-ui instance-manager" append-to-body destroy-on-close :close-on-click-modal="false" :before-close="closeDialog">
     <ServerForm v-if="adding" ref="formRef" @saved="saved" @cancel="adding = false" />
   </el-dialog>
 </template>

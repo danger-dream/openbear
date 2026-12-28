@@ -49,6 +49,8 @@ BUILTIN = (
               "部署和维护 OpenBear 实例"),
     Extension("automation", "自动化", "scheduled tasks (Cron) and external event triggers (Webhook)", ("Cron", "Webhook"),
               "定时任务和外部事件触发（Webhook）"),
+    Extension("apps", "内应用", "Develop and update reusable inner apps in place, including interactive prototypes and complex frontends with or without a backend. Draft, check and save versions, configure resources, run approved operations, track jobs or export packages. Use Present for simple apps and inline answers.",
+              ("Apps",), "调用已开放的内应用能力，开发、运行和打包应用", opt_in=True),
     Extension("notes", "笔记", "the user's knowledge-base notes: list, search, read, create and edit", ("Notes",),
               "列出、搜索、阅读、新建和修改笔记", opt_in=True),
     Extension("system", "系统配置", "OpenBear system settings, prompt templates and models: explain, read and change", ("SystemConfig",),

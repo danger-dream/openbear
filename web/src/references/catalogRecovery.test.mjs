@@ -60,12 +60,76 @@ test('rapid scope changes coalesce to newest intent and an old response cannot r
   socket.receive(snapshot(3,false));assert.equal(catalog.referenceCatalog.stale,false);
 });
 
-test('accepted handshake without valid first snapshot backs off rather than resetting every time',t=>{
-  const h=fixture(t);h.start();const delays=[];
+test('service restart stays visible through handshake until the replacement snapshot is accepted',t=>{
+  const h=fixture(t),state=()=>catalog.referenceCatalog.connection;
+  const old=h.start();assert.equal(state(),'connecting');old.open();old.receive(snapshot());
+  assert.equal(state(),'online');old.receive({type:'reconnect'});assert.equal(state(),'restarting');
+  old.closed(1012);assert.equal(h.fire(),800);
+  const next=h.sockets.at(-1);next.open();next.receive({type:'ping'});old.receive(snapshot(2));
+  assert.equal(state(),'restarting');next.receive(snapshot(2,true));assert.equal(state(),'restarting');
+  next.receive(snapshot(3,false,'new'));assert.equal(state(),'online');
+  next.closed();assert.equal(state(),'retrying');assert.equal(h.fire(),800);
+  h.sockets.at(-1).closed(1008);assert.equal(state(),'expired');assert.equal(h.timers.size,0);
+});
+
+test('going offline invalidates old callbacks; online starts one new connection, not an optimistic success',t=>{
+  const h=fixture(t),old=h.start();old.open();old.receive(snapshot());
+  window.emit('offline');assert.equal(catalog.referenceCatalog.connection,'offline');
+  window.emit('online');window.emit('online');assert.equal(h.sockets.length,2);assert.equal(h.timers.size,0);
+  old.receive(snapshot());old.closed();assert.equal(catalog.referenceCatalog.connection,'retrying');
+  const next=h.sockets[1];next.open();next.receive(snapshot(1));assert.equal(catalog.referenceCatalog.connection,'online');
+  catalog.stopReferenceCatalog();window.emit('offline');window.emit('online');assert.equal(h.sockets.length,2);
+});
+
+test('a hidden page retains the full backoff and a handshake alone does not reset it',t=>{
+  const h=fixture(t);document.visibilityState='hidden';h.start();const delays=[];
   for(let i=0;i<7;i++){const socket=h.sockets.at(-1);socket.open();socket.closed();delays.push(h.fire());}
   assert.deepEqual(delays,[800,1600,3200,6400,12800,15000,15000]);
   const healthy=h.sockets.at(-1);healthy.open();healthy.receive(snapshot());healthy.closed();
   assert.equal(h.fire(),800,'valid snapshot restores normal retry budget');
+});
+
+test('foreground retries share the displayed deadline; manual retry consumes it exactly once',t=>{
+  const h=fixture(t), state=catalog.referenceCatalog;
+  t.mock.method(Date,'now',()=>123000);
+  const first=h.start();first.open();first.receive(snapshot());first.receive({type:'reconnect'});
+  for (const delay of [800,1600,3000,3000]) {
+    assert.equal(state.retryAt,123000+delay);
+    assert.equal(h.fire(),delay);
+    assert.equal(state.retryAt,0);
+    h.sockets.at(-1).closed();
+  }
+  assert.equal(state.connection,'restarting');
+  const before=h.sockets.length;
+  catalog.reconnectReferenceCatalog();catalog.reconnectReferenceCatalog();
+  assert.equal(state.retryAt,0);assert.equal(h.timers.size,0);assert.equal(h.sockets.length,before+1);
+  const current=h.sockets.at(-1);current.open();current.receive({type:'pong'});
+  assert.equal(state.syncing,true);assert.equal(state.connected,false);
+  catalog.reconnectReferenceCatalog();assert.equal(h.sockets.at(-1),current);
+  current.receive(snapshot(1,false,'next'));assert.equal(state.connected,true);assert.equal(state.syncing,false);
+  current.closed(1008);catalog.reconnectReferenceCatalog();
+  assert.equal(state.connection,'expired');assert.equal(h.timers.size,0);assert.equal(h.sockets.at(-1),current);
+});
+
+test('offline suspends retry, a failed manual attempt returns to offline and online wakes once',t=>{
+  const h=fixture(t),state=catalog.referenceCatalog;
+  const old=h.start();old.open();old.receive(snapshot());old.closed();
+  window.emit('offline');assert.equal(state.retryAt,0);assert.equal(h.timers.size,0);
+  window.emit('pageshow');assert.equal(h.sockets.length,1);
+  catalog.reconnectReferenceCatalog();h.sockets[1].closed();
+  assert.equal(state.connection,'offline');assert.equal(h.timers.size,0);
+  window.emit('online');window.emit('online');assert.equal(h.sockets.length,3);
+  const current=h.sockets[2];current.open();current.receive(snapshot());assert.equal(state.connection,'online');
+});
+
+test('silent foreground connection is probed, then dropped only if no traffic arrives',t=>{
+  const h=fixture(t);let now=100000;t.mock.method(Date,'now',()=>now);
+  const socket=h.start();socket.open();socket.receive(snapshot());
+  const tick=()=>{const {fn,delay}=h.intervals.values().next().value;now+=delay;fn();};
+  tick();assert.deepEqual(socket.sent,[{type:'ping'}]);tick();socket.receive({type:'pong'});
+  tick();tick();assert.equal(catalog.referenceCatalog.connection,'online');
+  tick();assert.equal(catalog.referenceCatalog.connection,'retrying');assert.equal(socket.readyState,3);
+  assert.equal(h.fire(),800);
 });
 
 test('snapshot timeout reconnects with backoff, and resume events cannot bypass the scheduled delay',t=>{

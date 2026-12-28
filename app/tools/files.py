@@ -145,24 +145,25 @@ def make_read_tool(
             return f"error: at most {_MAX_READS} reads per call"
         remaining = budget
         blocks = []
+        all_read = True
         parts = [f"<reads count=\"{len(reads)}\" budget_bytes=\"{budget}\">"]
         for index, entry in enumerate(reads, 1):
             item = await _read_one({"force": args.get("force", False), **entry}, remaining, media)
             path = entry.get('path') or ''
             if isinstance(item, ToolOutcome):
+                all_read = all_read and item.status == 'completed' and item.business_success is True
                 parts.append(f"[reads[{index}]] {item.content}")
                 blocks.append({'type': 'text', 'text': f'Read reads[{index}]: {json.dumps(path, ensure_ascii=False)}'})
                 blocks.extend(item.images)
                 continue
             if item.startswith(('error: ', 'skipped: ')):
+                all_read = False
                 item = f"[reads[{index}] {path}] {item}"
             parts.append(item)
             remaining = max(0, remaining - len(item.encode('utf-8')))
         parts.append("</reads>")
-        content = "\n\n".join(parts)
-        if blocks:
-            return ToolOutcome(content, status='completed', effect_state='not_started', images=blocks)
-        return content
+        return ToolOutcome("\n\n".join(parts), status='completed', effect_state='not_started',
+                           business_success=all_read, images=blocks)
 
     return _read
 

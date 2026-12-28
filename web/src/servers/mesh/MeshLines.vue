@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { ChevronRight, Plus, X } from '@lucide/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { flag, regionName } from '../serverHelpers.js';
 import { relativeTime, timeLabel } from '../../instances/instanceHelpers.js';
@@ -238,15 +239,15 @@ const entries = computed(() => (work.value?.members || []).map((m, idx) => ({m, 
   <section class="m3-pane" aria-label="线路">
     <header class="m3-pane-head">
       <h2>线路</h2><span class="ob-grow" />
-      <el-button @click="startAdd('relay')">＋ 新建中转线路</el-button>
-      <el-button @click="startAdd('direct')">＋ 新建直连</el-button>
+      <el-button @click="startAdd('relay')"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建中转线路</el-button>
+      <el-button @click="startAdd('direct')"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建直连</el-button>
     </header>
     <p class="instance-muted">中转之间连成线路，组网按实测延迟自动选最快的路走。成员经中转接入（在各台成员的详情页设置）；两台成员也可以直连。</p>
 
     <div class="m3-box m3-rulebox">
       <section class="m3-rulebox-sec" aria-label="连接限制">
         <div class="m3-rulebox-h"><b>连接限制</b><small>硬规则：某些范围之间不许直连、只准特定协议或必须经过指定节点；手动改动和自动调整都不能越界</small>
-          <span class="m3-faint">{{ limits.length ? `${limits.length} 条` : '还没有' }}</span><el-button size="small" @click="newLimit">＋ 新建限制</el-button></div>
+          <span class="m3-faint">{{ limits.length ? `${limits.length} 条` : '还没有' }}</span><el-button size="small" @click="newLimit"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建限制</el-button></div>
         <ol v-if="limits.length" class="m3-limits-list">
           <li v-for="(k, i) in limits" :key="k.id" :data-off="k.on === false || undefined">
             <span class="m3-no">{{ i + 1 }}</span>
@@ -268,7 +269,7 @@ const entries = computed(() => (work.value?.members || []).map((m, idx) => ({m, 
       </section>
       <section class="m3-rulebox-sec" aria-label="线路规则">
         <div class="m3-rulebox-h"><b>线路规则</b><small>对某些节点之间的线路指定协议、谁主动连或偏好；没有规则时按对方开着的最快协议和实测延迟自动定，排在上面的优先</small>
-          <span class="m3-faint">{{ rules.length ? `${rules.length} 条` : '还没有' }}</span><el-button size="small" @click="newRule">＋ 新建规则</el-button></div>
+          <span class="m3-faint">{{ rules.length ? `${rules.length} 条` : '还没有' }}</span><el-button size="small" @click="newRule"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建规则</el-button></div>
         <ol v-if="rules.length" class="m3-list">
           <li v-for="(r, i) in rules" :key="r.id" :data-off="r.on === false || undefined">
             <span class="m3-no">{{ i + 1 }}</span>
@@ -335,14 +336,14 @@ const entries = computed(() => (work.value?.members || []).map((m, idx) => ({m, 
 
     <h3 class="m3-sec-h">中转线路<small>{{ pairs.length }} 条</small><span class="ob-grow" />
       <span class="m3-chips">
-        <button v-if="only" type="button" class="m3-chip-btn" aria-pressed="true" @click="only = ''">只看 {{ nm(only) }} ✕</button>
+        <button v-if="only" type="button" class="m3-chip-btn" aria-pressed="true" @click="only = ''">只看 {{ nm(only) }} <X class="ob-action-icon" aria-hidden="true" /></button>
         <button v-for="[k, l] in FILTERS" :key="k" type="button" class="m3-chip-btn" :aria-pressed="filter === k" @click="filter = k">{{ l }}<span class="m3-faint"> {{ pairs.filter(p => matchesFilter(p, k)).length }}</span></button>
       </span></h3>
     <ul class="m3-rows m3-rows-lines">
       <template v-for="g in lineGroups" :key="g.id">
         <li v-if="!plainLines" class="m3-rows-group" :data-group="g.id">
           <button v-if="g.id === 'ok' && filter === 'all' && g.rows.length > REST_FOLD" type="button" class="m3-rows-group-btn" :aria-expanded="!g.folded" @click="restShown = !restShown">
-            <i class="m3-chev" aria-hidden="true">▸</i><b>{{ g.title }}</b><span class="m3-faint">{{ g.rows.length }} 条 · {{ g.note }}</span><span class="m3-rows-group-act">{{ g.folded ? '展开' : '收起' }}</span></button>
+            <ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /><b>{{ g.title }}</b><span class="m3-faint">{{ g.rows.length }} 条 · {{ g.note }}</span><span class="m3-rows-group-act">{{ g.folded ? '展开' : '收起' }}</span></button>
           <template v-else><b>{{ g.title }}</b><span class="m3-faint">{{ g.rows.length }} 条 · {{ g.note }}</span></template></li>
         <template v-if="!g.folded">
           <li v-for="p in g.rows" :key="p.key" :data-group="g.id">
@@ -383,7 +384,7 @@ const entries = computed(() => (work.value?.members || []).map((m, idx) => ({m, 
             <th><MeshNodeName :id="a" /></th>
             <template v-for="b in relays" :key="b">
               <td v-if="a === b" class="self"></td>
-              <td v-else-if="!pairAt.get(pk(a, b))" class="e" :title="`新建 ${nm(a)} ⇄ ${nm(b)}`" @click="cellClick(a, b)">＋</td>
+              <td v-else-if="!pairAt.get(pk(a, b))" class="e" :title="`新建 ${nm(a)} ⇄ ${nm(b)}`" @click="cellClick(a, b)"><Plus class="ob-action-icon" aria-hidden="true" /></td>
               <td v-else :class="band(pairAt.get(pk(a, b)).rtt)" :title="`${nm(a)} ⇄ ${nm(b)} · ${transportLabel(pairAt.get(pk(a, b)).transport)}`" @click="cellClick(a, b)">
                 {{ Number.isFinite(pairAt.get(pk(a, b)).rtt) ? Math.round(pairAt.get(pk(a, b)).rtt) : '·' }}<span v-if="pairAt.get(pk(a, b)).bias > 0" class="av">少</span></td>
             </template>

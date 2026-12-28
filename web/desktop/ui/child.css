@@ -1,0 +1,23 @@
+/* The controller renders the desktop instead of the regular app shell. Keep
+   its entire toolbar (including Back), canvas and sheet anchors below OBd. */
+html.obd-desktop { --obd-bar: 40px; }
+html.obd-desktop .desktop-status { top: var(--obd-bar); }
+html.obd-desktop .bd-root {
+  /* BearDesk updates these two properties inline on every viewport change. */
+  --bd-top: var(--obd-bar) !important;
+  --bd-vh: calc(100dvh - var(--obd-bar)) !important;
+}
+html.obd-desktop .legacy-desktop {
+  --mobile-viewport-top: var(--obd-bar);
+  --mobile-viewport-height: calc(100dvh - var(--obd-bar));
+}
+html.obd-desktop:is(:fullscreen, :has(:fullscreen)) { --obd-bar: 0px; }
+html.obd-desktop:is(:fullscreen, :has(:fullscreen)) :is(#obd-drag, #obd-controls) { display: none; }
+
+html.obd-desktop .bdf-layer { top:var(--obd-bar) }
+html.obd-desktop .bdf-layer:not(.is-phone) .bdf-head {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 10px;
+  & .bdf-title-row { display:contents }
+  & .bdf-sub { grid-column:1/-1 }
+  & .bdf-close { grid-area:1/2 }
+}

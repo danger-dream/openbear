@@ -48,9 +48,9 @@ onBeforeUnmount(() => observer?.disconnect());
 @media (max-width: 760px) {
   .adaptive-md-editor.is-phone { display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-bg-color); }
   .phone-editor-tools { display: flex; flex: none; align-items: center; gap: 3px; padding: 3px 6px; border-bottom: 1px solid var(--el-border-color-lighter); }
-  .phone-editor-tools button { min-height: 28px; padding: 0 8px; border-radius: 5px; color: var(--el-text-color-secondary); font-size: 11px; }
+  .phone-editor-tools button { min-height: 34px; padding: 0 8px; border-radius: 5px; color: var(--el-text-color-secondary); font-size: var(--ob-size-caption); }
   .phone-editor-tools button[aria-pressed="true"] { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-  .phone-native-editor { display: block; width: 100%; flex: 1 1 0%; min-height: 0; resize: none; border: 0; outline: none; border-radius: 0; padding: 10px; font: 13px/1.75 'SF Mono', Menlo, Consolas, monospace; color: var(--el-text-color-primary); background: transparent; overflow-y: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .phone-native-editor { display: block; width: 100%; flex: 1 1 0%; min-height: 0; resize: none; border: 0; outline: none; border-radius: 0; padding: 10px; font: var(--ob-size-control)/1.75 var(--ob-font-mono); color: var(--el-text-color-primary); background: transparent; overflow-y: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .phone-native-editor::-webkit-scrollbar { display: none; }
   .adaptive-code-editor { flex: 1 1 0%; }
   .adaptive-md-editor.is-flow { height: auto; overflow: visible; }

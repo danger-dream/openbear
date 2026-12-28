@@ -1,7 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
+import { Plus, X } from '@lucide/vue';
 import { ElMessage } from 'element-plus';
-import { Close } from '@element-plus/icons-vue';
 import { Api } from '../api.js';
 import AdminPageHeader from '../components/AdminPageHeader.vue';
 import ServerForm from '../instances/ServerForm.vue';
@@ -25,6 +25,7 @@ import { ddnsRequest } from '../ddns/ddnsLink.js';
 import { openRequest, takeOpenRequest } from '../assistant/openScope.js';
 import '../instances/instances.css';
 import '../servers/servers.css';
+import '../servers/probe.css';
 
 // xterm is only loaded once the terminal tab is used.
 const TerminalWorkbench = defineAsyncComponent(() => import('../servers/TerminalWorkbench.vue'));
@@ -121,6 +122,32 @@ watch(() => settings.value.latency?.enabled, () => {
   if (!settings.value.latency?.enabled || (visible.value && active.value === 'probe')) void refreshPings();
 });
 watch(active, value => { if (value === 'probe' && visible.value) void refreshPings(); });
+
+// Restored tabs mount before their server names arrive. Observe only the boxes that can
+// move the selected tab, not every list/live refresh (which would undo manual scrolling).
+const pageTabs = ref(null);
+watch([active, pageTabs, visible, phone, () => tabs.value.length], ([, strip, shown], _, onCleanup) => {
+  const tab = strip?.querySelector('[aria-selected="true"]');
+  if (!shown || !tab) return;
+  function reveal() {
+    if (!strip.clientWidth || strip.scrollWidth <= strip.clientWidth) return;
+    // Keep another tab in view while navigating the strip with the keyboard.
+    const focused = document.activeElement?.closest('[role="tab"]');
+    const target = focused?.parentElement === strip ? focused : tab;
+    const {left, right} = strip.getBoundingClientRect(), box = target.getBoundingClientRect();
+    if (box.left < left) strip.scrollLeft += box.left - left;
+    else if (box.right > right) strip.scrollLeft += box.right - right;
+  }
+  reveal();
+  if (typeof ResizeObserver === 'undefined') return;
+  const resize = new ResizeObserver(reveal);
+  resize.observe(strip);
+  for (const child of strip.children) {
+    resize.observe(child);
+    if (child === tab) break;
+  }
+  onCleanup(() => resize.disconnect());
+}, {flush: 'post'});
 
 function openServer(item) {
   if (!tabs.value.includes(item.id)) tabs.value.push(item.id);
@@ -248,29 +275,31 @@ watch(bgpFor, open => {
 <template>
   <section class="instances-page instance-ui servers-ui h-full min-h-0">
     <AdminPageHeader title="服务器" subtitle="探针、终端与账单" @mobile-header-ready="emit('mobile-header-ready', $event)">
-      <template #mobile-navigation><slot name="mobile-navigation" /></template>
+      <template #mobile-navigation>
+        <slot name="mobile-navigation" />
+        <nav ref="pageTabs" class="sv-tabs" role="tablist" aria-label="服务器页面">
+          <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'probe'" @click="active = 'probe'">探针</button>
+          <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'terminal'" @click="showTerminal">终端<span v-if="terminalCount" class="ix-count">{{ terminalCount }}</span></button>
+          <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'mesh'" @click="showMesh()">组网</button>
+          <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'ddns'" @click="showDdns()">动态域名</button>
+          <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'bench'" @click="showBench">评测</button>
+          <div v-for="id in tabs" :key="id" role="tab" class="sv-tab is-server" :aria-selected="active === id" tabindex="0" @click="active = id" @keydown.enter="active = id" @mousedown.middle.prevent="closeTab(id)">
+            <span class="sv-flag" aria-hidden="true">{{ flag(itemOf(id)?.region) }}</span>
+            <span class="sv-tab-name" :title="itemOf(id)?.name">{{ itemOf(id)?.name }}</span>
+            <span class="pb-dot" :data-tone="tabTone(itemOf(id))" aria-hidden="true"></span>
+            <button type="button" class="sv-tab-close" :aria-label="`关闭 ${itemOf(id)?.name}`" @click.stop="closeTab(id)"><X class="ob-action-icon" aria-hidden="true" /></button>
+          </div>
+        </nav>
+      </template>
       <template #actions><el-button @click="openBatch()">批量执行</el-button><el-button :disabled="items.length < 2" @click="open('order')">调整顺序</el-button><el-button @click="open('settings')">设置</el-button></template>
-      <template #primary><el-button type="primary" @click="open('add')">添加服务器</el-button></template>
+      <template #primary><el-button type="primary" @click="open('add')"><Plus v-if="!phone" class="ob-action-icon ix-add-icon" aria-hidden="true" />添加服务器</el-button></template>
     </AdminPageHeader>
 
-    <nav class="sv-tabs" role="tablist" aria-label="服务器页面">
-      <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'probe'" @click="active = 'probe'">探针</button>
-      <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'terminal'" @click="showTerminal">终端<span v-if="terminalCount" class="ix-count">{{ terminalCount }}</span></button>
-      <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'mesh'" @click="showMesh()">组网</button>
-      <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'ddns'" @click="showDdns()">动态域名</button>
-      <button type="button" role="tab" class="sv-tab" :aria-selected="active === 'bench'" @click="showBench">评测</button>
-      <div v-for="id in tabs" :key="id" role="tab" class="sv-tab is-server" :aria-selected="active === id" tabindex="0" @click="active = id" @keydown.enter="active = id" @mousedown.middle.prevent="closeTab(id)">
-        <span class="sv-flag" aria-hidden="true">{{ flag(itemOf(id)?.region) }}</span>
-        <span class="sv-tab-name">{{ itemOf(id)?.name }}</span>
-        <span class="pb-dot" :data-tone="tabTone(itemOf(id))" aria-hidden="true"></span>
-        <button type="button" class="sv-tab-close" :aria-label="`关闭 ${itemOf(id)?.name}`" @click.stop="closeTab(id)"><el-icon><Close /></el-icon></button>
-      </div>
-    </nav>
     <p v-if="error" role="alert" class="instance-error instance-banner">{{ error }} <button type="button" class="instance-link" @click="load()">重试</button></p>
 
     <div class="sv-body">
       <div v-show="active === 'probe'" class="sv-scroll">
-        <ProbeBoard :items="items" :now="now" :loading="loading" :spark="spark" :pings="pings" :build="build" :fx="fx" @open="openServer" @terminal="openTerminal" @bgp="openBgp" @add="open('add')" @changed="load(true)" @reordered="reordered" />
+        <ProbeBoard :phone="phone" :items="items" :now="now" :loading="loading" :spark="spark" :pings="pings" :build="build" :fx="fx" @open="openServer" @terminal="openTerminal" @bgp="openBgp" @add="open('add')" @changed="load(true)" @reordered="reordered" />
       </div>
       <TerminalWorkbench v-if="terminalMounted" v-show="active === 'terminal'" :items="items" :request="terminalRequest" @count="terminalCount = $event" @desktop="openDesktop" @files="openFiles" @batch="openBatch" />
       <div v-if="meshMounted" v-show="active === 'mesh'" class="sv-scroll">

@@ -18,7 +18,7 @@ function between(start, end) {
 	return source.slice(a, b);
 }
 const actual = [
-	between("function draftKey(", "defineExpose("),
+	between("function draftKey(", "async function savePropertyRunConfig("),
 	between("function addAttachment(", "function queueSentAttachmentPreviewRevokes("),
 	between("function finishPendingOutboundSend(", "function handleWsMessage("),
 	between("async function switchConversation(", "watch(() => props.conversationUuid"),

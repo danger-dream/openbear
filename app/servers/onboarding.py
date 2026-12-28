@@ -198,18 +198,19 @@ class Onboarding:
         if fronts.is_front(profile):
             # A front reaches nothing but its exits: they serve it before it is given a command.
             await self.service.front.ensure(owner, profile['front'])
+        sums = await asyncio.to_thread(install.selections, False if server_id == LOCAL else None)
         code = await self.new_code(owner, server_id)
         fingerprint = install.fingerprint(self.service.identity_public)
         # The node id lets the script refuse a machine already running another node; one that took
         # this server over (settle_join) runs under the id it joined with.
         took = await one(self.db.conn, "SELECT json_extract(info_json,'$.nodeId') AS node FROM server_nodes WHERE server_id=? AND owner=?", (server_id, owner))
         node = (took and took['node']) or server_id
-        local = install.command(self.service.local_url(), code, browser=browser, node=node, fingerprint=fingerprint) if server_id == LOCAL else ''
+        local = install.command(self.service.local_url(), code, browser=browser, node=node, fingerprint=fingerprint, sums=sums) if server_id == LOCAL else ''
         try:
             access = await self.access(owner, server_id, profile) if server_id != LOCAL else {'url': '', 'backup': '', 'front': False}
         except InstanceError:
             access = {'url': '', 'backup': '', 'front': False}
-        url, opts = access['url'], {'backup': access['backup'], 'browser': browser, 'node': node, 'fingerprint': fingerprint}
+        url, opts = access['url'], {'backup': access['backup'], 'browser': browser, 'node': node, 'fingerprint': fingerprint, 'sums': sums}
         if access['front']:
             # It fetches the script and the node program through its exit, checking their checksums.
             opts.update(pin=(access['pins'] or [''])[0], backup_pin=(access['backupPins'] or [''])[0])
@@ -272,6 +273,7 @@ class Onboarding:
         stored = json.loads(prior['info_json']) if prior else {}
         # The new node connects under this server's own id.
         stored.pop('nodeId', None)
+        stored.pop('client', None)  # client identity and any queued work belong to the previous enrollment
         forget_removal(stored)
         stored.update(info={**info, 'machineId': machine}, version=version, **(extra or {}))
         await conn.execute('INSERT OR REPLACE INTO server_nodes VALUES(?,?,?,?,?,?)',
@@ -357,6 +359,7 @@ class Onboarding:
             prior = await (await conn.execute('SELECT info_json FROM server_nodes WHERE server_id=?', (target,))).fetchone()
             value = json.loads(prior['info_json']) if prior else {}
             value.update({k: v for k, v in joined.items() if k not in ('joinPending', 'geo', 'accessPending')}, nodeId=server_id)
+            value.pop('client', None)
             forget_removal(value)
             await conn.execute('DELETE FROM server_nodes WHERE server_id=?', (server_id,))
             await conn.execute('INSERT OR REPLACE INTO server_nodes VALUES(?,?,?,?,?,?)', (target, owner, node['public_key'], dumps(value), now_ms(), 0))
@@ -485,6 +488,10 @@ class Onboarding:
         current, sent_script = None, ''
         try:
             platform = await self.service.registry.platform(target)
+            # One snapshot across check/download/enroll/service, including a
+            # repeated check, sudo's HTTP script and a front's separate push.
+            sums = await asyncio.to_thread(install.selections, platform == 'windows')
+            installer = install.windows_script(sums) if platform == 'windows' else install.script(sums)
             # An administrator's SSH session on Windows already runs elevated; there is no sudo.
             sudo = platform != 'windows' and not target.get('local') and target.get('username') != 'root' and target.get('auth') == 'password'
             # A front fetches nothing: its node program is sent over SSH through its exit, to this
@@ -503,7 +510,7 @@ class Onboarding:
                     opts.update(pin=(access['pins'] or [''])[0], backup_pin=(access['backupPins'] or [''])[0], front=True, binary=pushed)
                 if platform == 'windows':
                     script = f'openbear-install-{secrets.token_hex(6)}.ps1'
-                    sent = await self._send_windows_script(target, script)
+                    sent = await self._send_windows_script(target, script, installer)
                     if not sent['ok']:
                         return sent
                     return await self.service.registry.run(target, install.windows_ssh_command(url, code, script=script, backup=backup, stage=key, **opts),
@@ -512,18 +519,18 @@ class Onboarding:
                     return await self.service.registry.run(target, f'sh {sent_script} ' + install.arguments(url, code, backup, key, **opts), timeout=300, sudo=True)
                 if sudo:
                     # The sudo password occupies stdin, so the script is fetched instead.
-                    return await self.service.registry.run(target, install.command(url, code, backup=backup, stage=key, **opts), timeout=300, sudo=True)
+                    return await self.service.registry.run(target, install.command(url, code, backup=backup, stage=key, sums=sums, **opts), timeout=300, sudo=True)
                 return await self.service.registry.run(target, 'sh -s -- ' + install.arguments(url, code, backup, key, **opts),
-                                                       stdin=install.script().encode(), timeout=300, root=True)
+                                                       stdin=installer.encode(), timeout=300, root=True)
             for key, _ in STEPS[:-1]:
                 current = self._step(state, key, 'running')
                 if key == 'check' and sent_script:
-                    sent = await self.service.registry.run(target, f'umask 077 && cat > {sent_script}', stdin=install.script().encode(), timeout=120)
+                    sent = await self.service.registry.run(target, f'umask 077 && cat > {sent_script}', stdin=installer.encode(), timeout=120)
                     if not sent['ok']:
                         current['detail'] = (sent['stderr'] or sent['stdout']).strip()[-200:]
                         raise InstanceError('install_timeout' if sent['timedOut'] else 'install_check_failed')
                 if key == 'download' and pushed:
-                    sent = await self._push_binary(target, platform, state['output'], pushed, root=not sudo)
+                    sent = await self._push_binary(target, platform, state['output'], pushed, sums, root=not sudo)
                     if not sent['ok']:
                         current['detail'] = (sent['stderr'] or sent['stdout']).strip()[-200:]
                         raise InstanceError('install_timeout' if sent['timedOut'] else 'install_download_failed')
@@ -568,11 +575,12 @@ class Onboarding:
                 await self.service.registry.run(target, f'rm -f {sent_script}', timeout=30)
         state['finishedAtMs'] = now_ms()
 
-    async def _push_binary(self, target, platform, checked, path, root=True):
+    async def _push_binary(self, target, platform, checked, path, sums, root=True):
         """Send the node program for the machine's architecture (from the check stage) to path, as
         root, or as the login (root=False) when only sudo with its password makes root."""
         arch = next((line.split('=', 1)[1].split()[0] for line in checked.splitlines() if line.startswith('arch=')), '')
-        binary = await install.fetch_binary(install.binary_name(platform, arch)) if arch else None
+        name = install.binary_name(platform, arch)
+        binary = await install.fetch_binary(name, sums[name]) if sums.get(name) else None
         if not binary:
             raise InstanceError('node_binary_missing', 503)
         if platform == 'windows':
@@ -580,11 +588,11 @@ class Onboarding:
             return await self.service.registry.put(target, binary, path, timeout=600)
         return await self.service.registry.run(target, f'umask 077 && cat > {path}', stdin=await asyncio.to_thread(binary.read_bytes), timeout=600, root=root)
 
-    async def _send_windows_script(self, target, name):
+    async def _send_windows_script(self, target, name, installer):
         """scp install.ps1 into the login's home as name, for one stage to run and remove."""
         with tempfile.TemporaryDirectory(prefix='openbear-install-') as directory:
             local = Path(directory) / name
-            local.write_text(install.windows_script())
+            local.write_text(installer)
             return await self.service.registry.put(target, local, name, timeout=120)
 
     @staticmethod

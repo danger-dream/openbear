@@ -9,10 +9,18 @@ import (
 	"openbear/node/desktop/transport"
 )
 
+const retrySoftware = "_retrySoftware"
+
+var (
+	errRetrySoftware  = errors.New("硬件采集未能停止，需要切换到软件采集")
+	errCaptureTimeout = errors.New("桌面采集无响应，请检查显示器或显卡驱动后重新连接")
+)
+
 // A single event loop owns configuration, key/button state and the active
 // stream generations. Live IDR and bitrate changes take effect without restarting the encoder.
 type session struct {
 	monitors    []monitor
+	software    bool
 	hold, adopt func()
 	resize      func(monitor, transport.Viewport, func()) ([]monitor, monitor)
 	in          inputs
@@ -41,8 +49,8 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 	var vctx, actx context.Context
 	var cancelVideo, cancelAudio context.CancelFunc
 	var encoder string
-	var control, screenReady, audioOn, audioCap, audioProbed, software, paused bool
-	var lastInputError time.Time
+	var control, screenReady, audioOn, audioCap, audioProbed, paused bool
+	var lastInputError, lastProgress, requested time.Time
 	var lastPointer pointer
 	var pointerSent, hidden bool
 	tick := time.NewTicker(cursorEvery)
@@ -54,13 +62,10 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 		if cancelVideo != nil {
 			cancelVideo()
 		}
-		if videoDone != nil {
-			<-videoDone
-		}
+		s.in.release()
 		if cancelAudio != nil {
 			cancelAudio()
 		}
-		s.in.release()
 	}()
 	send := func(p packet) { out.send(p, stop) }
 	display := func() {
@@ -79,15 +84,24 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 			select {
 			case <-videoDone:
 			case <-time.After(1500 * time.Millisecond):
+				// A native driver call cannot be cancelled. Let the service replace
+				// this worker rather than accumulating blocked encoder threads.
+				if s.software {
+					stop(errCaptureTimeout)
+				} else {
+					stop(errRetrySoftware)
+				}
 			}
 		}
 		videoDone = nil
 		video = nil
 		encoder = ""
 	}
-	startVideo := func() {
+	startVideo := func(software bool) {
+		s.in.release()
+		screenReady, pointerSent = false, false
 		stopVideo()
-		if paused {
+		if paused || ctx.Err() != nil {
 			return
 		}
 		vctx, cancelVideo = context.WithCancel(ctx)
@@ -96,12 +110,22 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 		videoDone = doneCh
 		encoder = ""
 		localSpec := spec
-		localSoft := software
-		localCh := video
+		s.software = software
+		localCh, localCtx := video, vctx
+		lastProgress, requested = time.Now(), time.Time{}
+		mode.verified.Store(false)
 		go func() {
 			defer close(doneCh)
-			s.video(vctx, localSpec, localSoft, localCh)
+			s.video(localCtx, localSpec, software, localCh)
 		}()
+	}
+	requestFrame := func() {
+		if video != nil && s.forceIDR != nil {
+			if requested.IsZero() && screenReady {
+				requested = time.Now()
+			}
+			s.forceIDR()
+		}
 	}
 	startAudio := func(enabled bool) {
 		if s.audio == nil {
@@ -124,7 +148,25 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case now := <-tick.C:
+			if video != nil {
+				if screenReady && mode.verified.Swap(false) {
+					lastProgress = now
+				}
+				switch {
+				case !requested.IsZero() && now.Sub(requested) >= 1500*time.Millisecond,
+					!screenReady && now.Sub(lastProgress) >= 5*time.Second:
+					if s.software {
+						s.in.release()
+						stop(errCaptureTimeout)
+						return
+					}
+					startVideo(true)
+					continue
+				case screenReady && requested.IsZero() && now.Sub(lastProgress) >= 2*time.Second:
+					requestFrame()
+				}
+			}
 			if s.hide != nil && s.embedded != nil {
 				if want := control && screenReady && s.embedded(); want != hidden {
 					s.hide(want)
@@ -162,7 +204,7 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 				s.in.release()
 				if mode != nil {
 					startAudio(audioOn)
-					startVideo()
+					startVideo(s.software)
 				}
 			case "metrics":
 				if s.metrics != nil && video != nil {
@@ -231,16 +273,14 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 					if newScreen {
 						screenReady = false
 					}
-					startVideo()
+					startVideo(s.software)
 				} else {
 					display()
 				}
 			case "release":
 				s.in.release()
 			case "idr":
-				if encoder != "" && s.forceIDR != nil {
-					s.forceIDR()
-				}
+				requestFrame()
 			default:
 				if !control || !screenReady {
 					continue
@@ -273,6 +313,7 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 				return
 			}
 			screenReady = true
+			lastProgress, requested = time.Now(), time.Time{}
 			if encoder != f.encoder {
 				encoder = f.encoder
 				display()

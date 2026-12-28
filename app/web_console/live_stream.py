@@ -501,6 +501,8 @@ class _WebStreamRenderer:
     ) -> None:
         self.live = live
         self._artifact_rewriter = artifact_rewriter
+        self.presentations: dict[str, dict[str, Any]] = {}
+        self._published_displays: set[str] = set()
         self._footer = ""
         self._closed = False
         self._terminal_emitted = False
@@ -895,12 +897,30 @@ class _WebStreamRenderer:
         ):
             await self._flush_delta()
 
+    async def publish_presentation(self, display: dict[str, Any], turn_uuid: str) -> bool:
+        key = display["displayId"]
+        if key in self._published_displays:
+            return True
+        event = await self.emit({"type": "presentation", "turnUuid": turn_uuid, "display": display})
+        if event and event.get("opId") == "presentation:" + key:
+            self._published_displays.add(key)
+            return True
+        return False
+
     async def finalize(self, full_text: str, reasoning: str = "") -> None:
+        identity = self._answer_identity(final=True)
+        final = identity["answerType"] == "final"
+        displays = [d for d in self.presentations.values() if d.get("displayId") not in self._published_displays] if final else []
+        text = self._unshown_suffix(full_text, self._text_prefix)
+        if displays and not text.strip():
+            text = "\n\n".join(item["summary"] for item in displays)
         await self.emit({
-            "type": "final", **self._answer_identity(final=True),
-            "text": self._unshown_suffix(full_text, self._text_prefix),
+            "type": "final", **identity, "text": text,
+            **({"presentations": displays} if displays else {}),
             "reasoning": self._unshown_suffix(reasoning, self._reasoning_prefix), "footer": self._footer,
         })
+        if final:
+            self.presentations.clear()
         self._output_phase = ""
 
     async def finalize_notice(self, note: str) -> None:

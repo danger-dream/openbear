@@ -1,27 +1,16 @@
 import {
-	CircleCheck,
-	Close,
-	Compass,
-	DataAnalysis,
-	Document,
-	EditPen,
-	Finished,
-	Loading,
-	Monitor,
-	Refresh,
-	SemiSelect,
-	Timer,
-	Tools,
-	TrendCharts,
-	User,
-	Warning,
-} from "@element-plus/icons-vue";
+  CircleCheck, X as Close, Compass, ChartColumn as DataAnalysis, FileText as Document,
+  SquarePen as EditPen, ListChecks as Finished, LoaderCircle as Loading, Monitor,
+  RefreshCw as Refresh, CircleMinus as SemiSelect, Timer, Wrench as Tools, ChartLine as TrendCharts,
+  UserRound as User, CircleAlert as Warning,
+} from "@lucide/vue";
 // Read-only icon for pre-window historical cards; never used by the composer.
 import ContextCompactionIcon from "./legacy/ContextCompactionIcon.vue";
 import {plainText} from "./markdown.js";
 import {contextCompactionView} from "./agentPlanPresentation.js";
 import {toolArgumentsSummary} from "./toolArgumentsPresentation.js";
 import {settingNamesVersion} from "./settingNames.js";
+import {serverNamesVersion} from "./serverNames.js";
 
 const TOOL_ARGUMENT_PREVIEW_CHARS = 5000;
 const TOOL_RESULT_PREVIEW_CHARS = 8000;
@@ -95,6 +84,24 @@ export function fmtCost(n) {
 	const cents = Math.round(Number(`${coefficient}e${Number(exponent) + 2}`));
 	const rounded = Number.isFinite(cents) ? cents / 100 : value;
 	return rounded > 0 ? `$${rounded.toFixed(2)}` : "<$0.01";
+}
+
+// The chat footer compares individual turns. Keep millidollars visible there,
+// and let the detail view use the unrounded ledger value (not the label).
+export function fmtUsageCost(amount, exact = false) {
+	const value = Number(amount);
+	if (!(value > 0) || !Number.isFinite(value)) return '—';
+	if (exact && value !== Number(value.toFixed(12))) return `$${value}`;
+	if (!exact && value < .001) return '<$0.001';
+	return `$${value.toLocaleString('en-US', {minimumFractionDigits: 3, maximumFractionDigits: exact ? 12 : 3})}`;
+}
+
+export function fmtUsageDuration(ms) {
+	if (!(ms > 0) || !Number.isFinite(ms)) return '—';
+	if (ms < 1000) return `${ms} 毫秒`;
+	const minutes = Math.floor(ms / 60000);
+	const seconds = ms % 60000 / 1000;
+	return [minutes && `${minutes} 分`, seconds && `${seconds} 秒`].filter(Boolean).join(' ');
 }
 
 export function fmtTps(value) {
@@ -313,6 +320,11 @@ function rendererLineContent(line, toolName) {
 	return markerIndex >= 0 ? text.slice(markerIndex + marker.length).trim() : text;
 }
 
+function usesServerName(call) {
+	const name = callName(call);
+	return name === 'Servers' || name === 'Browser';
+}
+
 function toolPreviewFromCall(call, rawResult = "") {
 	if (!call || typeof call !== "object") return "";
 	const argsText = callArguments(call);
@@ -322,7 +334,7 @@ function toolPreviewFromCall(call, rawResult = "") {
 	const resultText = String(rawResult || call.resultDigest || "");
 	const sourceArguments = argsText || previewArguments;
 	const toolName = callName(call);
-	const nameVersion = toolName === "SystemConfig" ? settingNamesVersion.value : 0;
+	const nameVersion = toolName === "SystemConfig" ? settingNamesVersion.value : usesServerName(call) ? serverNamesVersion.value : 0;
 	const cached = toolCallPreviewMemo.get(call);
 	if (
 		cached
@@ -366,9 +378,12 @@ export function toolPreview(event) {
 	if (!event || typeof event !== "object") return "";
 	const compaction = contextCompactionDisplay(event);
 	if (compaction.isCompaction && compaction.scope !== "agent") return compaction.cardPreview;
+	// Late server names must invalidate both the event and its per-call captions.
+	const serverVersion = event.calls?.some(usesServerName) ? serverNamesVersion.value : 0;
 	const cached = toolPreviewMemo.get(event);
 	if (
 		cached
+		&& cached.serverVersion === serverVersion
 		&& cached.live === event.live
 		&& cached.livePreview === event.livePreview
 		&& cached.calls === event.calls
@@ -391,6 +406,7 @@ export function toolPreview(event) {
 		value = !raw || raw.startsWith("{") || raw.startsWith("[") ? "" : shortText(raw, 110);
 	}
 	toolPreviewMemo.set(event, {
+		serverVersion,
 		live: event.live,
 		livePreview: event.livePreview,
 		calls: event.calls,

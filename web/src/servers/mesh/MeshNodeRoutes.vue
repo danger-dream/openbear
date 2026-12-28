@@ -1,5 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
+import { ArrowDown, ArrowUp, Plus, X } from '@lucide/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { MeshApi } from './meshApi.js';
 import { mesh, meshError, revert, save } from './meshStore.js';
@@ -227,7 +228,7 @@ defineExpose({openBuilder});
       <div class="m3-rt-head">
         <b>自建路线</b>
         <span class="ob-grow" />
-        <button type="button" class="ix-text-button" @click="openBuilder()">＋ 自己搭一条</button>
+        <button type="button" class="ix-text-button" @click="openBuilder()"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />自己搭一条</button>
       </div>
       <p v-if="!pairs.length" class="m3-hint">还没有。在下面计算路线后点「加为自建」，或自己搭一条。</p>
       <MeshRoutePair v-for="g in pairs" :key="g.other" :a="id" :b="g.other" :self="id" :routes="g.routes.map(ownRow)">
@@ -237,8 +238,8 @@ defineExpose({openBuilder});
         <template #route="{route: r, index: i}">
           <div v-if="editing.has(g.other)" class="m3-rt-acts">
             <template v-if="g.routes.length > 1">
-              <button type="button" class="ix-icon-button" :disabled="!i" title="往前" :aria-label="`第 ${i + 1} 条往前`" @click="move(r.p, -1)">↑</button>
-              <button type="button" class="ix-icon-button" :disabled="i >= g.routes.length - 1" title="往后" :aria-label="`第 ${i + 1} 条往后`" @click="move(r.p, 1)">↓</button>
+              <button type="button" class="ix-icon-button" :disabled="!i" title="往前" :aria-label="`第 ${i + 1} 条往前`" @click="move(r.p, -1)"><ArrowUp class="ob-action-icon" aria-hidden="true" /></button>
+              <button type="button" class="ix-icon-button" :disabled="i >= g.routes.length - 1" title="往后" :aria-label="`第 ${i + 1} 条往后`" @click="move(r.p, 1)"><ArrowDown class="ob-action-icon" aria-hidden="true" /></button>
             </template>
             <button type="button" class="ix-text-button" @click="openBuilder({routeId: r.p.id})">修改</button>
             <button type="button" class="ix-text-button" @click="toggleOn(r.p)">{{ r.p.on === false ? '启用' : '停用' }}</button>
@@ -308,9 +309,9 @@ defineExpose({openBuilder});
           <li class="m3-rt-link" :data-tone="bSeg(i).tone">↓ {{ bSeg(i).text }}</li>
           <li class="m3-rt-step"><span class="m3-no">{{ i + 2 }}</span><MeshNodeName :id="v" />
             <span class="ob-grow" />
-            <button type="button" class="ix-icon-button" :disabled="!i" title="往前" :aria-label="`${nm(v)} 往前`" @click="bMove(i, -1)">↑</button>
-            <button type="button" class="ix-icon-button" :disabled="i >= builder.via.length - 1" title="往后" :aria-label="`${nm(v)} 往后`" @click="bMove(i, 1)">↓</button>
-            <button type="button" class="ix-icon-button" title="去掉" :aria-label="`去掉 ${nm(v)}`" @click="builder.via.splice(i, 1)">✕</button></li>
+            <button type="button" class="ix-icon-button" :disabled="!i" title="往前" :aria-label="`${nm(v)} 往前`" @click="bMove(i, -1)"><ArrowUp class="ob-action-icon" aria-hidden="true" /></button>
+            <button type="button" class="ix-icon-button" :disabled="i >= builder.via.length - 1" title="往后" :aria-label="`${nm(v)} 往后`" @click="bMove(i, 1)"><ArrowDown class="ob-action-icon" aria-hidden="true" /></button>
+            <button type="button" class="ix-icon-button" title="去掉" :aria-label="`去掉 ${nm(v)}`" @click="builder.via.splice(i, 1)"><X class="ob-action-icon" aria-hidden="true" /></button></li>
         </template>
         <li v-if="builder.via.length < MAX_VIA" class="m3-rt-step m3-rt-insert">
           <MeshNodeSelect :options="bRelayChoices" placeholder="＋ 插入一台中转…" aria-label="插入一台中转" width="220px" @change="id => id && builder.via.push(id)" />

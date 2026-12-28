@@ -4,12 +4,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
+import subprocess
+import threading
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from app.instances.contracts import InstanceError
 from app.instances.servers import LOCAL
 from app.servers import install as installer
 from app.servers import releases
@@ -89,7 +94,7 @@ async def github(tmp_path, monkeypatch):
     releases.configure(tmp_path / 'node-bin')
     try:
         yield type('GitHub', (), {'release': staticmethod(release), 'tag': staticmethod(tag), 'withdraw': staticmethod(withdraw), 'hits': hits,
-                                  'files': files, 'overrides': overrides, 'pages': pages})
+                                  'files': files, 'overrides': overrides, 'pages': pages, 'rows': rows})
     finally:
         await server.close()
         releases.configure(None)
@@ -386,3 +391,291 @@ async def test_the_local_server_keeps_the_default_browser(env):  # noqa: F811
     assert refused['error'] == 'browser_local_default'
     refused = await api(e, 'POST', f'/api/servers/{LOCAL}/enrollment', {'browser': True}, status=409)
     assert refused['error'] == 'browser_local_default'
+
+
+async def test_offline_preparation_repairs_even_same_length_corruption(github):
+    manifest, data = _build('2.1.0')
+    github.release('node-v2.1.0', manifest, data)
+    await releases.check()
+    await releases.prefetch()
+    path = releases.cache_dir('2.1.0') / NAME
+    assert path.read_bytes() == data
+    for bad in [b'bad', data[:-1] + b'!']:
+        path.write_bytes(bad)
+        assert installer.binary(NAME) is None
+        assert await installer.fetch_binary(NAME) == path
+        assert path.read_bytes() == data
+    assert not await installer.fetch_binary(NAME, 'a' * 64)
+
+
+async def test_offline_fallback_is_bound_to_script_and_respects_withdrawal(github):
+    first, data = _build('2.0.0')
+    github.release('node-v2.0.0', first, data)
+    await releases.check()
+    await releases.prefetch()
+    for v in ['2.0.1', '2.0.2']:
+        github.release('node-v' + v, *_build(v))
+        await releases.check()
+    digest = first['binaries'][NAME]['sha256']
+    assert digest in installer.script()
+    assert (await installer.fetch_binary(NAME, digest)).read_bytes() == data
+    github.withdraw('node-v2.0.0')
+    await releases.check()
+    assert digest not in installer.script() and not await installer.fetch_binary(NAME, digest)
+
+
+@pytest.mark.parametrize('change', ['deleted-tag', 'prerelease'])
+async def test_old_github_packages_obey_withdrawal_and_actual_release_channel(github, change):
+    taking = [True]
+    releases.configure(releases._cache, prerelease=lambda: taking[0])
+    old, data = _build('2.0.0')
+    digest = old['binaries'][NAME]['sha256']
+    tag = 'node-v2.0.0'
+    github.release(tag, old, data, prerelease=change == 'prerelease')
+    await releases.check()
+    await releases.prefetch()
+    assert (await installer.fetch_binary(NAME, digest)).read_bytes() == data
+    if change == 'deleted-tag':
+        del github.rows[tag]  # no longer in matching-refs either
+    else:
+        taking[0] = False
+        assert not installer.manifest()  # channel change takes effect before a network refresh
+    github.release('node-v2.1.0', *_build('2.1.0'))
+    await releases.check()
+    assert digest not in installer.script()
+    assert not await installer.fetch_binary(NAME, digest)
+    assert ('2.0.0' in releases.withdrawn()) == (change == 'deleted-tag')
+    if change == 'prerelease':
+        taking[0] = True
+        assert (await installer.fetch_binary(NAME, digest)).read_bytes() == data
+
+
+async def test_owner_offline_import_hash_and_download(env, github):  # noqa: F811
+    import aiohttp
+    from app.servers import node_packages
+    e = env
+    manifest, data = _build('1.9.0', features=FEATURES + [node_packages.HEADLESS, 'desktop.builtin'])
+    name = node_packages.WINDOWS
+    manifest['binaries'][name] = manifest['binaries'].pop(NAME)
+    raw = json.dumps(manifest).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+
+    async def send(pin, blob=data):
+        form = aiohttp.FormData()
+        form.add_field('manifest', raw, filename='manifest.json')
+        form.add_field('binary', blob, filename=name)
+        return await (await e.app.post('/api/servers/node-release/import', cookies=e.cookies,
+                                       headers={**e.origin, 'X-Manifest-SHA256': pin}, data=form)).json()
+
+    assert (await send(''))['error'] == 'node_manifest_untrusted'
+    assert (await send('a' * 64))['error'] == 'node_manifest_mismatch'
+    assert (await send(digest, b'broken'))['error'] == 'node_package_mismatch'
+    assert installer.manifest() == {}
+    assert (await send(digest))['ok']
+    assert (await send(''))['ok']
+    await releases.check()  # a manual offline-only import was never published on GitHub
+    assert installer.manifest()['version'] == '1.9.0' and not releases.withdrawn()
+    packages = (await api(e, 'GET', '/api/servers/node-release/packages'))['packages']
+    assert [p['name'] for p in packages if p['ready'] and p['headless']] == [name]
+    url = '/api/server-nodes/v1/download/' + name
+    assert (await e.app.get(url + '?sha256=' + 'f' * 64)).status == 404
+    assert await (await e.app.get(url)).read() == data
+    assert manifest['binaries'][name]['sha256'] in await (await e.app.get('/api/server-nodes/v1/install.ps1')).text()
+    assert not github.hits
+    path = releases.cache_dir('1.9.0') / name
+    path.write_bytes(b'?' * len(data))
+    assert (await e.app.get(url)).status == 404
+    assert (await send(''))['ok'] and path.read_bytes() == data
+
+
+async def test_windows_fallback_must_have_headless_support(github):
+    from app.servers import node_packages
+    w = node_packages.WINDOWS
+    old, data = _build('2.0.0')
+    current, _ = _build('2.1.0', features=FEATURES + [node_packages.HEADLESS])
+    for build in (old, current):
+        build['binaries'][w] = build['binaries'].pop(NAME)
+        releases._write(releases.cache_dir(build['version']) / 'manifest.json', build)
+    (releases.cache_dir('2.0.0') / w).write_bytes(data)
+    releases._write(releases._cache / 'state.json', {'latest': '2.1.0'})
+    assert not await installer.fetch_binary(w)
+    old['features'] = FEATURES + [node_packages.HEADLESS]
+    releases._write(releases.cache_dir('2.0.0') / 'manifest.json', old)
+    assert (await installer.fetch_binary(w)).read_bytes() == data
+
+
+@pytest.mark.parametrize('legacy', ['node-agent', 'agent-stripped', 'unchanged', 'withdrawn'])
+async def test_node_update_pins_legacy_download_during_prefetch(env, github, monkeypatch, legacy):  # noqa: F811
+    from tests.test_node_versions import add_node
+    old, data = _build('1.7.1')
+    new, fresh = _build('1.7.2')
+    github.release('node-v1.7.1', old, data)
+    await releases.check()
+    await releases.prefetch()
+    github.release('node-v1.7.2', new, fresh)
+    await releases.check()
+    sid = await add_node(env, 'legacy', version='1.7.0')
+    calls = []
+    url = '/api/server-nodes/v1/download/' + NAME
+    headers = {} if legacy == 'agent-stripped' else {'User-Agent': 'openbear-node/1.7.0'}
+
+    async def called(owner, server, method, params, timeout):
+        calls.append(params['version'])
+        if legacy == 'unchanged':
+            raise InstanceError('checksum_mismatch', 409)
+        await releases.prefetch()
+        exact = await env.app.get(url + '?sha256=' + new['binaries'][NAME]['sha256'], headers=headers)
+        assert await exact.read() == fresh  # modern requests are never rewritten
+        if legacy == 'withdrawn':
+            del github.rows['node-v1.7.1']
+            await releases.check()
+            assert (await env.app.get(url, headers=headers)).status == 404
+            raise InstanceError('download_failed', 409)
+        downloaded = await (await env.app.get(url, headers=headers)).read()
+        if hashlib.sha256(downloaded).hexdigest() != params['sha256']:
+            raise InstanceError('checksum_mismatch', 409)
+        return {'changed': False, 'to': params['version']}
+
+    monkeypatch.setattr(env.servers, '_node_call', called)
+    if legacy in ('unchanged', 'withdrawn'):
+        with pytest.raises(InstanceError, match='checksum_mismatch' if legacy == 'unchanged' else 'download_failed'):
+            await env.servers.update_node(123, sid)
+    else:
+        updated = await env.servers.update_node(123, sid)
+        assert updated['to'] == calls[-1]
+    assert calls == (['1.7.1', '1.7.2'] if legacy == 'agent-stripped' else ['1.7.1'])
+    if legacy != 'unchanged':
+        assert await (await env.app.get(url, headers=headers)).read() == fresh  # temporary pin released
+
+
+def _prefetch_fixture():
+    """Ready fallback for every platform, newer manifest with no files yet."""
+    def prepare(version):
+        for name in releases.NAMES:
+            (releases.cache_dir(version) / name).write_bytes(f'{name}-{version}'.encode())
+
+    builds = []
+    for version in ('1.7.1', '1.7.2'):
+        manifest, _ = _build(version, features=FEATURES + ['desktop.windows.headless'])
+        for name in releases.NAMES:
+            data = f'{name}-{version}'.encode()
+            manifest['binaries'][name] = {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+        releases._write(releases.cache_dir(version) / 'manifest.json', manifest)
+        builds.append(manifest)
+    releases._write(releases._cache / 'state.json', {'latest': '1.7.2'})
+    prepare('1.7.1')
+    return builds[0], lambda: prepare('1.7.2')
+
+
+@pytest.mark.parametrize('front', [True, False])
+async def test_issued_install_commands_keep_their_platform_picks(env, github, monkeypatch, front):  # noqa: F811
+    old, prefetch = _prefetch_fixture()
+    sid = (await api(env, 'POST', '/api/servers', {'name': 'fixture'}))['item']['id']
+
+    async def access(*_):
+        return {'url': 'https://controller.invalid', 'backup': '', 'front': front, 'pins': ['a' * 64], 'backupPins': []}
+
+    monkeypatch.setattr(env.servers.onboarding, 'access', access)
+    commands = await env.servers.onboarding.enrollment(123, sid)
+    scripts = [installer.script(), installer.windows_script()]
+    if not front:
+        # A withdrawn pick returns 404; curl -f must not look like an OK empty sh.
+        failed = subprocess.run(['sh', '-c', 'curl() { return 22; }; ' + commands['command']], timeout=5)
+        assert failed.returncode == 22
+        success = subprocess.run(['sh', '-c', 'curl() { echo \'echo "$1 $2"\'; }; ' + commands['command']],
+                                 capture_output=True, text=True, timeout=5)
+        assert success.returncode == 0 and success.stdout.strip() == '--url https://controller.invalid'
+    prefetch()
+    for key, script in zip(('command', 'windowsCommand'), scripts):
+        url = urlsplit(re.search(r"https://controller.invalid/api/server-nodes/v1/install\.[^'\s)]+", commands[key])[0])
+        if front:
+            assert hashlib.sha256(script.encode()).hexdigest() in commands[key]
+        request = url.path + '?' + url.query
+        assert await (await env.app.get(request)).text() == script
+        assert (await env.app.get(request + 'invalid')).status == 404
+        releases._write(releases._cache / 'state.json', {'latest': '1.7.2', 'withdrawn': [old['version']]})
+        assert (await env.app.get(request)).status == 404
+        releases._write(releases._cache / 'state.json', {'latest': '1.7.2'})
+
+
+@pytest.mark.parametrize('platform,sudo,front', [
+    ('linux', False, False), ('linux', True, True), ('windows', False, True), ('linux', True, False), ('darwin', False, False),
+])
+async def test_ssh_stages_reuse_one_off_loop_script_and_matching_file(env, github, monkeypatch, platform, sudo, front):  # noqa: F811
+    from app.servers.onboarding import STEPS
+    old, prefetch = _prefetch_fixture()
+    registry, steps = env.servers.registry, []
+    install = env.servers.onboarding
+    state = {'state': 'running', 'output': '', 'steps': [{'key': key} for key, _ in STEPS]}
+    monkeypatch.setattr(registry, 'platform', lambda _: asyncio.sleep(0, result=platform))
+    target = {'username': 'fixture' if sudo else 'root', 'auth': 'password'}
+    access = {'front': front, 'url': 'https://controller.invalid', 'backup': '', 'pins': [], 'backupPins': []}
+    arch = 'arm64' if platform == 'darwin' else 'amd64'
+    name = installer.binary_name(platform, arch)
+    script = (installer.windows_script() if platform == 'windows' else installer.script()).encode()
+    sent, pushed, checked = [], [], []
+    matches = releases.matches
+
+    def verify(path, meta):
+        if path.exists():
+            checked.append((path.name, threading.get_ident()))
+        return matches(path, meta)
+
+    def result(stdout=''):
+        return dict(ok=True, stdout=stdout, stderr='', timedOut=False)
+
+    async def put(target, path, remote, **kwargs):
+        (pushed if remote.endswith('.exe') else sent).append(path.read_bytes())
+        return result()
+
+    async def run(target, command, *, stdin=b'', **kwargs):
+        if command.startswith('umask'):
+            (sent if command.endswith('.sh') else pushed).append(stdin)
+        elif not command.startswith('rm'):
+            if stdin:
+                sent.append(stdin)
+            if 'curl -fsSL' in command:
+                url = urlsplit(re.search(r"https://controller.invalid/api/server-nodes/v1/install\.[^'\s)]+", command)[0])
+                sent.append(await (await env.app.get(url.path + '?' + url.query)).read())
+            steps.append(command)
+            if len(steps) == 1 and platform != 'darwin':
+                prefetch()
+        return result('arch=' + arch)
+
+    monkeypatch.setattr(releases, 'matches', verify)
+    monkeypatch.setattr(registry, 'put', put)
+    monkeypatch.setattr(registry, 'run', run)
+    env.servers.hub.sessions['fixture'] = SimpleNamespace()
+    try:
+        await install._install(state, 123, 'fixture', target, access, 'synthetic')
+    finally:
+        env.servers.hub.sessions.pop('fixture')
+    assert state['state'] == 'done' and len(steps) == 4
+    assert sent == [script] * (1 if sudo and front else 4)
+    if front:
+        assert len(pushed) == 1 and hashlib.sha256(pushed[0]).hexdigest() == old['binaries'][name]['sha256']
+    assert len(checked) == (1 if platform == 'windows' else 3) + int(front)
+    assert all(tid != threading.get_ident() for _, tid in checked)
+
+
+async def test_offline_fallback_does_not_downgrade_the_connected_node(env, github, monkeypatch):  # noqa: F811
+    from tests.test_node_versions import add_node
+    e = env
+    github.release('node-v2.0.0', *_build('2.0.0'))
+    await releases.check()
+    await releases.prefetch()
+    github.release('node-v2.2.0', *_build('2.2.0'))
+    await releases.check()
+    github.files.pop('/assets/node-v2.2.0/' + NAME)
+    sid = await add_node(e, 'offline', version='2.1.0')
+    sent = []
+
+    async def called(owner, server, method, params, timeout):
+        sent.append(params['version'])
+        return {'changed': False}
+    monkeypatch.setattr(e.servers, '_node_call', called)
+    refused = await api(e, 'POST', f'/api/servers/{sid}/node/update', {}, status=503)
+    assert refused['error'] == 'node_backup_too_old' and not sent
+    e.servers.hub.sessions[sid].version = '1.8.0'
+    await api(e, 'POST', f'/api/servers/{sid}/node/update', {})
+    assert sent == ['2.0.0']

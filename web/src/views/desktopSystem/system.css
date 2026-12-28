@@ -1,0 +1,204 @@
+/* This layout belongs to the standalone settings window. Its available width
+   changes with the outer navigation rail, independently of the viewport. */
+.desktop-system {
+  container: system-page / inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--ob-size-body)/var(--ob-line-body) var(--ob-font-ui);
+  color: var(--ob-text);
+  background: var(--ob-bg);
+  font-variant-numeric: tabular-nums;
+}
+.desktop-system :is(.system-commands, .sys-search, .sys-heading, .group-line, .cfg-anchorbar, .sys-status, .sys-anchor, .sys-outline header) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.desktop-system button { touch-action: manipulation; }
+.desktop-system button:disabled { cursor: not-allowed; color: var(--ob-text-disabled); }
+.desktop-system :is(.sys-btn, .domain-picker, .jump-groups, .cfg-compact) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 8px;
+  color: var(--ob-text-subtle);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: var(--ob-size-control);
+  line-height: var(--ob-line-control);
+  white-space: nowrap;
+  user-select: none;
+}
+.desktop-system :is(.sys-btn, .domain-picker, .jump-groups, .sys-search button, .sys-anchor, .subindex button):hover:not(:disabled, [aria-current], [aria-pressed=true]) {
+  color: var(--ob-text-strong);
+  background: var(--ob-hover);
+}
+.desktop-system .sys-btn[aria-pressed=true] { background: var(--ob-chat-selected); color: var(--ob-text); }
+.desktop-system .sys-btn.primary { color: var(--ob-chat-button-text); background: var(--ob-chat-button); padding-inline: 12px; }
+.desktop-system .sys-btn.primary:enabled:hover { color: var(--ob-chat-button-text); background: color-mix(in srgb, var(--ob-chat-button) 87%, var(--ob-chat-panel)); }
+.desktop-system .sys-btn.primary:disabled { color: var(--ob-text-disabled); background: var(--ob-chat-selected); }
+.desktop-system .icon-btn { width: 32px; padding: 0; }
+.desktop-system .icon-btn svg { width: var(--ob-icon-toolbar); height: var(--ob-icon-toolbar); }
+.desktop-system .warning { color: var(--ob-warning); }
+.desktop-system input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--ob-text-strong); cursor: pointer; }
+.desktop-system :is(button, input[type=checkbox]):focus-visible { outline: 2px solid var(--ob-blue); outline-offset: 1px; }
+.desktop-system .sys-switch {
+  display: grid;
+  position: relative;
+  align-content: center;
+  width: 38px;
+  flex: 0 0 38px;
+  height: 32px;
+  border-radius: 20px;
+}
+.desktop-system .sys-switch::before { content: ''; height: 21px; border-radius: 20px; background: var(--ob-text-muted); transition: background var(--ob-feedback) ease; }
+.desktop-system .sys-switch::after {
+  content: '';
+  position: absolute;
+  width: 15px;
+  height: 15px;
+  left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: var(--ob-chat-button-text);
+  box-shadow: 0 1px 2px var(--ob-mask);
+  transition: transform var(--ob-feedback) ease;
+}
+.desktop-system .sys-switch[aria-checked=true]::before { background: var(--ob-chat-button); }
+.desktop-system .sys-switch[aria-checked=true]::after { transform: translate(17px, -50%); }
+.desktop-system .sys-switch:enabled:hover::before { box-shadow: 0 0 0 3px var(--ob-hover); }
+.desktop-system .sys-switch.unsupported::before { background: var(--ob-border-strong); }
+.desktop-system .system-commands {
+  flex: none;
+  min-height: 52px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--ob-border);
+}
+.desktop-system .system-commands h1 { flex: none; font-size: var(--ob-size-title); line-height: var(--ob-line-title); font-weight: var(--ob-weight-title); margin-right: 8px; }
+.desktop-system .restart { color: var(--ob-text); border: 1px solid var(--ob-border-strong); }
+.desktop-system .sys-search {
+  flex: 1;
+  max-width: min(540px, 60%);
+  margin-right: auto;
+  height: 34px;
+  padding-inline: 10px 2px;
+  border: 1px solid var(--ob-border);
+  border-radius: 6px;
+  color: var(--ob-text-subtle);
+  background: var(--ob-sidebar);
+}
+.desktop-system .sys-search:focus-within { border-color: var(--ob-blue); box-shadow: 0 0 0 3px var(--ob-focus); background: var(--ob-surface); }
+.desktop-system .sys-search input { min-width: 0; flex: 1; font-size: var(--ob-size-control); color: var(--ob-text); background: transparent; outline: 0; }
+.desktop-system .sys-search input::-webkit-search-cancel-button { display: none; }
+.desktop-system .sys-search button { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px; }
+.desktop-system :is(.system-work, .config-pile) { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.desktop-system .system-work { --inset: clamp(14px, 1.8cqi, 30px); }
+.desktop-system .config-pile { flex-direction: column; }
+.desktop-system :is(.sys-outline, .cfg-flow) {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ob-scrollbar) transparent;
+}
+.desktop-system .sys-outline {
+  order: 2;
+  flex: none;
+  border-left: 1px solid var(--ob-border);
+  width: clamp(165px, 17cqi, 226px);
+  background: var(--ob-sidebar);
+  padding: 0 9px 12px;
+  scroll-padding-block: 40px 12px;
+}
+.desktop-system .sys-outline header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 39px;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  padding-inline: 9px;
+  background: var(--ob-sidebar);
+}
+.desktop-system :is(.sys-outline header, .sys-anchor small, .sys-heading small, .sys-status, .jump-groups, .cfg-compact, .instance-note, .naming-plan, .probe-result) {
+  color: var(--ob-text-subtle);
+  font-size: var(--ob-size-caption);
+  line-height: var(--ob-line-caption);
+  font-weight: var(--ob-weight-regular);
+}
+.desktop-system .sys-anchor { position: relative; width: 100%; min-height: 34px; margin: 1px 0; padding: 6px 9px; text-align: left; font-size: var(--ob-size-control); line-height: var(--ob-line-control); border-radius: 6px; }
+.desktop-system .sys-anchor small { margin-left: auto; }
+.desktop-system .sys-anchor svg { color: var(--ob-text-subtle); }
+.desktop-system .sys-anchor[aria-current] { color: var(--ob-text-strong); background: var(--ob-chat-selected); font-weight: var(--ob-weight-title); }
+.desktop-system .sys-anchor[aria-current]::before { content: ''; position: absolute; inset: 8px auto 8px 0; width: 2px; border-radius: 2px; background: var(--ob-blue); }
+.desktop-system .subindex { display: grid; row-gap: 1px; margin: 2px 0 6px 17px; padding-left: 7px; border-left: 1px solid var(--ob-border); }
+.desktop-system .subindex button { text-align: left; padding: 4px 7px; min-height: 28px; color: var(--ob-text-subtle); border-radius: 5px; font-size: var(--ob-size-caption); line-height: var(--ob-line-caption); overflow-wrap: anywhere; }
+.desktop-system .subindex button[aria-current] { color: var(--ob-text-strong); background: var(--ob-blue-soft); font-weight: var(--ob-weight-medium); }
+.desktop-system .cfg-anchorbar { flex: none; padding: 3px var(--inset); min-height: 40px; border-bottom: 1px solid var(--ob-border); }
+.desktop-system .sys-status { flex: 1; flex-wrap: wrap; gap: 0 10px; white-space: nowrap; }
+.desktop-system .cfg-compact { padding-inline: 0; }
+.desktop-system :is(.domain-picker, .jump-groups) { position: relative; }
+.desktop-system .domain-picker { display: none; max-width: 145px; font-weight: var(--ob-weight-medium); color: var(--ob-text); }
+.desktop-system .domain-picker span { white-space: normal; overflow-wrap: anywhere; }
+.desktop-system :is(.domain-picker, .jump-groups) select { position: absolute; width: 100%; height: 100%; inset: 0; opacity: 0; cursor: pointer; background: var(--ob-bg); color: var(--ob-text); }
+.desktop-system :is(.domain-picker, .jump-groups):has(select:focus-visible) { outline: 2px solid var(--ob-blue); }
+.desktop-system .cfg-flow { container: config-area / inline-size; flex: 1; min-height: 0; padding: 0 var(--inset) 28px; scroll-padding-block: 12px; outline: none; }
+.desktop-system .cfg-flow:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: -2px; }
+.desktop-system .config-content { display: flow-root; overflow-wrap: anywhere; user-select: text; }
+.desktop-system .sys-book { margin-bottom: 27px; }
+.desktop-system .sys-book + .sys-book { border-top: 1px solid var(--ob-border); }
+.desktop-system .sys-heading { margin: 17px 0 7px; gap: 10px; }
+.desktop-system .sys-heading h2 { font-size: var(--ob-size-section); line-height: var(--ob-line-title); font-weight: var(--ob-weight-title); }
+.desktop-system .conf-group { margin-bottom: 15px; }
+.desktop-system .group-line { justify-content: space-between; min-height: 30px; padding: 4px 0 5px; border-bottom: 1px solid var(--ob-border); }
+.desktop-system .group-line h3 { font-size: var(--ob-size-body); line-height: var(--ob-line-body); font-weight: var(--ob-weight-title); }
+.desktop-system .cfg + .cfg { border-top: 1px solid var(--ob-border); }
+.desktop-system .cfg.expanded, .desktop-system .cfg:hover { background: var(--ob-sidebar); border-radius: 5px; }
+.desktop-system .sys-none { display: grid; justify-items: center; gap: 12px; padding: 44px 0; color: var(--ob-text-subtle); }
+.desktop-system .instance-note { padding-top: 12px; }
+.desktop-system :is(.naming-plan, .probe-result) { padding: 0 6px 10px; }
+.desktop-system .cfg .probe-result { color: var(--ob-success); }
+.desktop-system .probe-result.is-error { color: var(--ob-danger); }
+@container system-page (max-width: 840px) {
+  .desktop-system .sys-outline { display: none; }
+  .desktop-system .domain-picker { display: inline-flex; }
+  .desktop-system .cfg-anchorbar { padding-inline: 8px; gap: 6px; }
+  .desktop-system .system-commands { gap: 4px; padding-inline: 12px; }
+  .desktop-system .sys-search { max-width: none; }
+}
+@container system-page (max-width: 620px) {
+  .desktop-system .sys-status:has(.warning + .warning) > span:first-child:not(.warning) { display: none; }
+  .desktop-system .sys-status { gap: 0 6px; }
+  .desktop-system .domain-picker { max-width: 124px; padding-inline: 4px; }
+}
+@container system-page (max-width: 535px) {
+  .desktop-system .system-commands { padding: 6px 10px; min-height: 46px; }
+  .desktop-system .system-commands h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .desktop-system .system-commands .sys-btn { min-height: 36px; }
+  .desktop-system .restart { width: 34px; padding: 0; border: 0; color: var(--ob-text-subtle); }
+  .desktop-system .restart span, .desktop-system .modified svg, .desktop-system .jump-groups svg:first-child { display: none; }
+  .desktop-system .cfg-anchorbar { gap: 4px; padding-inline: 7px; }
+  .desktop-system .cfg-anchorbar .icon-btn, .desktop-system .sys-status:has(.warning) > span:first-child:not(.warning) { display: none; }
+  .desktop-system .domain-picker { max-width: 111px; gap: 3px; }
+  .desktop-system .jump-groups { gap: 3px; padding-inline: 4px; }
+  .desktop-system :is(.cfg-compact, .jump-groups, .domain-picker, .sys-switch, .edit-actions .sys-btn) { min-height: 36px; }
+  .desktop-system .sys-heading { margin-top: 11px; }
+}
+@container system-page (max-width: 375px) {
+  .desktop-system .cfg-anchorbar { justify-content: space-between; }
+  .desktop-system .sys-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .desktop-system .system-work { --inset: 11px; }
+  .desktop-system .modified { padding-inline: 4px; font-size: var(--ob-size-caption); }
+  .desktop-system .sys-search { padding-left: 7px; gap: 4px; }
+  .desktop-system .sys-search:focus-within ~ :is(.icon-btn, .restart) { display: none; }
+}

@@ -208,6 +208,28 @@ CREATE INDEX IF NOT EXISTS idx_web_conversations_owner_recent
 CREATE INDEX IF NOT EXISTS idx_web_conversations_owner_default
   ON web_conversations(owner_chat_id, archived_at, last_conversation_at DESC, created_at DESC, id DESC);
 
+-- One explicit device+directory pair per owner and scope. A node removal must
+-- leave a stale binding, not delete it and silently expose an inherited target.
+CREATE TABLE IF NOT EXISTS web_work_devices (
+  owner_chat_id INTEGER NOT NULL,
+  scope         TEXT NOT NULL CHECK(scope IN ('folder','conversation')),
+  scope_uuid    TEXT NOT NULL,
+  server_id     TEXT NOT NULL,
+  cwd           TEXT NOT NULL DEFAULT '',
+  registration  TEXT NOT NULL DEFAULT '',
+  initial       INTEGER NOT NULL DEFAULT 0,
+  as_system     INTEGER NOT NULL DEFAULT 0 CHECK(as_system IN (0,1)),
+  PRIMARY KEY(owner_chat_id, scope, scope_uuid)
+);
+CREATE TRIGGER IF NOT EXISTS web_work_device_conversation_delete
+AFTER DELETE ON web_conversations BEGIN
+  DELETE FROM web_work_devices WHERE owner_chat_id=OLD.owner_chat_id AND scope='conversation' AND scope_uuid=OLD.conversation_uuid;
+END;
+CREATE TRIGGER IF NOT EXISTS web_work_device_folder_delete
+AFTER DELETE ON web_conversation_folders BEGIN
+  DELETE FROM web_work_devices WHERE owner_chat_id=OLD.owner_chat_id AND scope='folder' AND scope_uuid=OLD.folder_uuid;
+END;
+
 -- New conversations initialize last_conversation_at to 0. Legacy rows remain NULL
 -- until their one-time owner-scoped backfill. Maintain the exact historical
 -- default-selection definition without rescanning messages on each bootstrap.
@@ -460,6 +482,10 @@ AFTER DELETE ON web_conversations BEGIN
 END;
 CREATE INDEX IF NOT EXISTS idx_web_operations_conv_display
   ON web_operations(conversation_uuid, display_seq, id);
+-- Reference sizes follow display order but never read tool, stats or run payloads.
+CREATE INDEX IF NOT EXISTS idx_web_operations_message_display
+  ON web_operations(conversation_uuid, display_seq, id)
+  WHERE op_type IN ('user_message','assistant_message');
 CREATE INDEX IF NOT EXISTS idx_web_operations_resource_versions
   ON web_operations(conversation_uuid, id, revision, op_type, op_id, status)
   WHERE (op_type='tool' AND status='completed') OR op_type='assistant_message';

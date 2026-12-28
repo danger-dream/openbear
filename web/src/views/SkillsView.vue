@@ -1,6 +1,8 @@
 <script setup>
 import MobileAdminSummary from "../components/MobileAdminSummary.vue";
 import AdminPageHeader from "../components/AdminPageHeader.vue";
+import "./capabilityLibrary.css";
+import { Info, RefreshCw, Search } from "@lucide/vue";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Api, apiError } from "../api";
@@ -200,7 +202,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="admin-page skills-page h-full flex flex-col" v-loading="loading">
+  <div class="admin-page skills-page cap-library h-full flex flex-col" v-loading="loading">
     <AdminPageHeader
       title="Skills"
       subtitle="任务技能管理 · 启用后下一轮对话生效"
@@ -208,35 +210,35 @@ onMounted(load);
       @mobile-header-ready="emit('mobile-header-ready', $event)"
     >
       <template #mobile-navigation><slot name="mobile-navigation" /></template>
-      <template #actions><el-button :icon="'InfoFilled'" @click="installOpen = true">安装说明</el-button></template>
-      <template #primary><el-button :icon="'Refresh'" :loading="reloading" @click="reloadSkills">重新加载</el-button></template>
+      <template #actions><el-button :icon="Info" @click="installOpen = true">安装说明</el-button></template>
+      <template #primary><el-button :icon="RefreshCw" :loading="reloading" @click="reloadSkills">重新加载</el-button></template>
     </AdminPageHeader>
 
-    <div class="admin-desktop-only admin-stats grid grid-cols-1 gap-3 px-6 pt-5 shrink-0 md:grid-cols-4">
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">Skill 总数</div>
-        <div class="text-lg font-semibold">{{ stats.total || 0 }}</div>
+    <div class="admin-desktop-only admin-stats">
+      <div>
+        <div>Skill 总数</div>
+        <div>{{ stats.total || 0 }}</div>
       </div>
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">已注入 / 启用</div>
-        <div class="text-lg font-semibold text-ob-success">{{ stats.enabled || 0 }}</div>
+      <div>
+        <div>已注入 / 启用</div>
+        <div class="text-ob-success">{{ stats.enabled || 0 }}</div>
       </div>
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">依赖缺失</div>
-        <div class="text-lg font-semibold" :class="stats.dependencyMissing ? 'text-ob-warning' : ''">{{ stats.dependencyMissing || 0 }}</div>
+      <div>
+        <div>依赖缺失</div>
+        <div :class="stats.dependencyMissing ? 'text-ob-warning' : ''">{{ stats.dependencyMissing || 0 }}</div>
       </div>
-      <div class="mac-panel min-w-0 px-4 py-3">
-        <div class="text-[11px] text-macsub">Skills 目录</div>
-        <div class="truncate font-mono text-sm font-semibold" :title="skillsDir || stats.directory">{{ shortPath(skillsDir || stats.directory) }}</div>
+      <div>
+        <div>Skills 目录</div>
+        <div class="truncate font-mono" :title="skillsDir || stats.directory">{{ shortPath(skillsDir || stats.directory) }}</div>
       </div>
     </div>
 
     <MobileAdminSummary :items="[{ label: 'Skill 总数', value: stats.total }, { label: '已注入 / 启用', value: stats.enabled }, { label: '依赖缺失', value: stats.dependencyMissing }, { label: 'Skills 目录', value: skillsDir || stats.directory }, { label: '当前匹配', value: filteredItems.length }]">共 {{ stats.total || 0 }} · 启用 {{ stats.enabled || 0 }} · 缺依赖 {{ stats.dependencyMissing || 0 }}</MobileAdminSummary>
 
-    <section class="admin-filters mx-6 mt-4 shrink-0 rounded-2xl border border-macborder bg-ob-surface/70 p-3 backdrop-blur">
-      <div class="flex flex-col gap-3 lg:flex-row lg:items-center">
-        <el-input v-model="query" clearable :prefix-icon="'Search'" placeholder="搜索 name / description / path / reason" class="lg:max-w-md" />
-        <el-select v-model="statusFilter" class="w-full lg:w-44">
+    <section class="admin-filters">
+      <div class="cap-search">
+        <el-input v-model="query" clearable :prefix-icon="Search" placeholder="搜索技能" aria-label="搜索技能名称、说明、路径或原因" title="搜索技能名称、说明、路径或原因" />
+        <el-select v-model="statusFilter" aria-label="筛选技能状态">
           <el-option v-for="option in statusOptions" :key="option.value" :label="option.label" :value="option.value" />
         </el-select>
         <el-checkbox v-model="showDisabled">显示停用</el-checkbox>
@@ -244,33 +246,33 @@ onMounted(load);
       </div>
     </section>
 
-    <main class="admin-list min-h-0 flex-1 overflow-y-auto p-6">
+    <main class="admin-list min-h-0 flex-1 overflow-y-auto">
       <el-empty v-if="!filteredItems.length" description="暂无匹配的 Skills" />
-      <div v-else class="grid grid-cols-1 gap-3 xl:grid-cols-2">
-        <article v-for="row in filteredItems" :key="row.name" class="skill-card mac-panel mac-shadow p-4">
+      <div v-else class="cap-grid">
+        <article v-for="row in filteredItems" :key="row.name" class="skill-card">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
-              <div class="flex min-w-0 items-center gap-2">
+              <div class="cap-title flex min-w-0 items-center gap-2">
                 <el-tag :type="statusType(row)" round>{{ statusText(row) }}</el-tag>
                 <span class="text-lg leading-none">{{ displayEmoji(row) }}</span>
-                <h2 class="truncate text-[15px] font-semibold" :title="row.name">{{ row.name }}</h2>
+                <h2 class="truncate" :title="row.name">{{ row.name }}</h2>
               </div>
-              <p class="mt-2 line-clamp-2 text-sm leading-6 text-mactext/80">{{ row.description || '暂无描述' }}</p>
+              <p class="mt-2 line-clamp-2 text-sm leading-[var(--ob-line-body)] text-ob-text">{{ row.description || '暂无描述' }}</p>
 
-              <div class="mt-3 flex flex-wrap gap-2 text-[11px] text-macsub">
-                <span v-if="reqList(row, 'bins').length" class="rounded-full bg-ob-soft px-2 py-0.5">bin: {{ reqList(row, 'bins').join(', ') }}</span>
-                <span v-if="reqList(row, 'env').length" class="rounded-full bg-ob-soft px-2 py-0.5">env: {{ reqList(row, 'env').join(', ') }}</span>
-                <span v-if="primaryEnvText(row)" class="rounded-full bg-ob-soft px-2 py-0.5">primaryEnv: {{ primaryEnvText(row) }}</span>
-                <span v-if="row.always" class="rounded-full bg-[var(--ob-success-soft)] px-2 py-0.5 text-ob-success">always</span>
-                <span class="max-w-full truncate rounded-full bg-ob-soft px-2 py-0.5 font-mono" :title="row.location">{{ shortPath(row.location) }}</span>
+              <div class="skill-meta">
+                <span v-if="reqList(row, 'bins').length" class="skill-label">bin: {{ reqList(row, 'bins').join(', ') }}</span>
+                <span v-if="reqList(row, 'env').length" class="skill-label">env: {{ reqList(row, 'env').join(', ') }}</span>
+                <span v-if="primaryEnvText(row)" class="skill-label">primaryEnv: {{ primaryEnvText(row) }}</span>
+                <span v-if="row.always" class="skill-label text-ob-success">always</span>
+                <span class="max-w-full truncate skill-label font-mono" :title="row.location">{{ shortPath(row.location) }}</span>
               </div>
 
-              <div v-if="row.reason" class="mt-3 rounded-xl border border-ob-warning/25 bg-[var(--ob-warning-soft)] px-3 py-2 text-xs leading-5 text-ob-warning">
+              <div v-if="row.reason" class="mt-2 text-xs leading-5 text-ob-warning">
                 {{ row.reason }}
               </div>
             </div>
             <div class="admin-card-actions flex shrink-0 gap-1">
-              <el-button size="small" text type="primary" @click="openDetail(row)">详情</el-button>
+              <el-button size="small" text type="primary" @click="openDetail(row)">详情<ChevronRight class="ob-action-icon" aria-hidden="true" /></el-button>
               <el-button size="small" text :type="configuredEnabled(row) ? 'warning' : 'success'" :disabled="isUninstalling(row)" @click="toggleSkill(row)">
                 {{ configuredEnabled(row) ? '停用' : '启用' }}
               </el-button>
@@ -281,17 +283,17 @@ onMounted(load);
       </div>
     </main>
 
-    <el-drawer append-to-body class="admin-drawer skill-drawer" v-model="detailOpen" size="70%" :title="detail?.name ? `Skill 详情 · ${detail.name}` : 'Skill 详情'">
+    <el-drawer append-to-body class="admin-drawer skill-drawer cap-detail" v-model="detailOpen" size="70%" :title="detail?.name ? `Skill 详情 · ${detail.name}` : 'Skill 详情'">
       <div v-if="detail" class="h-full min-h-0 overflow-y-auto" v-loading="detailLoading">
-        <section class="mac-panel p-4">
+        <section class="cap-block">
           <div class="flex items-start justify-between gap-4">
             <div class="min-w-0">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <el-tag :type="statusType(detail)" round>{{ statusText(detail) }}</el-tag>
                 <span class="text-2xl">{{ displayEmoji(detail) }}</span>
-                <h2 class="truncate text-lg font-semibold">{{ detail.name }}</h2>
+                <h2 class="text-lg font-semibold">{{ detail.name }}</h2>
               </div>
-              <p class="mt-2 text-sm leading-6 text-mactext/80">{{ detail.description || '暂无描述' }}</p>
+              <p class="mt-2 text-sm leading-[var(--ob-line-body)] text-ob-text">{{ detail.description || '暂无描述' }}</p>
             </div>
             <div class="flex shrink-0 gap-2">
               <el-button :type="configuredEnabled(detail) ? 'warning' : 'success'" plain round :disabled="isUninstalling(detail)" @click="toggleSkill(detail)">
@@ -303,7 +305,7 @@ onMounted(load);
         </section>
 
         <section class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div class="mac-panel p-4 text-sm leading-7">
+          <div class="cap-block text-sm leading-7">
             <h3 class="mb-2 text-sm font-semibold">Metadata</h3>
             <div>status：<code>{{ detail.status }}</code></div>
             <div>skillKey：<code>{{ detail.skillKey || '—' }}</code></div>
@@ -311,7 +313,7 @@ onMounted(load);
             <div>homepage：<code>{{ detail.homepage || '—' }}</code></div>
             <div>always：<code>{{ detail.always ? 'true' : 'false' }}</code></div>
           </div>
-          <div class="mac-panel p-4 text-sm leading-7">
+          <div class="cap-block text-sm leading-7">
             <h3 class="mb-2 text-sm font-semibold">路径 / 依赖</h3>
             <div class="break-all">location：<code>{{ detail.location }}</code></div>
             <div class="break-all">baseDir：<code>{{ detail.baseDir }}</code></div>
@@ -320,12 +322,12 @@ onMounted(load);
           </div>
         </section>
 
-        <section v-if="detail.reason" class="mac-panel mt-4 border-ob-warning/25 bg-[var(--ob-warning-soft)] p-4 text-sm leading-6 text-ob-warning">
+        <section v-if="detail.reason" class="mt-4 rounded-xl bg-[var(--ob-warning-soft)] p-3 text-sm leading-6 text-ob-warning">
           <h3 class="mb-1 text-sm font-semibold">过滤原因</h3>
           {{ detail.reason }}
         </section>
 
-        <section class="mac-panel mt-4 p-4">
+        <section class="mt-5">
           <div class="mb-2 flex items-center justify-between gap-3">
             <h3 class="text-sm font-semibold">SKILL.md（只读）</h3>
             <span class="text-xs text-macsub">{{ detail.content?.length || 0 }} chars</span>
@@ -335,11 +337,11 @@ onMounted(load);
       </div>
     </el-drawer>
 
-    <el-dialog append-to-body class="admin-dialog" v-model="installOpen" title="安装 Skill 的推荐方式" width="620px">
+    <el-dialog append-to-body class="admin-dialog cap-detail" v-model="installOpen" title="安装 Skill 的推荐方式" width="620px">
       <div class="space-y-3 text-sm leading-6 text-ob-text">
         <p>Web 管理界面负责浏览、启停、可恢复卸载和重新加载，不提供上传 ZIP、Git clone、在线编辑或新增安装功能。</p>
         <p>推荐在对话里让 OpenBear 人工处理安装：说明 Skill 来源、用途和安全边界，由 OpenBear 检查目录结构、依赖和 <code>SKILL.md</code> 后放入 Skills 目录。</p>
-        <div class="rounded-2xl border border-macborder bg-ob-surface p-3">
+        <div class="cap-block">
           <div class="text-xs text-macsub">当前 Skills 目录</div>
           <code class="break-all text-xs">{{ skillsDir || stats.directory || '—' }}</code>
         </div>
@@ -353,27 +355,31 @@ onMounted(load);
 </template>
 
 <style scoped>
+.skill-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; font-size: var(--ob-size-caption); line-height: var(--ob-line-caption); color: var(--ob-text-subtle); }
+.skill-label { padding: 2px 7px; border-radius: 6px; background: var(--ob-surface-soft); }
+.skill-label.text-ob-success { background: var(--ob-success-soft); }
+.skill-label.font-mono { background: transparent; padding-inline: 0; flex-basis: 100%; color: var(--ob-text-muted); }
 .skill-content {
   max-height: 56vh;
   overflow: auto;
-  border-radius: 14px;
-  border: 1px solid rgb(var(--ob-border-rgb) / 0.08);
-  background: rgb(var(--ob-surface-rgb) / 0.9);
-  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ob-border-soft);
+  background: var(--ob-sidebar);
+  padding: 16px;
   white-space: pre-wrap;
   word-break: break-word;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  font-size: 12px;
-  line-height: 1.65;
+  font-family: var(--ob-font-mono);
+  font-size: var(--ob-size-control);
+  line-height: 1.75;
   color: var(--ob-text);
 }
-</style>
-
-<style>
-/* OpenBear system dark theme */
-html.dark .skill-content {
-		border: 1px solid rgb(var(--ob-border-rgb) / 0.116);
-		background: rgb(var(--ob-surface-soft-rgb) / 0.9);
-		color: var(--ob-text-strong);
-	}
+@media (max-width: 760px) {
+  .skills-page .admin-filters .cap-search { grid-template-columns: minmax(0, 1fr) 108px auto; gap: 8px; }
+  .skills-page .admin-filters .el-select { width: 100%; }
+  .skills-page .skill-card .admin-card-actions { padding-top: 4px; border-color: var(--ob-border); }
+  .skill-card .skill-meta { margin-top: 7px; }
+}
+@media (max-width: 360px) {
+  .skills-page .admin-filters .cap-search { gap: 5px; }
+}
 </style>

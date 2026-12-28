@@ -182,6 +182,13 @@ export function connectNative({
       },
     };
 
+    function video(p) {
+      if (p[0] === 1) onPacket(1, p.subarray(1), 0);
+      else if (p[0] === 6 && p.length > 5) onPacket(1, p.subarray(5), new DataView(p.buffer, p.byteOffset + 1, 4).getUint32(0));
+      else return false;
+      return true;
+    }
+
     function receive(b, media = false) {
       if (ended || stopped) return;
       if (media) {
@@ -190,9 +197,8 @@ export function connectNative({
           const p = await openMedia(b);
           if (ended || stopped) return;
           last = Date.now();
-          if (p[0] === 1) onPacket(1, p.subarray(1));
-          else if (p[0] === 4 || p[0] === 5) onPacket(2, unpackAudio(p));
-          else throw new Error('media');
+          if (p[0] === 4 || p[0] === 5) onPacket(2, unpackAudio(p));
+          else if (!video(p)) throw new Error('media');
         }).catch(() => fail('会话校验或数据处理失败，请重新连接。', false, 'crypto_error'));
         return;
       }
@@ -206,7 +212,7 @@ export function connectNative({
           return;
         }
         if (p[0] !== 3) {
-          onPacket(p[0], p.subarray(1));
+          if (!video(p)) onPacket(p[0], p.subarray(1));
           return;
         }
         const m = JSON.parse(dec.decode(p.subarray(1)));
