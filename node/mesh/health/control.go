@@ -451,7 +451,6 @@ func (c *Control) Handshake(peer string, path Path) error {
 		return errors.New("missing control peer")
 	}
 	err = p.SendHandshakeInitiationTo(false, ep)
-	c.Warm(peer, path)
 	return err
 }
 

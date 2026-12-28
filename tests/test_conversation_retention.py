@@ -18,7 +18,6 @@ DAY = 86400
 
 
 async def _cookie(env):
-    await env.server.ensure_secret_key()
     return {"openbear_web_session": await _login_cookie(env)}
 
 

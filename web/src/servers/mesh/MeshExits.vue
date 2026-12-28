@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { ArrowUp, Plus, X } from '@lucide/vue';
 import { ElMessage } from 'element-plus';
 import { copyTextToClipboard } from '../../utils/clipboard.js';
 import { flag } from '../serverHelpers.js';
@@ -139,7 +140,7 @@ watch(() => props.create, c => { if (c?.kind === 'exit') openAdd(); else if (c?.
 
     <h3 class="m3-sec-h">出口<small>每个出口在自己的组网地址上提供 SOCKS5 / HTTP，组网成员凭用户名和密码直接用</small><span class="ob-grow" />
       <el-button v-if="exits.length > 1" size="small" @click="copyExits">复制全部</el-button>
-      <el-button size="small" type="primary" :disabled="!candidates.length" @click="openAdd">＋ 添加出口</el-button></h3>
+      <el-button size="small" type="primary" :disabled="!candidates.length" @click="openAdd"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />添加出口</el-button></h3>
     <ul class="m3-rows m3-rows-exits" :class="{'is-phone': phone}">
       <li v-if="!phone && exits.length" aria-hidden="true"><div class="m3-row m3-row-head"><span>出口</span><span>地址</span><span>用户名</span><span>出口组</span><span>状态</span><span></span></div></li>
       <li v-for="m in exits" :key="m.serverId">
@@ -162,7 +163,7 @@ watch(() => props.create, c => { if (c?.kind === 'exit') openAdd(); else if (c?.
         <template #dropdown><el-dropdown-menu><el-dropdown-item v-for="r in freeRegions" :key="r" :command="r">
           <span v-if="flag(r)" class="sv-flag" aria-hidden="true">{{ flag(r) }}</span>{{ r }} · {{ exits.filter(m => regionOf(m.serverId) === r).length }} 台</el-dropdown-item></el-dropdown-menu></template>
       </el-dropdown>
-      <el-button size="small" @click="newGroup()">＋ 新建出口组</el-button></h3>
+      <el-button size="small" @click="newGroup()"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建出口组</el-button></h3>
     <ul class="m3-rows m3-rows-groups" :class="{'is-phone': phone}">
       <li v-for="(x, i) in groups" :key="x.id">
         <div class="m3-row m3-row-click" :aria-label="`打开出口组 ${x.name}`" v-bind="rowButton(() => { editing = x.id; })">
@@ -176,7 +177,7 @@ watch(() => props.create, c => { if (c?.kind === 'exit') openAdd(); else if (c?.
     </ul>
 
     <h3 class="m3-sec-h">代理端口<small>开在程序所在的机器上，经预先建好的隧道走出口，比直连出口少 2～3 个跨组网往返</small><span class="ob-grow" />
-      <el-button size="small" :disabled="!exits.length" @click="port = {create: true}">＋ 新建代理端口</el-button></h3>
+      <el-button size="small" :disabled="!exits.length" @click="port = {create: true}"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建代理端口</el-button></h3>
     <ul class="m3-rows m3-rows-ports" :class="{'is-phone': phone}">
       <li v-if="!phone && ports.length" aria-hidden="true"><div class="m3-row m3-row-head"><span>节点</span><span>端口</span><span>走</span><span>状态</span><span></span></div></li>
       <li v-for="x in ports" :key="`${x.m.serverId}/${x.p.id}`">
@@ -193,7 +194,7 @@ watch(() => props.create, c => { if (c?.kind === 'exit') openAdd(); else if (c?.
     </ul>
 
     <h3 class="m3-sec-h">快速端口<small>只适合 ss2022、HTTPS、SSH 这类本身已加密的流量；路径、放行和回落都由组网自动完成</small><span class="ob-grow" />
-      <el-button size="small" :disabled="!members.length" @click="fast = {create: true}">＋ 新建快速端口</el-button></h3>
+      <el-button size="small" :disabled="!members.length" @click="fast = {create: true}"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建快速端口</el-button></h3>
     <ul class="m3-rows m3-rows-fast" :class="{'is-phone': phone}">
       <li v-if="!phone && fastPorts.length" aria-hidden="true"><div class="m3-row m3-row-head"><span>节点</span><span>地址</span><span>谁能用</span><span>状态</span><span></span></div></li>
       <li v-for="(x, i) in fastPorts" :key="x.id || i">
@@ -233,8 +234,8 @@ watch(() => props.create, c => { if (c?.kind === 'exit') openAdd(); else if (c?.
             <li v-for="(id, i) in g.members" :key="id">
               <span class="m3-no">{{ i + 1 }}</span>
               <span class="m3-items-main"><b><MeshNodeName :id="id" /></b></span>
-              <button type="button" class="ix-icon-button" :disabled="!i" title="上移" aria-label="上移" @click="moveMember(i)">↑</button>
-              <button type="button" class="ix-icon-button" title="移出这个组" aria-label="移出这个组" @click="toggleMember(id)">✕</button>
+              <button type="button" class="ix-icon-button" :disabled="!i" title="上移" aria-label="上移" @click="moveMember(i)"><ArrowUp class="ob-action-icon" aria-hidden="true" /></button>
+              <button type="button" class="ix-icon-button" title="移出这个组" aria-label="移出这个组" @click="toggleMember(id)"><X class="ob-action-icon" aria-hidden="true" /></button>
             </li>
           </ol>
           <small class="instance-muted">顺序是「按顺序」选用时的先后。勾选下面的出口加进来：</small>

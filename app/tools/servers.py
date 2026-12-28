@@ -1,8 +1,7 @@
 """Servers for the main controller: server administration and diagnostics, from
 adding a server and installing its node to commands, files, billing,
-settings and the mesh network. Like Bash it never asks the user itself:
-whether an action needs the user's say is decided from the conversation's
-authorization."""
+settings and the mesh network. With the exception of desktop interactions,
+authorization is decided from the conversation as with Bash."""
 from __future__ import annotations
 
 import asyncio
@@ -21,19 +20,21 @@ from pydantic import ValidationError
 
 from app.instances.contracts import InstanceError
 from app.runtime.tool_result import ToolOutcome
+from app.servers import desktop_user, mesh_turn
 from app.servers.mesh_lines import RANGES as LINE_RANGES
 from app.servers.mesh_trend import RANGES as TREND_RANGES
 from app.servers.service import BATCH_PARALLEL, JOB_WAIT_MAX, clip_output
 from app.servers.transfers import TERMINAL as TRANSFER_ENDED
 from app.servers.transfers import WAIT_MAX as TRANSFER_WAIT_MAX
+from app.tools import secret_refs
 from app.tools.base import current_tool_context
 from app.tools.describe import unknown_action
 from app.webhooks.repository import many, one
 
 READ_ACTIONS = ('processes', 'host_details', 'addresses', 'ip_intel', 'ip_ports', 'bgp', 'traffic_history', 'disk_history', 'route_result', 'unlock_result')
-ACTIONS = [*READ_ACTIONS, 'update_browser', 'describe', 'list', 'get', 'metrics', 'exec', 'list_dir', 'read_file', 'write_file', 'edit_file', 'file_op', 'file_op_status',
+ACTIONS = [*READ_ACTIONS, 'update_browser', 'desktop', 'describe', 'list', 'get', 'metrics', 'exec', 'list_dir', 'read_file', 'write_file', 'edit_file', 'file_op', 'file_op_status',
            'upload_file', 'download_file', 'transfer_status', 'transfer_cancel', 'transfers',
-           'job_start', 'jobs', 'job_status', 'job_wait', 'job_stop', 'update_node', 'edit', 'renew', 'calibrate_traffic',
+           'job_start', 'jobs', 'job_status', 'job_wait', 'job_stop', 'update_node', 'update_client', 'edit', 'renew', 'calibrate_traffic',
            'latency', 'storage', 'compact_storage', 'add', 'install', 'install_command', 'batch_install', 'batch_install_status', 'set_ssh', 'check_ssh', 'remove_ssh', 'ssh_keys',
            'remove_node', 'delete', 'reorder', 'commands', 'command_save', 'command_delete', 'command_order', 'settings', 'save_settings',
            'test_access', 'push_access', 'codes', 'code_create', 'code_revoke', 'reminders', 'test_reminder', 'browser', 'set_browser', 'restart_browser',
@@ -48,13 +49,13 @@ MESH_MUTATING = {'mesh_save_draft', 'mesh_join', 'mesh_leave', 'mesh_apply', 'me
 DDNS_MUTATING = {'ddns_account_add', 'ddns_account_update', 'ddns_account_check', 'ddns_account_delete', 'ddns_add', 'ddns_update', 'ddns_delete',
                  'ddns_sync', 'ddns_import'}
 BENCH_MUTATING = {'bench_start', 'bench_stop', 'bench_delete'}
-MUTATING = MESH_MUTATING | DDNS_MUTATING | BENCH_MUTATING | {'upload_file', 'download_file', 'transfer_cancel', 'exec', 'write_file', 'edit_file', 'job_start', 'job_stop', 'file_op', 'update_node', 'edit', 'renew', 'calibrate_traffic', 'compact_storage', 'add', 'install', 'install_command', 'batch_install', 'set_ssh', 'check_ssh',
+MUTATING = MESH_MUTATING | DDNS_MUTATING | BENCH_MUTATING | {'desktop', 'upload_file', 'download_file', 'transfer_cancel', 'exec', 'write_file', 'edit_file', 'job_start', 'job_stop', 'file_op', 'update_node', 'edit', 'renew', 'calibrate_traffic', 'compact_storage', 'add', 'install', 'install_command', 'batch_install', 'set_ssh', 'check_ssh',
             'remove_ssh', 'remove_node', 'delete', 'reorder', 'command_save', 'command_delete', 'command_order', 'save_settings', 'push_access',
             'code_create', 'code_revoke', 'test_reminder', 'set_browser', 'restart_browser',
             # Not a change, but it makes the controller request any URL it is given.
             'test_access'}
 # The transfer, job_start and mesh_member actions take several servers too: they check for themselves.
-NEEDS_SERVER = {*READ_ACTIONS, 'update_browser', 'get', 'metrics', 'list_dir', 'read_file', 'write_file', 'edit_file', 'file_op', 'file_op_status',
+NEEDS_SERVER = {*READ_ACTIONS, 'update_browser', 'desktop', 'get', 'metrics', 'list_dir', 'read_file', 'write_file', 'edit_file', 'file_op', 'file_op_status',
                 'edit', 'renew', 'calibrate_traffic', 'install', 'install_command',
                 'set_ssh', 'check_ssh', 'remove_ssh', 'remove_node', 'delete', 'browser', 'set_browser', 'restart_browser',
                 'mesh_trend', 'mesh_leave', 'mesh_reinstall', 'bench_start'}
@@ -127,7 +128,7 @@ APPLY_WAIT = 120
 DRIVE_PATH = re.compile(r'^[A-Za-z]:[\\/]')
 
 # Results carrying what a server sent back: command output, file contents, job logs, names and reports.
-NODE_DATA = {*READ_ACTIONS, 'update_browser', 'upload_file', 'download_file', 'transfer_status', 'transfer_cancel', 'transfers', 'get', 'exec', 'list_dir', 'read_file', 'edit_file', 'file_op', 'file_op_status', 'jobs', 'job_status', 'job_wait',
+NODE_DATA = {*READ_ACTIONS, 'update_browser', 'update_client', 'desktop', 'upload_file', 'download_file', 'transfer_status', 'transfer_cancel', 'transfers', 'get', 'exec', 'list_dir', 'read_file', 'edit_file', 'file_op', 'file_op_status', 'jobs', 'job_status', 'job_wait',
              'add', 'install', 'batch_install', 'batch_install_status', 'browser', 'mesh_member', 'ddns_diagnose'}
 # Failures of these can carry a node's own error text.
 NODE_ERRORS = NODE_DATA | MESH_MUTATING | {'write_file', 'job_start', 'job_stop', 'update_node', 'edit', 'set_browser', 'restart_browser',
@@ -179,6 +180,7 @@ def _row(item, today):
     expires = billing.get('expiresAt') if billing.get('cycle') != -1 else ''
     return {
         'id': item['id'], 'name': item['name'], 'group': item['profile'].get('group', ''), **({'tags': item['profile']['tags']} if item['profile'].get('tags') else {}),
+        **({'remark': item['profile']['remark']} if item['profile'].get('remark') else {}),
         'region': item.get('region', ''),
         'platform': (node.get('info') or {}).get('platform') or (item.get('ssh') or {}).get('platform') or ('linux' if node else ''),
         'state': 'online' if online else 'offline' if node else 'no_node',
@@ -194,6 +196,7 @@ def _row(item, today):
                     'autoRenew': billing.get('autoRenew', False)},
         **({'node': {'version': node.get('version'), **_node_version(node), 'updateAvailable': node.get('updateAvailable'),
                      'exec': (node.get('caps') or {}).get('exec'), 'terminal': (node.get('caps') or {}).get('terminal')}} if node else {}),
+        **({'client': {k: v for k, v in node['client'].items() if k != 'ticket'}} if node.get('client') else {}),
         'ssh': bool(item.get('ssh')) or item.get('local', False),
     }
 
@@ -1321,8 +1324,18 @@ def _sample_indices(count, limit):
 
 
 class ServersTool:
-    def __init__(self, service):
+    def __init__(self, service, secret_source=None):
         self.service = service
+        self.secret_source = secret_source
+
+    async def secret_env(self, params):
+        """The command's secrets as environment values; they reach the node only, never a record."""
+        try:
+            return await secret_refs.resolve(self.secret_source() if self.secret_source else None, params.get('secrets'))
+        except secret_refs.SecretRefError as exc:
+            error = InstanceError(exc.code)
+            error.message = exc.message
+            raise error from None
 
     async def owner(self, ctx):
         self.service.instances.require_controller()
@@ -1441,11 +1454,13 @@ class ServersTool:
         except InstanceError as exc:
             if action in NODE_ERRORS | {'exec'} and isinstance(params, dict) and exc.error not in GATE_ERRORS:
                 server_id = params.get('serverId')
-                exc.untrusted = await self.server_name(server_id) if isinstance(server_id, str) else '（相关服务器）'
+                exc.untrusted = (server_id if action == 'desktop' else await self.server_name(server_id)) if isinstance(server_id, str) else '（相关服务器）'
             raise
         # Results about several servers come labelled as a whole already.
         if action not in NODE_DATA or action == 'exec' or not isinstance(result, dict) or 'untrustedData' in result:
             return result
+        if action == 'desktop' and result.get('cancelled'):
+            return result  # a human answer, not a node response
         if action in ('batch_install', 'batch_install_status'):
             return _untrusted(result, '（job.items 中的各台服务器）')
         item = result.get('item') if isinstance(result.get('item'), dict) else {}
@@ -1456,7 +1471,7 @@ class ServersTool:
         if action not in ACTIONS or not isinstance(params, dict):
             raise InstanceError('invalid_action')
         owner = await self.owner(ctx)
-        if (action in MUTATING or action == 'update_browser' and params.get('check') is not True) and not await automatic_changes_allowed(self.service.db.conn, ctx):
+        if (action in MUTATING or action in ('update_browser', 'update_client') and params.get('check') is not True) and not await automatic_changes_allowed(self.service.db.conn, ctx):
             raise InstanceError('automatic_mutation_forbidden', 403)
         if action == 'describe':
             return self.describe(params.get('action', params.get('topic')))
@@ -1539,6 +1554,8 @@ class ServersTool:
                 yield raw
             return await self.service.write_file(owner, server_id, path, chunks(), mode=str(params.get('mode') or ''), mkdirs=params.get('mkdirs') is True,
                                                  source='ai', label='AI 写入文件')
+        if action == 'update_client':
+            return _untrusted(await self.service.clients.tool(owner, params), '（已关联的客户端）')
         if action == 'update_node':
             downgrade = params.get('downgrade', False)
             # A downgrade names its servers: never all or a whole group.
@@ -1597,7 +1614,7 @@ class ServersTool:
         filtered = len(rows) != len(all_rows) or any(k in params for k in ('group', 'region', 'tag', 'state', 'updateState', 'needsUpdate', 'serverIds', 'serverId', 'query'))
         if params.get('compact') is True or fields is not None:
             if params.get('compact') is True and fields is None:
-                rows = [{k: r.get(k) for k in ('id', 'name', 'group', 'region', 'state', 'ip', 'cpuPct', 'memPct', 'diskPct') if r.get(k) not in (None, '')}
+                rows = [{k: r.get(k) for k in ('id', 'name', 'group', 'remark', 'region', 'state', 'ip', 'cpuPct', 'memPct', 'diskPct') if r.get(k) not in (None, '')}
                         | ({'nodeVersion': r['node'].get('version'), 'updateState': r['node'].get('updateState')} if r.get('node') else {})
                         for r in rows]
             if fields is not None:
@@ -1919,11 +1936,18 @@ class ServersTool:
         return _bounded_read(await self.service.net.addresses(owner, server_id))
 
     async def do_ip_intel(self, owner, server_id, params, ctx):
-        return _bounded_read(await self.service.intel.report(owner, server_id))
+        family = params.get('family')
+        if family is not None and (type(family) is not int or family not in (4, 6)):
+            raise InstanceError('invalid_family')
+        report = await (self.service.intel.report(owner, server_id, family=family) if family is not None else self.service.intel.report(owner, server_id))
+        return _bounded_read(report)
 
     async def do_ip_ports(self, owner, server_id, params, ctx):
+        family = params.get('family')
+        if family is not None and (type(family) is not int or family not in (4, 6)):
+            raise InstanceError('invalid_family')
         # report also discards ports cached for a previous address; scan would actively probe ports.
-        report = await self.service.intel.report(owner, server_id)
+        report = await (self.service.intel.report(owner, server_id, family=family) if family is not None else self.service.intel.report(owner, server_id))
         return _bounded_read({'ok': True, 'ip': report.get('ip'), 'ports': report.get('ports')})
 
     async def do_bgp(self, owner, server_id, params, ctx):
@@ -1979,6 +2003,15 @@ class ServersTool:
         data = {k: params.get(k, False) for k in ('check', 'restart')}
         return _bounded_read(await self.service.update_browser(owner, server_id, data, source='ai', origin=await self.origin(ctx)))
 
+    async def do_desktop(self, owner, server_id, params, ctx):
+        if await automatic_turn(self.service.db.conn, ctx):
+            raise InstanceError('desktop_human_turn_required', 403)
+        sid = self.need_server(server_id)
+        item = await self.service.registry.get(owner, sid)
+        name = _clean(str(item.get('name') or sid)).replace('\n', ' ').replace('\r', ' ')[:160]
+        target = {'owner': owner, 'service': self.service, 'serverId': sid, 'name': name}
+        return await desktop_user.desktop_action(target, params, ctx, await self.origin(ctx))
+
     async def do_browser(self, owner, server_id, params, ctx):
         return await self.service.browser_status(owner, server_id)
 
@@ -2027,7 +2060,7 @@ class ServersTool:
     async def do_remove_node(self, owner, server_id, params, ctx):
         result = await self.service.revoke(owner, server_id, uninstall=params.get('uninstall') is True)
         return {'ok': result.get('ok', True), 'uninstalled': result.get('uninstalled', False),
-                **{k: result[k] for k in ('work', 'note') if k in result}}
+                **{k: result[k] for k in ('work', 'note', 'uninstallPending') if k in result}}
 
     async def do_delete(self, owner, server_id, params, ctx):
         return await self.service.delete(owner, server_id)
@@ -2080,11 +2113,12 @@ class ServersTool:
         if wait is not None and (type(wait) is not int or not 0 <= wait <= JOB_WAIT_MAX):
             raise InstanceError('invalid_wait')
         self.pattern(until)
+        env = await self.secret_env(params)
         origin = await self.origin(ctx)
         if not any(k in params for k in ('serverIds', 'group', 'all')):
             sid = self.need_server(server_id)
             started = await self.service.job_start(owner, sid, params.get('command'), cwd=params.get('cwd') or '', stdin=params.get('stdin') or '',
-                                                   source='ai', origin=origin)
+                                                   source='ai', origin=origin, env=env)
             if not wait:
                 return started
             try:
@@ -2100,7 +2134,7 @@ class ServersTool:
 
         async def start_one(server):
             started = await self.service.job_start(owner, server['id'], params.get('command'), cwd=params.get('cwd') or '',
-                                                   stdin=params.get('stdin') or '', source='ai', origin=origin)
+                                                   stdin=params.get('stdin') or '', source='ai', origin=origin, env=env)
             if not wait:
                 return {'serverId': server['id'], 'name': server['name'], **started}
             try:
@@ -2891,8 +2925,8 @@ class ServersTool:
                 continue
             entry = {'name': names.get(sid, sid), 'state': 'added' if p is None else ('removed' if c is None else 'changed'), 'changedKeys': keys}
             if wanted is not None and sid in wanted:
-                entry['before'] = {k: (p or {}).get(k) for k in keys}
-                entry['after'] = {k: (c or {}).get(k) for k in keys}
+                entry['before'] = mesh_turn.config_view({k: (p or {}).get(k) for k in keys})
+                entry['after'] = mesh_turn.config_view({k: (c or {}).get(k) for k in keys})
             changed_items.append((sid, entry))
         total_changed = len(changed_items)
         if wanted is not None and params.get('onlyFiltered') is True:
@@ -3208,6 +3242,8 @@ class ServersTool:
             raise InstanceError('command_required')
         if type(timeout) is not int or not 1 <= timeout <= 3600:
             raise InstanceError('invalid_timeout')
+        env = await self.secret_env(params)
+        mask = secret_refs.OutputMask(env)
         servers = await self.targets(owner, params)
         # Only servers named explicitly may fall back to SSH; group and all pick online nodes.
         explicit = not params.get('all') and not params.get('group')
@@ -3220,15 +3256,15 @@ class ServersTool:
             async with gate:
                 try:
                     return await self.service.exec(owner, server['id'], command, timeout=timeout, cwd=str(params.get('cwd') or ''),
-                                                   stdin=str(params.get('stdin') or ''), source='ai', ssh_fallback=explicit, origin=origin)
+                                                   stdin=str(params.get('stdin') or ''), source='ai', ssh_fallback=explicit, origin=origin, env=env)
                 except InstanceError as exc:
                     return {'ok': False, 'error': exc.error, 'effectState': 'not_started'}
         values = await asyncio.gather(*(one_server(server) for server in servers))
         results = []
         for server, value in zip(servers, values):
             # Cut here, the start and the end are kept around a mark naming the bytes left out.
-            stdout, cut_out = clip_output(value.get('stdout'), budget * 2 // 3)
-            stderr, cut_err = clip_output(value.get('stderr'), budget // 3)
+            stdout, cut_out = clip_output(mask.text(value.get('stdout') or ''), budget * 2 // 3)
+            stderr, cut_err = clip_output(mask.text(value.get('stderr') or ''), budget // 3)
             results.append(_untrusted({'serverId': server['id'], 'name': server['name'], **{k: value[k] for k in ('ok', 'exitCode', 'timedOut', 'durationMs', 'error', 'effectState', 'via', 'shell', 'note') if k in value},
                                        **({'stdout': stdout} if stdout else {}), **({'stderr': stderr} if stderr else {}),
                                        **({'truncated': True} if cut_out or cut_err or value.get('truncated') else {}),
@@ -3240,6 +3276,10 @@ class ServersTool:
         return describe(topic)
 
 
+SECRETS_CONTRACT = ('optional {ENV_NAME: "secret" | "secret.field"} from the credential store (the field may be left out when the secret has one): '
+                    'the values reach the command as environment variables ($ENV_NAME, PowerShell $env:ENV_NAME) and appear in its output as '
+                    '[凭据:ENV_NAME]; arguments and records keep only the names. Use it instead of writing a credential into the command. '
+                    'A node without this feature answers node_update_required (update the node)')
 SSH_FIELDS = ('{host, port (default 22), username, auth: password|key, password (auth=password) | keyRef {secret, field} from ssh_keys (auth=key), '
               'relay (optional serverId, \'\' to clear): SSH goes through a TCP tunnel that server\'s node opens (host as it reaches it), for a login only '
               'some networks may reach; another server with a node, not local and not a front (invalid_ssh_relay; offline: ssh_relay_offline)}; '
@@ -3255,8 +3295,10 @@ READ_CONTRACTS = {
                   'returns': 'processes, count (node total), returned, limit, truncated; net may include interfaces and netns instead of per-process traffic'},
     'host_details': {'serverId': 'required', 'returns': 'details: the host.details hardware, OS, mounts, disks and interfaces report'},
     'addresses': {'serverId': 'required', 'returns': 'interfaces with addrs, scope/egress, publicIPv4/publicIPv6 and meshAddress'},
-    'ip_intel': {'serverId': 'required', 'returns': 'IP intelligence (rdns, httpbl, ASN/network) and last saved ports; no active port scan'},
-    'ip_ports': {'serverId': 'required', 'returns': 'ip and ports {atMs, ip, checked, fromSelf, open}; null when unavailable or for an old IP; no scan'},
+    'ip_intel': {'serverId': 'required', 'family': 'optional integer 4|6 (default: IPv4, falling back to IPv6)',
+                 'returns': 'IP intelligence (rdns, httpbl, ASN/network) and last saved ports; no active port scan'},
+    'ip_ports': {'serverId': 'required', 'family': 'optional integer 4|6',
+                 'returns': 'ip and ports {atMs, ip, checked, fromSelf, open}; null when unavailable or for an old IP; no scan'},
     'bgp': {'serverId': 'required', 'family': 'integer 4 (default)|6', 'returns': 'BGP prefix, origin AS and upstream graph as on the page; cached where available'},
     'traffic_history': {'serverId': 'required', 'unit': 'hour: last 48 hours | day (default): last 31 days | month: last 12 months, as on the page',
                         'start|end': 'optional inclusive Unix seconds filtering bucket start times within that unit window (not arbitrary older history)',
@@ -3272,13 +3314,16 @@ READ_CONTRACTS = {
 }
 # Every action's parameters and answers but the grouped contracts.
 CONTRACTS = {
+    'desktop': desktop_user.CONTRACT,
     'describe': {'action': 'optional: an action name (its contract only) or a topic (diagnostics, browser_all, commands, files, mesh_all, ddns, bench: their actions, with '
                            'the guide); without it the index of every action, the topics and the rules. topic is the same field'},
     'list': {'group|region|tag|state|updateState|needsUpdate|query|serverIds': 'optional filters (state: online|offline|..., needsUpdate: true for required/available/mismatch, '
                                                                                'query: case-insensitive match on name/IP/region/group/tags/id, serverIds: IDs or unique names)',
              'fields': 'optional field projection (list or comma-separated, supports dot paths like node.version, traffic.usedGB); id is always kept',
              'offset|limit': 'optional pagination (offset >= 0, limit 1..200); also engages automatically at 100+ servers with page {offset, returned, total, hasMore, nextOffset}',
-             'compact': 'optional true: lean summary rows (id, name, group, region, state, ip, cpuPct, memPct, diskPct, nodeVersion, updateState); fields wins when both are given',
+             'compact': 'optional true: lean summary rows (id, name, group, remark, region, state, ip, cpuPct, memPct, diskPct, nodeVersion, updateState); fields wins when both are given',
+             'remark': 'the owner\'s note on a server (shown when set), e.g. what it cannot be used for: read it before choosing a server for a task',
+             'client': 'associated OBd only: version/build last reported running, reportedAtMs, state, target, phase, pending, canPrepare',
              'node': 'version, build (first 12 of its sha256), source local|release|prerelease|dev|unknown, updateState current|required|available|'
                      'mismatch|ahead (required: missingFeatures, protocol or withdrawn version; ahead: the node is newer than the target), '
                      'downgrade true when the target is older than the node (never updated without update_node downgrade), target {version, source, build} (lifted to nodeTarget when shared)'},
@@ -3294,6 +3339,7 @@ CONTRACTS = {
                             'Never retried: a dropped connection or timeout gives effectState unknown, the command may still be running. '
                             'stdin is refused over SSH (ssh_fallback_stdin_unsupported)',
              'timeoutSeconds': '1..3600, default 120', 'cwd': 'optional', 'stdin': 'optional text',
+             'secrets': SECRETS_CONTRACT,
              'output': 'long stdout/stderr keep their start and end with "…（省略 N 字节）…" in between and truncated true; '
                        'outputNote says when the node had already cut it'},
     'list_dir': {'serverId': 'required', 'path': 'absolute directory; on Windows "/" lists the drives, then C:/dir'},
@@ -3316,7 +3362,7 @@ CONTRACTS = {
     'file_op_status': {'serverId': 'required', 'jobId': 'from file_op'},
     'job_start': {'serverId|serverIds|group|all': 'target server (ID or unique name) or batch targets (group/all pick online servers)',
                   'command': 'as in exec (bash -l / sh, Windows PowerShell), run in the background',
-                  'cwd': 'optional', 'stdin': 'optional text',
+                  'cwd': 'optional', 'stdin': 'optional text', 'secrets': SECRETS_CONTRACT,
                   'until': 'optional regex as in job_wait: after starting, wait in this same call until the output matches',
                   'waitSeconds': f'optional 0..{JOB_WAIT_MAX} (default 60 when until is given): wait until the output matches until, the job '
                                  f'ends or the time is up; 0 or neither parameter returns at once',
@@ -3356,6 +3402,9 @@ CONTRACTS = {
                          'explicit_jobs_required: list them with jobs first',
                  'returns': 'one job: {stopped, job}; jobs: stopped (count), total, results [{serverId, name, jobId, ok, stopped, job} | '
                             '{..., ok false, error}]'},
+    'update_client': {'serverId|serverIds|all': 'explicit server(s), or all=true for associated OBd installations including offline (max 50)',
+                      'check': 'true refreshes releases and only reports status. Otherwise prepare the selected signed core through the node (requires exec and client.core). No downgrade, runtime change, or restart.',
+                      'returns': 'items with serverId and phase: queued waits for this installation, staged/pending means next startup, not running. Only client.version/build in list/get reports actual use.'},
     'update_node': {'serverIds|all': 'install the controller\'s node build on nodes in updateState required|available|mismatch and not downgrade '
                                      '(versions in order dev < beta < rc < release, so a development node moves on to a later development '
                                      'build or release, never back); the node restarts and '
@@ -3453,7 +3502,8 @@ CONTRACTS = {
 RULES = ('Commands and writes act as root (Windows: SYSTEM) on real servers: run only what the task needs, prefer read-only inspection first. '
          'Check get.platform first: Windows runs PowerShell, Linux and macOS run bash (sh when there is no bash). '
          'Use job_start for anything longer than a few minutes or that must outlive this call (builds, downloads, servers), then job_wait. '
-         'Like Bash, nothing here asks the user: do what the user asked directly; ask first only for destructive or hard-to-reverse '
+         'Only desktop interactions have their own mandatory per-action human and on-device confirmations. Otherwise, like Bash, '
+         'do what the user asked directly; ask first only for destructive or hard-to-reverse '
          'effects the user has not authorized, such as deleting data, uninstalling a node or deleting a server. '
          'The interactive web terminal is for the user; use exec instead. '
          'effectState unknown means the command may still have run: check before repeating it. '
@@ -3465,6 +3515,7 @@ RULES = ('Commands and writes act as root (Windows: SYSTEM) on real servers: run
          'servers and instances (its allowServerChanges); the others answer automatic_mutation_forbidden.')
 # One line per action for describe's index.
 SUMMARIES = {
+    'desktop': 'desktop login info; one confirmed screenshot, text clipboard read/write, app launch, click or key press',
     'processes': 'top processes, sorted and limited', 'host_details': 'hardware, disks, mounts and interfaces',
     'addresses': 'network interfaces and addresses', 'ip_intel': 'IP intelligence and saved port results', 'ip_ports': 'last saved port scan, without scanning',
     'bgp': 'BGP prefix and upstream graph', 'traffic_history': 'hourly/daily/monthly traffic buckets', 'disk_history': 'partition usage history',
@@ -3482,6 +3533,7 @@ SUMMARIES = {
     'jobs': 'background jobs of one or many servers, filtered, with the conversation that started each',
     'job_status': 'one or many jobs with their output', 'job_wait': 'wait for one or many jobs to match their output or end',
     'job_stop': 'stop jobs named one by one', 'update_node': 'put the controller\'s node build on nodes',
+    'update_client': 'check or prepare signed OpenBear Desktop cores for associated devices; never restart',
     'edit': 'name and profile: group, tags, billing, traffic, access points', 'renew': 'advance the expiry by one billing cycle',
     'calibrate_traffic': 'set this period\'s used (or remaining) traffic to the provider\'s figure',
     'latency': 'latency and loss to the 三网 nodes and DNS each server measures', 'storage': 'how big the metrics file is and what it keeps',
@@ -3544,13 +3596,15 @@ def describe(topic=None):
     return {'ok': False, **unknown_action(topic, ACTIONS), 'topics': list(TOPICS)}
 
 
-def register_server_tools(registry, service):
-    tool = ServersTool(service)
+def register_server_tools(registry, service, secret_source=None):
+    tool = ServersTool(service, secret_source)
 
     async def handler(args):
         try:
             result = await tool.dispatch(args.get('action'), args.get('params', {}), current_tool_context())
             encoded = json.dumps(result, ensure_ascii=False)
+            if args.get('action') == 'desktop' and result.get('cancelled'):
+                return ToolOutcome(encoded, 'cancelled', 'not_started', business_success=False)
             if args.get('action') == 'add' and result.get('created') and result.get('ok') is False:
                 return ToolOutcome(encoded, 'failed', 'reported', business_success=False)
             # A transfer that may have committed leaves the whole call's effect unknown.
@@ -3578,6 +3632,7 @@ def register_server_tools(registry, service):
                  'and benchmarks (评测: IP quality, network, hardware and unlock tests run on a node, every report kept for comparison). '
                  'Server IDs or unique server names work wherever serverId/serverIds/src/dst/nodes are accepted. '
                  'Read actions cover processes, host details, addresses, IP intelligence/saved ports, BGP, traffic/disk history and latest route/unlock results. '
+                 'update_client prepares OBd for next startup on associated devices (serverId/serverIds/all, check=true only checks). '
                  'Browser updates are explicit: update_browser check=true only checks, otherwise updates latest Stable; restart=true permits closing running pages. '
                  'There is no dedicated action for the page\'s interactive terminal, process-kill button, active port/route/unlock rechecks, BGP force-refresh, '
                  'interactive network probes, or mesh layout/probe controls. Do not assume page/tool parity. '
@@ -3589,6 +3644,8 @@ def register_server_tools(registry, service):
                  'job_start takes until/waitSeconds to wait for a match or the end in the same call. '
                  'describe gives an index of every action with the rules; describe {action} gives one action\'s contract '
                  '(action=diagnostics, browser_all, commands, files, mesh_all, ddns or bench a group). Commands and file writes run as root (Windows: SYSTEM) on real servers; keep them to what the task '
-                 'needs. Like Bash it never asks the user itself: ask first only for destructive steps the user has not authorized. Main controller only.',
+                 'needs. desktop reports the signed-in user or requests one desktop action (screenshot, clipboard, open_app, click, key); '
+                 'interactions require a human turn, confirmation here and on the device. Do not bypass these gates via commands. '
+                 'Other actions, like Bash, do not ask: ask first only for destructive steps the user has not authorized. Main controller only.',
                  {'type': 'object', 'properties': {'action': {'type': 'string', 'enum': ACTIONS}, 'params': {'type': 'object'}}, 'required': ['action'], 'additionalProperties': False},
                  handler, visibility={'main'}, effect_scope='server')

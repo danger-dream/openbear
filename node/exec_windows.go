@@ -53,7 +53,15 @@ func encodeScript(script string) string {
 // powershellCommand runs script non-interactively; the returned cleanup
 // removes the script file when one was needed.
 func powershellCommand(script string) (*exec.Cmd, func(), error) {
-	args := []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text"}
+	return psCommand(script, false)
+}
+
+func psCommand(script string, desktopUser bool) (*exec.Cmd, func(), error) {
+	args := []string{"-NoLogo", "-NoProfile", "-NonInteractive"}
+	if !desktopUser {
+		args = append(args, "-ExecutionPolicy", "Bypass")
+	}
+	args = append(args, "-OutputFormat", "Text")
 	cleanup := func() {}
 	if encoded := encodeScript(script); len(encoded) <= encodedLimit {
 		args = append(args, "-EncodedCommand", encoded)
@@ -101,8 +109,12 @@ func killJob(pid int) (windows.Handle, error) {
 
 // Exec runs one PowerShell command in its own job object.
 func Exec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
+	return execWindows(ctx, raw, false)
+}
+
+func execWindows(ctx context.Context, raw json.RawMessage, desktopUser bool) (ExecResult, error) {
 	var p ExecParams
-	if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Command) == "" {
+	if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Command) == "" || !validEnv(p.Env) {
 		return ExecResult{}, errors.New("invalid_params")
 	}
 	timeout := p.Timeout
@@ -112,15 +124,18 @@ func Exec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
 	timeout = min(timeout, 3600)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
-	cmd, cleanup, err := powershellCommand(psPrologue + p.Command + psEpilogue)
+	cmd, cleanup, err := psCommand(psPrologue+p.Command+psEpilogue, desktopUser)
 	if err != nil {
 		return ExecResult{}, errors.New("start_failed")
 	}
 	defer cleanup()
+	cmd.Env = withEnv(cmd.Env, p.Env)
 	cmd.Dir = p.Cwd
 	cmd.Stdin = strings.NewReader(p.Stdin)
 	var stdout, stderr capped
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdout.mask, stderr.mask = newSecretMask(p.Env), newSecretMask(p.Env)
+	decoded := &clixmlWriter{out: &stderr}
+	cmd.Stdout, cmd.Stderr = &stdout, decoded
 	// Done when PowerShell is: what it left running in the background (start /b, Start-Process
 	// sharing the console) may hold the output pipes for as long as it lives, and keeps running
 	// once the job's handle closes (the job does not kill on close).
@@ -147,7 +162,10 @@ func Exec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
 		err = <-done
 		timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 	}
-	result := ExecResult{Stdout: stdout.String(), Stderr: plainErrors(stderr.String()), Truncated: stdout.truncated() || stderr.truncated(),
+	decoded.flush()
+	stdout.finish()
+	stderr.finish()
+	result := ExecResult{Stdout: stdout.String(), Stderr: stderr.String(), Truncated: stdout.truncated() || stderr.truncated(),
 		TimedOut: timedOut, DurationMs: time.Since(start).Milliseconds(), Shell: "powershell"}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {

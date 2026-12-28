@@ -1147,6 +1147,7 @@ func (m *Manager) tickLink(d *directState, now time.Time) {
 	p := d.link
 	if m.trackTick(p, now) && p.path.ID != "" && now.Sub(p.lastKick) >= m.cfg.Parameters.HandshakeGrace {
 		m.backend.Handshake(p.config.Peer, p.path)
+		m.backend.Warm(p.config.Peer, p.path)
 		p.lastKick = now
 	}
 	if p.preparing {
@@ -1527,6 +1528,7 @@ func (m *Manager) tickUpcoming(d *directState, now time.Time) {
 	p := d.upcoming
 	if m.trackTick(p, now) && p.path.ID != "" && now.Sub(p.lastKick) >= m.cfg.Parameters.HandshakeGrace {
 		m.backend.Handshake(p.config.Peer, p.path)
+		m.backend.Warm(p.config.Peer, p.path)
 		p.lastKick = now
 	}
 	if p.preparing {

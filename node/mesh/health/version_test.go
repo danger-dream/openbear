@@ -49,9 +49,7 @@ func lastSent(b *protoBackend) (message, bool) {
 	if len(b.sent) == 0 {
 		return message{}, false
 	}
-	var v message
-	json.Unmarshal(b.sent[len(b.sent)-1].raw, &v)
-	return v, true
+	return b.sent[len(b.sent)-1].read(), true
 }
 
 // A node of the next release, speaking 1..2, answers a node of this release

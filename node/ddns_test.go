@@ -614,27 +614,57 @@ func TestDDNSSTUNReadsTheMappedAddress(t *testing.T) {
 	ctx := context.Background()
 	silent := fakeSTUN(t, "udp4", "127.0.0.1:0", netip.AddrPort{})
 	server := fakeSTUN(t, "udp4", "127.0.0.1:0", netip.MustParseAddrPort("203.0.113.40:51000"))
-	addr, detail, err := ddnsSTUN(ctx, []string{silent, server}, false, "")
+	addr, detail, err := ddnsSTUN(ctx, []string{silent, server}, false, "", nil)
 	if err != nil || addr.String() != "203.0.113.40" || detail != server {
 		t.Fatalf("udp4: %v %q %v", addr, detail, err)
 	}
-	if _, _, err := ddnsSTUN(ctx, []string{silent}, false, ""); err == nil || err.Error() != "timeout" {
+	if _, _, err := ddnsSTUN(ctx, []string{silent}, false, "", nil); err == nil || err.Error() != "timeout" {
 		t.Fatalf("no answer: %v", err)
 	}
 	loop := fakeSTUN(t, "udp4", "127.0.0.1:0", netip.MustParseAddrPort("127.0.0.1:1"))
-	if _, _, err := ddnsSTUN(ctx, []string{loop}, false, ""); err == nil || err.Error() != "parse_error" {
+	if _, _, err := ddnsSTUN(ctx, []string{loop}, false, "", nil); err == nil || err.Error() != "parse_error" {
 		t.Fatalf("a loopback mapping is no address: %v", err)
+	}
+}
+
+func TestDDNSSTUNPassesOverAProxysExit(t *testing.T) {
+	shortSTUNRetries(t)
+	ctx := context.Background()
+	a := NewAgent(Config{}, nil)
+	a.ipv4, a.ipv4Proxy, a.ipAt = "198.51.100.10", "203.0.113.50", time.Now()
+	proxy := fakeSTUN(t, "udp4", "127.0.0.1:0", netip.MustParseAddrPort("203.0.113.50:48264"))
+	other := fakeSTUN(t, "udp4", "127.0.0.1:0", netip.MustParseAddrPort("203.0.113.60:30000"))
+	line := fakeSTUN(t, "udp4", "127.0.0.1:0", netip.MustParseAddrPort("198.51.100.10:51110"))
+	read := func(abroad bool, servers ...string) (string, string, error) {
+		return a.ddnsRead(ctx, ddnsSpec{family: "v4", method: "stun", stun: servers, abroad: abroad})
+	}
+	if v, detail, err := read(false, proxy, line); err != nil || v != "198.51.100.10" || detail != line {
+		t.Fatalf("the line after a proxy's exit: %q %q %v", v, detail, err)
+	}
+	// Looked up within ipRefreshCooldown: an unknown address is not looked up again.
+	if _, _, err := read(false, proxy, other); err == nil || err.Error() != "proxied" {
+		t.Fatalf("every answer through a proxy: %v", err)
+	}
+	if v, _, err := read(true, line, proxy); err != nil || v != "203.0.113.50" {
+		t.Fatalf("abroad, the exit services abroad see is the line: %q %v", v, err)
+	}
+	a.ipv4, a.ipv4Proxy = "", ""
+	if v, _, err := read(false, proxy); err != nil || v != "203.0.113.50" {
+		t.Fatalf("nothing known, any answer is taken: %q %v", v, err)
+	}
+	if v, _, err := NewAgent(Config{}, nil).ddnsRead(ctx, ddnsSpec{family: "v4", method: "stun", stun: []string{other}}); err != nil || v != "203.0.113.60" {
+		t.Fatalf("no lookup made yet: %q %v", v, err)
 	}
 }
 
 func TestDDNSSTUNOverIPv6(t *testing.T) {
 	shortSTUNRetries(t)
 	server := fakeSTUN(t, "udp6", "[::1]:0", netip.MustParseAddrPort("[2001:db8::40]:51000"))
-	if addr, _, err := ddnsSTUN(context.Background(), []string{server}, true, ""); err != nil || addr.String() != "2001:db8::40" {
+	if addr, _, err := ddnsSTUN(context.Background(), []string{server}, true, "", nil); err != nil || addr.String() != "2001:db8::40" {
 		t.Fatalf("udp6: %v %v", addr, err)
 	}
 	mapped4 := fakeSTUN(t, "udp6", "[::1]:0", netip.MustParseAddrPort("203.0.113.40:51000"))
-	if _, _, err := ddnsSTUN(context.Background(), []string{mapped4}, true, ""); err == nil || err.Error() != "parse_error" {
+	if _, _, err := ddnsSTUN(context.Background(), []string{mapped4}, true, "", nil); err == nil || err.Error() != "parse_error" {
 		t.Fatalf("an IPv4 mapping over udp6: %v", err)
 	}
 }
@@ -797,5 +827,24 @@ func TestDDNSOverASession(t *testing.T) {
 	}
 	if _, ok := probe["interfaces"].([]any); !ok {
 		t.Fatalf("probe interfaces: %v", probe)
+	}
+}
+
+func TestDDNSSTUNBoundInterfaceHasItsOwnExit(t *testing.T) {
+	if _, err := net.InterfaceByName("lo"); err != nil {
+		t.Skip("requires lo")
+	}
+	a := NewAgent(Config{}, nil)
+	a.ipv4, a.ipv4Proxy, a.ipAt = "198.51.100.10", "203.0.113.50", time.Now()
+	other := fakeSTUN(t, "udp4", "127.0.0.1:0", netip.MustParseAddrPort("203.0.113.60:30000"))
+	proxy := fakeSTUN(t, "udp4", "127.0.0.1:0", netip.MustParseAddrPort("203.0.113.50:30000"))
+	read := func(server string) (string, string, error) {
+		return a.ddnsRead(context.Background(), ddnsSpec{family: "v4", method: "stun", bindIface: "lo", stun: []string{server}})
+	}
+	if v, _, err := read(other); err != nil || v != "203.0.113.60" {
+		t.Fatalf("bound exit: %s %v", v, err)
+	}
+	if _, _, err := read(proxy); err == nil || err.Error() != "proxied" {
+		t.Fatalf("known proxy: %v", err)
 	}
 }

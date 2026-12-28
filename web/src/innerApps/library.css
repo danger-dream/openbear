@@ -1,0 +1,56 @@
+.ia-library, .ia-library-page {
+  display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0;
+}
+.ia-library {
+  position: relative; background: var(--ob-chat-bg); color: var(--ob-chat-text);
+  --library-gutter: max(24px, (100% - 1040px) / 2);
+}
+.ia-library-tools, .ia-entry, .ia-entry-open, .ia-library-tabs, .ia-library-search {
+  display: flex; align-items: center; min-width: 0;
+}
+.ia-library-tools { padding: 24px var(--library-gutter) 14px; gap: 12px; justify-content: space-between; }
+.ia-library-tabs { gap: 2px; }
+.ia-library-tabs button, .ia-library-list button {
+  display: inline-flex; justify-content: center; align-items: center; border: 0; border-radius: 7px;
+  font-size: var(--ob-size-control); line-height: 1.45; cursor: pointer; color: var(--ob-chat-subtle); background: none;
+}
+.ia-library-tabs button { padding: 7px 14px; white-space: nowrap; }
+.ia-library-tabs button[aria-pressed=true] { background: var(--ob-chat-selected); color: var(--ob-chat-text); font-weight: 600; }
+.ia-library-tabs button:not([aria-pressed=true]):hover { background: var(--ob-hover); }
+@media (prefers-reduced-motion: no-preference) {
+  .ia-library-tabs button, .ia-entry, .ia-entry button { transition: color .14s, background-color .14s; }
+}
+.ia-library-search { border-radius: 8px; color: var(--ob-chat-subtle); background: var(--ob-chat-bubble); gap: 7px; padding: 0 10px; width: min(40%, 260px); }
+.ia-library-search input { flex: 1; min-width: 0; background: none; border: none; outline: 0; padding: 7px 0; color: var(--ob-chat-text); font-size: var(--ob-size-control); }
+.ia-library-search:focus-within, .ia-library-page button:focus-visible { outline: 2px solid var(--ob-chat-subtle); outline-offset: 1px; }
+.ia-library-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--library-gutter) 80px; scrollbar-width: thin; }
+.ia-library-list > :is(p,[role=alert]) { text-align: center; padding: 56px 8px; font-size: var(--ob-size-body); color: var(--ob-chat-subtle); }
+.ia-library-list > [role=alert] { color: var(--ob-danger); }
+.ia-entry { border-bottom: 1px solid var(--ob-chat-line); }
+.ia-entry svg { flex: none; stroke-width: 1.7; }
+.ia-entry button { min-height: 34px; min-width: 34px; }
+.ia-entry .ia-entry-open { justify-content: flex-start; flex: 1; text-align: left; padding: 14px 10px 14px 4px; gap: 14px; min-width: 0; color: inherit; }
+.ia-entry-open span { flex: 1; min-width: 0; }
+.ia-entry-open strong, .ia-entry-open small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ia-entry-open strong { font-weight: 600; font-size: var(--ob-size-body); }
+.ia-entry-open small, .ia-entry-open time { font-size: var(--ob-size-caption); color: var(--ob-chat-subtle); }
+.ia-entry-open small { margin-top: 4px; }
+.ia-entry-open svg { color: var(--ob-chat-subtle); }
+.ia-entry .ia-star[aria-pressed=true], .ia-entry button:hover { color: var(--ob-chat-text); }
+.ia-entry button:disabled { cursor: default; }
+@media (hover:hover) {
+  .ia-entry:hover { background: var(--ob-chat-hover); }
+  .ia-entry button:not(.ia-entry-open):hover { background: var(--ob-chat-selected); }
+}
+@media (max-width:760px) {
+  .ia-library { --library-gutter: 14px; }
+  .ia-library-tools { flex-direction: column; align-items: stretch; gap: 10px; padding-block: 10px 4px; }
+  .ia-library-tabs button { flex: 1; min-height: 40px; padding-inline: 5px; }
+  .ia-library-search { width: auto; }
+  .ia-library-search input { font-size: 16px; }
+  .ia-library-search input::placeholder { font-size: var(--ob-size-body); }
+  .ia-entry button { min-height: 44px; min-width: 44px; }
+  .ia-entry .ia-entry-open { display: grid; grid-template-columns: auto minmax(0,1fr); padding: 12px 4px; gap: 3px 10px; }
+  .ia-entry-open time { grid-column: 2; font-size: var(--ob-size-caption); }
+  .ia-entry-open svg { align-self: start; margin-top: 2px; }
+}

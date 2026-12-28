@@ -1,10 +1,11 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
+import { Plus, X } from '@lucide/vue';
 import { ElMessage } from 'element-plus';
-import { Close } from '@element-plus/icons-vue';
 import { Api } from '../api.js';
 import { ok, relativeTime } from '../instances/instanceHelpers.js';
 import { bytes, errorText, MESH_ACCESS_ID, meshAccessReason, noAutofill, safeError } from './serverHelpers.js';
+import NodePackages from './NodePackages.vue';
 import LatencyLibrary from './LatencyLibrary.vue';
 
 const props = defineProps({settings: {type: Object, required: true}, items: {type: Array, default: () => []}, build: {type: Object, default: () => ({})}});
@@ -16,7 +17,14 @@ const form = reactive({points: (props.settings.accessPoints || []).map(p => ({..
   unlock: props.settings.checks?.unlock !== false, route: props.settings.checks?.route !== false, ipcheck: props.settings.checks?.ipcheck !== false,
   ipcheckDays: props.settings.ipcheckDays || 7,
   minuteDays: props.settings.retention?.minuteDays ?? 31, hourDays: props.settings.retention?.hourDays ?? 400,
-  latency: latencyForm(props.settings.latency), httpbl: '', httpblDrop: false});
+  latency: latencyForm(props.settings.latency), httpbl: '', httpblDrop: false,
+  stun: (props.settings.stun || []).map(s => s.replace(/^stun:/, '')).join(', ')});
+const meshStun = computed(() => props.settings.meshStun || []);
+const stunHint = computed(() => {
+  const use = '远程桌面和动态域名优先使用组网里的「穿透服务」。没有可用节点时才用这里的地址，留空使用 Cloudflare 和 Google 的公共服务。';
+  if (meshStun.value.length) return `${use}当前节点：${meshStun.value.map(s => s.replace(/^stun:/, '')).join('、')}。`;
+  return `${use}多个地址用逗号分隔，最多 4 个，例如 stun.example.com:3478。`;
+});
 // IP 情报's credentials: the http:BL key is kept in the vault (shown only as kept), Radar reads with a 动态域名 account.
 const intel = computed(() => props.settings.ipIntel || {httpbl: false, cloudflare: ''});
 const httpblKey = () => form.httpbl.trim() ? {ipIntel: {httpblKey: form.httpbl.trim()}} : form.httpblDrop ? {ipIntel: {httpblKey: ''}} : {};
@@ -84,6 +92,7 @@ const release = ref(props.build);
 const releaseLine = computed(() => {
   const r = release.value || {};
   if (!r.available) return '暂时没有可用的节点版本';
+  if (r.imported) return `${r.version}（离线导入）`;
   return r.source === 'local' ? `${r.version}（本地构建）` : `${r.version}（GitHub${r.prerelease ? '，含测试版' : ''}）`;
 });
 const releaseNote = computed(() => {
@@ -166,10 +175,11 @@ async function save() {
   try {
     const interval = Number(form.latency.intervalS);
     if (!Number.isInteger(interval) || interval < 3 || interval > 600) { tab.value = 'latency'; error.value = '探测间隔应为 3–600 秒的整数。'; return; }
+    const stun = form.stun.split(/[\s,，]+/).map(s => s.trim()).filter(Boolean);
     const result = ok(await Api.saveServerSettings({accessPoints: points, defaultAccess: form.defaultAccess, timezone: form.timezone.trim(), reminders: {
       enabled: form.enabled, time: form.time, expiryDays: form.expiryDays, trafficPercents: form.trafficPercents, autoRenew: form.autoRenew},
       checks: {unlock: form.unlock, route: form.route, ipcheck: form.ipcheck}, ipcheckDays: form.ipcheckDays, retention: {minuteDays: form.minuteDays, hourDays: form.hourDays},
-      latency: {...form.latency, intervalS: interval}, ...httpblKey()})).settings;
+      latency: {...form.latency, intervalS: interval}, stun, ...httpblKey()})).settings;
     if (remoteOnline.value && addressesChanged(result)) moved.value = result;
     else emit('saved', result);
   } catch (e) { error.value = safeError(e); }
@@ -249,7 +259,7 @@ onMounted(load);
             <small class="instance-muted">{{ mesh.available ? '组网成员可以把它选作首选或备用，经组网连回主控；不能设为默认。' : `${meshReason}，组网成员暂时不能选它。` }}</small>
           </div>
         </div>
-        <button type="button" class="ix-text-button ap-add" :disabled="form.points.length >= 10" @click="addPoint">＋ 添加接入点</button>
+        <button type="button" class="ix-text-button ap-add" :disabled="form.points.length >= 10" @click="addPoint"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />添加接入点</button>
       </section>
       <section v-show="tab === 'access'" class="sv-set-block" aria-labelledby="sv-set-general">
         <header class="sv-set-head"><h3 id="sv-set-general">节点与时区</h3></header>
@@ -260,10 +270,14 @@ onMounted(load);
             </div>
             <small>{{ releaseNote }}</small>
             <small v-if="switchesNote" data-node-switches>{{ switchesNote }}</small>
+            <NodePackages v-if="release?.offlinePackages" :release="release" @imported="release = $event; emit('checked')" />
           </div>
         </div>
         <div class="ob-field"><span>时区</span>
           <div class="ob-ctl"><input v-model="form.timezone" v-bind="noAutofill" class="mono" aria-label="时区" /><small>流量周期和提醒时间都按这个时区计算，例如 Asia/Shanghai。</small></div>
+        </div>
+        <div class="ob-field"><span>备用 STUN</span>
+          <div class="ob-ctl"><input v-model="form.stun" v-bind="noAutofill" class="mono" placeholder="留空自动选择" aria-label="STUN 服务器" /><small>{{ stunHint }}</small></div>
         </div>
       </section>
       <section v-show="tab === 'checks'" class="sv-set-block sv-set-lead" aria-labelledby="sv-set-checks" data-checks>
@@ -304,13 +318,13 @@ onMounted(load);
           <div class="ob-field"><span>提醒时间</span><div class="ob-inline"><input v-bind="noAutofill" v-model="form.time" type="time" class="sv-time" aria-label="每天提醒时间" required /><small>每天这个时间检查到期；流量随时检查</small></div></div>
           <div class="ob-field"><span>到期前</span>
             <div class="sv-chips-edit">
-              <span v-for="v in form.expiryDays" :key="v" class="sv-chip">{{ v === 0 ? '当天' : `${v} 天` }}<button type="button" :aria-label="`删除 ${v} 天`" @click="remove('expiryDays', v)"><el-icon><Close /></el-icon></button></span>
+              <span v-for="v in form.expiryDays" :key="v" class="sv-chip">{{ v === 0 ? '当天' : `${v} 天` }}<button type="button" :aria-label="`删除 ${v} 天`" @click="remove('expiryDays', v)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
               <input v-bind="noAutofill" v-model="drafts.expiryDays" type="number" inputmode="numeric" min="0" max="90" placeholder="添加天数" aria-label="添加到期提醒天数" @keydown.enter.prevent="add('expiryDays', 0, 90)" @blur="add('expiryDays', 0, 90)" />
             </div>
           </div>
           <div class="ob-field"><span>流量用到</span>
             <div class="sv-chips-edit">
-              <span v-for="v in form.trafficPercents" :key="v" class="sv-chip">{{ v }}%<button type="button" :aria-label="`删除 ${v}%`" @click="remove('trafficPercents', v)"><el-icon><Close /></el-icon></button></span>
+              <span v-for="v in form.trafficPercents" :key="v" class="sv-chip">{{ v }}%<button type="button" :aria-label="`删除 ${v}%`" @click="remove('trafficPercents', v)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
               <input v-bind="noAutofill" v-model="drafts.trafficPercents" type="number" inputmode="numeric" min="1" max="100" placeholder="添加百分比" aria-label="添加流量提醒百分比" @keydown.enter.prevent="add('trafficPercents', 1, 100)" @blur="add('trafficPercents', 1, 100)" />
             </div>
           </div>

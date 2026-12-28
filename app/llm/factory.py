@@ -19,12 +19,12 @@ _BACKEND_CLS = {
 
 
 class BackendFactory:
-    """缓存 (base_url, api_key, protocol) → backend 实例。"""
+    """缓存 (base_url, api_key, protocol, inputs) → backend 实例。"""
 
     def __init__(self, models: ModelsConfig, client: HTTPClient) -> None:
         self._models = models
         self._client = client
-        self._cache: dict[tuple[str, str, str], LLMBackend] = {}
+        self._cache: dict[tuple[str, str, str, frozenset[str]], LLMBackend] = {}
 
     def backend_for(self, fullname: str) -> tuple[LLMBackend, str, int]:
         """模型全名 → (backend, model_id, max_tokens)。"""
@@ -32,13 +32,15 @@ class BackendFactory:
         if r is None:
             raise OpenBearLLMError(f"模型不存在: {fullname}")
         prov, model = r
-        key = (prov.base_url, prov.api_key, prov.protocol)
+        inputs = frozenset(model.input)
+        key = (prov.base_url, prov.api_key, prov.protocol, inputs)
         backend = self._cache.get(key)
         if backend is None:
             cls = _BACKEND_CLS.get(prov.protocol)
             if cls is None:
                 raise OpenBearLLMError(f"未知协议: {prov.protocol}")
             backend = cls(self._client, prov.base_url, prov.api_key)
+            backend.input_modalities = inputs
             self._cache[key] = backend
             log.info("构造 backend", 协议=prov.protocol, 地址=prov.base_url)
         return backend, model.id, model.max_tokens

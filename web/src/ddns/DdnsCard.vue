@@ -45,7 +45,7 @@ onBeforeUnmount(() => { alive = false; clearTimeout(timer); });
           <span class="dd-type">{{ r.type }}</span>
           <span class="dd-card-value mono ix-ellipsis">{{ backup(r) ? '备用 · ' : '' }}{{ currentValue(r) }}</span>
           <span class="ix-pill" :data-tone="stateTone(r.state)">{{ r.stateText || r.state }}</span>
-          <ChevronRight :size="14" class="dd-card-go" aria-hidden="true" />
+          <ChevronRight class="ob-action-icon dd-card-go" aria-hidden="true" />
         </button>
       </li>
     </ul>

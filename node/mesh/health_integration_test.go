@@ -1,9 +1,11 @@
 package mesh
 
 import (
+	"net/netip"
 	"openbear/node/mesh/health"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -161,8 +163,11 @@ func TestHealthRealDataAndRelayRecovery(t *testing.T) {
 	})
 	stopped := time.Now()
 	nodes["A"].bind.Close()
+	// Z records the new owner a moment before its peers carry M to it: a
+	// packet sent in between still goes to A.
 	healthWait(t, 8*time.Second, func() bool {
-		return nodes["M"].status().Entry != nil && nodes["M"].status().Entry.Relay == "B" && nodes["Z"].status().Owners["M"].Relay == "B"
+		return nodes["M"].status().Entry != nil && nodes["M"].status().Entry.Relay == "B" && nodes["Z"].status().Owners["M"].Relay == "B" &&
+			slices.ContainsFunc(allowedOf(nodes["Z"], "B"), func(p netip.Prefix) bool { return p.Contains(l.addr("M")) })
 	})
 	for _, pair := range [][2]string{{"M", "N"}, {"N", "M"}, {"Z", "M"}} {
 		send(nodes[pair[0]], packet(l.addr(pair[0]), l.addr(pair[1]), 1, 64, 0, 0, false, icmp(8, 51, nil)))

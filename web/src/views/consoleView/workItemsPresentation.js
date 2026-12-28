@@ -184,4 +184,3 @@ export function isWorkItemMutationFrame(frame, operation = null) {
 	const action = String(args.action || "").trim().toLowerCase();
 	return action !== "list" && action !== "get";
 }
-

@@ -223,6 +223,7 @@ def command(test, opts, out_dir):
         entry = {'ipcheck': 'ip.sh', 'netcheck': 'net.sh', 'netroute': 'net.sh', 'tcpquality': 'runTcpQuality-core.sh', 'hwcheck': 'hardware.sh'}[test]
         run = f'bash "$OB_BENCH_DIR/{entry}" {args}'
     return (f'export OB_BENCH_DIR={shlex.quote(base)} OB_BENCH_OUT={shlex.quote(out_dir)} TERM=xterm-256color LANG=C.UTF-8; '
+            'unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; '
             'export PATH="$OB_BENCH_DIR/bin:$PATH"; '
             f'find {NODE_ROOT}/runs -mindepth 1 -maxdepth 1 -mtime +0 -exec rm -rf {{}} + 2>/dev/null; '
             f'cd "$OB_BENCH_DIR" && sha256sum -c {LISTING} >/dev/null 2>&1 || '
@@ -233,6 +234,7 @@ def command(test, opts, out_dir):
 def unlock_command():
     """The full unlock check's (unlock_full.py): Service Unlock's program with its JSON on stdout, after
     the same check of the package's files as a job's."""
-    return (f'cd {shlex.quote(package_dir("unlock"))} && sha256sum -c {LISTING} >/dev/null 2>&1 || '
+    return ('unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; '
+            f'cd {shlex.quote(package_dir("unlock"))} && sha256sum -c {LISTING} >/dev/null 2>&1 || '
             f'{{ echo "评测包文件校验失败，下次运行时重新推送" >&2; exit {CHECKSUM_FAILED}; }}; '
             'exec ./bin/service-unlock --json')

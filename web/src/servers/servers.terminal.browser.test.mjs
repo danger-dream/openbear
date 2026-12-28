@@ -160,4 +160,48 @@ test('servers page layout: terminal with docked files and the Monaco editor', {s
     await h.close();
   });
 
+  await t.test('desktop terminal: Chinese IME phrase and character commits never repeat earlier characters', {timeout: 120000}, async t => {
+    const h = await setup(t);
+    await h.page.locator('.pb-card').filter({hasText: 'Edge-SG.Game'}).locator('.pb-icon').click();
+    await h.page.locator('.tw-tab .tw-status[data-status=open]').waitFor();
+    await h.page.locator('.tw-terminal').click();
+    await h.page.evaluate(() => {
+      window.__imeSent = [];
+      const orig = WebSocket.prototype.send;
+      WebSocket.prototype.send = function(data) {
+        if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
+          window.__imeSent.push(new TextDecoder().decode(new Uint8Array(data)));
+        }
+        return orig.apply(this, arguments);
+      };
+    });
+    const cdp = await h.page.context().newCDPSession(h.page);
+    for (const [pinyin, text] of [['haode', '好的'], [',', '，'], ['qingbangwo', '请帮我'], ['kankanba', '看看吧'], ['.', '。']]) {
+      if (pinyin === ',' || pinyin === '.') {
+        await cdp.send('Input.insertText', {text});
+      } else {
+        await cdp.send('Input.imeSetComposition', {text: pinyin, selectionStart: pinyin.length, selectionEnd: pinyin.length});
+        await cdp.send('Input.imeSetComposition', {text, selectionStart: text.length, selectionEnd: text.length});
+        await cdp.send('Input.insertText', {text});
+      }
+      await new Promise(r => setTimeout(r, 25));
+    }
+    assert.equal(await h.page.evaluate(() => window.__imeSent.join('')), '好的，请帮我看看吧。');
+    assert.equal(await h.page.evaluate(() => document.querySelector('.xterm-helper-textarea')?.value), '');
+
+    // Back-to-back character commits with zero pause also keep exact order and characters.
+    await h.page.evaluate(() => { window.__imeSent = []; });
+    for (const [pinyin, text] of [['hao', '好'], ['de', '的'], [',', '，'], ['qing', '请'], ['bang', '帮'], ['wo', '我'], ['kan', '看'], ['kan', '看'], ['ba', '吧'], ['.', '。']]) {
+      if (pinyin === ',' || pinyin === '.') {
+        await cdp.send('Input.insertText', {text});
+      } else {
+        await cdp.send('Input.imeSetComposition', {text: pinyin, selectionStart: pinyin.length, selectionEnd: pinyin.length});
+        await cdp.send('Input.insertText', {text});
+      }
+    }
+    await h.page.waitForFunction(() => window.__imeSent.join('') === '好的，请帮我看看吧。');
+    assert.equal(await h.page.evaluate(() => document.querySelector('.xterm-helper-textarea')?.value), '');
+    await h.close();
+  });
+
 });

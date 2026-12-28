@@ -531,7 +531,7 @@ onBeforeUnmount(() => {
 
 <template>
   <template v-if="enabled">
-    <!-- PC 右侧浮动栏入口（与任务面板、搜索、任务记忆同列对齐） -->
+    <!-- 桌面头部便签入口 -->
     <div
       class="notes-entry-wrap"
       @mouseenter="onTriggerEnter"
@@ -1061,15 +1061,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* PC 右侧浮动栏图标（位于任务图标正上方一格，保持 30x30 与中性边框契约） */
-.notes-entry-wrap {
-  position: fixed;
-  top: calc(var(--console-float-rail-top, calc(48% - 3.25rem)) - 4 * (var(--console-float-control-size, 30px) + var(--console-float-control-gap, 8px)));
-  right: var(--console-float-rail-right, 1rem);
-  z-index: 32;
-  pointer-events: auto;
-  transition: right .24s cubic-bezier(.22, 1, .36, 1);
-}
+.notes-entry-wrap { position: relative; }
 .notes-entry {
   position: relative;
   display: grid;
@@ -1078,8 +1070,8 @@ onBeforeUnmount(() => {
   place-items: center;
   border: 1px solid transparent;
   border-radius: 7px;
-  background: var(--ob-chat-bg);
-  color: var(--ob-chat-subtle);
+  background: transparent;
+  color: var(--ob-text-subtle);
   cursor: pointer;
   transition: border-color .15s ease, background .15s ease, color .15s ease;
 }
@@ -1126,8 +1118,8 @@ onBeforeUnmount(() => {
 /* PC 轻量悬浮便签面板：纯净中性毛玻璃质感 */
 .notes-sticky-popover {
   position: fixed;
-  top: max(74px, calc(48% - 13.5rem));
-  right: calc(var(--console-float-rail-right, 1.15rem) + var(--console-float-control-size, 30px) + 10px);
+  top: 58px;
+  right: 32px;
   z-index: 1800;
   display: flex;
   flex-direction: column;
@@ -1202,7 +1194,7 @@ html.dark .notes-sticky-popover {
 .notes-seg button.active {
   background: var(--ob-surface);
   color: var(--ob-text-strong);
-  font-weight: 550;
+  font-weight: 600;
   box-shadow: var(--ob-shadow-panel);
 }
 .notes-seg small {

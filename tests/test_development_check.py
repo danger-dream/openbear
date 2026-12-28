@@ -108,14 +108,15 @@ def test_a_full_round_continues_where_the_last_run_stopped_and_ends_with_the_who
     assert not carried and plan.python and len(plan.web) == 3
     py = check.Lane('python', passed=6700, skipped=15, total=6715, failures=[check.Failure('py', 't::x', 't::x', 'boom', 'tests/t.py', 'flaky')])
     web = check.Lane('web', complete=False, left=2, passed=3, units={'web/src/a.test.mjs'})
-    lanes = {'python': py, 'go:node': check.Lane('go:node', passed=1083), 'go:gateway': check.Lane('go:gateway', passed=94), 'web': web}
+    lanes = {'python': py, 'web': web}
+    lanes.update({f'go:{m}': check.Lane(f'go:{m}', passed=94) for m in check.GO_MODULES})
     check.keep_round(state, round_, lanes)
     assert state[check.FULL_ROUND]['content'] == check.content_key(current)
 
     # Second run on the same content: only the two frontend files left.
     plan = _full_plan(tests)
     round_, carried = check.resume_full(plan, state, current)
-    assert not plan.python and plan.go == {'node': [], 'gateway': []}
+    assert not plan.python and plan.go == {m: [] for m in check.GO_MODULES}
     assert sorted(plan.web) == ['web/src/b.test.mjs', 'web/src/c.test.mjs'] and plan.full_done == 1
     assert carried['python'].failures[0].verdict == 'flaky' and carried['python'].total == 6715
     now = check.Lane('web', passed=5, units={'web/src/b.test.mjs', 'web/src/c.test.mjs'})
@@ -136,6 +137,54 @@ def test_a_full_round_is_dropped_when_the_files_change():
     plan = _full_plan(['web/src/a.test.mjs'])
     _, carried = check.resume_full(plan, state, {'app/a.py': '2'})
     assert not carried and plan.python and plan.web
+
+
+@pytest.fixture
+def baseline(tmp_path, monkeypatch):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    check.git('init', '-q', cwd=repo)
+    (repo / 'test_case.py').write_text('def test_old(): assert False\ndef test_pass(): pass\n')
+    check.git('add', 'test_case.py', cwd=repo)
+    check.git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'baseline', cwd=repo)
+    git = check.git
+    monkeypatch.setattr(check, 'git', lambda *args: git(*args, cwd=repo))
+    monkeypatch.setattr(check, 'ROOT', repo)
+    monkeypatch.setattr(check, 'WEB', repo / 'web')
+
+    def compare(*names):
+        failures = [check.Failure('py', f'test_case.py::{name}', name, '', 'test_case.py') for name in names]
+        note = check.compare_with_head([check.Lane('python', failures=failures)], 'HEAD', tmp_path, time.monotonic() + 60)
+        assert git('worktree', 'list', '--porcelain', cwd=repo).count('worktree ') == 1
+        return note, [f.verdict for f in failures]
+    return compare
+
+
+def test_baseline_retries_only_tests_that_exist(baseline, monkeypatch):
+    run, calls = check.run, []
+
+    def bounded(cmd, *args):
+        calls.append([arg for arg in cmd if arg.startswith('test_case.py::')])
+        assert len(calls) <= 2, 'repeated pytest without removing missing tests'
+        return run(cmd, *args)
+
+    monkeypatch.setattr(check, 'run', bounded)
+    assert baseline('test_added', 'test_old', 'test_pass') == ('', ['absent', 'old', 'new'])
+    assert calls[1] == ['test_case.py::test_old', 'test_case.py::test_pass']
+
+
+def test_baseline_stops_on_unmatched_error_without_losing_known_results(baseline, monkeypatch):
+    errors = iter(['test_case.py::test_added[with spaces]', 'unrelated.py::test_unknown'])
+
+    def run(cmd, tree, env, log, deadline):
+        with log.open('a') as out:
+            print('ERROR: not found:', next(errors), file=out)
+        return 4
+
+    monkeypatch.setattr(check, 'run', run)
+    note, verdicts = baseline('test_added[with spaces]', 'test_old')
+    assert verdicts == ['absent', '']
+    assert 'pytest' in note and '未匹配' in note
 
 
 def test_failures_judged_by_an_earlier_run_are_not_run_again(monkeypatch, tmp_path):

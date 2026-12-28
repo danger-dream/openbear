@@ -24,7 +24,9 @@ from app.llm.client import HTTPClient
 from app.llm.error_payloads import error_event, read_error
 from app.llm.events import StreamEvent, ToolCall, Usage
 from app.llm.image_limits import prepare_image_payload
-from app.llm.multimodal import text_from_content, to_openai_chat_content
+from app.llm.image_work import has_images, run_image_work
+from app.llm.multimodal import for_model_media, text_from_content, to_openai_chat_content
+from app.llm.tool_arguments import safe_tool_arguments_json
 from app.llm.tool_input import ToolInputTracker
 from app.logging import get_logger
 from app.models.thinking import api_effort, normalize_think_level
@@ -62,7 +64,7 @@ def _to_chat_messages(messages: list[Message], system: str, model: str = "") -> 
                     {
                         "id": tc.id or f"call_{i}",
                         "type": "function",
-                        "function": {"name": tc.name, "arguments": tc.arguments or "{}"},
+                        "function": {"name": tc.name, "arguments": safe_tool_arguments_json(tc.arguments)},
                     }
                     for i, tc in enumerate(m["tool_calls"])
                 ],
@@ -145,6 +147,7 @@ class OpenAIChatBackend(LLMBackend):
         stream: bool = True,
         **opts: Any,
     ) -> dict[str, Any]:
+        messages = for_model_media(messages, self, model)
         payload: dict[str, Any] = {
             "model": model,
             "messages": _to_chat_messages(messages, system, model),
@@ -183,8 +186,8 @@ class OpenAIChatBackend(LLMBackend):
     ) -> AsyncIterator[StreamEvent]:
         sid = opts.get("session_id")
         _, fast_headers = fast_request_parts(opts.get("fast_request"))
-        payload = self.build_payload(
-            messages,
+        payload = await run_image_work(
+            has_images(messages), self.build_payload, messages,
             model=model,
             system=system,
             tools=tools,
@@ -286,8 +289,8 @@ class OpenAIChatBackend(LLMBackend):
     ) -> AgentResult:
         sid = opts.get("session_id")
         _, fast_headers = fast_request_parts(opts.get("fast_request"))
-        payload = self.build_payload(
-            messages,
+        payload = await run_image_work(
+            has_images(messages), self.build_payload, messages,
             model=model,
             system=system,
             tools=tools,

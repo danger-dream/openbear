@@ -359,6 +359,22 @@ def test_matrix_collection_and_skip_contract():
             runner.matrix_contract(values)
 
 
+def test_node_browser_live_skip_requires_the_exact_case_reason_and_a_passing_browser():
+    browser = {"id": "tests.test_node_browser::test_browser_tool_drives_a_node_browser", "status": "passed"}
+    live = {"id": "tests.test_node_browser::test_node_starts_its_own_browser_as_an_unprivileged_account",
+            "status": "skipped", "skipReason": "需 --run-live"}
+
+    def matrix(*cases):
+        return {name: {"ok": True, "testCases": list(cases)} for name in runner.TEST_STAGES}
+
+    assert runner.matrix_contract(matrix(live, browser))["ok"]
+    for cases in ((live,), (live, {**browser, "status": "skipped", "skipReason": "needs Chrome"}),
+                  ({**live, "id": live["id"] + "_other"}, browser),
+                  ({**live, "skipReason": "需 --run-live: another reason"}, browser)):
+        with pytest.raises(ReleaseError, match="Unexpected conditional skip"):
+            runner.matrix_contract(matrix(*cases))
+
+
 def test_every_unexpected_skip_is_reported_in_one_run():
     cases = [{"id": "tests.test_gateway_update::test_new", "status": "skipped", "skipReason": "gateway unreachable"},
              {"id": "tests.test_instance_hardening::test_new", "status": "skipped", "skipReason": "port busy"},

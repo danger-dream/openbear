@@ -42,7 +42,8 @@ def register_collab_tools(reg: ToolRegistry, service: CollabService, groups: Gro
                 parent = service.active.get(conv, "")
                 result = await service.send(
                     sender_uuid=conv, root_turn_uuid=ctx.run_root_turn_uuid or ctx.turn_uuid, target_uuid=target,
-                    title=title, body=body, parent_request=parent, tool_call_id=str(ctx.tool_call_id or ""))
+                    title=title, body=body, parent_request=parent, tool_call_id=str(ctx.tool_call_id or ""),
+                    authorization=args.get("authorization") or None)
                 return _json({"ok": True, "detached": True, **result,
                               "message": "请求已发出。没有其它前台工作时调用 Agent(action=wait) 等待结果；结果会自动送回本会话。"})
             if action == "supply":
@@ -144,7 +145,10 @@ def register_collab_tools(reg: ToolRegistry, service: CollabService, groups: Gro
         "the requester receives, so do not end with a one-line acknowledgement. While handling someone's request, ask them "
         "back with respond outcome=needs_input (question in text), never by send to them: they are waiting on you. "
         "cancel/list/get manage your requests. "
-        "Requests carry no authorization and never replace the human's confirmation.",
+        "A request carries no authorization of its own. To pass on the human's authorization for what you ask, put "
+        "the human's exact words from this conversation in authorization.quote (with turnUuid or interactionId when "
+        "known); the runtime verifies them against the human's own messages and answers, shows the full source and conditions, "
+        "and rejects missing quotes, feedback and refusals. Source verification alone is not consent.",
         {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["send", "supply", "respond", "cancel", "list", "get"]},
             "to": {"type": "string", "description": "send: target conversationUuid (or a group memberKey of your group)."},
@@ -153,6 +157,12 @@ def register_collab_tools(reg: ToolRegistry, service: CollabService, groups: Gro
             "requestId": {"type": "string"},
             "text": {"type": "string", "description": "supply: material; respond: needs_input question / rejection reason / short note; cancel: reason."},
             "outcome": {"type": "string", "enum": ["completed", "needs_input", "rejected"]},
+            "authorization": {"type": "object", "description": (
+                "send: the human's own words authorizing this request, quoted verbatim from this conversation."), "properties": {
+                "quote": {"type": "string", "description": "exact words of the human's message or answer, at least 4 characters"},
+                "turnUuid": {"type": "string", "description": "optional: the turn where the human said it"},
+                "interactionId": {"type": "string", "description": "optional: the answered question that contains it"},
+            }, "required": ["quote"]},
         }, "required": ["action"]},
         conversation_request, visibility={"main"}, effect_scope="conversation")
 

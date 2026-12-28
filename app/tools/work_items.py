@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from app.conversation_files.capture import protect_evidence
 from app.logging import get_logger
 from app.tools.base import ToolRegistry, current_tool_context
 from app.tools.file_state import normalize_path
@@ -252,6 +253,7 @@ class WorkItemTool:
         if action == "note":
             number = normalize_number(args.get("number"))
             files = normalize_evidence(args.get("evidence"))
+            protect_evidence(files)
             await dao.note(conversation_uuid, actor, number, kind=str(args.get("kind") or "note"),
                            summary=str(args.get("summary") or ""), files=files)
             await self._publish(ctx, conversation_uuid, [number], "note")
@@ -358,6 +360,7 @@ class WorkItemTool:
                                        else "if it is already done, record that with note"))
         evidence = normalize_evidence(merged.get("evidence"))
         if action == "complete" and evidence:
+            protect_evidence(evidence)
             evidence = await snapshot_diffs(evidence)
         item = await dao.transition(conversation_uuid, actor, number, action, summary=str(merged.get("summary") or ""),
                                     reason=str(merged.get("reason") or ""), evidence=evidence, source=source,

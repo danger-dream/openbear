@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -207,5 +208,59 @@ func TestNothingIsTakenFromANodeWithoutAKey(t *testing.T) {
 	}
 	if _, err := ow.accept("R", sn(Notice{Member: "M", Owner: "R", Seq: 1, Refresh: 1, Generation: 1, LeaseMs: 30000}), time.Now()); !errors.Is(err, errSignature) {
 		t.Fatalf("a notice for M, whose key the config lacks: %v", err)
+	}
+}
+
+// Removing a member (or its owner relay) cleans up its stored ownership claim
+// as an authorization change without counting it as an invalid signature.
+func TestRemovedMemberClaimNotCountedAsInvalidSignature(t *testing.T) {
+	var events []string
+	cfg1 := withKeys(Config{
+		Network: "n", Self: "R1", Role: "relay", Revision: 1, Parameters: Defaults(),
+		Nodes: []Node{
+			{ID: "R1", Role: "relay"},
+			{ID: "R2", Role: "relay"},
+			{ID: "M1", Role: "member", Relays: []string{"R1", "R2"}},
+		},
+		Links: []Link{{Peer: "R2"}},
+	})
+	m, err := New(t.TempDir(), cfg1, &policyBackend{}, Hooks{
+		Event: func(k, d string) { events = append(events, k+" "+d) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+
+	now := time.Now()
+	if _, err := m.owners.accept("R2", sn(Notice{Member: "M1", Owner: "R2", Seq: 1, Refresh: 1, Generation: 1, LeaseMs: 60000}), now); err != nil {
+		t.Fatal(err)
+	}
+	if owner, ok := m.owners.owner("M1", now); !ok || owner != "R2" {
+		t.Fatalf("before removal: owner=%q ok=%v", owner, ok)
+	}
+	events = nil
+
+	cfg2 := withKeys(Config{
+		Network: "n", Self: "R1", Role: "relay", Revision: 2, Parameters: Defaults(),
+		Nodes: []Node{
+			{ID: "R1", Role: "relay"},
+			{ID: "R2", Role: "relay"},
+		},
+		Links: []Link{{Peer: "R2"}},
+	})
+	if err := m.configure(cfg2); err != nil {
+		t.Fatal(err)
+	}
+	if m.claimsExpired != 0 {
+		t.Fatalf("removed member counted as claimsExpired=%d, want 0", m.claimsExpired)
+	}
+	if _, ok := m.owners.owner("M1", now); ok {
+		t.Fatal("removed member still has an active owner")
+	}
+	for _, ev := range events {
+		if strings.HasPrefix(ev, "owner.claim_expired") {
+			t.Fatalf("unexpected misleading event on member removal: %v", events)
+		}
 	}
 }

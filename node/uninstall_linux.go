@@ -3,6 +3,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -65,6 +66,12 @@ func systemctl(args ...string) { exec.Command("systemctl", args...).Run() }
 // controller-requested uninstall outside the service only removes the config
 // it ran with.
 func Uninstall(configPath string, fromCLI bool) error {
+	if fromCLI {
+		m := &desktopManager{endpointAddr: desktopLocalAddr}
+		if err := m.cleanupForNode(context.Background(), configPath); err != nil {
+			return err
+		}
+	}
 	uninstallMesh(configPath)
 	if bypassInstalled() || bypassLeft() {
 		removeBypass()
@@ -90,12 +97,14 @@ func Uninstall(configPath string, fromCLI bool) error {
 			}
 		}
 	}
-	err := os.Remove(configPath)
+	err := removeNodeConfig(configPath, DefaultConfigPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	os.RemoveAll(browserDataDir(configPath))
 	os.RemoveAll(jobsDir(configPath))
+	os.Remove(filepath.Join(filepath.Dir(configPath), "node.log"))
+	os.Remove(filepath.Join(filepath.Dir(configPath), "node.log.1"))
 	exec.Command("userdel", browserAccount).Run()
 	os.Remove(filepath.Dir(browserDataDir(configPath))) // only when empty
 	os.Remove(filepath.Dir(configPath))                 // only when empty
@@ -109,6 +118,7 @@ func Uninstall(configPath string, fromCLI bool) error {
 		}
 	}
 	if exe, err := os.Executable(); err == nil && exe == InstalledBinary {
+		RemoveReplaced(exe)
 		os.Remove(exe)
 	}
 	if service {

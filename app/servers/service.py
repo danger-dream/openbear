@@ -28,7 +28,7 @@ from app import versioning
 from app.ddns.service import Ddns
 from app.instances.contracts import InstanceError
 from app.instances.servers import LOCAL, _ssh
-from app.servers import compat, geo, install, releases, remote
+from app.servers import compat, desktop_components, geo, install, node_packages, releases, remote
 from app.servers import files as file_ops
 from app.servers import front as fronts
 from app.servers import ip_quality
@@ -38,9 +38,10 @@ from app.servers import reminders as reminder_rules
 from app.servers.bench import Benchmarks
 from app.servers.bgp import Bgp
 from app.servers.checks import DOMESTIC, clean_switches, server_region
+from app.servers.client_management import ClientManagement
 from app.servers.front import Fronts
 from app.servers.ip_intel import IpIntel
-from app.servers.route import RouteChecks, retier
+from app.servers.route import RouteChecks, retier, without_hops
 from app.servers.unlock import UnlockChecks
 from app.servers.unlock_full import FullUnlock
 from app.servers.browser import NodeBrowsers
@@ -49,6 +50,7 @@ from app.servers.hub import ADDRESS_FIELDS, REPORT_INTERVAL, NodeHub, clean_ip
 from app.servers.mesh import PUBLIC_IPS, Mesh
 from app.servers.metrics import DISK_RANGES, RANGES, TRAFFIC_UNITS, MetricsStore, clean_retention
 from app.servers.net import NetTools
+from app.servers.node_removal import Removals
 from app.servers.onboarding import (
     MESH_ACCESS,
     MESH_ACCESS_FEATURE,
@@ -60,6 +62,7 @@ from app.servers.onboarding import (
 from app.servers.reminders import Reminders
 from app.servers.schema import migrate
 from app.servers.transfers import Transfers
+from app.update.client import ClientUpdates
 from app.webhooks.repository import many, one
 
 log = logging.getLogger(__name__)
@@ -291,6 +294,59 @@ def node_url(raw):
     return value
 
 
+_STUN_ENTRY = re.compile(r'^(?:stun:)?(\[[0-9a-fA-F:.]{2,45}\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::(\d{1,5}))?$')
+# What asks STUN (remote desktop, dynamic DNS) asks at most this many: a node's dynamic DNS probe takes no more.
+MAX_STUN = 4
+DEFAULT_STUN = ('stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302')
+
+
+def clean_stun_servers(raw):
+    """Normalize the STUN servers the user entered to stun:host:port (default port 3478); empty list means automatic."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_STUN:
+        raise InstanceError('invalid_stun_servers')
+    out = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise InstanceError('invalid_stun_servers')
+        text = item.strip()
+        if not text:
+            continue
+        m = _STUN_ENTRY.fullmatch(text)
+        if not m:
+            raise InstanceError('invalid_stun_servers')
+        host, port_s = m.group(1), m.group(2)
+        if host.startswith('['):
+            try:
+                ipaddress.ip_address(host[1:-1])
+            except ValueError:
+                raise InstanceError('invalid_stun_servers') from None
+        port = int(port_s) if port_s else 3478
+        if not 1 <= port <= 65535:
+            raise InstanceError('invalid_stun_servers')
+        url = f'stun:{host}:{port}'
+        if url not in out:
+            out.append(url)
+    return out
+
+
+def stun_for_family(urls, family):
+    # DNS names resolve on the probing node, not necessarily on the controller's network.
+    result = []
+    for url in urls:
+        host = url.removeprefix('stun:').rpartition(':')[0].strip('[]')
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            if (ip.version == 6) != (family == 'v6'):
+                continue
+        result.append(url)
+    return result
+
+
 class ServerService:
     def __init__(self, db, host, instances):
         self.db, self.host, self.instances = db, host, instances
@@ -323,9 +379,15 @@ class ServerService:
         self.bgp = Bgp(self)
         self.intel = IpIntel(self)
         self.desktop = DesktopManager(self)
+        self.components = desktop_components.Components(self)
+        self.removals = Removals(self)
+        self.client_updates = ClientUpdates(Path(db.path).expanduser().parent / 'client-bin', self.prerelease)
+        self.clients = ClientManagement(self)
         # Node updates under way, relays updating one at a time, and builds that would not
         # go onto a node automatically: (server id, sha256) -> when it last failed.
         self.node_updates = set()
+        self.node_downloads = {}  # server -> (binary name, running node's User-Agent, requested digest)
+        self.auto_dispatch = {}
         self.relay_updates = asyncio.Lock()
         # owner -> the last 全部更新 from the page (start_node_updates).
         self.update_runs = {}
@@ -353,6 +415,7 @@ class ServerService:
         await self.bench.start()
         releases.configure(Path(self.db.path).expanduser().parent / 'node-bin', prerelease=self.prerelease)
         if not os.environ.get('PYTEST_CURRENT_TEST') and os.environ.get('OPENBEAR_DISABLE_UPDATE_CHECK') != '1':
+            self.spawn(self.client_updates.loop())
             self.spawn(releases.loop(self.servers_enabled))
             self.spawn(self._auto_update_loop())
         if not os.environ.get('PYTEST_CURRENT_TEST'):
@@ -404,14 +467,16 @@ class ServerService:
     async def node_release(self, *, check=False, follow=True):
         if check:
             await releases.check()
+            self.spawn(releases.prefetch())
         elif follow:
             await self.follow_prerelease()
         built, last = install.manifest(), releases.state()
-        return {'ok': True, 'release': {'version': built.get('version', ''), 'source': built.get('source', ''), 'available': bool(built.get('binaries')),
+        imported = built.get('source') == 'github' and (releases.cache_dir(built['version']) / 'offline.json').is_file()
+        return {'ok': True, 'release': {'offlinePackages': True, 'imported': imported, 'version': built.get('version', ''), 'source': built.get('source', ''), 'available': bool(built.get('binaries')),
                                         'latest': last.get('latest', ''), 'incompatible': last.get('incompatible', ''), 'lacking': last.get('lacking', ''),
                                         'checkedAtMs': last.get('checkedAtMs', 0), 'error': last.get('error', ''),
                                         'prerelease': self.prerelease(), 'autoUpdate': self.auto_update_enabled(), 'localProblem': install.local_problem(),
-                                        'localVersion': install.local_manifest().get('version', ''),
+                                        'localVersion': install.local_manifest().get('version', ''), 'desktopPackages': install.desktop_packages(),
                                         'required': [{'name': f, 'label': releases.FEATURE_LABELS.get(f, f)} for f in releases.REQUIRED_FEATURES]}}
 
     async def _load_identity(self):
@@ -457,7 +522,22 @@ class ServerService:
                 'reminders': reminder_rules.clean({}, value.get('reminders')), 'checks': clean_switches({}, value.get('checks')),
                 'frontPort': value.get('frontPort') or fronts.DEFAULT_PORT, 'retention': clean_retention({}, value.get('retention')),
                 'latency': latencies.clean_settings({}, value.get('latency')),
-                'ipcheckDays': value['ipcheckDays'] if value.get('ipcheckDays') in ip_quality.EVERY_DAYS else 7}
+                'ipcheckDays': value['ipcheckDays'] if value.get('ipcheckDays') in ip_quality.EVERY_DAYS else 7,
+                'stun': value.get('stun') if isinstance(value.get('stun'), list) else []}
+
+    async def stun_servers(self, owner, *, mesh=None, family=None):
+        """The STUN servers remote desktop and dynamic DNS ask, as stun:host:port: the mesh members
+        serving STUN, else the ones the user entered, else public ones."""
+        if mesh is None:
+            mesh = await self.mesh.stun_servers(owner)
+        if family:
+            mesh = stun_for_family(mesh, family)
+        if mesh:
+            return list(mesh)[:MAX_STUN]
+        custom = (await self.settings())['stun']
+        if family:
+            custom = stun_for_family(custom, family)
+        return list(custom or DEFAULT_STUN)[:MAX_STUN]
 
     async def _metrics_settings(self, settings):
         if self.metrics.conn is None:
@@ -470,7 +550,7 @@ class ServerService:
         """settings with meshAccess, the built-in access point over the mesh, what latency targets there are, and
         what IP 情报 reads with (worked out, not stored)."""
         return {**(value or await self.settings()), 'meshAccess': (await self.mesh.access(owner))[0], 'latencyCatalog': self.latency.view(),
-                'ipIntel': await self.intel.view(owner)}
+                'ipIntel': await self.intel.view(owner), 'meshStun': await self.mesh.stun_servers(owner)}
 
     async def mesh_point(self, owner, server_id):
         """The mesh access point as resolve() takes it for one server, or None when it cannot use it now."""
@@ -501,7 +581,7 @@ class ServerService:
                 raise
 
     async def _save_settings(self, data, owner=None):
-        if not isinstance(data, dict) or set(data) - {'accessPoints', 'defaultAccess', 'timezone', 'reminders', 'checks', 'frontPort', 'retention', 'latency', 'ipIntel', 'ipcheckDays'}:
+        if not isinstance(data, dict) or set(data) - {'accessPoints', 'defaultAccess', 'timezone', 'reminders', 'checks', 'frontPort', 'retention', 'latency', 'ipIntel', 'ipcheckDays', 'stun'}:
             raise InstanceError('invalid_server_settings')
         intel = data.get('ipIntel')
         if intel is not None and (not isinstance(intel, dict) or set(intel) - {'httpblKey'}):
@@ -538,6 +618,8 @@ class ServerService:
             if data['ipcheckDays'] not in ip_quality.EVERY_DAYS or type(data['ipcheckDays']) is not int:
                 raise InstanceError('invalid_ipcheck_days')
             value['ipcheckDays'] = data['ipcheckDays']
+        if 'stun' in data:
+            value['stun'] = clean_stun_servers(data['stun'])
         # Kept in the vault, not the settings: written first, so a bad key leaves the rest unsaved too.
         if intel and 'httpblKey' in intel:
             await self.intel.save_httpbl_key(intel['httpblKey'])
@@ -619,7 +701,8 @@ class ServerService:
                 'limit': (t.get('limit') or 0) if mode in ('billing', 'fixed') else 0,
                 **({'price': price, 'cost': round(used / 1024 ** 3 * price, 2)} if mode == 'metered' else {})}
 
-    async def _item(self, server, prof, node, zone, settings, access, built=None, withdrawn=None, meshes=None, *, include_checks=True):
+    async def _item(self, server, prof, node, zone, settings, access, built=None, withdrawn=None, meshes=None, *, include_checks=True,
+                    route_hops=True):
         sid = server['id']
         local = sid == LOCAL
         ssh = None
@@ -638,17 +721,22 @@ class ServerService:
             update = update_state(built, facts, releases.withdrawn() if withdrawn is None else withdrawn)
             outdated = bool(live and update['updatable'])
             view = {'enrolledAtMs': node['enrolled_ms'], 'lastSeenAtMs': node['seen_ms'], 'online': bool(live),
+                    'uninstallPending': bool(stored.get('uninstallPending')), 'uninstalling': sid in self.removals.active,
+                    'uninstallFailed': bool(stored.get('uninstallFailed')),
                     'version': version, 'latest': latest, 'updateAvailable': outdated,
                     'newBuild': outdated and latest == version,
                     'build': short_build(facts['build']), 'source': node_source(built, facts), 'update': update,
                     'caps': (live or {}).get('caps') or stored.get('caps', {}),
                     'info': stored.get('info', {}), 'geo': stored.get('geo'), 'network': stored.get('network'),
                     # A check switched off, a server in mainland China or a front: its results are kept, not shown.
-                    **{key: ({k: v for k, v in ((retier(stored.get(key)) if key == 'route' else stored.get(key)) or {}).items() if k != 'v'} or None)
+                    **{key: ({k: v for k, v in ((self._route_view(stored.get(key), route_hops) if key == 'route' else stored.get(key)) or {}).items()
+                              if k != 'v'} or None)
                        if include_checks and settings['checks'][key] and server_region(prof, stored) != DOMESTIC and not fronts.is_front(prof) else None
                        for key in ('unlock', 'route')},
                     'endpoint': session.endpoint if session else '', 'onBackup': bool(session and session.on_backup),
                     'joinPending': await self._join_view(node['owner'], stored.get('joinPending'))}
+            if stored.get('client') and (client := self.clients.view(node, stored)):
+                view['client'] = client
         if fronts.is_front(prof):
             # A front's addresses are its exits' accesses (primary, backup), whatever the access points.
             points = [await self.front.point(e, settings['frontPort']) for e in fronts.exits(prof)]
@@ -664,6 +752,11 @@ class ServerService:
                 'access': {'primary': primary, 'backup': backup, 'pending': bool(stored.get('accessPending')),
                            'meshEligible': not mesh_reason(sid, access), 'meshReason': mesh_reason(sid, access), 'warnings': warnings},
                 'live': live, 'install': self.installs.get(sid)}
+
+    @staticmethod
+    def _route_view(route, hops):
+        route = retier(route)
+        return route if hops else without_hops(route)
 
     async def _join_view(self, owner, pending):
         """A server that joined looking like another one, until the owner settles it (onboarding.settle_join)."""
@@ -681,13 +774,15 @@ class ServerService:
         prof, nodes, zone, settings = await self._profiles(owner), await self._nodes(owner), await self.zone(), await self.settings()
         built, withdrawn = install.manifest(), releases.withdrawn()
         access, meshes = await self.mesh.access(owner), await self.mesh.addresses(owner)
+        # The hop-by-hop traces are most of a listing; the detail view reads them per server.
         items = [await self._item(s, prof.get(s['id'], {}), nodes.get(s['id']), zone, settings, access, built, withdrawn, meshes,
-                                  include_checks=include_checks) for s in servers]
+                                  include_checks=include_checks, route_hops=False) for s in servers]
         items.sort(key=_listed_order)
         view_settings = {**settings, 'meshAccess': access[0]}
         if include_checks:
             view_settings['latencyCatalog'] = self.latency.view()
             view_settings['ipIntel'] = await self.intel.view(owner)
+            view_settings['meshStun'] = await self.mesh.stun_servers(owner)
         return {'ok': True, 'items': items, 'settings': view_settings,
                 'node': (await self.node_release(follow=False))['release']}
 
@@ -752,9 +847,26 @@ class ServerService:
     async def storage(self):
         return {'ok': True, 'retention': (await self.settings())['retention'], **await self.metrics.storage()}
 
-    async def ip_quality(self, owner, server_id):
+    async def ip_quality(self, owner, server_id, family=None):
         await self.registry.get(owner, server_id)
-        return await ip_quality.latest(self.db.conn, owner, server_id, ips=(await self.ipchecks._kept(server_id)).get('ips'))
+        kept = await self.ipchecks._kept(server_id)
+        result = await ip_quality.latest(
+            self.db.conn, owner, server_id,
+            ips=kept.get('ips'),
+            family=family,
+            direct_supported=self.ipchecks.direct_capable(server_id),
+            direct_running=self.ipchecks.direct_running.get(server_id),
+        )
+        session = self.hub.sessions.get(server_id)
+        if session and kept.get('directFailures'):
+            current = ip_quality._public_ips(session.info)
+            result['failedFamilies'] = [fam for fam, ip in current.items() if ip and
+                                        kept['directFailures'].get(fam, {}).get('ip') == ip]
+        return result
+
+    async def run_ip_quality(self, owner, server_id, family=None):
+        await self.registry.get(owner, server_id)
+        return await self.ipchecks.run_direct(owner, server_id, family=family)
 
     async def compact_storage(self):
         """立即清理并压缩: what the days kept no longer cover goes, and the file gives its free pages back."""
@@ -932,7 +1044,7 @@ class ServerService:
             forgotten = True
             async with self.db.write_transaction(label='server-forget') as conn:
                 for table in ('server_profiles', 'server_nodes', 'server_enrollments', 'server_terminal_log', 'server_exec_log', 'server_job_origins', 'mesh_layout',
-                              'server_unlock_full', 'server_desktop_configs'):
+                              'server_unlock_full', 'server_ip_quality', 'server_desktop_configs'):
                     await conn.execute(f'DELETE FROM {table} WHERE server_id=? AND owner=?', (server_id, owner))
             await self.hub.disconnect(server_id)
             self.spawn(self.mesh.leave(owner, server_id))
@@ -961,39 +1073,12 @@ class ServerService:
     async def install(self, owner, server_id, *, browser=False, force=False):
         return await self.onboarding.install(owner, server_id, browser=browser, force=force)
 
-    async def revoke(self, owner, server_id, *, uninstall=False):
-        """An uninstall stops work first. A plain revoke only detaches the node."""
-        await self.registry.get(owner, server_id)
-        row = await one(self.db.conn, 'SELECT info_json FROM server_nodes WHERE owner=? AND server_id=?', (owner, server_id))
-        duplicate = bool(row and json.loads(row['info_json']).get('joinPending'))
-        # A pending duplicate may be the original machine, with its original jobs.
-        uninstall = uninstall and not duplicate
-        uninstalled = False
-        try:
-            work = await self._stop_work(owner, server_id) if uninstall else None
-            if uninstall and work and not work['offline'] and server_id in self.hub.sessions:
-                try:
-                    await self._node_call(owner, server_id, 'uninstall', {}, timeout=20)
-                    uninstalled = True
-                except InstanceError:
-                    pass  # Work was stopped; revoking still cuts the node off if uninstall failed.
-            async with self.db.write_transaction(label='server-node-revoke') as conn:
-                await conn.execute('DELETE FROM server_nodes WHERE server_id=? AND owner=?', (server_id, owner))
-                await conn.execute('DELETE FROM server_enrollments WHERE server_id=? AND owner=?', (server_id, owner))
-            await self.hub.disconnect(server_id)
-            self.spawn(self.mesh.leave(owner, server_id))
-            return {'ok': True, 'uninstalled': uninstalled, **({'work': work} if work else {}),
-                    **({'note': '重复登记仅注销，不停止或卸载原机器上的节点和任务'} if duplicate else {}),
-                    'item': await self.get(owner, server_id)}
-        finally:
-            # This server record stays and can enroll a new node later. Also reopen scheduling
-            # when stopping failed and its current node/management records were preserved.
-            if uninstall:
-                self.bench.resume_server(server_id)
+    async def revoke(self, owner, server_id, *, uninstall=False, enrolled=None):
+        return await self.removals.revoke(owner, server_id, uninstall=uninstall, enrolled=enrolled)
 
     async def _stop_work(self, owner, server_id):
         """Fence benchmark producers, then confirm the node jobs stopped within one budget.
-        Online uncertainty aborts removal. A node already offline is detached with an explicit warning.
+        Online uncertainty aborts removal. If offline, report unconfirmed work to the caller.
         The caller releases the benchmark fence if removal is aborted or the server record is retained."""
         enrolled = await one(self.db.conn, 'SELECT 1 FROM server_nodes WHERE owner=? AND server_id=?', (owner, server_id))
         online = server_id in self.hub.sessions
@@ -1127,15 +1212,44 @@ class ServerService:
             raise InstanceError('node_update_needs_exec', 409)
         if server_id in self.node_updates:
             raise InstanceError('node_update_running', 409)
+        if source == 'auto' and self._desktop_busy(server_id, session):
+            return {'ok': True, 'changed': False, 'state': 'busy'}
         self.node_updates.add(server_id)
         try:
             return await self._update_node(owner, server_id, session, source, downgrade)
         finally:
             self.node_updates.discard(server_id)
+            if source == 'auto':
+                self.auto_dispatch.pop(server_id, None)
+
+    def legacy_download(self, name, agent):
+        # N-1 sends no digest, only openbear-node/<running version>. This is
+        # a selection hint, not authorization. Never guess on conflicting pins.
+        pins = {sha for file, ua, sha in self.node_downloads.values() if name == file and agent == ua}
+        return pins.pop() if len(pins) == 1 else ''
+
+    async def _send_update(self, owner, server_id, session, name, build):
+        if self.hub.sessions.get(server_id) is not session or not node_packages.allowed(build):
+            raise InstanceError('node_package_changed', 409)
+        meta = build['binaries'][name]
+        self.node_downloads[server_id] = (name, 'openbear-node/' + session.version, meta['sha256'])
+        try:
+            return await self._node_call(owner, server_id, 'update', {'version': build['version'], 'name': name,
+                                         'sha256': meta['sha256'], 'size': meta['bytes']}, timeout=330)
+        finally:
+            self.node_downloads.pop(server_id, None)
 
     async def _update_node(self, owner, server_id, session, source, downgrade=False):
-        built = await self.ensure_builds()
+        preferred = await self.ensure_builds()
         name = install.binary_name(install.platform_of(session.info), session.info.get('arch', ''))
+        built, _ = await asyncio.to_thread(node_packages.resolve, preferred, name)
+        if built and built['version'] != preferred['version'] and not versioning.newer(built['version'], session.version):
+            # Never substitute an older build for a specific downgrade, or for
+            # a repair at the current version. Try the exact release instead.
+            if (preferred['source'] != 'github' or not releases.has_link(preferred['version'], name)
+                    or not await releases.fetch(name)):
+                raise InstanceError('node_backup_too_old', 503)
+            built = preferred
         binary = (built.get('binaries') or {}).get(name)
         if not binary:
             raise InstanceError('node_binary_missing', 503)
@@ -1144,11 +1258,28 @@ class ServerService:
             return {'ok': True, 'changed': False, 'state': status['state'], 'from': session.version, 'to': built['version'], 'build': short_build(session.build),
                     **({'downgrade': True} if status['downgrade'] else {})}
         # The node downloads it from here; a release binary is fetched from GitHub first.
-        if not await install.fetch_binary(name):
+        if not await install.fetch_binary(name, binary['sha256']):
             raise InstanceError('node_download_failed', 503)
+        if source == 'auto':
+            if self._desktop_busy(server_id, session):
+                return {'ok': True, 'changed': False, 'state': 'busy'}
+            self.auto_dispatch[server_id] = session
         started = now_ms()
-        result = await self._node_call(owner, server_id, 'update', {'version': built['version'], 'name': name, 'sha256': binary['sha256'],
-                                                                    'size': binary['bytes']}, timeout=330)
+        try:
+            result = await self._send_update(owner, server_id, session, name, built)
+        except InstanceError as exc:
+            # A proxy may strip the N-1 User-Agent, or parallel nodes may share
+            # it. Retry once only after a definite rejection and a verified switch
+            # from the fallback to this very request's original preferred file.
+            if (exc.error != 'checksum_mismatch' or built == preferred or preferred != install.manifest()
+                    or name not in preferred['binaries'] or preferred['binaries'][name]['sha256'] == binary['sha256']
+                    or not await asyncio.to_thread(node_packages.stored, preferred, name)):
+                raise
+            status = update_state(preferred, node_facts(session), releases.withdrawn())
+            if not self._wanted(status, downgrade) or status['downgrade']:
+                raise
+            binary = preferred['binaries'][name]
+            result = await self._send_update(owner, server_id, session, name, preferred)
         changed = bool(result.get('changed'))
         confirmed = await self._confirm_build(server_id, session, binary['sha256']) if changed else True
         what = f"{result.get('from', '')} → {result.get('to', '')}" if result.get('from') != result.get('to') else f"{result.get('to', '')} 的新构建"
@@ -1209,7 +1340,7 @@ class ServerService:
             if run is not None:
                 run['active'].append(sid)
             try:
-                result = {'serverId': sid, **await self.update_node(owner, sid, source=source, downgrade=downgrade and not auto)}
+                result = {'serverId': sid, **await self.update_node(owner, sid, source='auto' if auto else source, downgrade=downgrade and not auto)}
             except InstanceError as exc:
                 result = {'serverId': sid, 'ok': False, 'error': exc.error}
             finally:
@@ -1277,13 +1408,22 @@ class ServerService:
         binary = (built.get('binaries') or {}).get(install.binary_name(install.platform_of(session.info), session.info.get('arch', '')))
         return binary['sha256'] if binary else ''
 
+    def _desktop_busy(self, sid, session):
+        return (self.hub.sessions.get(sid) is not session or sid in self.removals.active
+                or desktop_components.in_use(session)
+                or any(getattr(t.browser, 'desktop_stream', False) for t in session.terminals.values()))
+
     def _auto_due(self, sid, session, built):
         """Not a build that already failed to go onto this node in the last hours."""
+        if self._desktop_busy(sid, session):
+            return False
         failed = self.auto_failed.get((sid, self._target_sha(built, session)))
         return failed is None or time.time() - failed >= AUTO_UPDATE_RETRY
 
     def _auto_record(self, sid, session, built, result):
         key = (sid, self._target_sha(built, session)) if session else None
+        if result.get('error') == 'desktop_busy':
+            return
         if key and (not result.get('ok') or result.get('confirmed') is False):
             self.auto_failed[key] = time.time()
         elif key:
@@ -1303,11 +1443,15 @@ class ServerService:
         while True:
             with contextlib.suppress(Exception):
                 await self.auto_update()
+            with contextlib.suppress(Exception):
+                await self.maintain_desktops()
             await asyncio.sleep(AUTO_UPDATE_EVERY)
 
     def _auto_soon(self, server_id):
         """A node that just came online is caught up shortly after, once its hello has settled."""
-        if server_id in self.auto_pending or server_id in self.node_updates or not self.auto_update_enabled():
+        session = self.hub.sessions.get(server_id)
+        desktop = session and desktop_components.legacy(session) and os.environ.get('OPENBEAR_DISABLE_UPDATE_CHECK') != '1'
+        if server_id in self.auto_pending or server_id in self.node_updates or not (self.auto_update_enabled() or desktop):
             return
         self.auto_pending.add(server_id)
 
@@ -1315,6 +1459,8 @@ class ServerService:
             try:
                 await asyncio.sleep(AUTO_UPDATE_DELAY)
                 await self.auto_update([server_id])
+                if desktop:
+                    await self.maintain_desktops([server_id])
             except Exception:  # noqa: BLE001 - the periodic pass tries again
                 pass
             finally:
@@ -1394,6 +1540,11 @@ class ServerService:
         before = stored.get('info') or {}
         if (info.get('ipv4'), info.get('ipv6')) != (before.get('ipv4'), before.get('ipv6')):
             self.spawn(self.latency.moved(server_id))
+        if stored.get('uninstallPending'):
+            self.removals.connected(row['owner'], session, stored['uninstallPending'])
+            return
+        if stored.get('client'):
+            self.clients.resume(row['owner'], server_id, stored['client'])
         # 自动更新节点: one that was offline when its update came catches up now.
         self._auto_soon(server_id)
         # A new server, or a new address that may be served or routed differently: checked at once.
@@ -1542,10 +1693,23 @@ class ServerService:
         return await self.commands(owner)
 
     # ----- calls through a node -----
-    async def _node_call(self, owner, server_id, method, params, *, timeout=60):
-        node = await one(self.db.conn, 'SELECT server_id FROM server_nodes WHERE server_id=? AND owner=?', (server_id, owner))
+    async def _node_call(self, owner, server_id, method, params, *, timeout=60, guard=None):
+        fields = '*' if guard else 'public_key,enrolled_ms'
+        node = await one(self.db.conn, f'SELECT {fields} FROM server_nodes WHERE server_id=? AND owner=?', (server_id, owner))
         if not node:
             raise InstanceError('node_not_enrolled', 404)
+        self.removals.check(server_id, node, self.hub.sessions.get(server_id))
+        if method == 'update' and server_id in self.auto_dispatch and self._desktop_busy(server_id, self.auto_dispatch[server_id]):
+            raise InstanceError('desktop_busy', 409)
+        if guard:
+            guard(node)
+        # Reserve the same live session NodeHub will send to, after the database
+        # await. No yield between this check and the automatic updater's busy flag.
+        desktop = self.hub.sessions.get(server_id) if method == 'desktop.userExec' else None
+        if desktop:
+            if server_id in self.auto_dispatch:
+                raise InstanceError('desktop_busy', 409)
+            desktop.desktop_users = getattr(desktop, 'desktop_users', 0) + 1
         try:
             reply = await self.hub.call(server_id, method, params, timeout)
         except LookupError:
@@ -1554,6 +1718,9 @@ class ServerService:
             error = InstanceError('node_connection_lost', 502)
             error.effect_state = 'unknown'
             raise error from None
+        finally:
+            if desktop:
+                desktop.desktop_users -= 1
         if not reply.get('ok'):
             error = str(reply.get('error') or 'node_error')[:60]
             raise InstanceError(error, {'not_found': 404, 'permission_denied': 403, 'capability_disabled': 403}.get(error, 409))
@@ -1574,12 +1741,13 @@ class ServerService:
                                (server_id, server_id, EXEC_LOG_KEEP))
 
     async def exec(self, owner, server_id, command, *, timeout=120, cwd='', stdin='', source='web', log=None, shell='', ssh_fallback=False, origin=None, judge=None,
-                   bypass=False):
+                   bypass=False, env=None):
         """Run one command; every attempt is logged (command text, never output). shell='sh'
         keeps the controller's own machine-read commands on plain /bin/sh. With ssh_fallback a
         server whose node is not connected runs it over its saved SSH login instead. judge: for a
         program whose exit code does not say how it went, result -> whether it ended as it should
-        (its report read), which the record shows; else exit code 0 is success."""
+        (its report read), which the record shows; else exit code 0 is success. env: credential
+        values for the command's environment, which the node masks in its output."""
         node = await one(self.db.conn, 'SELECT server_id FROM server_nodes WHERE server_id=? AND owner=?', (server_id, owner))
 
         async def over_ssh(error, status):
@@ -1587,14 +1755,18 @@ class ServerService:
             if not target:
                 raise InstanceError(error, status)
             return await self._exec_ssh(owner, server_id, target, command, timeout=timeout, cwd=cwd, stdin=stdin, source=source, log=log, origin=origin,
-                                        judge=judge)
+                                        judge=judge, env=env)
         if not node:
             return await over_ssh('node_not_enrolled', 404)
-        if server_id not in self.hub.sessions:
+        session = self.hub.sessions.get(server_id)
+        if not session:
             return await over_ssh('node_offline', 409)
+        if env and 'exec.env' not in session.features:
+            raise InstanceError('node_update_required', 409)
         started = now_ms()
         # bypass: past a transparent proxy on the node, as its own checks go (a node before it ignores it).
-        params = {'command': command, 'timeout': timeout, 'cwd': cwd, 'stdin': stdin, **({'shell': shell} if shell else {}), **({'bypass': True} if bypass else {})}
+        params = {'command': command, 'timeout': timeout, 'cwd': cwd, 'stdin': stdin, **({'shell': shell} if shell else {}), **({'bypass': True} if bypass else {}),
+                  **({'env': env} if env else {})}
         try:
             reply = await self.hub.call(server_id, 'exec', params, timeout + 15)
         except LookupError:
@@ -1627,15 +1799,16 @@ class ServerService:
                 return None
             raise
 
-    async def _exec_ssh(self, owner, server_id, target, command, *, timeout, cwd, stdin, source, log, origin=None, judge=None):
+    async def _exec_ssh(self, owner, server_id, target, command, *, timeout, cwd, stdin, source, log, origin=None, judge=None, env=None):
         """One run over SSH, never retried: after a drop or a timeout the result is unknown."""
         if stdin:
             # The script itself travels on the remote shell's stdin.
             raise InstanceError('ssh_fallback_stdin_unsupported')
         platform = await self.registry.platform(target)
-        line, body = remote.script(command, platform, cwd)
+        line, body = remote.script(command, platform, cwd, env=env)
         started = now_ms()
-        raw = await _ssh(self.db, target, line, stdin=body, timeout=timeout, **self.registry._tunnel(target))
+        raw = await _ssh(self.db, target, line, stdin=body, timeout=timeout, **self.registry._tunnel(target),
+                         **({"mask_env": env} if env else {}))
         await self.registry.remember_host_key(server_id, raw.get('knownHosts', ''))
         result = {**remote.result(raw, platform), 'durationMs': now_ms() - started}
         _judged(result, judge)
@@ -1672,6 +1845,25 @@ class ServerService:
 
     async def update_browser(self, owner, server_id, data, *, source='web', origin=None):
         return await self.browsers.update(owner, server_id, data, source=source, origin=origin)
+
+    async def maintain_desktops(self, server_ids=None):
+        """Already enabled components update quietly. Never enable a new desktop here."""
+        if not self.servers_enabled():
+            return
+        for sid, session in list(self.hub.sessions.items()):
+            if server_ids is not None and sid not in server_ids:
+                continue
+            current = getattr(session, 'desktop_status', None) or {}
+            if (not current.get('installed') or not current.get('version') or not desktop_components.legacy(session)
+                    or not session.caps.get('exec') or session.incompatible or desktop_components.in_use(session)):
+                continue
+            row = await one(self.db.conn, 'SELECT owner FROM server_nodes WHERE server_id=?', (sid,))
+            if row:
+                try:
+                    await self.components.install(row['owner'], sid, automatic=True)
+                except InstanceError as exc:
+                    if exc.error != 'desktop_busy':
+                        log.warning('桌面组件自动维护未完成 %s: %s', sid, exc.error)
 
     # ----- the node as the instances' and gateway's command channel -----
     async def node_channels(self, owner, server_id=None):
@@ -1948,12 +2140,12 @@ class ServerService:
         log = log if isinstance(log, dict) else {}
         return {'data': str(log.get('data') or ''), **{k: int(log.get(k) or 0) for k in ('offset', 'next', 'size', 'first')}}
 
-    async def job_start(self, owner, server_id, command, *, cwd='', stdin='', source='web', log=None, origin=None, bypass=False, judged=False):
+    async def job_start(self, owner, server_id, command, *, cwd='', stdin='', source='web', log=None, origin=None, bypass=False, judged=False, env=None):
         """Start a command that runs on apart from this connection; returns at once. log: what the
         command record says instead of the command itself; origin as in _log, kept with the job.
         The record says how the job ended once this controller sees it end (_jobs_ended): by its exit
         code, or with judged by what the caller says (job_ended), for a script whose exit code does
-        not tell."""
+        not tell. env: credential values for its environment, never written on the node's disk."""
         if not isinstance(command, str) or not command.strip() or len(command) > JOB_COMMAND_MAX:
             raise InstanceError('command_required')
         if not isinstance(cwd, str) or len(cwd) > 4096 or not isinstance(stdin, str) or len(stdin.encode()) > JOB_STDIN_MAX:
@@ -1961,7 +2153,9 @@ class ServerService:
         await self.registry.get(owner, server_id)
         started = now_ms()
         try:
-            result = await self._call_newer(owner, server_id, 'jobs', 'job.start', {'command': command, 'cwd': cwd, 'stdin': stdin, **({'bypass': True} if bypass else {})}, timeout=30)
+            result = await self._call_newer(owner, server_id, 'exec.env' if env else 'jobs', 'job.start',
+                                            {'command': command, 'cwd': cwd, 'stdin': stdin, **({'bypass': True} if bypass else {}), **({'env': env} if env else {})},
+                                            timeout=30)
         except InstanceError as exc:
             if exc.error not in {'node_offline', 'node_not_enrolled', 'node_update_required'}:
                 await self._log(owner, server_id, source, log or f'后台任务：{command}', started,

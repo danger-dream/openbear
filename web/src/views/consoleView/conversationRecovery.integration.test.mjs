@@ -59,6 +59,29 @@ function harness(){
 }
 const liveOp=(liveRev,payload,extra={})=>({opId:'reasoning:t:0',opType:'reasoning',action:'append',revision:1,liveRev,payload,...extra});
 
+test('live statistics publish without projecting the transcript, but mixed, pending and final updates still converge',()=>{
+  const h=harness(), published=[], usage=[];
+  const op={opId:'stats:r',opType:'stats',revision:1,runId:'r',displaySeq:2,lifecycle:'informational',payload:{runId:'r',live:true}};
+  h.context.operationsById.value.set(op.opId,op);
+  const latest={get value(){return h.context.operationsById.value.get(op.opId);}};
+  Object.assign(h.context,{latestStatsOperation:latest,activeRunTurnUuid:{value:'t'},turns:{value:[{turnUuid:'t',localStats:op.payload}]},
+    rootTurnRunning:{value:true},activeRunId:{value:'r'},streamFlushPending:false,
+    triggerRef:()=>published.push(latest.value.payload.liveTps),mergeStatsUsageIntoState:(_,s)=>usage.push(s.liveTps)});
+  const send=(liveRev,payload,extra=[])=>{
+    h.context.updates=[{opId:op.opId,opType:'stats',revision:1,action:'patch',liveRev,payload},...extra];
+    h.run('applyLiveOperationMessage(updates)');
+  };
+  send(1,{live:true,liveTps:20});send(1,{live:true,liveTps:99});
+  assert.equal(h.flushes.length,0);assert.deepEqual(published,[20]);assert.deepEqual(usage,[20]);
+  h.context.streamFlushPending=true;send(2,{live:true,liveTps:21});h.context.streamFlushPending=false;
+  assert.equal(h.flushes.length,1);
+  h.context.operationsById.value.set('reasoning:t:0',{opId:'reasoning:t:0',opType:'reasoning',revision:1,payload:{text:'a'}});
+  send(3,{live:true,liveTps:22},[{opId:'reasoning:t:0',opType:'reasoning',revision:1,liveRev:1,action:'append',payload:{delta:'b'}}]);
+  assert.equal(h.flushes.length,2);
+  send(4,{live:false,liveTps:0});assert.equal(h.flushes.length,3);
+  assert.deepEqual(usage,[20,21,22,0]);assert.deepEqual(published,[20]);
+});
+
 test('live progress extends the operation without a frame; stale, gapped and snapshot updates converge',()=>{
   const h=harness(),sent=[];
   h.context.sent=sent;

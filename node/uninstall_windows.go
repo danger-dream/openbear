@@ -3,6 +3,7 @@
 package node
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +39,12 @@ func inService() bool {
 // and a running executable cannot be deleted, so a detached cmd removes it
 // after this process exits.
 func Uninstall(configPath string, fromCLI bool) error {
+	if fromCLI {
+		m := &desktopManager{endpointAddr: desktopLocalAddr}
+		if err := m.cleanupForNode(context.Background(), configPath); err != nil {
+			return err
+		}
+	}
 	uninstallMesh(configPath)
 	service := inService()
 	if m, err := mgr.Connect(); err == nil {
@@ -52,7 +59,7 @@ func Uninstall(configPath string, fromCLI bool) error {
 		}
 		m.Disconnect()
 	}
-	err := os.Remove(configPath)
+	err := removeNodeConfig(configPath, DefaultConfigPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -66,7 +73,7 @@ func Uninstall(configPath string, fromCLI bool) error {
 		if configPath == DefaultConfigPath {
 			dirs = append(dirs, filepath.Dir(dir))
 		}
-		removeAfterExit([]string{exe, filepath.Join(dir, "node.log")}, dirs)
+		removeAfterExit([]string{exe, filepath.Join(dir, "node.log"), filepath.Join(dir, "node.log.1")}, dirs)
 	}
 	return nil
 }

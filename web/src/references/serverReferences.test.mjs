@@ -68,6 +68,7 @@ test('@server/ opens the server kind like the other namespaces',()=>{
 
 test('search finds servers by name, pinyin, group, region and IP, and only where servers are offered',async()=>{
  await directory();
+ await catalog.loadReferencePinyin();
  const ids=(query,kind='server')=>catalog.searchReferences(query,{kind}).map(item=>item.id);
  assert.deepEqual(ids(''),['local','hk-1','tokyo-2'],'empty query keeps the saved server order');
  assert.deepEqual(ids('香港'),['hk-1']);assert.deepEqual(ids('xianggang'),['hk-1']);

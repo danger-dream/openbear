@@ -11,11 +11,11 @@ import * as conversationGroupsTree from './conversationGroupsTree.js';
 const source=fs.readFileSync(new URL('./ConversationTree.vue',import.meta.url),'utf8');
 const script=source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import[\s\S]*?;\n/gm,'');
 function harness(Api={}){
- const context=vm.createContext({...conversationGroupsTree,...promptPolicy,...conversationActivity,useRecentConversationRows,computed,nextTick,reactive,ref,rowId,treeItemParent,compareTreeItems,resolveTreeDrop,Api,apiError:String,referenceCatalog:{connected:false,ready:false},
+ const events=[];const context=vm.createContext({window:{dispatchEvent:e=>events.push(e.type)},CustomEvent:class{constructor(type){this.type=type;}},...conversationGroupsTree,...promptPolicy,...conversationActivity,useRecentConversationRows,computed,nextTick,reactive,ref,rowId,treeItemParent,compareTreeItems,resolveTreeDrop,Api,apiError:String,referenceCatalog:{connected:false,ready:false},
  // Stub only the new UI import seam; all original tree/count/archive assertions remain intact.
  defineLazyView:()=>({}),
  defineProps:()=>({activeConversationUuid:'',draftConversation:null}),defineEmits:()=>()=>{},defineExpose(){},watch(){},onMounted(){},onBeforeUnmount(){},ElMessage:{error(){},warning(){}},document:{querySelector:()=>null},CSS:{escape:s=>s}});
- vm.runInContext(script+'\nglobalThis.tree={rootFolders,stateFor,setExpanded,expanded,applyStatus,statusAdjustedRow,searchRows,query,runSearch,showMove,moveUnarchive,moveUpdateSnapshots,moveTreeItem,loading};',context);return context.tree;
+ vm.runInContext(script+'\nglobalThis.tree={rootFolders,stateFor,setExpanded,expanded,applyStatus,statusAdjustedRow,searchRows,query,runSearch,showMove,moveUnarchive,moveUpdateSnapshots,moveTreeItem,loading};',context);return {...context.tree,events};
 }
 const folder=(id,count=0)=>({kind:'folder',folderId:id,id,parentId:'',name:id,conversationCount:count});
 const archived={kind:'conversation',conversationUuid:'old',id:'old',folderId:'a',archived:true};
@@ -40,7 +40,7 @@ test('archive move options reset to checked for every dialog opening',async()=>{
 });
 
 for(const unarchive of [false,true])for(const updateSnapshots of [false,true])test(`archive options are submitted directly without a duplicate choice: ${unarchive}/${updateSnapshots}`,async()=>{
- const requests=[];const t=harness({moveConversationTreeItem:async request=>{requests.push(request);return {};},conversationTreeMoveImpact:()=>{throw Error('must not ask again');}});
+ const requests=[];const t=harness({moveConversationTreeItem:async request=>{requests.push(request);return {};},conversationTreeMoveImpact:async()=>({affectedCount:1,deviceChangedCount:0})});
  assert.equal(await t.moveTreeItem(archived,'b','','',{unarchive,updateSnapshots}),true);
  assert.equal(requests.length,1);assert.equal(requests[0].unarchive,unarchive);assert.equal(requests[0].updateSnapshots,updateSnapshots);
 });
@@ -54,4 +54,11 @@ test('same-folder archived restore or prompt refresh is not mistaken for a no-op
 test('ordinary conversation moves retain the existing impact choice and do not send archive options',async()=>{
  let impacts=0,request;const t=harness({conversationTreeMoveImpact:async()=>{impacts++;return {affectedCount:0};},moveConversationTreeItem:async value=>{request=value;return {};}});
  await t.moveTreeItem({...archived,archived:false},'b');assert.equal(impacts,1);assert.equal(request.updateSnapshots,false);assert.equal('unarchive' in request,false);
+});
+
+
+test('a committed parent move refreshes descendant device pickers even when their folder ids stay put', async()=>{
+ const t=harness({conversationTreeMoveImpact:async()=>({affectedCount:0}),moveConversationTreeItem:async()=>({})});
+ assert.equal(await t.moveTreeItem(folder('a'),'b'),true);
+ assert.deepEqual(t.events,['openbear:folder-device-changed']);
 });

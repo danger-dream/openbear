@@ -81,7 +81,7 @@ defineProps({
 }
 
 .sy-gutter-h {
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-family: var(--ob-font-mono);
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: -0.03em;

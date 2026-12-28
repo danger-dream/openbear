@@ -1,6 +1,6 @@
 <script setup>
 import {computed, ref} from 'vue';
-import {Check, Hide, MoreFilled, Select, Files} from '@element-plus/icons-vue';
+import {Check, EyeOff as Hide, Ellipsis as MoreFilled, ListChecks as Select, Files} from "@lucide/vue";
 import {useMessageVisibility, visibilityOperationId} from './messageVisibility.js';
 const props = defineProps({
   target: {type: Object, required: true},
@@ -55,7 +55,7 @@ function select() { open.value = false; visibility.startSelection(props.target);
   /* Dock beside the first line, never create a footer row just for this action. */
   .message-visibility-action.placement-gutter,
   .message-visibility-action.placement-footer.is-selecting {
-    position: absolute; left: -30px; top: 0; z-index: 3; display: flex;
+    position: absolute; left: calc(-30px - var(--work-indent, 0px)); top: 0; z-index: 3; display: flex;
   }
   .message-visibility-action.placement-footer:not(.is-selecting) .visibility-more { width: 22px; height: 22px; }
   .visibility-select { position: relative; width: 24px; height: 26px; }
@@ -74,7 +74,7 @@ function select() { open.value = false; visibility.startSelection(props.target);
   .message-visibility-action { opacity: 0; pointer-events: none; transition: opacity .12s ease; }
   .message-visibility-action.is-selecting,
   .message-visibility-action.is-open,
-  .message-visibility-action:focus-within { opacity: 1; pointer-events: auto; }
+  .message-visibility-action:has(:focus-visible) { opacity: 1; pointer-events: auto; }
 }
 @media (max-width: 760px), (pointer: coarse) {
   .visibility-more, .visibility-select { width: 44px; height: 44px; }

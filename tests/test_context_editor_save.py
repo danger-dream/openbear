@@ -111,3 +111,132 @@ async def test_save_original_conflicts_validation_authorization_and_rollback(web
     assert (await (await env.db.conn.execute('SELECT COUNT(*) FROM context_editor_branches')).fetchone())[0] == 0
     assert (await (await env.db.conn.execute('SELECT COUNT(*) FROM context_windows')).fetchone())[0] == 0
     assert json.loads((await (await env.db.conn.execute('SELECT document_json FROM context_editor_drafts')).fetchone())[0])['working'] == body['working']
+
+
+async def test_save_original_hides_removed_operations_clears_error_and_tracks_second_edit(web_env):
+    env = web_env
+    row, url, _, _, _ = await setup(env)
+    chat, conv = row['internal_chat_id'], row['conversation_uuid']
+    dao = MessageDAO(env.db)
+
+    # Clear setup's 2 default messages and build a realistic two-turn conversation with web_operations + links.
+    await env.db.conn.execute('DELETE FROM messages WHERE chat_id=?', (chat,))
+    await env.db.conn.execute('DELETE FROM controller_model_contexts WHERE chat_id=?', (chat,))
+    await env.db.conn.commit()
+
+    m_u1 = await dao.add(chat, 'user', 'keep turn1 user', conversation_uuid=conv, turn_uuid='t1', run_root_turn_uuid='t1')
+    m_a1 = await dao.add(chat, 'assistant', 'keep turn1 ok reply', conversation_uuid=conv, turn_uuid='t1', run_root_turn_uuid='t1')
+    from app.llm.events import ToolCall
+    m_bad_a = await dao.add(
+        chat, 'assistant', 'bad tail reply',
+        tool_calls=[ToolCall(id='c_bad', name='Bash', arguments='{"command":"echo done"}')],
+        conversation_uuid=conv, turn_uuid='t1', run_root_turn_uuid='t1',
+    )
+    m_bad_t = await dao.add(
+        chat, 'tool', 'done', name='Bash', tool_call_id='c_bad',
+        conversation_uuid=conv, turn_uuid='t1', run_root_turn_uuid='t1',
+    )
+    m_u2 = await dao.add(chat, 'user', 'you hit a bug', conversation_uuid=conv, turn_uuid='t2', run_root_turn_uuid='t2')
+
+    async def insert_op(op_id: str, op_type: str, turn_uuid: str, seq: int, *, status: str = 'completed', internal: int = 0, payload: dict | None = None):
+        await env.db.conn.execute(
+            '''INSERT INTO web_operations(
+                   conversation_uuid, internal_chat_id, op_id, op_type, turn_uuid, parent_turn_uuid,
+                   run_root_turn_uuid, display_seq, status, lifecycle, internal, source,
+                   transcript_message_ids_json, revision, payload_json, created_at_ms, updated_at_ms,
+                   target_type, target_id, task_uuid, run_id
+               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (conv, chat, op_id, op_type, turn_uuid, '', turn_uuid, seq, status, 'terminal', internal, 'controller',
+             '[]', 1, json.dumps(payload or {}, ensure_ascii=False), 1000 + seq, 1000 + seq, '', '', '', ''),
+        )
+
+    async def link_op(op_id: str, mid: int):
+        await env.db.conn.execute(
+            'INSERT INTO web_operation_messages(conversation_uuid, op_id, message_id, relation_kind, created_at_ms) VALUES(?,?,?,?,?)',
+            (conv, op_id, mid, 'transcript', 1000),
+        )
+
+    await insert_op('run:t1', 'run', 't1', 10, status='failed')
+    await insert_op('msg:u1', 'user_message', 't1', 20, payload={'text': 'keep turn1 user'})
+    await insert_op('asst:a1', 'assistant_message', 't1', 30, payload={'text': 'keep turn1 ok reply'})
+    await insert_op('asst:bad', 'assistant_message', 't1', 40, payload={'text': 'bad tail reply'})
+    await insert_op('tool:c_bad', 'tool', 't1', 50, payload={'name': 'Bash'})
+    await insert_op('assistant-error:t1', 'assistant_message', 't1', 60, status='failed', payload={'text': 'Invalid tool arguments'})
+    await insert_op('run:t2', 'run', 't2', 70, status='failed')
+    await insert_op('msg:u2', 'user_message', 't2', 80, payload={'text': 'you hit a bug'})
+    await insert_op('assistant-error:t2', 'assistant_message', 't2', 90, status='failed', payload={'text': 'Invalid tool arguments'})
+
+    for mid in (m_u1, m_a1, m_bad_a, m_bad_t):
+        await link_op('run:t1', mid)
+    await link_op('msg:u1', m_u1)
+    await link_op('asst:a1', m_a1)
+    await link_op('asst:bad', m_bad_a)
+    await link_op('tool:c_bad', m_bad_a)
+    await link_op('tool:c_bad', m_bad_t)
+    await link_op('run:t2', m_u2)
+    await link_op('msg:u2', m_u2)
+
+    sid = await dao.get_or_create_session_uuid(chat)
+    await env.db.conn.execute(
+        "UPDATE web_conversations SET status='error', current_status='出错', last_error='Invalid tool arguments' WHERE conversation_uuid=?",
+        (conv,),
+    )
+    await env.db.conn.execute(
+        'INSERT INTO web_controller_context_snapshots(chat_id, session_uuid, summary_id, known, tokens, updated_at) VALUES(?,?,?,?,?,?)',
+        (chat, sid, 0, 1, 99999, 1000),
+    )
+    await env.db.conn.commit()
+
+    snap = await (await env.client.get(url)).json()
+    assert len(snap['baseline']['entries']) == 5
+    from app.web_console.context_editor import _resolve_removed_operation_ids
+    projected = snap['baseline']['entries'][:2]
+    hidden = await _resolve_removed_operation_ids(env.db.conn, conv=conv, chat=chat,
+        baseline_entries=projected, working_entries=[])
+    assert set(hidden) == {'msg:u1', 'asst:a1'}
+    working = copy.deepcopy(snap['baseline'])
+    # Edit text of u1 (should NOT mutate web_operations) and delete bad tail of t1 + entire t2.
+    working['entries'] = working['entries'][:2]
+    working['entries'][0]['message']['content'] = 'edited turn1 user text'
+    put_body = {
+        'baseline': snap['baseline'],
+        'working': working,
+        'snapshotToken': snap['snapshotToken'],
+        'mode': 'compatible',
+        'targetModel': snap['targetModel'],
+        'revision': 0,
+    }
+    res = await env.client.put(url, json=put_body)
+    assert res.status == 200, await res.text()
+    saved = await res.json()
+
+    hidden_ids = set(saved['visibility']['hiddenIds'])
+    assert hidden_ids == {'asst:bad', 'tool:c_bad', 'assistant-error:t1', 'msg:u2', 'assistant-error:t2'}
+    assert saved['hiddenCount'] == 5
+    # Kept messages and shared container stay visible, and edited text does not mutate original web_operations.
+    assert 'msg:u1' not in hidden_ids and 'asst:a1' not in hidden_ids and 'run:t1' not in hidden_ids
+    op_u1 = await (await env.db.conn.execute('SELECT payload_json FROM web_operations WHERE conversation_uuid=? AND op_id=?', (conv, 'msg:u1'))).fetchone()
+    assert json.loads(op_u1['payload_json'])['text'] == 'keep turn1 user'
+    # Conversation error state and stale context snapshot are cleared.
+    conv_row = await (await env.db.conn.execute('SELECT status, current_status, last_error FROM web_conversations WHERE conversation_uuid=?', (conv,))).fetchone()
+    assert (conv_row['status'], conv_row['current_status'], conv_row['last_error']) == ('idle', '就绪', '')
+    assert saved['conversation']['status'] == 'idle'
+    assert saved['conversation']['lastError'] == ''
+    assert (await (await env.db.conn.execute('SELECT COUNT(*) FROM web_controller_context_snapshots WHERE chat_id=?', (chat,))).fetchone())[0] == 0
+
+    # Second consecutive edit: delete a1 and verify origin_message_id still hides asst:a1 cleanly.
+    working2 = copy.deepcopy(saved['baseline'])
+    working2['entries'] = working2['entries'][:1]
+    res2 = await env.client.put(url, json={
+        'baseline': saved['baseline'],
+        'working': working2,
+        'snapshotToken': saved['snapshotToken'],
+        'mode': 'compatible',
+        'targetModel': saved['targetModel'],
+        'revision': saved['draft']['revision'],
+    })
+    assert res2.status == 200, await res2.text()
+    saved2 = await res2.json()
+    assert 'asst:a1' in set(saved2['visibility']['hiddenIds'])
+    assert 'msg:u1' not in set(saved2['visibility']['hiddenIds'])
+    assert saved2['hiddenCount'] == 1

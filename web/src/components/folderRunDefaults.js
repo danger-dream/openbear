@@ -52,12 +52,15 @@ export function normalizedRunDefaults({local, inherited, fallback, resolved} = {
   }
 
   const resolvedValues = sparseRunDefaults(resolved);
+  const fallbackValues = sparseRunDefaults(fallback);
   let mainModel = String(selected.mainModel || "");
   if (!byKey.has(mainModel) && byKey.has(String(resolvedValues.mainModel || ""))) mainModel = String(resolvedValues.mainModel);
   const main = byKey.get(mainModel) || null;
   const mainLevels = Array.isArray(main?.thinkingLevels) ? main.thinkingLevels.filter(Boolean) : [];
   const mainDefault = main?.defaultThinkingLevel || mainLevels[mainLevels.length - 1] || "";
-  const requestedMainThinking = String(selected.mainThinkingLevel || "");
+  // A model chosen without its own thinking level starts at that model's default.
+  const mainModelChosen = mainModel !== String(fallbackValues.mainModel || "") && !own(overrides, "mainThinkingLevel");
+  const requestedMainThinking = mainModelChosen ? "" : String(selected.mainThinkingLevel || "");
   const mainThinkingLevel = mainLevels.length
     ? (mainLevels.includes(requestedMainThinking) ? requestedMainThinking : mainDefault)
     : "off";
@@ -71,7 +74,10 @@ export function normalizedRunDefaults({local, inherited, fallback, resolved} = {
   const effectiveAgentModel = agentModel || mainModel;
   const agent = byKey.get(effectiveAgentModel) || null;
   const agentLevels = Array.isArray(agent?.thinkingLevels) ? agent.thinkingLevels.filter(Boolean) : [];
-  const requestedAgentThinking = String(selected.agentThinkLevel || "");
+  const agentModelChosen = agentModel && agentModel !== String(fallbackValues.agentModel || "") && !own(overrides, "agentThinkLevel");
+  const requestedAgentThinking = agentModelChosen
+    ? (agent?.defaultThinkingLevel || agentLevels[agentLevels.length - 1] || "")
+    : String(selected.agentThinkLevel || "");
   const agentThinkLevel = requestedAgentThinking && agentLevels.includes(requestedAgentThinking) ? requestedAgentThinking : "";
   const agentFastMode = selected.agentFastMode === false
     ? false

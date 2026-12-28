@@ -36,11 +36,6 @@ const (
 	reuseBelow  = 750.0
 	halfLife    = 30 * time.Second
 	minCost     = 0.1 // ms; a negative bias cannot make a link free
-
-	// Advertise a pure cost change once it moves by at least 2% of the larger
-	// value and at least 2 ms.
-	advertChangePct   = 0.02
-	advertChangeMinMs = 2.0
 )
 
 const (
@@ -68,16 +63,17 @@ type metric struct {
 	suppressed   bool
 	kept         bool // suppressed, yet in use: a member's best link when every one that works is suppressed
 	bias         float64
-	narrow       float64 // narrowCost while the link carries less than the network MTU from this end, else 0
-	tune         *Tuning // the router's
+	narrow       float64  // narrowCost while the link carries less than the network MTU from this end, else 0
+	tune         *Tuning  // the router's
+	cad          *cadence // the router's
 
 	// What this relay advertises for the link.
 	advState string
 	advCost  float64
 }
 
-func newMetric(bias float64, t *Tuning) *metric {
-	return &metric{bias: bias, tune: t, advState: StateDown}
+func newMetric(bias float64, t *Tuning, c *cadence) *metric {
+	return &metric{bias: bias, tune: t, cad: c, advState: StateDown}
 }
 
 // decay lets the penalty halve every halfLife and applies suppression.
@@ -265,34 +261,57 @@ func (m *metric) working() bool {
 }
 
 // costDiffers says whether measured moved far enough from advertised to
-// publish a new cost: at least max(2% of the larger, 2 ms).
-func costDiffers(measured, advertised float64) bool {
+// publish a new cost: at least max(pct of the larger, minMs).
+func costDiffers(measured, advertised, pct, minMs float64) bool {
 	d := math.Abs(measured - advertised)
-	thresh := max(advertChangePct*max(measured, advertised), advertChangeMinMs)
+	thresh := max(pct*max(measured, advertised), minMs)
 	return d >= thresh-1e-9
 }
 
-// settle brings the advertised state and cost up to date. changed reports any
-// update; stateChanged distinguishes a state transition (advertised promptly
-// after advertGap) from a pure cost update (rate-limited to costAdvertGap).
-func (m *metric) settle() (changed, stateChanged bool) {
+// costJumped says whether measured moved from advertised by pct of the
+// smaller and by minMs: at 50%, a cost that rose by half or fell by a third.
+func costJumped(measured, advertised, pct, minMs float64) bool {
+	d := math.Abs(measured - advertised)
+	return d >= max(pct*min(measured, advertised), minMs)-1e-9
+}
+
+// Kinds of advertised change settle reports: a state transition goes out
+// after advertGap, a cost change by the cadence's thresholds and gaps.
+const (
+	settleNone = iota
+	settleCost
+	settleBigCost
+	settleState
+)
+
+// settle brings the advertised state and cost up to date and says what
+// changed; refresh takes the measured cost however little it moved, for a
+// refresh that carries it.
+func (m *metric) settle(refresh bool) int {
 	st := m.state()
 	if st != m.advState {
 		m.advState, m.advCost = st, 0
 		if st == StateUp {
 			m.advCost = round1(m.cost())
 		}
-		return true, true
+		return settleState
 	}
 	if st != StateUp {
-		return false, false
+		return settleNone
 	}
 	c := m.cost()
-	if !costDiffers(c, m.advCost) {
-		return false, false
+	kind := settleNone
+	switch {
+	case costDiffers(c, m.advCost, m.cad.changePct, m.cad.changeMinMs):
+		kind = settleCost
+		if costJumped(c, m.advCost, m.cad.bigPct, m.cad.bigMinMs) {
+			kind = settleBigCost
+		}
+	case !refresh || round1(c) == m.advCost:
+		return settleNone
 	}
 	m.advCost = round1(c)
-	return true, false
+	return max(kind, settleCost)
 }
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }

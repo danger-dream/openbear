@@ -161,7 +161,14 @@ func (a *Agent) termOpen(ctx context.Context, ch *channel, ts *terminals, m enve
 		ts.mu.Unlock()
 		// Dialed off the session loop, which must keep reading meanwhile.
 		go func() {
-			con, err := tunnelDial(dctx, m.Dial)
+			var con console
+			var err error
+			if m.Dial == desktopLocalAddr {
+				// The dialing context is cancelled on return. The live pipe belongs to the owner session.
+				con, err = a.desktopMgr().connect(ctx)
+			} else {
+				con, err = tunnelDial(dctx, m.Dial)
+			}
 			ts.mu.Lock()
 			delete(ts.dialing, m.Sid)
 			ts.mu.Unlock()

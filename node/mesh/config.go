@@ -116,6 +116,10 @@ type Routing struct {
 	// Tuning: the parameters of link costs and of moving routes
 	// (meshrouting.Tuning); absent, its defaults. Older nodes ignore it.
 	Tuning *RoutingTuning `json:"tuning,omitempty"`
+	// Quiet: advertise at the quiet cadence (meshrouting.Config.Quiet),
+	// which the controller sets once every node in routing holds
+	// advertisements for it. Older nodes ignore it.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // RoutingTuning is meshrouting.Tuning in ms, percent and seconds.
@@ -255,6 +259,10 @@ type Self struct {
 	// machine has a route of its own for them: Linux keeps what they
 	// replace and puts it back when they go. Older nodes ignore it.
 	Takeover []netip.Prefix `json:"takeover,omitempty"`
+	// STUN answers standard RFC 5389 Binding Requests on the UDP listener,
+	// for WebRTC NAT traversal. Older nodes ignore it.
+	STUN    bool   `json:"stun,omitempty"`
+	TURNKey string `json:"turnKey,omitempty"`
 }
 
 type Listen struct {

@@ -171,6 +171,26 @@ def test_routing_settings_default_are_checked_and_sent_with_a_warning_for_old_da
     f['r2']['features'] = frozenset()
     assert build(on, f, 'net', 1)['r2']['routing']['tuning'] == mesh_config.LEGACY_TUNING
 
+def test_routing_turns_quiet_only_once_every_node_in_routing_holds_adverts_for_it():
+    d = doc(member('r1', 'relay'), member('r2', 'relay'),
+            member('m1', entry={'mode': 'upstreams', 'candidates': [{'id': 'c1', 'relay': 'r1', 'transport': 'udp'}]}))
+    f = facts()
+    for sid in f:
+        f[sid]['features'] = frozenset({'mesh', mesh_config.QUIET_FEATURE})
+
+    def quiet(features):
+        f['r2']['features'], f['m1']['features'] = features
+        return {sid: c['routing'].get('quiet', False) for sid, c in build(d, f, 'net', 1).items() if 'routing' in c}
+    every = frozenset({'mesh', mesh_config.QUIET_FEATURE, mesh_config.MEMBERS_ROUTING_FEATURE})
+    f['r1']['features'] = every
+    assert quiet((every, every)) == {'r1': True, 'r2': True, 'm1': True}
+    # A relay from before keeps the mesh at the old cadence, and so does a member in routing.
+    assert quiet((every - {mesh_config.QUIET_FEATURE}, every)) == {'r1': False, 'r2': False, 'm1': False}
+    assert quiet((every, every - {mesh_config.QUIET_FEATURE})) == {'r1': False, 'r2': False, 'm1': False}
+    # A member out of routing takes no advertisements: it holds nothing back.
+    assert quiet((every, frozenset({'mesh'}))) == {'r1': True, 'r2': True}
+
+
 def test_a_relay_without_a_path_is_unreachable_and_refused():
     links = {'mode': 'custom', 'pairs': [pair('r1', 'r2')]}
     d = doc(member('r1', 'relay'), member('r2', 'relay'), member('r3', 'relay'), relay_links=links)
@@ -209,7 +229,7 @@ TLS = {'r2': {'active': {'id': 'a', 'fingerprint': 'aa' * 32}, 'pending': {'id':
 def test_config_sample_is_exact():
     configs = build(sample(), facts(tls=TLS), 'net-1', 7)
     health = configs['m1']['health']
-    assert health['activeIntervalMs'] == 1000 and health['leaseRefreshMs'] == 5000
+    assert health['activeIntervalMs'] == 1000 and health['leaseRefreshMs'] == 15000
     m1 = {k: v for k, v in configs['m1'].items() if k != 'health'}
     assert m1 == {
         'schema': 2, 'revision': 7,
@@ -600,10 +620,20 @@ def test_shape_errors_carry_paths_and_ids_are_filled():
     assert cleaned['rules'][0]['id'] == 'r1' and cleaned['rules'][0]['proto'] == 'any'
 
 
+def test_a_mesh_on_the_old_lease_defaults_takes_the_new_and_a_changed_lease_stays():
+    d = base()
+    d['settings']['health'].update(leaseMs=30000, leaseRefreshMs=5000)
+    health = model.upgrade(d)['settings']['health']
+    assert (health['leaseMs'], health['leaseRefreshMs']) == (60000, 15000)
+    d['settings']['health'].update(leaseMs=40000, leaseRefreshMs=5000)
+    health = model.upgrade(d)['settings']['health']
+    assert (health['leaseMs'], health['leaseRefreshMs']) == (40000, 5000)
+
+
 @pytest.mark.parametrize('health, field', [
     ({'minTimeoutMs': 4000}, 'initialTimeoutMs'),
     ({'maxTimeoutMs': 2500}, 'initialTimeoutMs'),
-    ({'leaseRefreshMs': 30000}, 'leaseRefreshMs'),
+    ({'leaseRefreshMs': 60000}, 'leaseRefreshMs'),
     ({'coldRetryMs': 300001}, 'coldRetryMs'),
     ({'consecutiveFailures': 17}, 'consecutiveFailures'),
     ({'readySuccesses': 4, 'activeIntervalMs': 2600}, 'activeIntervalMs'),

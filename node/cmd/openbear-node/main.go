@@ -25,10 +25,12 @@ const usage = `openbear-node connects this machine to an OpenBear controller.
 Usage:
   openbear-node enroll --url URL --code CODE [--fingerprint SHA256] [--backup URL] [--config PATH] [--no-exec] [--no-terminal] [--browser]
   openbear-node run [--config PATH]
+  openbear-node pair-check --fingerprint SHA256 --challenge HEX [--config PATH]   check local identity for OBd
   openbear-node uninstall [--config PATH]   stop the service and remove its files
   openbear-node probe      print what this machine would report, then exit
   openbear-node mesh run --dir DIR   the mesh data plane, started by its own service
   openbear-node version
+  openbear-node license      print the OpenBear license
 `
 
 func main() {
@@ -60,6 +62,10 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch args[0] {
+	case "desktop-worker":
+		return node.RunDesktopWorker(args[1:])
+	case "desktop-user-worker":
+		return node.RunDesktopUserWorker(ctx, args[1:])
 	case "browser-engine":
 		// Same length-prefixed stdin/stdout protocol as app/browser/pyworker.
 		return browser.Serve(ctx, os.Stdin, os.Stdout)
@@ -85,6 +91,9 @@ func run(args []string) error {
 			log.Printf("mesh: bypass group: %v", err)
 		}
 		return meshRun(ctx, *dir)
+	case "license":
+		fmt.Print(node.License)
+		return nil
 	case "version", "--version":
 		fmt.Printf("openbear-node %s (protocol v%d)\n", node.Version, node.ProtocolVersion)
 		return nil
@@ -95,6 +104,8 @@ func run(args []string) error {
 		out, _ := json.MarshalIndent(map[string]any{"info": c.Info(), "sample": c.Sample()}, "", "  ")
 		fmt.Println(string(out))
 		return nil
+	case "pair-check":
+		return pairCheck(args[1:], os.Stdout)
 	case "enroll":
 		fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 		url := fs.String("url", "", "controller origin, e.g. https://example.com")
@@ -153,9 +164,6 @@ func run(args []string) error {
 			return err
 		}
 		lean()
-		if exe, err := os.Executable(); err == nil {
-			node.RemoveReplaced(exe)
-		}
 		logger := log.New(os.Stderr, "", log.LstdFlags)
 		return serve(ctx, stop, *path, logger, func(ctx context.Context) error {
 			agent := node.NewAgent(c, logger)

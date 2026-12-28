@@ -98,9 +98,10 @@ async function runFilesImport() {
 .kb-import-target {
   margin: 0 0 10px;
   padding: 6px 10px;
-  border-radius: 6px;
-  background: var(--ob-surface-soft, rgba(127, 127, 127, 0.06));
-  font-size: 12px;
+  border-radius: 8px;
+  background: var(--ob-surface-soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .kb-import-body {
   display: flex;
@@ -114,24 +115,29 @@ async function runFilesImport() {
   justify-content: center;
   gap: 6px;
   padding: 28px 16px;
-  border: 1.5px dashed var(--ob-border-strong, rgba(127, 127, 127, 0.32));
-  border-radius: 10px;
+  border: 1px dashed var(--ob-border-strong);
+  border-radius: 14px;
+  background: var(--ob-sidebar);
   cursor: pointer;
   color: var(--ob-text-subtle, #6e7781);
   text-align: center;
 }
 .kb-dropzone:hover {
-  border-color: var(--ob-blue, #2563eb);
-  color: var(--ob-text, #1f2328);
+  background: var(--ob-surface-soft);
+  color: var(--ob-text-strong);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kb-dropzone { transition: background-color .14s ease, color .14s ease; }
 }
 .kb-dropzone small {
-  font-size: 11.5px;
-  color: var(--ob-text-muted, #8c959f);
+  font-size: 12px;
+  color: var(--ob-text-subtle);
 }
 .kb-picked-files {
   margin: 0;
   padding-left: 18px;
   font-size: 12px;
+  overflow-wrap: anywhere;
   max-height: 130px;
   overflow-y: auto;
 }

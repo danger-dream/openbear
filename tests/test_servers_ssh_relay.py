@@ -99,7 +99,9 @@ async def test_a_front_is_given_a_command_that_fetches_through_its_exit(env, mon
     command, windows = enrollment['command'], enrollment['windowsCommand']
     assert f'{url}/api/server-nodes/v1/install.sh' in command and hashlib.sha256(install.script().encode()).hexdigest() in command
     assert _arg(command, '--pin') == 'ab' * 32 and '--front' in command.split() and _arg(command, '--code') == enrollment['code']
-    assert f"'{url}/api/server-nodes/v1/install.ps1'" in windows and hashlib.sha256(install.windows_script().encode()).hexdigest() in windows
+    win_sha = install.manifest()['binaries']['openbear-node-windows-amd64.exe']['sha256']
+    assert f"'{url}/api/server-nodes/v1/install.ps1?builds={win_sha}'" in windows
+    assert hashlib.sha256(install.windows_script().encode()).hexdigest() in windows
     assert "-Pin '" + 'ab' * 32 + "'" in windows and ' -Front' in windows and '-SkipCertificateCheck' in windows
 
     # The primary exit offline: refused before any code is made.
@@ -115,7 +117,7 @@ class _Script(http.server.BaseHTTPRequestHandler):
     body = b''
 
     def do_GET(self):  # noqa: N802
-        self.send_response(200 if self.path == '/api/server-nodes/v1/install.sh' else 404)
+        self.send_response(200 if self.path == '/api/server-nodes/v1/install.sh?builds=-,-,-' else 404)
         self.end_headers()
         self.wfile.write(type(self).body)
 
@@ -127,7 +129,8 @@ def test_the_front_command_runs_only_the_script_it_was_made_for(monkeypatch, tmp
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _Script)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f'http://127.0.0.1:{server.server_address[1]}'
-    monkeypatch.setattr(install, 'script', lambda: 'echo ran "$@"\n')
+    monkeypatch.setattr(install, 'manifest', lambda: {})
+    monkeypatch.setattr(install, 'SCRIPT', 'echo ran "$@"\n')
     command = install.front_command(base, 'c0de', node='srv', pin='ab' * 32)
 
     def run(cmd):

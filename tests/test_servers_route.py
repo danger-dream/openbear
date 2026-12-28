@@ -117,6 +117,11 @@ async def test_a_check_traces_nine_targets_and_the_switches_stop_and_hide_it(env
                                        'org': 'China Unicom Beijing Province Network', 'country': 'CN'}
     shown = (await api(env, 'GET', f'/api/servers/{sid}'))['item']['node']
     assert shown['route']['results']['sh-ct']['line'] == '163' and 'v' not in shown['route']
+    # The listing carries the same check without the hop-by-hop traces.
+    listed = next(i for i in (await api(env, 'GET', '/api/servers'))['items'] if i['id'] == sid)['node']['route']
+    assert listed['at'] == shown['route']['at'] and set(listed['results']) == set(shown['route']['results'])
+    assert all('hops' not in r for r in listed['results'].values())
+    assert {k: {f: v for f, v in r.items() if f != 'hops'} for k, r in shown['route']['results'].items()} == listed['results']
     # Checked before CMI counted as ordinary: shown as it would be today, the stored result as it was.
     old = {**result, 'v': route.VERSION, 'results': {**result['results'], 'gd-cm': {**result['results']['gd-cm'], 'tier': 'silver'},
                                                       'bj-cu': {**result['results']['bj-cu'], 'line': 'AS65000', 'tier': 'silver'}}}

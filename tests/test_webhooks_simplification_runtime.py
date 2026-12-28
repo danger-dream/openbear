@@ -119,7 +119,7 @@ async def test_actual_new_conversation_fieldwise_run_config(env,overrides,expect
 
 
 async def test_all_null_uses_system_and_revision_keeps_overlay(env):
-    _,system=await env.server._web_run_defaults_candidate(123)
+    system=env.server._web_system_run_defaults()
     c=await create(env,target={'mode':'newConversation','runConfig':{'mainModel':None,'mainThinkingLevel':None,'mainFastMode':None}},batching={'enabled':False})
     backend=reporting_backend(env); env.server.llm_factory=FakeRunFactory(backend,context_window=128000)
     await accept(env,c); await env.worker.tick(); await asyncio.gather(*env.server.runs.scheduler.tasks(kind='controller'))

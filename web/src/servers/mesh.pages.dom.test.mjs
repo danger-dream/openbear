@@ -151,7 +151,7 @@ test('joining: the node measures every relay, the role and the relays recommende
   const h = await setup(t, {v3: true});
   const {page} = h;
   await tab(page, '节点').click();
-  await page.getByRole('button', {name: '＋ 加入服务器'}).click();
+  await page.getByRole('button', {name: '加入服务器', exact: true}).click();
   const dialog = page.locator('.mesh3-dialog');
   await dialog.getByRole('option', {name: /公司-Mac/}).click();
   await until(page, async () => (await dialog.innerText()).includes('测完了：到 2 台中转，2 台能连上；最近的是 Berlin（13 ms）'), 'the measurements');
@@ -184,7 +184,7 @@ test('lines: a line rule saved as it is edited, switched off, relay links made a
   const h = await setup(t, {v3: true});
   const {page} = h;
   await tab(page, '线路').click();
-  await page.getByRole('button', {name: '＋ 新建规则'}).click();
+  await page.getByRole('button', {name: '新建规则', exact: true}).click();
   const dialog = page.locator('.mesh3-dialog');
   await dialog.getByRole('textbox', {name: '规则名称'}).fill('跨境走 TLS');
   await dialog.getByRole('textbox', {name: '规则名称'}).dispatchEvent('change');
@@ -212,7 +212,7 @@ test('exits, groups and proxy ports: exits added at once with links to copy, a g
   const {page} = h;
   await tab(page, '出口和代理').click();
   // Two exits at once: each its own proxy on its mesh address, named after the machine.
-  await page.getByRole('button', {name: '＋ 添加出口'}).click();
+  await page.getByRole('button', {name: '添加出口', exact: true}).click();
   const add = page.locator('.mesh3-dialog');
   await add.getByRole('checkbox', {name: 'LAX'}).check();
   await add.getByRole('checkbox', {name: 'Berlin'}).check();
@@ -230,7 +230,7 @@ test('exits, groups and proxy ports: exits added at once with links to copy, a g
   await h.saved(d => d.exitGroups[0].members.join() === 'lax,berlin', 'Berlin in the group too');
   await dialog.getByRole('button', {name: '完成'}).click();
   // A port on Home to the group, the lowest round trip first; on loopback, no username in its link.
-  await page.getByRole('button', {name: '＋ 新建代理端口'}).click();
+  await page.getByRole('button', {name: '新建代理端口', exact: true}).click();
   await pickNode(page, dialog, '开在哪台节点', 'Home');
   await dialog.getByRole('radio', {name: '一个出口组'}).click();
   await dialog.getByRole('radio', {name: /^延迟最低/}).click();
@@ -298,7 +298,8 @@ test('shared LANs: a network another gateway shares is greyed and not picked, an
   assert.deepEqual(await texts(found.locator('.m3-taken')), ['192.168.50.0/24（已由 🇩🇪Berlin 共享）']);
   await found.getByRole('button', {name: '共享 Home 所在的局域网'}).click();
   const dialog = page.locator('.mesh3-dialog');
-  assert.deepEqual(await texts(dialog.locator('.sv-chip')), ['10.30.0.0/24 ✕']);
+  assert.deepEqual(await texts(dialog.locator('.sv-chip')), ['10.30.0.0/24']);
+  assert.equal(await dialog.getByRole('button', {name: '去掉 10.30.0.0/24', exact: true}).count(), 1);
   assert.ok(await dialog.getByRole('button', {name: /192\.168\.50\.0\/24 · 已由 Berlin 共享/}).isDisabled());
   await h.close();
 });
@@ -416,7 +417,7 @@ test('auto-routing: connection limits and violation errors, upstreams & direct s
   assert.ok((await lineRow.innerText()).includes('建立时：探测发现 Berlin 与 LAX 直连'));
 
   // Connection limits: create a limit, test limit_without_condition and limit_violation on entry & relay link.
-  await page.getByRole('button', {name: '＋ 新建限制'}).click();
+  await page.getByRole('button', {name: '新建限制', exact: true}).click();
   const dialog = page.locator('.mesh3-dialog');
   await dialog.getByRole('textbox', {name: '限制名称'}).fill('跨境走 TLS');
   await dialog.getByRole('textbox', {name: '限制名称'}).dispatchEvent('change');

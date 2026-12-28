@@ -5,10 +5,13 @@ cursors. Reading an old event page never counts as newly observed activity.
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
 import re
+import shlex
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -182,13 +185,14 @@ POLL_SECONDS = 15.0
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
 RUNNING_STATUSES = frozenset({"running", "resuming", "pausing"})
 _FILE_TOOLS = frozenset({"Edit", "EditBatch", "Write"})
-_REVIEW_WAKES = frozenset({"review_due", "review_cap", "supervision_alert"})
+_REVIEW_WAKES = frozenset({"review_due", "supervision_alert"})
+# Alerts that wake the controller at once; the others wait for its next wake.
+URGENT_ALERTS = frozenset({"stalled", "external_effect", "loop", "repeated_failure"})
+TEMP_ROOTS = tuple(dict.fromkeys(os.path.normpath(p) for p in ("/tmp", "/var/tmp", "/dev/shm", tempfile.gettempdir())))
 
 
 @dataclass(frozen=True)
 class OversightSettings:
-    first_review_s: float = 300.0
-    max_review_interval_s: float = 900.0
     repeat_failures: int = 3
     loop_repeats: int = 4
     stall_s: float = 600.0
@@ -206,8 +210,6 @@ class OversightSettings:
             except (TypeError, ValueError):
                 return default
         return cls(
-            first_review_s=number("supervision_first_review_s", 300),
-            max_review_interval_s=number("supervision_max_review_interval_s", 900),
             repeat_failures=int(number("supervision_repeat_failures", 3)),
             loop_repeats=int(number("supervision_loop_repeats", 4)),
             stall_s=number("supervision_stall_minutes", 10) * 60,
@@ -248,9 +250,53 @@ _URL_HOST = re.compile(r"https?://([^/\s:'\"?]+)", re.IGNORECASE)
 _LOCAL_HOSTS = re.compile(r"^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$", re.IGNORECASE)
 
 
-def external_effects(command: str) -> list[tuple[str, str]]:
-    """Return (key, label) for each conservative external-effect rule the command hits."""
-    hits = [(key, label) for key, label, pattern in EXTERNAL_COMMAND_RULES if pattern.search(command)]
+_RM_CALL = re.compile(r"\brm\s+([^;&|\n]*)")
+_MKTEMP_VAR = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)=[\"']?\$\(\s*mktemp\b")
+_VAR_PATH = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(?:/.*)?")
+
+
+def _split_words(segment: str) -> list[str]:
+    # A quote left open closes text that began before rm (trap 'rm -rf "$d"' EXIT).
+    while True:
+        try:
+            return shlex.split(segment)
+        except ValueError:
+            cut = max(segment.rfind("'"), segment.rfind('"'))
+            if cut < 0:
+                return []
+            segment = segment[:cut]
+
+
+def _scratch_deletes_only(command: str, owned: list[str], base: str) -> bool:
+    """True when every recursive forced rm in command removes only temporary or owned paths."""
+    temp_vars = set(_MKTEMP_VAR.findall(command))
+    found = False
+    for match in _RM_CALL.finditer(command):
+        words = _split_words(match.group(1))
+        flags = "".join(w.lstrip("-") for w in words if w.startswith("-") and not w.startswith("--"))
+        longs = {w for w in words if w.startswith("--")}
+        if not (("r" in flags or "R" in flags or "--recursive" in longs) and ("f" in flags or "--force" in longs)):
+            continue
+        targets = [w for w in words if not w.startswith("-")]
+        if not targets:
+            return False  # its paths come from elsewhere (xargs rm -rf)
+        for arg in targets:
+            var = _VAR_PATH.fullmatch(arg)
+            if var and var.group(1) in temp_vars:
+                continue
+            if "$" in arg or "`" in arg:
+                return False
+            if not (is_temporary(arg, base) or (owned and not outside_owned(arg, owned, base))):
+                return False
+        found = True
+    return found
+
+
+def external_effects(command: str, *, owned: list[str] | None = None, base: str = "") -> list[tuple[str, str]]:
+    """Return (key, label) for each conservative external-effect rule the command hits.
+    Deleting only temporary folders, or folders the Agent owns, is not one."""
+    hits = [(key, label) for key, label, pattern in EXTERNAL_COMMAND_RULES if pattern.search(command)
+            and not (key == "recursive_delete" and _scratch_deletes_only(command, owned or [], base))]
     if _HTTP_WRITE.search(command):
         hosts = _URL_HOST.findall(command)
         if not hosts or not all(_LOCAL_HOSTS.match(host) for host in hosts):
@@ -363,9 +409,32 @@ def outside_owned(path: str, owned: list[str], base: str) -> bool:
     target = _resolve(path, base)
     for item in owned:
         root = _resolve(item, base)
-        if target == root or target.startswith(root.rstrip(os.sep) + os.sep):
+        if any(ch in item for ch in "*?["):
+            if fnmatch.fnmatch(target, root) or fnmatch.fnmatch(target, root.rstrip(os.sep) + os.sep + "*"):
+                return False
+        elif target == root or target.startswith(root.rstrip(os.sep) + os.sep):
             return False
     return True
+
+
+def is_temporary(path: str, base: str = "") -> bool:
+    target = _resolve(path, base)
+    return any(target == root or target.startswith(root + os.sep) for root in TEMP_ROOTS)
+
+
+_TEST_FILE = re.compile(r"^test_|_test\.|\.test\.|_spec\.|\.spec\.", re.IGNORECASE)
+
+
+def edit_in_scope(path: str, owned: list[str], base: str) -> bool:
+    """An edit inside the owned paths, a scratch file, or a test beside an owned file."""
+    if not owned or is_temporary(path, base) or not outside_owned(path, owned, base):
+        return True
+    target = _resolve(path, base)
+    if not _TEST_FILE.search(os.path.basename(target)):
+        return False
+    folders = {os.path.dirname(_resolve(item, base)) if os.path.splitext(item)[1] or any(ch in item for ch in "*?[")
+               else _resolve(item, base) for item in owned}
+    return os.path.dirname(target) in folders
 
 
 async def latest_agent_note(db: Any, task_uuid: str, *, limit: int = 400) -> str:
@@ -441,6 +510,8 @@ async def progress_digest(db: Any, task: AgentTask, *, after_seq: int, through_s
     external: list[str] = []
     failures: list[dict[str, str]] = []
     failure_count = 0
+    owned = task.input.get("ownedPaths") if isinstance(task.input, dict) else None
+    owned = [str(item) for item in owned if str(item).strip()] if isinstance(owned, list) else []
     for call in calls:
         counts[call["tool"]] = counts.get(call["tool"], 0) + 1
         args = call["args"]
@@ -450,7 +521,7 @@ async def progress_digest(db: Any, task: AgentTask, *, after_seq: int, through_s
             command = str(args.get("command") or args.get("_raw") or "")
             if len(commands) < 6:
                 commands.append(_clip(command, 160))
-            for _key, label in external_effects(command):
+            for _key, label in external_effects(command, owned=owned):
                 external.append(f"{label}: {_clip(command, 120)}")
     for call in ended + calls:
         args = call["args"]
@@ -537,21 +608,27 @@ async def scan_alerts(
     raised = set(state.get("raisedAlerts") or [])
     found: list[dict[str, Any]] = []
 
-    def add(key: str, kind: str, message: str, **detail: Any) -> None:
+    def add(key: str, kind: str, message: str, *, urgent: bool | None = None, **detail: Any) -> None:
         if key in raised or any(item["key"] == key for item in found):
             return
         found.append({"key": key, "kind": kind, "taskUuid": task.task_uuid, "title": task.title,
-                      "message": message, **detail})
+                      "message": message, "urgent": kind in URGENT_ALERTS if urgent is None else urgent, **detail})
+
+    def edited(call: dict[str, Any]) -> bool:
+        return call["tool"] in _FILE_TOOLS and call["preview"] is not None and not failure_code(call["preview"])
 
     recent = await _tool_events(db, task.task_uuid, newest=80)
     # Per tool: its own trailing run of failed calls, other tools in between
     # do not break it. The key is the run's first call, so a run that only
-    # grows is one situation; a new run after a success is another.
+    # grows is one situation; a new run after a success is another. A changed
+    # file starts every run afresh: failing again after a fix is how work goes.
     streaks: dict[str, list[dict[str, Any]]] = {}
     for call in recent:
         if call["preview"] is None:
             continue
-        if failure_code(call["preview"]):
+        if edited(call):
+            streaks.clear()
+        elif failure_code(call["preview"]):
             streaks.setdefault(call["tool"], []).append(call)
         else:
             streaks[call["tool"]] = []
@@ -563,6 +640,9 @@ async def scan_alerts(
                 tool=tool, count=len(streak), target=_clip(target, 200))
     signatures: dict[str, list[dict[str, Any]]] = {}
     for call in recent[-40:]:
+        if edited(call):
+            # Rerunning a command after changing a file is not running in place.
+            signatures = {key: same for key, same in signatures.items() if not key.startswith("Bash:")}
         signature = _signature(call["tool"], call["args"])
         if signature:
             signatures.setdefault(signature, []).append(call)
@@ -580,27 +660,16 @@ async def scan_alerts(
     owned = [str(item) for item in owned if str(item).strip()] if isinstance(owned, list) else []
     for call in await _tool_events(db, task.task_uuid, after_seq=alert_seq):
         args = call["args"]
-        if owned and call["tool"] in _FILE_TOOLS and args.get("path") and outside_owned(str(args["path"]), owned, workspace):
+        if owned and call["tool"] in _FILE_TOOLS and args.get("path") and not edit_in_scope(str(args["path"]), owned, workspace):
             path = _resolve(str(args["path"]), workspace)
             add(f"scope:{path}", "out_of_scope", f"改动了声明范围之外的文件：{path}",
                 tool=call["tool"], path=path, ownedPaths=owned)
         if call["tool"] == "Bash":
             command = str(args.get("command") or args.get("_raw") or "")
-            for key, label in external_effects(command):
+            for key, label in external_effects(command, owned=owned, base=workspace):
                 digest = hashlib.sha1(command.encode()).hexdigest()[:12]
                 add(f"external:{key}:{digest}", "external_effect", f"{label}：{_clip(command, 160)}",
                     rule=key, command=_clip(command, 400))
-    cur = await db.conn.execute(
-        """SELECT seq, detail_json FROM rath_task_events
-           WHERE task_uuid=? AND kind='model_context_compaction_completed' AND seq>?""",
-        (task.task_uuid, alert_seq))
-    for row in await cur.fetchall():
-        try:
-            detail = json.loads(str(row["detail_json"] or "{}"))
-        except (TypeError, ValueError):
-            detail = {}
-        add(f"compaction:{row['seq']}", "context_compaction", "Agent 发生了上下文压缩",
-            source=str(detail.get("source") or ""), strategy=str(detail.get("strategy") or ""))
 
     if task.status in RUNNING_STATUSES:
         cur = await db.conn.execute(
@@ -623,34 +692,8 @@ async def scan_alerts(
     )
     for key, used, limit, label in budgets:
         if limit and limit > 0 and used >= limit * ratio and task.status not in TERMINAL_STATUSES:
-            add(f"budget:{key}", "budget", f"{label}已达预算的 {int(used * 100 / limit)}%",
-                budget=key, used=round(float(used), 4), limit=limit)
+            # Nearing a budget waits for the next wake; going over it wakes the controller.
+            over = used >= limit
+            add(f"budget:{key}:{'over' if over else 'near'}", "budget", f"{label}已达预算的 {int(used * 100 / limit)}%",
+                urgent=over, budget=key, used=round(float(used), 4), limit=limit)
     return found
-
-
-def review_due_at_ms(task: AgentTask, state: dict[str, Any], settings: OversightSettings,
-                     *, in_long_step: bool) -> int | None:
-    """Latest time this running Agent must be reviewed, or None when exempt.
-
-    The first review is due ``first_review_s`` after start and later reviews
-    at most ``max_review_interval_s`` apart. While the Agent is inside one tool
-    call that began before its last review and nothing else happened since,
-    there is nothing new to review and the deadline is lifted until it ends.
-    """
-    if task.status not in RUNNING_STATUSES or not task.started_at:
-        return None
-    reviewed = int(state.get("reviewedAtMs") or 0)
-    if not reviewed:
-        return int((task.started_at + settings.first_review_s) * 1000)
-    if in_long_step:
-        return None
-    return reviewed + int(settings.max_review_interval_s * 1000)
-
-
-async def in_long_single_step(db: Any, task_uuid: str, state: dict[str, Any]) -> bool:
-    """True while the newest event is a tool call started at or before the last digest."""
-    cur = await db.conn.execute(
-        "SELECT seq, kind FROM rath_task_events WHERE task_uuid=? ORDER BY seq DESC LIMIT 1", (task_uuid,))
-    latest = await cur.fetchone()
-    return bool(latest is not None and latest["kind"] == "tool_call_started"
-                and int(latest["seq"]) <= int(state.get("digestSeq") or 0))

@@ -119,7 +119,10 @@ func (b *Bind) resolve(target conn.Endpoint, plane uint8, explicit bool) (*endpo
 		if e.b != b {
 			return nil, conn.ErrWrongEndpointType
 		}
-		if e.generation != e.ref.Generation || e.retired {
+		if e.retired {
+			return nil, ErrPathReleased
+		}
+		if e.generation != e.ref.Generation {
 			return nil, net.ErrClosed
 		}
 		ep = e.endpoint

@@ -1,7 +1,13 @@
-import { defineConfig } from "vite";
+import { build, defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 import { createBuildInfo } from "./buildIdentity.mjs";
+import { precompress } from "./precompress.mjs";
+import { buildOutput } from "./buildOutput.mjs";
+import { createRequire } from 'node:module';
+const {desktopSurface} = createRequire(import.meta.url)('./desktopFiles.cjs');
+import { globalComponents } from "./globalComponents.mjs";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
 const buildInfo = createBuildInfo(webRoot);
@@ -22,13 +28,39 @@ export function manualChunk(id) {
   if (/\/node_modules\/(?:vue|element-plus)\//.test(id)) return "vendor";
 }
 
+// Gateway visitors have no application session. Keep their two public files
+// independent of the console bundle, its bootstrap and its private asset URLs.
+export async function buildGuest() {
+  const {output} = await build({
+    root: webRoot, configFile: false, publicDir: false, logLevel: "warn", plugins: [vue()],
+    build: {
+      write: false, target: browserTargets, cssTarget: browserTargets, cssCodeSplit: false,
+      rollupOptions: {
+        input: `${webRoot}src/innerApps/share/guestEntry.js`,
+        output: {inlineDynamicImports: true, entryFileNames: "guest.js", assetFileNames: "guest.[ext]"},
+      },
+    },
+  });
+  if (output.map(item => item.fileName).sort().join() !== "guest.css,guest.js") throw new Error("Expected a standalone visitor bundle");
+  return output;
+}
+
 const buildIdentity = {
   name: "openbear-build-identity",
   transformIndexHtml() {
     return [{tag: "meta", attrs: {name: "openbear-build", content: buildInfo.buildId}, injectTo: "head"}];
   },
-  generateBundle() {
+  async generateBundle() {
+    for (const asset of await buildGuest()) {
+      this.emitFile({type: "asset", fileName: `inner-apps/${asset.fileName}`, source: asset.type === "chunk" ? asset.code : asset.source});
+    }
+    // Source edits for built-in views must work in installations without web/src.
+    for (const name of ['breakdown', 'compare', 'trend', 'relation', 'chart', 'styles', 'localSdk']) {
+      this.emitFile({type: 'asset', fileName: `inner-apps/${name}.js`, source: readFileSync(`${webRoot}src/innerApps/render/${name}.js`)});
+    }
+    this.emitFile({type: 'asset', fileName: 'inner-apps/tableValues.js', source: readFileSync(`${webRoot}src/tableValues.js`)});
     this.emitFile({type: "asset", fileName: "build-info.json", source: JSON.stringify(buildInfo) + "\n"});
+    this.emitFile({type: "asset", fileName: "assets/build-id.txt", source: buildInfo.buildId});
   },
 };
 
@@ -79,6 +111,54 @@ const resourceKeys = {
   },
 };
 
+// markdown-it-texmath falls back to require('katex') when no engine is passed;
+// bundling turns that into a static import of all of KaTeX. The renderer
+// always passes its own (lazily loading) engine.
+const TEXMATH_NO_KATEX = "\0openbear-texmath-no-katex";
+const texmathWithoutKatex = {
+  name: "openbear-texmath-without-katex",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (source === "katex" && /[\\/]node_modules[\\/]markdown-it-texmath[\\/]/.test(importer || "")) return TEXMATH_NO_KATEX;
+  },
+  load(id) {
+    if (id === TEXMATH_NO_KATEX) return "export default {};";
+  },
+};
+
+// main.js imports App only after vendor has loaded and the page session is
+// known. Preloading App's chunks and styles from the page downloads them
+// alongside vendor instead of after it.
+export function appPreloadTags(bundle, html, base = "/") {
+  const chunks = Object.values(bundle).filter((c) => c.type === "chunk");
+  const app = chunks.find((c) => c.isDynamicEntry && (c.moduleIds || []).some((id) => /\/src\/App\.vue$/.test(id)));
+  if (!app) throw new Error(`App.vue chunk not found for preloading: ${chunks.filter((c) => c.isDynamicEntry).map((c) => `${c.fileName}<${c.facadeModuleId}>`).slice(0, 8).join(", ")}`);
+  const scripts = new Set(), styles = new Set();
+  const visit = (chunk) => {
+    if (!chunk || scripts.has(chunk.fileName)) return;
+    scripts.add(chunk.fileName);
+    for (const css of chunk.viteMetadata?.importedCss || []) styles.add(css);
+    for (const file of chunk.imports) visit(bundle[file]);
+  };
+  visit(app);
+  const missing = (file) => !html.includes(`"${base}${file}"`);
+  return [
+    ...[...scripts].filter(missing).map((file) => ({tag: "link", attrs: {rel: "modulepreload", crossorigin: true, href: base + file}, injectTo: "head"})),
+    ...[...styles].filter(missing).map((file) => ({tag: "link", attrs: {rel: "preload", as: "style", crossorigin: true, href: base + file}, injectTo: "head"})),
+  ];
+}
+
+const preloadApp = {
+  name: "openbear-preload-app",
+  apply: "build",
+  transformIndexHtml: {
+    order: "post",
+    handler(html, {bundle}) {
+      return bundle ? {html, tags: appPreloadTags(bundle, html)} : html;
+    },
+  },
+};
+
 // A gateway serves each instance's build below its own /_i/<instance>/ prefix.
 // Compiled JS and CSS locate their assets relative to their own URL, so they
 // follow whichever prefix loaded the page; index.html keeps root URLs, which
@@ -88,7 +168,7 @@ export function renderBuiltUrl(filename, {hostType}) {
 }
 
 export default defineConfig({
-  plugins: [vue(), buildIdentity, noVncCompat, resourceKeys],
+  plugins: [vue(), globalComponents({srcDir: fileURLToPath(new URL("./src", import.meta.url))}), texmathWithoutKatex, buildIdentity, noVncCompat, resourceKeys, preloadApp, desktopSurface(buildInfo), precompress(), buildOutput],
   experimental: { renderBuiltUrl },
   define: {
     __OPENBEAR_BUILD_ID__: JSON.stringify(buildInfo.buildId),

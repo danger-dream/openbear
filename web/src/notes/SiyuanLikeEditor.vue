@@ -1,4 +1,5 @@
 <script setup>
+import {shortcut} from '../desktopClient.js';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { Editor, EditorContent } from '@tiptap/vue-3';
 import { TextSelection } from '@tiptap/pm/state';
@@ -53,6 +54,7 @@ import {
   createNoteEditorExtensions,
   deleteBlockAtPos,
   duplicateBlockAtPos,
+  ensureTrailingEmptyParagraphDoc,
   findInlineMemoRangeAtPos,
   insertParagraphAroundBlock,
   moveBlockByOffset,
@@ -88,11 +90,13 @@ const SLASH_COMMANDS = [
   { id: 'quote', label: '引用块', desc: '提示或摘录段落', icon: '❝', shortcut: '>', keywords: 'quote blockquote 引用 yinyong' },
   { id: 'hr', label: '分割线', desc: '水平分隔线', icon: '—', shortcut: '---', keywords: 'hr divider 分割线 fengexian' },
   { id: 'image', label: '上传图片', desc: '选择本地图片插入', icon: '🖼', shortcut: '', keywords: 'image photo picture 图片 tupian' },
+  { id: 'file', label: '上传附件', desc: '上传本地文件并插入下载链接', icon: '📎', shortcut: '', keywords: 'file attachment upload 附件 文件 fujian wenjian' },
   { id: 'ref', label: '引用资源', desc: '插入会话/笔记/文档/服务器引用', icon: '@', shortcut: '@', keywords: 'ref mention 引用 会话 笔记' },
 ];
 
 const props = defineProps({
   note: { type: Object, required: true },
+  commitUpload: { type: Function, required: true },
   savingState: { type: String, default: 'saved' }, // 'saved' | 'saving' | 'dirty' | 'error' | 'conflict'
   phone: { type: Boolean, default: false },
 });
@@ -114,6 +118,7 @@ const emojiOpen = ref(false);
 const emojiBtnRef = ref(null);
 const titleInputRef = ref(null);
 const fileInputRef = ref(null);
+const attachmentInputRef = ref(null);
 const scrollStageRef = ref(null);
 const paperRef = ref(null);
 const memoTextareaRef = ref(null);
@@ -145,7 +150,7 @@ const memoPopover = ref({
 });
 let memoHoverOpenTimer = null;
 let memoHoverCloseTimer = null;
-const uploadingImage = ref(false);
+const uploadingLabel = ref('');
 const lightboxUrls = ref([]);
 const lightboxIndex = ref(0);
 const lightboxOpen = ref(false);
@@ -207,7 +212,11 @@ const hasCustomIcon = computed(() => {
 const outlineItems = computed(() => extractOutlineFromMarkdown(props.note?.content || ''));
 const stats = computed(() => {
   const base = computeDocumentStats(props.note?.content || '');
-  const blockCount = editor.value?.state?.doc?.childCount || (props.note?.content ? props.note.content.split(/\n{2,}/).length : 1);
+  const doc = editor.value?.state?.doc;
+  let blockCount = doc?.childCount || (props.note?.content ? props.note.content.split(/\n{2,}/).length : 1);
+  if (doc && blockCount > 1 && doc.lastChild?.type?.name === 'paragraph' && doc.lastChild.content.size === 0) {
+    blockCount -= 1;
+  }
   return { ...base, blocks: blockCount };
 });
 
@@ -220,6 +229,12 @@ const saveStatusLabel = computed(() => {
   if (props.savingState === 'conflict') return '版本冲突，未保存';
   return '';
 });
+
+const saveBadgeClass = computed(() => ({
+  'is-saving': props.savingState === 'saving' || Boolean(uploadingLabel.value),
+  'is-dirty': props.savingState === 'dirty',
+  'is-error': props.savingState === 'error' || props.savingState === 'conflict',
+}));
 
 const filteredSlashCommands = computed(() => {
   const q = slash.value.query.trim().toLowerCase();
@@ -739,12 +754,58 @@ function scheduleMemoHoverClose() {
   }, 220);
 }
 
+function triggerAssetDownload(href, filename = '') {
+  if (!href) return;
+  const sep = href.includes('?') ? '&' : '?';
+  const downloadUrl = /(?:^|[?&])download=/.test(href) ? href : `${href}${sep}download=1`;
+  const a = document.createElement('a');
+  a.href = downloadUrl;
+  if (filename) a.download = filename;
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => a.remove(), 0);
+}
+
 function onProtyleClick(event) {
-  const memoEl = event.target instanceof Element ? event.target.closest('.sy-inline-memo') : null;
-  if (!memoEl) return;
-  const info = resolveMemoFromDomElement(memoEl);
-  if (!info) return;
-  openMemoPopoverData(info, { locked: true, focusInput: false });
+  const targetEl = event.target instanceof Element ? event.target : null;
+  const memoEl = targetEl?.closest('.sy-inline-memo');
+  if (memoEl) {
+    const info = resolveMemoFromDomElement(memoEl);
+    if (!info) return;
+    openMemoPopoverData(info, { locked: true, focusInput: false });
+    return;
+  }
+
+  const linkEl = targetEl?.closest('a.sy-link');
+  if (!linkEl) return;
+  const sel = window.getSelection?.();
+  if (sel && !sel.isCollapsed) return;
+  const href = linkEl.getAttribute('href') || '';
+  if (!href) return;
+
+  const isKbAsset = linkEl.dataset.kbAsset === 'true' || href.startsWith('/api/kb-notes/assets/');
+  if (isKbAsset) {
+    if (event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    triggerAssetDownload(href, (linkEl.textContent || '').trim());
+    return;
+  }
+  if (!isReadonly.value && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    event.stopPropagation();
+    window.open(href, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function onScrollStageClick(event) {
+  if (isReadonly.value || !editor.value) return;
+  if (event.target !== scrollStageRef.value && event.target !== paperRef.value) return;
+  const sel = window.getSelection?.();
+  if (sel && !sel.isCollapsed) return;
+  editor.value.commands.focus('end');
 }
 
 function triggerInlineMemo(fallbackAnchor = null) {
@@ -792,7 +853,7 @@ function triggerInlineMemo(fallbackAnchor = null) {
     return true;
   }
 
-  ElMessage.info('请先选中需要添加备注的文字（或按 Ctrl+Alt+M）');
+  ElMessage.info(shortcut('请先选中需要添加备注的文字（或按 Ctrl+Alt+M）'));
   return true;
 }
 
@@ -1130,31 +1191,55 @@ function updateFloatingStates() {
   };
 }
 
-async function uploadAndInsertFiles(files) {
+async function uploadAndInsertFiles(files, { mode = 'auto', dropPos = null } = {}) {
   const instance = editor.value;
   if (!instance || !instance.isEditable) return;
-  const imageFiles = [...files].filter((f) => f && String(f.type || '').startsWith('image/'));
-  if (!imageFiles.length) return;
-  uploadingImage.value = true;
+  const list = [...files].filter((f) => f && f.size >= 0);
+  const targets = mode === 'image'
+    ? list.filter((f) => String(f.type || '').startsWith('image/'))
+    : list;
+  if (!targets.length) return;
+
+  const allImages = mode === 'image' || targets.every((f) => String(f.type || '').startsWith('image/'));
+  uploadingLabel.value = mode === 'file' ? '上传附件中…' : (allImages ? '上传图片中…' : '上传文件中…');
+  // The editor is reused across tabs. Capture its immutable document and position before awaiting any file.
+  const {noteUuid, content, title} = props.note;
+  const commit = props.commitUpload;
+  const {doc, selection} = instance.state;
+  const range = typeof dropPos === 'number' ? dropPos : {from: selection.from, to: selection.to};
+  const nodes = [];
   try {
-    for (const file of imageFiles) {
-      const res = await Api.uploadKbNoteAsset(file, props.note?.noteUuid || '');
-      const asset = res?.asset;
-      if (asset?.url) {
-        instance
-          .chain()
-          .focus()
-          .insertImageBlock({
-            src: asset.url,
-            alt: (file.name || '').replace(/\.[^.]+$/, ''),
-          })
-          .run();
+    for (const file of targets) {
+      const {asset} = await Api.uploadKbNoteAsset(file, noteUuid);
+      if (!asset?.url) continue;
+      const image = typeof asset.isImage === 'boolean' ? asset.isImage : String(file.type || '').startsWith('image/');
+      if (mode !== 'file' && image) {
+        nodes.push({type: 'imageBlock', attrs: {src: asset.url, alt: (file.name || '').replace(/\.[^.]+$/, '')}}, {type: 'paragraph'});
+      } else {
+        const text = String(file.name || asset.filename || '附件').trim() || '附件';
+        nodes.push({type: 'text', text, marks: [{type: 'link', attrs: {href: asset.url}}]}, {type: 'text', text: ' '});
       }
     }
+    if (!nodes.length) return;
+    const accepted = commit(noteUuid, content, (active) => {
+      if (active) {
+        if (props.note.noteUuid !== noteUuid || instance.isDestroyed || !instance.isEditable
+          || editorMode.value !== 'wysiwyg' || !instance.state.doc.eq(doc)) return false;
+        return instance.commands.insertContentAt(range, nodes);
+      }
+      const draft = new Editor({element: null, content: doc.toJSON(), extensions: createNoteEditorExtensions({})});
+      try {
+        if (!draft.commands.insertContentAt(range, nodes)) return false;
+        return docToMarkdown(draft.getJSON());
+      } finally {
+        draft.destroy();
+      }
+    });
+    if (!accepted) ElMessage.warning(`附件已上传，但「${title || '未命名笔记'}」已变化，未插入正文。请回到原笔记重新添加。`);
   } catch (err) {
-    ElMessage.error(`图片上传失败：${apiError(err)}`);
+    ElMessage.error(`文件上传失败：${apiError(err)}`);
   } finally {
-    uploadingImage.value = false;
+    uploadingLabel.value = '';
   }
 }
 
@@ -1218,6 +1303,9 @@ function runSlashCommand(cmd = filteredSlashCommands.value[slash.value.selected]
     case 'image':
       fileInputRef.value?.click();
       break;
+    case 'file':
+      attachmentInputRef.value?.click();
+      break;
     case 'ref':
       instance.chain().focus().insertContent('@').run();
       updateFloatingStates();
@@ -1227,9 +1315,14 @@ function runSlashCommand(cmd = filteredSlashCommands.value[slash.value.selected]
   }
 }
 
+function buildEditorDoc(markdown) {
+  const parsed = markdownToDoc(markdown || '');
+  return isReadonly.value ? parsed : ensureTrailingEmptyParagraphDoc(parsed);
+}
+
 function mountTiptap() {
   editor.value?.destroy();
-  const initialDoc = markdownToDoc(props.note?.content || '');
+  const initialDoc = buildEditorDoc(props.note?.content || '');
   lastEmittedMarkdown = String(props.note?.content || '');
   editor.value = new Editor({
     editable: !isReadonly.value,
@@ -1277,9 +1370,9 @@ function mountTiptap() {
       handlePaste(view, event) {
         if (!editor.value?.isEditable) return false;
         const files = event.clipboardData?.files;
-        if (files?.length && [...files].some((f) => String(f.type || '').startsWith('image/'))) {
+        if (files?.length) {
           event.preventDefault();
-          void uploadAndInsertFiles(files);
+          void uploadAndInsertFiles(files, { mode: 'auto' });
           return true;
         }
         const customRef = event.clipboardData?.getData(REFERENCE_MIME);
@@ -1323,9 +1416,10 @@ function mountTiptap() {
           return true;
         }
         const files = event.dataTransfer?.files;
-        if (files?.length && [...files].some((f) => String(f.type || '').startsWith('image/'))) {
+        if (files?.length) {
           event.preventDefault();
-          void uploadAndInsertFiles(files);
+          const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+          void uploadAndInsertFiles(files, { mode: 'auto', dropPos: coords?.pos ?? null });
           return true;
         }
         return false;
@@ -1341,6 +1435,10 @@ function mountTiptap() {
     onUpdate({ editor: instance }) {
       if (syncingFromProp) return;
       const md = docToMarkdown(instance.getJSON());
+      if (md === lastEmittedMarkdown) {
+        updateFloatingStates();
+        return;
+      }
       lastEmittedMarkdown = md;
       emit('change-content', md);
       updateFloatingStates();
@@ -1381,7 +1479,7 @@ watch(
       lastEmittedMarkdown = incoming;
       if (editor.value) {
         syncingFromProp = true;
-        editor.value.commands.setContent(markdownToDoc(incoming), { emitUpdate: false });
+        editor.value.commands.setContent(buildEditorDoc(incoming), { emitUpdate: false });
         syncingFromProp = false;
       }
       activeHeadingText.value = '';
@@ -1394,7 +1492,7 @@ watch(
       hoveredBlockPos.value = null;
       selectedBlockPos.value = null;
       syncingFromProp = true;
-      editor.value.commands.setContent(markdownToDoc(incoming), { emitUpdate: false });
+      editor.value.commands.setContent(buildEditorDoc(incoming), { emitUpdate: false });
       lastEmittedMarkdown = incoming;
       syncingFromProp = false;
     }
@@ -1402,11 +1500,29 @@ watch(
 );
 
 watch(isReadonly, (ro) => {
-  editor.value?.setEditable(!ro);
+  const instance = editor.value;
+  instance?.setEditable(!ro);
   if (ro) {
     bubble.value.open = false;
     slash.value.open = false;
     mention.value = null;
+    if (instance?.state) {
+      const { doc } = instance.state;
+      if (doc.childCount > 1 && doc.lastChild?.type?.name === 'paragraph' && doc.lastChild.content.size === 0) {
+        const start = doc.content.size - doc.lastChild.nodeSize;
+        syncingFromProp = true;
+        instance.view.dispatch(instance.state.tr.delete(start, doc.content.size).setMeta('addToHistory', false));
+        syncingFromProp = false;
+      }
+    }
+  } else if (instance?.state) {
+    const { doc, schema } = instance.state;
+    const pType = schema.nodes.paragraph;
+    if (pType && (!doc.lastChild || doc.lastChild.type !== pType || doc.lastChild.content.size > 0)) {
+      syncingFromProp = true;
+      instance.view.dispatch(instance.state.tr.insert(doc.content.size, pType.create()).setMeta('addToHistory', false));
+      syncingFromProp = false;
+    }
   }
 });
 
@@ -1414,7 +1530,7 @@ function switchMode(targetMode) {
   if (editorMode.value === targetMode) return;
   if (targetMode === 'wysiwyg' && editor.value) {
     syncingFromProp = true;
-    editor.value.commands.setContent(markdownToDoc(props.note?.content || ''), { emitUpdate: false });
+    editor.value.commands.setContent(buildEditorDoc(props.note?.content || ''), { emitUpdate: false });
     syncingFromProp = false;
   }
   bubble.value.open = false;
@@ -1547,7 +1663,15 @@ function jumpToHeading(headingIndex) {
 function onFileSelected(event) {
   const files = event.target?.files;
   if (files?.length) {
-    void uploadAndInsertFiles(files);
+    void uploadAndInsertFiles(files, { mode: 'image' });
+  }
+  if (event.target) event.target.value = '';
+}
+
+function onAttachmentSelected(event) {
+  const files = event.target?.files;
+  if (files?.length) {
+    void uploadAndInsertFiles(files, { mode: 'file' });
   }
   if (event.target) event.target.value = '';
 }
@@ -1635,16 +1759,12 @@ defineExpose({
 
       <div class="sy-topbar-actions">
         <span
-          v-if="uploadingImage || saveStatusLabel"
+          v-if="!phone && (uploadingLabel || saveStatusLabel)"
           class="sy-save-badge"
-          :class="{
-            'is-saving': savingState === 'saving' || uploadingImage,
-            'is-dirty': savingState === 'dirty',
-            'is-error': savingState === 'error' || savingState === 'conflict',
-          }"
+          :class="saveBadgeClass"
           role="status"
         >
-          {{ uploadingImage ? '上传图片中…' : saveStatusLabel }}
+          {{ uploadingLabel || saveStatusLabel }}
         </span>
 
         <div class="sy-mode-segmented" role="tablist" aria-label="编辑模式">
@@ -1732,6 +1852,7 @@ defineExpose({
       @open-link="openLinkInput"
       @trigger-memo="triggerInlineMemo"
       @upload-image="fileInputRef?.click()"
+      @upload-file="attachmentInputRef?.click()"
       @insert-reference="triggerToolbarReference"
       @toggle-fullscreen="isFullscreen = !isFullscreen"
     />
@@ -1765,6 +1886,7 @@ defineExpose({
         v-show="editorMode === 'wysiwyg'"
         ref="scrollStageRef"
         class="sy-scroll-stage"
+        @click="onScrollStageClick"
         @mousemove="onPaperMouseMove"
         @mouseleave="onPaperMouseLeave"
       >
@@ -1918,6 +2040,10 @@ defineExpose({
     <!-- Bottom statusbar (SiYuan style) -->
     <footer class="sy-statusbar">
       <span>{{ isReadonly ? '只读视图' : '输入 / 唤出块菜单 · 输入 @ 引用会话或资源' }}</span>
+      <!-- On phones a transient status must not displace the mode, lock or export buttons. -->
+      <span v-if="phone && (uploadingLabel || saveStatusLabel)" class="sy-save-badge" :class="saveBadgeClass" role="status">
+        {{ uploadingLabel || saveStatusLabel }}
+      </span>
       <div class="sy-statusbar-stats">
         <span>字符 {{ stats.chars.toLocaleString() }}</span>
         <span>字 {{ stats.words.toLocaleString() }}</span>
@@ -1926,6 +2052,7 @@ defineExpose({
     </footer>
 
     <input ref="fileInputRef" type="file" accept="image/*" multiple hidden @change="onFileSelected" />
+    <input ref="attachmentInputRef" type="file" multiple hidden @change="onAttachmentSelected" />
 
     <!-- SiYuan-style Block Context Menu (Gutter click / Right-click) -->
     <FloatingPanel
@@ -1978,7 +2105,7 @@ defineExpose({
         <button type="button" role="menuitem" @click="runBlockMenuAction('copy-md')">
           <Copy :size="13.5" />
           <span>复制 Markdown</span>
-          <kbd>Ctrl+C</kbd>
+          <kbd>{{ shortcut('Ctrl+C') }}</kbd>
         </button>
         <button type="button" role="menuitem" @click="runBlockMenuAction('copy-text')">
           <ClipboardCopy :size="13.5" />
@@ -1996,12 +2123,12 @@ defineExpose({
           <button type="button" role="menuitem" @click="runBlockMenuAction('cut')">
             <Scissors :size="13.5" />
             <span>剪切块</span>
-            <kbd>Ctrl+X</kbd>
+            <kbd>{{ shortcut('Ctrl+X') }}</kbd>
           </button>
           <button type="button" role="menuitem" @click="runBlockMenuAction('duplicate')">
             <FileCode2 :size="13.5" />
             <span>创建块副本</span>
-            <kbd>Ctrl+D</kbd>
+            <kbd>{{ shortcut('Ctrl+D') }}</kbd>
           </button>
           <hr />
           <button type="button" role="menuitem" @click="runBlockMenuAction('insert-before')">
@@ -2063,13 +2190,13 @@ defineExpose({
         <button type="button" class="sy-icon-btn is-active" @mousedown.prevent @click="applyLink">确定</button>
       </div>
       <div v-else class="sy-bubble-toolbar" role="toolbar" aria-label="选区格式">
-        <button type="button" :class="{ 'is-active': editor?.isActive('bold') }" title="粗体 (Ctrl+B)" @mousedown.prevent @click="editor?.chain().focus().toggleBold().run()"><Bold :size="14" /></button>
-        <button type="button" :class="{ 'is-active': editor?.isActive('italic') }" title="斜体 (Ctrl+I)" @mousedown.prevent @click="editor?.chain().focus().toggleItalic().run()"><Italic :size="14" /></button>
-        <button type="button" :class="{ 'is-active': editor?.isActive('underline') }" title="下划线 (Ctrl+U)" @mousedown.prevent @click="editor?.chain().focus().toggleUnderline().run()"><Underline :size="14" /></button>
+        <button type="button" :class="{ 'is-active': editor?.isActive('bold') }" :title="shortcut('粗体 (Ctrl+B)')" @mousedown.prevent @click="editor?.chain().focus().toggleBold().run()"><Bold :size="14" /></button>
+        <button type="button" :class="{ 'is-active': editor?.isActive('italic') }" :title="shortcut('斜体 (Ctrl+I)')" @mousedown.prevent @click="editor?.chain().focus().toggleItalic().run()"><Italic :size="14" /></button>
+        <button type="button" :class="{ 'is-active': editor?.isActive('underline') }" :title="shortcut('下划线 (Ctrl+U)')" @mousedown.prevent @click="editor?.chain().focus().toggleUnderline().run()"><Underline :size="14" /></button>
         <button type="button" :class="{ 'is-active': editor?.isActive('strike') }" title="删除线" @mousedown.prevent @click="editor?.chain().focus().toggleStrike().run()"><Strikethrough :size="14" /></button>
         <button type="button" :class="{ 'is-active': editor?.isActive('highlight') }" title="标记高亮" @mousedown.prevent @click="editor?.chain().focus().toggleHighlight().run()"><Highlighter :size="14" /></button>
-        <button type="button" :class="{ 'is-active': editor?.isActive('code') }" title="行内代码 (Ctrl+E)" @mousedown.prevent @click="editor?.chain().focus().toggleCode().run()"><Code :size="14" /></button>
-        <button type="button" :class="{ 'is-active': editor?.isActive('inlineMemo') }" title="备注 (Ctrl+Alt+M)" aria-label="备注" @mousedown.prevent @click="triggerInlineMemo()">
+        <button type="button" :class="{ 'is-active': editor?.isActive('code') }" :title="shortcut('行内代码 (Ctrl+E)')" @mousedown.prevent @click="editor?.chain().focus().toggleCode().run()"><Code :size="14" /></button>
+        <button type="button" :class="{ 'is-active': editor?.isActive('inlineMemo') }" :title="shortcut('备注 (Ctrl+Alt+M)')" aria-label="备注" @mousedown.prevent @click="triggerInlineMemo()">
           <svg viewBox="0 0 18 18" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.35">
             <circle cx="9" cy="9" r="6.8" stroke-dasharray="2.1 1.4" />
             <path d="M6.2 11.7V6.3L9 9.6l2.8-3.3v5.4" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none" />

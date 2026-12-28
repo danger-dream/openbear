@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
+import { Plus } from '@lucide/vue';
 import { flag, regionName } from '../serverHelpers.js';
 import { mesh } from './meshStore.js';
 import { entryVia, errorMessage, errorsUnder, ipKey, isRelay, isSite, msText, nameOf, nodeAlerts, nodeState, PROGRESS, progressOf, warningItems, WARNINGS_TO_FIX } from './meshHelpers.js';
@@ -74,7 +75,7 @@ const rows = computed(() => {
       <h2 class="m3-list-title">节点</h2>
       <span class="ob-grow" />
       <input v-model="query" class="m3-input" placeholder="搜索名称、地址或地区" aria-label="找节点" />
-      <el-button type="primary" @click="emit('join')">＋ 加入服务器</el-button>
+      <el-button type="primary" @click="emit('join')"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />加入服务器</el-button>
     </header>
     <p class="m3-lead">点一行进入这个节点的详情页，所有设置都在那里改。<b>角色</b>决定它在组网里的位置（成员只自己用，中转还帮别人转发）；<b>功能</b>是可以单独打开的：共享它所在的局域网、当出口让程序从它出去、开代理端口给程序用。</p>
     <div class="m3-chips m3-filters" role="radiogroup" aria-label="筛选">

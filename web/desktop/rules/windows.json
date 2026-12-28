@@ -1,0 +1,62 @@
+{
+  "profiles": {
+    "workspace": {
+      "frame": "overlay", "backgroundColor": "#f8f8f7", "roundedCorners": true,
+      "buttons": {"x": 12, "y": 13},
+      "width": 1240, "height": 820, "margin": 32, "minWidth": 460, "minHeight": 360,
+      "memory": "auxiliary"
+    }
+  },
+  "windows": {
+    "main": {
+      "profile": "workspace", "memory": "primary", "fitOnOpen": true,
+      "position": {"x": 0.5, "y": 0.5}
+    },
+    "page": {"profile": "workspace", "memoryKey": "{id}:{path}"},
+    "desktop": {
+      "profile": "workspace", "memory": "remote",
+      "position": {"x": 0.5, "y": 0.5, "round": "floor"},
+      "remote": {
+        "identity": ["origin", "query:_ob_instance", "query:desktop", "protocol"],
+        "protocols": ["native", "rdp", "vnc"], "protocolField": "query:protocol", "defaultProtocol": "native",
+        "fit": "native", "fitWhileFollowing": false, "manualPriority": true, "resetManualOnSourceChange": true,
+        "maxDimension": 65536, "maxPadX": 512, "maxPadY": 1024
+      }
+    },
+    "guest": {"profile": "workspace", "width": 960, "height": 720},
+    "file": {"profile": "workspace", "width": 960, "height": 720},
+    "downloads": {
+      "profile": "workspace", "title": "下载 · OpenBear Desktop",
+      "width": 488, "height": 432, "margin": 0, "minWidth": 340, "minHeight": 192, "limitMinimum": true,
+      "position": {"x": 1, "y": 0, "offsetX": -20, "offsetY": 64},
+      "buttons": {"x": 14, "y": 17}
+    },
+    "settings": {
+      "profile": "workspace", "title": "OpenBear 设置",
+      "width": 1260, "height": 840, "margin": 48, "floorWidth": 390, "floorHeight": 360,
+      "minWidth": 390, "minHeight": 360, "limitMinimum": true,
+      "position": {"x": 0.5, "y": 0.5, "round": "floor"}
+    },
+    "html": {
+      "frame": "native", "memory": "auxiliary",
+      "width": 1160, "height": 820, "margin": 64, "floorWidth": 320, "floorHeight": 260,
+      "position": {"x": 0.5, "y": 0.5},
+      "preview": {"untitled": "HTML 预览", "suffix": " — OpenBear", "reuse": "titleAndContent"}
+    },
+    "notice": {"width": 342, "height": 82},
+    "login": {
+      "width": 430, "height": 454, "fixed": true, "memory": "auxiliary",
+      "darwin": {"frame": "overlay", "backgroundColor": "#fff7e8", "buttons": {"x": 14, "y": 14}}
+    }
+  },
+  "layoutOnly": {"memory": "auxiliary"},
+  "memory": {
+    "primary": {"preference": "rememberMain", "key": null, "saveOnShow": true},
+    "auxiliary": {"preference": "rememberAux", "key": "{id}", "saveOnShow": false},
+    "remote": {"preference": "rememberDesktop", "defaultEnabled": true, "limit": 128}
+  },
+  "restore": {
+    "display": "saved", "position": "relative", "fallback": {"x": 0.5, "y": 0.5},
+    "size": true, "maximized": true, "delayMs": 300
+  }
+}

@@ -215,7 +215,7 @@ export function createPayloadFromRunConfig(cfg: RunConfig) {
   };
 }
 
-/** 编辑器的一项修改 -> PATCH /api/conversations/defaults 的字段名。 */
+/** 编辑器的一项修改映射到当前草稿字段。 */
 export function defaultsPatchFromRunConfig(patch: Partial<RunConfig>): Partial<ConversationDefaults> {
   const out: Record<string, unknown> = {};
   if (patch.model !== undefined) out.mainModel = patch.model || '';
@@ -297,6 +297,7 @@ export function usageTotals(meta: any) {
   const total = parts.input + parts.output;
   const durationMs = ledger.totalSessionDurationMs({
     turns: [],
+    modelCallsMs: meta?.modelCallsMs,
     modelCalls: Array.isArray(meta?.modelCalls) ? meta.modelCalls : [],
     timelineTotalDurationMs: meta?.timelineTotalDurationMs,
     ledgerUsage: base,

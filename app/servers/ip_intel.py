@@ -201,11 +201,16 @@ class IpIntel:
             return int(asns[0]) if asns and str(asns[0]).isdigit() else 0
         return await self._kept(f'intel:asn:{ip}', NETWORK_S, read)
 
-    async def _space(self, asn):
+    async def _space(self, asn, family=4):
         async def read():
-            v4 = ((await self._stat('routing-status', f'AS{asn}')).get('announced_space') or {}).get('v4') or {}
+            announced = (await self._stat('routing-status', f'AS{asn}')).get('announced_space') or {}
+            if family == 6:
+                v6 = announced.get('v6') or {}
+                return {'prefixes': int(v6.get('prefixes') or 0)}
+            v4 = announced.get('v4') or {}
             return {'prefixes': int(v4.get('prefixes') or 0), 'ips': int(v4.get('ips') or 0)}
-        return await self._kept(f'intel:space:{asn}', NETWORK_S, read)
+        key = f'intel:space6:{asn}' if family == 6 else f'intel:space:{asn}'
+        return await self._kept(key, NETWORK_S, read)
 
     async def _rdap(self, asn):
         async def read():
@@ -236,6 +241,8 @@ class IpIntel:
         return await self._kept(f'intel:rdns:{ip}', ADDRESS_S, lambda: lookup_ptr(ip))
 
     async def _httpbl(self, ip):
+        if ipaddress.ip_address(ip).version == 6:
+            return {'state': 'ipv4_only'}
         key = await self.httpbl_key()
         if not key:
             return {'state': 'unconfigured'}
@@ -245,21 +252,35 @@ class IpIntel:
         value = await self._kept(f'intel:httpbl:{ip}', ADDRESS_S, read)
         return None if value is None else {'state': 'ok', **value}
 
-    async def _address(self, owner, server_id):
+    async def _address(self, owner, server_id, family=None):
         server = await self.service.registry.get(owner, server_id)
         node = await one(self.service.db.conn, 'SELECT info_json FROM server_nodes WHERE server_id=? AND owner=?', (server_id, owner))
         info = (json.loads(node['info_json'] or '{}').get('info') or {}) if node else {}
-        ip = str(info.get('ipv4') or '')
+        v4, v6 = '', ''
+        raw4 = str(info.get('ipv4') or '').strip()
         with contextlib.suppress(ValueError):
-            if ipaddress.ip_address(ip).version == 4:
-                return server, ip
-        return server, ''
+            if raw4 and ipaddress.ip_address(raw4).version == 4:
+                v4 = raw4
+        raw6 = str(info.get('ipv6') or '').strip()
+        with contextlib.suppress(ValueError):
+            addr6 = ipaddress.ip_address(raw6) if raw6 else None
+            if addr6 and addr6.version == 6 and addr6.is_global:
+                v6 = raw6
+        if family == 6:
+            return server, v6, 6
+        if family == 4:
+            return server, v4, 4
+        if v4:
+            return server, v4, 4
+        if v6:
+            return server, v6, 6
+        return server, '', 4
 
-    async def report(self, owner, server_id):
-        """{ip, bogon, rdns, httpbl, asn, network: {space, rdap, peeringdb, radar}, ports}: a source that could
-        not be read is None; one not set up says so ({state: 'unconfigured'})."""
-        _, ip = await self._address(owner, server_id)
-        ports = await self.last_ports(server_id)
+    async def report(self, owner, server_id, family=None):
+        """{ip, bogon, rdns, httpbl, asn, network: {space, rdap, peeringdb, radar}, ports}: supports both
+        IPv4 and IPv6; a source that could not be read is None; one not set up says so ({state: 'unconfigured'})."""
+        _, ip, fam = await self._address(owner, server_id, family=family)
+        ports = await self.last_ports(server_id, family=fam)
         # Probed before the address changed: not this address's.
         ports = ports if ports and ports.get('ip') == ip else None
         if not ip:
@@ -269,22 +290,28 @@ class IpIntel:
         asn, rdns, httpbl = await asyncio.gather(self._asn(ip), self._rdns(ip), self._httpbl(ip))
         network = None
         if asn:
-            space, rdap, peeringdb, radar = await asyncio.gather(self._space(asn), self._rdap(asn), self._peeringdb(asn), self._radar(owner, asn))
+            space, rdap, peeringdb, radar = await asyncio.gather(
+                self._space(asn, family=fam), self._rdap(asn), self._peeringdb(asn), self._radar(owner, asn)
+            )
             network = {'space': space, 'rdap': rdap, 'peeringdb': peeringdb, 'radar': radar}
-        return {'ok': True, 'ip': ip, 'bogon': False, 'rdns': rdns, 'httpbl': httpbl, 'asn': asn or None, 'network': network, 'ports': ports}
+        out = {'ok': True, 'ip': ip, 'bogon': False, 'rdns': rdns, 'httpbl': httpbl, 'asn': asn or None, 'network': network, 'ports': ports}
+        if fam == 6:
+            out['family'] = 6
+        return out
 
     # ----- open ports, probed from the controller when asked -----
-    async def last_ports(self, server_id):
+    async def last_ports(self, server_id, family=4):
+        key = f'intel:ports6:{server_id}' if family == 6 else f'intel:ports:{server_id}'
         with contextlib.suppress(Exception):
-            raw = await self.service.metrics.meta(f'intel:ports:{server_id}')
+            raw = await self.service.metrics.meta(key)
             if raw:
                 return json.loads(raw)
         return None
 
-    async def scan(self, owner, server_id):
-        server, ip = await self._address(owner, server_id)
+    async def scan(self, owner, server_id, family=None):
+        server, ip, fam = await self._address(owner, server_id, family=family)
         if not ip:
-            raise InstanceError('no_public_ipv4', 409)
+            raise InstanceError('no_public_ipv6' if family == 6 else 'no_public_ipv4', 409)
         ports = dict(PORTS)
         ssh = int((server.get('port') if server.get('auth') != 'none' else 0) or 0)
         if ssh and ssh not in ports:
@@ -304,5 +331,6 @@ class IpIntel:
         found = await asyncio.gather(*(probe(p) for p in ports))
         result = {'atMs': int(time.time() * 1000), 'ip': ip, 'checked': len(ports), 'fromSelf': server_id == LOCAL,
                   'open': [{'port': p, 'name': ports[p]} for p, up in zip(ports, found) if up]}
-        await self.service.metrics.set_meta(f'intel:ports:{server_id}', json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+        key = f'intel:ports6:{server_id}' if fam == 6 else f'intel:ports:{server_id}'
+        await self.service.metrics.set_meta(key, json.dumps(result, ensure_ascii=False, separators=(',', ':')))
         return {'ok': True, 'ports': result}

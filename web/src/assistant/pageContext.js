@@ -23,6 +23,10 @@ export function trackSelection() {
     const selection = document.getSelection?.();
     if (!selection) return;
     if (selection.rangeCount && insideAssistant(selection.anchorNode)) return;
+    if (document.activeElement?.closest?.('[data-credential-value]')) {
+      lastSelection = {text: '', at: 0};
+      return;
+    }
     const text = String(selection.toString() || '').trim();
     if (text) lastSelection = {text, at: Date.now()};
     else if (selection.anchorNode && !insideAssistant(selection.anchorNode)) lastSelection = {text: '', at: Date.now()};

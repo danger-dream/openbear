@@ -16,6 +16,13 @@ import (
 // strictly for tests: 48h real-data replay comparison against the new smoothed
 // router, and mixed-version rolling-upgrade loop-freedom tests.
 
+// What relays used before cadences: a refresh every advertEvery, and an
+// advertisement held for advertExpiry.
+const (
+	advertEvery  = 5 * time.Second
+	advertExpiry = 30 * time.Second
+)
+
 const (
 	legacyLossWindow    = 30
 	legacyProbationBase = 30 * time.Second

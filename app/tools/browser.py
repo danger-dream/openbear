@@ -16,7 +16,11 @@ def register_browser_tool(registry, service):
     navigation_timeout_ms = min(int(service.cfg.navigation_timeout_s * 1000), max_timeout_ms)
     # A managed instance has no server nodes, so it is not told about them.
     nodes = service.nodes is not None
-    node_note = " page {op:new,node} opens it in a server node's browser (names from status; main controller only) and later operations follow the page." if nodes else ""
+    node_note = (
+        " Main controller: page new/list default to this turn's selected work node, without fallback."
+        " Use node (name or ID from status) for another server node's browser. Later operations follow the page."
+        " The OpenBear Desktop console and personal browser extension are not automation targets."
+    ) if nodes else ""
 
     async def browser(args):
         result = await service.call(args, current_tool_context())

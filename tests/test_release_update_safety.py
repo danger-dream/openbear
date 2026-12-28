@@ -283,7 +283,7 @@ def test_install_upgrade_prepares_before_stop_and_rolls_back(
     (package / "gateway" / "bin").mkdir(parents=True)
     (package / "gateway" / "bin" / "openbear-gateway-linux-amd64").write_text("new-gateway", encoding="utf-8")
     (package / "docs").mkdir()
-    for name in ("gateway/README.md", "Dockerfile", ".dockerignore", "docs/instances.md"):
+    for name in ("LICENSE", "gateway/README.md", "Dockerfile", ".dockerignore", "docs/instances.md"):
         (package / name).write_text(f"new-{name}", encoding="utf-8")
     unit_dir = tmp_path / "systemd"
     fake_bin = tmp_path / "bin"
@@ -311,7 +311,7 @@ def test_install_upgrade_prepares_before_stop_and_rolls_back(
     (install / "skills" / "keep").write_text("skills", encoding="utf-8")
     (install / "mcp-servers" / "keep").write_text("mcp", encoding="utf-8")
     (install / "openbear.json").write_text('{"web":{"port":18961}}', encoding="utf-8")
-    for name in ("pyproject.toml", "uv.lock", "openbear.service", "openbear.json.example", "release-meta.json", "Dockerfile"):
+    for name in ("pyproject.toml", "uv.lock", "openbear.service", "openbear.json.example", "release-meta.json", "Dockerfile", "LICENSE"):
         (install / name).write_text(f"old-{name}", encoding="utf-8")
     (install / ".venv" / "bin").mkdir(parents=True)
     old_python = install / ".venv" / "bin" / "python"
@@ -365,6 +365,7 @@ systemctl() {{
 }}
 verify_web_ready() {{
     echo "verify:$(cat {install}/app/marker)" >> {events}
+    echo "license:$(cat {install}/LICENSE)" >> {events}
     echo "extras:$(cat {install}/gateway/bin/openbear-gateway-linux-amd64):$(cat {install}/Dockerfile):$(cat {install}/docs/instances.md)" >> {events}
     return 1
 }}
@@ -388,6 +389,8 @@ fi
     assert lines.index("prepare:old") < lines.index("deps:old") < lines.index("stop:old")
     assert "daemon:new" in lines
     assert "verify:new" in lines
+    assert "license:new-LICENSE" in lines
+    assert (install / "LICENSE").read_text() == "old-LICENSE"
     assert "extras:new-gateway:new-Dockerfile:new-docs/instances.md" in lines
     assert (install / "app" / "marker").read_text(encoding="utf-8") == "old"
     assert (install / "Dockerfile").read_text(encoding="utf-8") == "old-Dockerfile"

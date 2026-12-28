@@ -33,8 +33,11 @@ htmlcov/
 workspace/
 .release-runs/
 .release-environment.json
+.release-remote.json
 /gateway/bin/
 /node/bin/
+/desktop/bin/
+/desktop/mac/build/
 /gateway/gateway.json
 /gateway/state/
 /evals/
@@ -70,6 +73,9 @@ backups/
 
 # ─── scripts/check.py 的状态、testmon 记录和日志 ─────────────
 /.check/
+
+# ─── Playwright 的运行记录 ──────────────────────────────────
+/test-results/
 
 # ─── 测试的编译缓存（Go、Vue 组件），不放内存盘 /tmp ──────────
 /.cache/

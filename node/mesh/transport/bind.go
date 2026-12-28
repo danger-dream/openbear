@@ -26,6 +26,10 @@ type Options struct {
 	ResourceProfile                 string
 	// Reflector answers reflector requests on the UDP listener.
 	Reflector bool
+	// STUNServer answers standard RFC 5389 STUN Binding Requests on the UDP
+	// listener, sharing the reflector's per-source and total rate limits.
+	STUNServer bool
+	TURN       TURNOptions
 	// UDP keeps a UDP socket, an ephemeral one without ListenUDP, even
 	// with no UDP path: for reachability tests and punched paths.
 	UDP bool
@@ -92,8 +96,13 @@ var (
 	ErrBackpressure = errors.New("transport buffer limit reached")
 	ErrSecurity     = errors.New("TLS peer verification failed")
 	// ErrNoPath: a peer's own endpoint with no path behind it, as a
-	// WireGuard peer with no endpoint; a closed path is net.ErrClosed alone.
+	// WireGuard peer with no endpoint; a path closed under it is
+	// net.ErrClosed alone.
 	ErrNoPath = fmt.Errorf("no path to peer: %w", net.ErrClosed)
+	// ErrPathReleased: a path the bind let go of itself (released, its peer
+	// removed, evicted), as a cold candidate's after its check with a
+	// packet for it still queued.
+	ErrPathReleased = fmt.Errorf("path released: %w", net.ErrClosed)
 )
 
 type Bind struct {
@@ -358,11 +367,12 @@ func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	}
 	b.mu.Lock()
 	b.run = r
+	var startedUDP *udpSocket
 	if r.udp != nil {
-		u := r.udp
+		startedUDP = r.udp
 		r.udp = nil
 		r.socketBytes = 0
-		b.startUDP(r, u)
+		b.startUDP(r, startedUDP)
 	}
 	for _, l := range r.listeners {
 		r.wg.Add(1)
@@ -375,6 +385,9 @@ func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	go b.refreshNames(r)
 	actualPort := udpPort(r.udp)
 	b.mu.Unlock()
+	if startedUDP != nil {
+		startedUDP.configureTURN(opt)
+	}
 	fns := []conn.ReceiveFunc{
 		func(p [][]byte, s []int, e []conn.Endpoint) (int, error) { return b.receive(r, p, s, e) },
 		func(p [][]byte, s []int, e []conn.Endpoint) (int, error) {
@@ -444,7 +457,9 @@ func (b *Bind) Close() error {
 		return nil
 	}
 	r.cancel()
+	var oldTurn *turnConn
 	if r.udp != nil {
+		oldTurn = r.udp.detachTURN()
 		r.udp.Close()
 	}
 	for _, l := range r.listeners {
@@ -463,6 +478,9 @@ func (b *Bind) Close() error {
 		}
 	}
 	b.mu.Unlock()
+	if oldTurn != nil {
+		oldTurn.Close()
+	}
 	r.wg.Wait()
 	if r.control != nil {
 		r.control.cancel()

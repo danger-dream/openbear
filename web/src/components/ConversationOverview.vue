@@ -1,7 +1,7 @@
 <script setup>
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
 import {conversationTimeParts,useConversationDay} from '../conversationTime.js';
-import {ChatLineRound,Close} from '@element-plus/icons-vue';
+import {MessageSquareText as ChatLineRound, X as Close} from "@lucide/vue";
 import FloatingPanel from '../references/FloatingPanel.vue';
 import {referenceCatalog,watchConversationOverview} from '../references/catalog.js';
 import {fmtTokens,fmtNum,fmtCost} from '../views/consoleView/display.js';

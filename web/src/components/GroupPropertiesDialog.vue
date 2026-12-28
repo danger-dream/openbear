@@ -114,7 +114,7 @@ async function close(done) {
 .group-property-error { font-size: 13px; color: var(--ob-danger); }
 .group-property-scope { margin: 0; font-size: 12px; color: var(--fp-secondary); }
 .group-removed { display: grid; gap: .35rem; border-top: 1px solid var(--ob-border); padding-top: .6rem; }
-.group-removed h3 { margin: 0; font-size: 12px; font-weight: 650; color: var(--ob-text-subtle); }
+.group-removed h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--ob-text-subtle); }
 .group-removed-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; font-size: 13px; }
 .group-property-form :deep(.group-editor) { --ob-interaction-surface-strong: var(--ob-surface); --ob-interaction-border-strong: var(--ob-blue); --ob-interaction-ink: var(--ob-text); --ob-interaction-muted: var(--ob-text-subtle); --ob-interaction-focus: var(--ob-focus); --ob-interaction-accent-soft: var(--ob-blue-soft); --ob-interaction-accent-strong: var(--ob-blue); }
 </style>

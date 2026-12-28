@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 import {
   applyOperationFrame,
+  applyLiveOperationUpdate,
+  extendReasoningTail,
   convergeStoppedAcknowledgement,
   deriveOperationRunState,
   findActiveTurnIndex,
@@ -22,6 +24,27 @@ import {
   runGuardedConversationStateRefresh,
 } from "./views/consoleView/terminalStateRefresh.js";
 
+
+test("active reasoning appends match full projection and fall back for mixed, replaced or closed rows", () => {
+  const base = {turnUuid:'t',runId:'t',runRootTurnId:'t',conversationUuid:'c',createdAtMs:1000,revision:1};
+  const user = {...base,opType:'user_message',opId:'msg:u',displaySeq:1,payload:{text:'问题'}};
+  const tool = {...base,opType:'tool',opId:'tool:1',displaySeq:2,status:'completed',lifecycle:'terminal',payload:{name:'Read'}};
+  const op = {...base,opType:'reasoning',opId:'reasoning:t',displaySeq:3,lifecycle:'active',status:'running',payload:{text:'第一句',complete:false}};
+  const store = {operationsById:new Map([[op.opId,op]])};
+  let old = [user,tool,op], messages = projectOperationMessages(old);
+  for (let i=1;i<=140;i++) {
+    applyLiveOperationUpdate(store, {opId:op.opId,action:'append',revision:1,liveRev:i,updatedAtMs:1000+i,payload:{delta:'继续😀',complete:false}});
+    const row = store.operationsById.get(op.opId), list = [user,tool,row];
+    const next = extendReasoningTail(old,list,messages);
+    assert.deepEqual(next,projectOperationMessages(list));
+    assert.equal(next.at(-1).localTimeline[0],messages.at(-1).localTimeline[0]);
+    assert.equal(extendReasoningTail(old,[user,{...tool},row],messages),null);
+    assert.equal(extendReasoningTail(old,[user,tool,{...row,lifecycle:'terminal'}],messages),null);
+    assert.equal(extendReasoningTail(old,[user,tool,{...row,payload:{text:'替换'}}],messages),null);
+    assert.equal(extendReasoningTail(old,[user,tool,{...row,runId:'other'}],messages),null);
+    old=list;messages=next;
+  }
+});
 
 test("context compaction operations project as visible ContextCompaction tool cards", () => {
   const projected = projectOperationMessages([{

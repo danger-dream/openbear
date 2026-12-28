@@ -14,6 +14,7 @@ export function editorTheme(dark, readChannel) {
       'editor.foreground': color('text'),
       'editorGutter.background': color('surface'),
       'editorLineNumber.foreground': color('text-muted'),
+      'editorLineNumber.dimmedForeground': color('text-muted'),
       'editorLineNumber.activeForeground': color('text-subtle'),
       'editorCursor.foreground': color('text-strong'),
       'editor.selectionBackground': color('blue', dark ? .30 : .18),

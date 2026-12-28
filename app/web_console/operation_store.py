@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.db.maintenance import prune_rows
 from app.web_console.activity import record_completion
+from app.web_console.answer_history import enrich_answer_history
 from app.web_console.core import *
 from app.web_console.event_frame_retention import prune_event_frames
 from app.web_console.live_operations import LiveOperation, LiveOperationStore
@@ -1129,6 +1130,7 @@ class WebAdminOperationsMixin:
             self._live_operation_public(conv_uuid, dict(row), include_tool_details=include_tool_details)
             for row in await cur.fetchall()
         ])
+        await enrich_answer_history(self.db.conn, conv_uuid, operations)
         from app.instances.presentation import enrich_operations as enrich_instance_operations
         operations = await enrich_cron_operations(self.db.conn, operations, conv_uuid)
         return await enrich_instance_operations(self.db.conn, operations, conv_uuid)
@@ -1339,6 +1341,7 @@ class WebAdminOperationsMixin:
         from app.cron.presentation import enrich_operations as enrich_cron_operations
         await enrich_operations(self.db.conn, operations)
         await enrich_cron_operations(self.db.conn, operations, conv_uuid)
+        await enrich_answer_history(self.db.conn, conv_uuid, operations)
         from app.instances.presentation import enrich_operations as enrich_instance_operations
         await enrich_instance_operations(self.db.conn, operations, conv_uuid)
         return operations, {
@@ -1492,8 +1495,9 @@ class WebAdminOperationsMixin:
         owner_chat_id = int(conv_row["owner_chat_id"] or 0) if conv_row else 0
         internal_chat_id = int(conv_row["internal_chat_id"] or payload.get("chatId") or payload.get("chat_id") or 0) if conv_row else int(payload.get("chatId") or payload.get("chat_id") or 0)
         kind = str(payload.get("type") or payload.get("kind") or "event")
-        if kind in {"final", "notice", "cut"} and hasattr(self, "_rewrite_web_artifact_links"):
-            old_text = str(payload.get("text") or "")
+        if kind in {"final", "notice", "cut", "presentation"} and hasattr(self, "_rewrite_web_artifact_links"):
+            display = payload.get("display") if kind == "presentation" else None
+            old_text = str(display["summary"] if display else payload.get("text") or "")
             rewritten_text = await self._rewrite_web_artifact_links(
                 old_text,
                 conversation=dict(conv_row) if conv_row else None,
@@ -1501,7 +1505,10 @@ class WebAdminOperationsMixin:
                 op_id=str(payload.get("opId") or ""),
             )
             if rewritten_text != old_text:
-                payload["text"] = rewritten_text
+                if display:
+                    payload["display"] = {**display, "summary": rewritten_text}
+                else:
+                    payload["text"] = rewritten_text
                 explicit_operation_specs = None
 
         stable_key = _web_operation_event_key(payload, kind)
@@ -1576,7 +1583,7 @@ class WebAdminOperationsMixin:
             payload["displaySeq"] = frames[-1].get("displaySeq")
         if live_frames:
             payload["_webLive"] = live_frames
-        if kind in {"delta", "status", "stats", "tool_update"}:
+        if kind in {"delta", "status", "stats", "tool_update", "presentation"}:
             # Streaming progress: no notification channel observes these kinds.
             return payload
         cron_service = getattr(self, "cron", None)

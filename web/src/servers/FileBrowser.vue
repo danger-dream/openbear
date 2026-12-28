@@ -1,8 +1,10 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { ArrowUp, Ellipsis, FilePlus, FolderPlus, RefreshCw, ShieldCheck, Upload } from '@lucide/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ArrowUp, Document, DocumentAdd, Folder, FolderAdd, Link, MoreFilled, Refresh, Upload } from '@element-plus/icons-vue';
+import { Document, Folder, Link } from '@element-plus/icons-vue';
 import { Api } from '../api.js';
+import { userStorage } from '../sessionBoundary.js';
 import { ok } from '../instances/instanceHelpers.js';
 import FloatingPanel from '../references/FloatingPanel.vue';
 import FileViewer from './FileViewer.vue';
@@ -11,10 +13,26 @@ import { pathsFor } from './filePaths.js';
 import { bytes, dateTime, errorText, noAutofill, safeError } from './serverHelpers.js';
 
 const props = defineProps({serverId: {type: String, required: true}, start: {type: String, default: ''}, platform: {type: String, default: 'linux'},
-  phone: Boolean});
+  phone: Boolean, rememberDirectory: Boolean});
+const emit = defineEmits(['access-guide']);
 const P = computed(() => pathsFor(props.platform));
 const home = () => props.start || P.value.start;
 const path = ref(home()), draft = ref(P.value.show(home())), entries = ref([]), truncated = ref(false);
+const denied = ref(''), openingGuide = ref(false), guideMessage = ref('');
+const directoryKey = computed(() => props.rememberDirectory && !props.start
+  ? `openbear.desktop.files.${props.platform}.${props.serverId}` : '');
+function lastDirectory() {
+  if (!directoryKey.value) return '';
+  try {
+    const saved = userStorage(localStorage).getItem(directoryKey.value);
+    if (saved && (saved === '/' || P.value.absolute(saved)) && !saved.includes('\0')) return saved;
+  } catch { /* Storage can be unavailable in a private browser. */ }
+  return '';
+}
+function rememberDirectory(value) {
+  if (!directoryKey.value) return;
+  try { userStorage(localStorage).setItem(directoryKey.value, value); } catch { /* Best effort. */ }
+}
 const loading = ref(false), error = ref(''), hidden = ref(false), dragging = ref(false), uploads = ref([]);
 const picker = ref(null), selected = ref([]), busy = ref('');
 const menu = reactive({open: false, anchor: null, targets: [], from: null});
@@ -35,27 +53,61 @@ const join = (dir, name) => P.value.join(dir, name);
 const full = entry => entry.location?.path || join(path.value, entry.name);
 const place = entry => entry?.location || {server: props.serverId, dir: path.value, platform: props.platform};
 
-async function go(target = draft.value) {
+async function go(target = draft.value, restoring = false) {
   const next = P.value.normalize(target), mine = ++navigation, server = props.serverId, platform = props.platform;
-  loading.value = true; error.value = '';
+  loading.value = true; error.value = ''; denied.value = ''; guideMessage.value = ''; openingGuide.value = false;
   try {
     const data = ok(await Api.serverFiles(server, next));
-    if (!alive || mine !== navigation || props.serverId !== server) return;
+    if (!alive || mine !== navigation || props.serverId !== server || props.platform !== platform) return;
     if (data.path !== path.value) selected.value = [];
     path.value = data.path;
     draft.value = P.value.show(data.path);
     entries.value = data.entries.map(entry => ({...entry, location: {server, dir: data.path, path: pathsFor(platform).join(data.path, entry.name), platform}}));
     truncated.value = data.truncated;
+    rememberDirectory(data.path);
     selected.value = selected.value.filter(n => data.entries.some(e => e.name === n));
     return {navigation: mine, server, path: data.path, entries: entries.value};
   } catch (e) {
-    if (!alive || mine !== navigation || props.serverId !== server) return;
-    error.value = props.platform === 'darwin' && e?.response?.data?.error === 'permission_denied'
-      ? '没有权限。macOS 的隐私保护不让读取这个目录：在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”里加入 /usr/local/bin/openbear-node 后重试。'
-      : safeError(e);
+    if (!alive || mine !== navigation || props.serverId !== server || props.platform !== platform) return;
+    const code = e?.response?.data?.error;
+    const macDenied = platform === 'darwin' && code === 'permission_denied';
+    if (restoring && next !== home() && ['not_found', 'not_a_directory', 'permission_denied', 'invalid_params'].includes(code)) {
+      const fallback = await go(home());
+      if (macDenied && alive && fallback?.navigation === navigation) denied.value = next;
+      return fallback;
+    }
+    if (macDenied) denied.value = next;
+    else error.value = safeError(e);
     draft.value = P.value.show(path.value);
   } finally { if (alive && mine === navigation) loading.value = false; }
 }
+async function openGuide() {
+  if (!denied.value || openingGuide.value || props.platform !== 'darwin') return;
+  const mine = navigation, server = props.serverId;
+  openingGuide.value = true;
+  guideMessage.value = '';
+  try {
+    const result = ok(await Api.serverFileAccessGuide(server));
+    if (!alive || navigation !== mine || server !== props.serverId) return;
+    if (!result.opened) throw new Error('guide_not_opened');
+    guideMessage.value = '已在远端 Mac 上打开。完成授权后，请重试。';
+    emit('access-guide', denied.value);
+  } catch (e) {
+    if (!alive || navigation !== mine || server !== props.serverId) return;
+    const code = e?.response?.data?.error;
+    guideMessage.value = ({
+      desktop_session_locked: '远端 Mac 已锁屏，请解锁后再试。',
+      desktop_no_active_session: '请先在远端 Mac 登录桌面。',
+      desktop_session_changed: '远端登录用户已更换，请重新打开文件面板。',
+      node_update_required: '请先在服务器页更新这台 Mac 的节点，再打开授权引导。',
+      file_access_guide_failed: '未能打开系统设置和访达，请重试。',
+      desktop_permission_denied: '无法访问远端 Mac 的桌面，请检查登录状态。',
+      desktop_busy: '远端桌面正在处理其他操作，请稍后重试。',
+    })[code] || (e?.response?.status === 404 ? '当前主控暂不支持打开授权引导。' : safeError(e));
+  } finally { if (alive && navigation === mine) openingGuide.value = false; }
+}
+function retryAccess(target = denied.value) { if (target) void go(target); }
+defineExpose({retryAccess});
 function up() { if (path.value !== '/') go(P.value.parent(path.value)); }
 // Folders open, text and images open in the viewer; anything else shows its menu.
 function choose(entry, event) {
@@ -269,20 +321,27 @@ async function upload(files) {
 function chosen(event) { upload([...event.target.files]); event.target.value = ''; }
 function dropped(event) { dragging.value = false; if (event.dataTransfer?.files?.length) upload([...event.dataTransfer.files]); }
 const icon = entry => entry.dir ? Folder : entry.type === 'link' ? Link : Document;
-watch(() => props.serverId, () => { selected.value = []; entries.value = []; closeMenu(); path.value = home(); go(home()); });
-onMounted(() => go(home()));
+function startBrowsing() {
+  const saved = lastDirectory();
+  path.value = home(); draft.value = P.value.show(saved || home());
+  void go(saved || home(), Boolean(saved));
+}
+watch(() => [props.serverId, props.platform], () => {
+  selected.value = []; entries.value = []; closeMenu(); startBrowsing();
+});
+onMounted(startBrowsing);
 onBeforeUnmount(() => { alive = false; });
 </script>
 <template>
   <div class="fb" :class="{'is-dragging': dragging}" @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="dropped"
     @contextmenu="background">
     <div class="fb-bar">
-      <button type="button" class="ix-icon-button" title="上一级" aria-label="上一级" :disabled="path === '/'" @click="up"><el-icon><ArrowUp /></el-icon></button>
+      <button type="button" class="ix-icon-button" title="上一级" aria-label="上一级" :disabled="path === '/'" @click="up"><ArrowUp class="ob-action-icon" aria-hidden="true" /></button>
       <input v-bind="noAutofill" v-model="draft" class="mono fb-path" aria-label="路径" spellcheck="false" :placeholder="P.windows ? '此电脑' : '/'" @keydown.enter="go()" />
-      <button type="button" class="ix-icon-button" title="刷新" aria-label="刷新" @click="go(path)"><el-icon><Refresh /></el-icon></button>
-      <button type="button" class="ix-icon-button" title="新建文件夹" aria-label="新建文件夹" :disabled="Boolean(busy) || drives" @click="create('mkdir')"><el-icon><FolderAdd /></el-icon></button>
-      <button type="button" class="ix-icon-button" title="新建文件" aria-label="新建文件" :disabled="Boolean(busy) || drives" @click="create('touch')"><el-icon><DocumentAdd /></el-icon></button>
-      <button type="button" class="ix-icon-button" title="上传文件" aria-label="上传文件" :disabled="drives" @click="picker.click()"><el-icon><Upload /></el-icon></button>
+      <button type="button" class="ix-icon-button" title="刷新" aria-label="刷新" @click="go(path)"><RefreshCw class="ob-action-icon" aria-hidden="true" /></button>
+      <button type="button" class="ix-icon-button" title="新建文件夹" aria-label="新建文件夹" :disabled="Boolean(busy) || drives" @click="create('mkdir')"><FolderPlus class="ob-action-icon" aria-hidden="true" /></button>
+      <button type="button" class="ix-icon-button" title="新建文件" aria-label="新建文件" :disabled="Boolean(busy) || drives" @click="create('touch')"><FilePlus class="ob-action-icon" aria-hidden="true" /></button>
+      <button type="button" class="ix-icon-button" title="上传文件" aria-label="上传文件" :disabled="drives" @click="picker.click()"><Upload class="ob-action-icon" aria-hidden="true" /></button>
       <input ref="picker" type="file" multiple hidden @change="chosen" />
     </div>
     <nav class="fb-crumbs" aria-label="路径">
@@ -306,9 +365,21 @@ onBeforeUnmount(() => { alive = false; });
         <i class="sv-bar" :style="{'--v': (u.state === 'done' ? 100 : u.done / Math.max(u.size, 1) * 100) + '%'}" aria-hidden="true"></i>
       </li>
     </ul>
+    <section v-if="denied" class="fb-access" aria-label="Mac 文件访问权限">
+      <ShieldCheck class="ob-action-icon" aria-hidden="true" />
+      <div>
+        <strong role="alert">无法打开「{{ P.leaf(denied) || denied }}」</strong>
+        <p>在远端 Mac 上，把访达选中的 <code>openbear-node</code> 拖入「完全磁盘访问权限」并开启。<template v-if="rememberDirectory">确认后点工具栏的「重试」。</template></p>
+        <div class="fb-guide-actions">
+          <button type="button" class="fb-open-guide" :disabled="openingGuide" @click="openGuide">{{ openingGuide ? '正在打开…' : '打开设置并定位节点' }}</button>
+          <button type="button" :disabled="openingGuide" @click="retryAccess()"><RefreshCw class="ob-action-icon" aria-hidden="true"/>重试</button>
+        </div>
+        <p v-if="guideMessage" role="status">{{ guideMessage }}</p>
+      </div>
+    </section>
     <p v-if="error" role="alert" class="instance-error">{{ error }}</p>
     <p v-if="loading && !entries.length" class="instance-muted fb-note" role="status">正在读取…</p>
-    <p v-else-if="!shown.length && !error" class="instance-muted fb-note">空目录{{ entries.length ? '（只有隐藏文件）' : '' }}</p>
+    <p v-else-if="!shown.length && !error && !denied" class="instance-muted fb-note">空目录{{ entries.length ? '（只有隐藏文件）' : '' }}</p>
     <ul class="fb-list" :aria-busy="loading">
       <li v-for="e in shown" :key="e.name" class="fb-item" :class="{'is-picked': selected.includes(e.name)}" @contextmenu.stop="openMenu($event, e)">
         <input type="checkbox" class="fb-check" :checked="selected.includes(e.name)" :aria-label="`选择 ${e.name}`" @change="toggle(e)" />
@@ -320,7 +391,7 @@ onBeforeUnmount(() => { alive = false; });
           <span class="fb-mode mono">{{ modes ? e.mode : '' }}</span>
           <time class="fb-time">{{ dateTime(e.mtime * 1000) }}</time>
         </button>
-        <button type="button" class="fb-more" :aria-label="`${e.name} 的操作`" title="更多操作" @click="openMenu($event, e)"><el-icon><MoreFilled /></el-icon></button>
+        <button type="button" class="fb-more" :aria-label="`${e.name} 的操作`" title="更多操作" @click="openMenu($event, e)"><Ellipsis class="ob-action-icon" aria-hidden="true" /></button>
       </li>
     </ul>
     <p v-if="truncated" class="instance-muted fb-note">目录内容太多，只显示了前 5000 项。</p>

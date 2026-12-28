@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, useId, watch } from 'vue';
-import { Close } from '@element-plus/icons-vue';
+import { X } from '@lucide/vue';
 import FloatingPanel from '../../references/FloatingPanel.vue';
 import '../SuggestInput.vue';
 import { noAutofill } from '../serverHelpers.js';
@@ -97,7 +97,7 @@ function blur() { close(); commit(); }
 <template>
   <div class="ob-ctl mesh-chips">
     <div class="sv-chips-edit" @click.self="input?.focus()">
-      <span v-for="value in modelValue" :key="value" class="sv-chip" :class="{mono}">{{ value }}<button type="button" :aria-label="`删除 ${value}`" @click="remove(value)"><el-icon><Close /></el-icon></button></span>
+      <span v-for="value in modelValue" :key="value" class="sv-chip" :class="{mono}">{{ value }}<button type="button" :aria-label="`删除 ${value}`" @click="remove(value)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
       <input ref="input" v-bind="noAutofill" :value="draft" :class="{mono, invalid: problem}" :placeholder="modelValue.length >= max ? '' : placeholder" :aria-label="label" :maxlength="maxlength"
         :inputmode="inputmode" :role="suggestions.length ? 'combobox' : undefined" autocomplete="off" :aria-autocomplete="suggestions.length ? 'list' : undefined" :aria-expanded="suggestions.length ? shown : undefined" :aria-controls="suggestions.length ? listId : undefined"
         :aria-activedescendant="shown && active >= 0 ? `${listId}-${active}` : undefined" :aria-invalid="Boolean(problem) || undefined"

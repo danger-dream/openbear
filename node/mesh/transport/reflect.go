@@ -59,10 +59,14 @@ type reflectLimiter struct {
 }
 
 func (l *reflectLimiter) allow(from netip.Addr, now time.Time) bool {
+	return l.take(from, now, reflectPerSource, reflectTotal)
+}
+
+func (l *reflectLimiter) take(from netip.Addr, now time.Time, perSource, total int) bool {
 	if now.Sub(l.window) >= time.Second || l.counts == nil {
 		l.window, l.counts, l.total = now, map[netip.Addr]int{}, 0
 	}
-	if l.total >= reflectTotal || l.counts[from] >= reflectPerSource {
+	if l.total >= total || l.counts[from] >= perSource {
 		return false
 	}
 	l.total++

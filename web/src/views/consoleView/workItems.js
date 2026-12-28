@@ -13,6 +13,7 @@ export function createWorkItemsStore() {
 		outline: {text: "", tokens: 0}, loaded: false, error: "", revision: 0,
 	});
 	let generation = 0, timer = 0, opener = null, connectedConversationUuid = "";
+	let refreshing = false, restoredTurn = "";
 
 	function reset() {
 		Object.assign(state, {tasks: [], focus: null, running: false, turnFocuses: [], outline: {text: "", tokens: 0}, loaded: false, error: ""});
@@ -22,6 +23,9 @@ export function createWorkItemsStore() {
 	async function refresh() {
 		const uuid = state.conversationUuid;
 		if (!uuid || uuid.startsWith("local:")) return;
+		clearTimeout(timer);
+		timer = 0;
+		refreshing = true;
 		const current = ++generation;
 		try {
 			const data = await Api.workItems(uuid);
@@ -37,10 +41,22 @@ export function createWorkItemsStore() {
 			state.revision++;
 		} catch (error) {
 			if (current === generation) state.error = String(error?.response?.data?.message || error?.message || "任务读取失败");
+		} finally {
+			if (current === generation) {
+				refreshing = false;
+				if (restoredTurn) schedule(300, restoredTurn);
+			}
 		}
 	}
 
-	function schedule(delay = 120) {
+	function schedule(delay = 120, initialTurn = "") {
+		// Opening a conversation starts both reads. A real change notification
+		// must never be cancelled by the later arrival of the timeline snapshot.
+		restoredTurn = "";
+		if (initialTurn) {
+			if (timer || refreshing) { restoredTurn = initialTurn; return; }
+			if (state.loaded && !state.error && state.running && (!state.focus?.rootTurnUuid || state.focus.rootTurnUuid === initialTurn)) return;
+		}
 		clearTimeout(timer);
 		timer = setTimeout(() => { void refresh(); }, delay);
 	}
@@ -50,6 +66,10 @@ export function createWorkItemsStore() {
 		if (value === state.conversationUuid) return;
 		generation++;
 		connectedConversationUuid = "";
+		clearTimeout(timer);
+		timer = 0;
+		refreshing = false;
+		restoredTurn = "";
 		state.conversationUuid = value;
 		reset();
 		if (value && !value.startsWith("local:")) schedule(0);

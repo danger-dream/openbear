@@ -323,3 +323,36 @@ async def test_batched_job_start_by_names_and_exec_timeout_sec_alias(env):  # no
     finally:
         for fn in fakes:
             await fn.kill()
+
+
+@pytest.mark.parametrize('read', ['web', 'member', 'diff'])
+async def test_mesh_turn_key_is_for_the_running_node_only(env, read):  # noqa: F811
+    from app.servers import mesh_turn
+    e = env
+    call = await _caller(e)
+    nodes, ids, draft = await applied_base(e)
+    sid = ids['r1']
+    e.servers.hub.sessions[sid].features |= {mesh_turn.FEATURE}
+    for limit in (10, 20):
+        draft['members'][0].update(stun=True, uploadLimitMbps=limit)
+        version = (await api(e, 'GET', '/api/servers/mesh'))['draftVersion']
+        await api(e, 'PUT', '/api/servers/mesh/draft', {**draft, 'draftVersion': version})
+        await api(e, 'POST', '/api/servers/mesh/apply')
+        await settled(e)
+    config = nodes.configs[sid]
+    key = config['self']['turnKey']
+    assert key
+    if read == 'web':
+        result = await api(e, 'GET', f'/api/servers/mesh/members/{sid}')
+    elif read == 'member':
+        result = await call('mesh_member', serverId=sid, include=['config'], configFields=['self'])
+    else:
+        result = await call('mesh_revisions', serverId=sid, revision=config['revision'], fields=['self'])
+        change = result['changedNodes'][sid]
+        assert [change[k]['self']['uploadLimitMbps'] for k in ('before', 'after')] == [10, 20]
+    if read != 'diff':
+        assert result['config']['self']['stun'] is True
+    assert 'turnKey' not in json.dumps(result) and key not in json.dumps(result)
+    applied = await e.servers.mesh._applied(OWNER)
+    assert applied['configs'][sid]['self']['turnKey'] == key
+    assert applied['hashes'][sid] == mesh_config.config_hash(config)

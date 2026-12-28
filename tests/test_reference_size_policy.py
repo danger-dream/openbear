@@ -119,6 +119,13 @@ async def test_catalog_lengths_are_metadata_only_cached_and_history_range_specif
     await e.db.conn.execute("UPDATE web_operations SET payload_json=?,revision=revision+1 WHERE conversation_uuid=? AND op_id='a'", (json.dumps({'text': 'GROWN-ANSWER'}), conv))
     await e.db.conn.commit()
     when, signature, value = cache[conv]
+    assert set(value) == {'bodyChars', 'recentTurnChars'}
+    plan = await e.db.conn.execute(
+        """EXPLAIN QUERY PLAN SELECT op_id,turn_uuid,payload_json,internal FROM web_operations
+           WHERE conversation_uuid=? AND op_type IN ('user_message','assistant_message')
+           ORDER BY display_seq,id""", (conv,),
+    )
+    assert 'idx_web_operations_message_display' in ' '.join(row[3] for row in await plan.fetchall())
     cache[conv] = (when-3, signature, value)
     assert read_catalog(e.db.path, 123, length_cache=cache)[1]['chat:'+conv]['bodyChars'] == 20012
     cookies = await _login_cookie(e)
@@ -229,3 +236,23 @@ async def test_frozen_content_and_current_question_survive_real_request_window(w
     with pytest.raises(RequiredContextTooLarge):
         select_window([required], estimate=lambda selected: estimate_request(required_view(selected), system='system', tools=[]), target=800, input_ceiling=1000, active_run_root_turn_uuid='new')
     assert required['content'].startswith('保留当前问题 ')
+
+
+async def test_duplicate_presentation_at_limit_keeps_conversation_turn_and_message(web_env):
+    e = web_env
+    source, current = await conversations(e)
+    conv = source['conversation_uuid']
+    summary = '可见的答复' * 22
+    await insert_op(e, conv, 'q', 't', 1, text='文' * (20000 - len(summary)))
+    await insert_op(e, conv, 'presentation:one', 't', 2, op_type='assistant_message', payload={'summary': summary})
+    await insert_op(e, conv, 'skip', 't', 3, text='不可见', internal=1)
+    await insert_op(e, conv, 'a', 't', 4, op_type='assistant_message', payload={'text': summary, 'answerType': 'final'})
+    for kind, item in [('chat', ''), ('turn', 't'), ('message', 'presentation:one'), ('message', 'a')]:
+        bundle, bindings = await e.server._prepare_reference_bundle(current, token(kind, conv, item), 'ref:' + item)
+        assert bindings[0]['bodyChars'] == (len(summary) if kind == 'message' else 20000)
+        assert bindings[0].get('mode') != 'mention'
+        frozen = await (await e.db.conn.execute('SELECT material_json FROM web_reference_bundles WHERE bundle_uuid=?', (bundle,))).fetchone()
+        assert json.loads(frozen[0])[0]['content'].count(summary) == 1
+    await insert_op(e, conv, 'a-repeat', 't', 5, op_type='assistant_message', payload={'text': summary, 'answerType': 'final'})
+    _, binding = await e.server._prepare_reference_bundle(current, token('chat', conv), 'ref:repeat')
+    assert binding[0]['bodyChars'] == 20000 + len(summary) and binding[0]['mode'] == 'mention'

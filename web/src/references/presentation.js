@@ -6,6 +6,7 @@ export function setServerPresenceProbe(probe) { serverPresence = typeof probe ==
 let serverFlag = () => '';
 export function setServerFlagProbe(probe) { serverFlag = typeof probe === 'function' ? probe : () => ''; }
 export const ICON_PATHS = {
+  app_selection:'M3 4h18v16H3z M3 8h18 M7 16v-3 M12 16v-5 M17 16v-2',
   doc:'M7 3h7l4 4v14H7z M14 3v5h5 M10 12h5 M10 16h5',
   note:'M6 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M8 3v18 M11 8h5 M11 12h5 M11 16h3',
   mem:'M9 5a3 3 0 0 0-5 3 4 4 0 0 0 0 8 3 3 0 0 0 5 3V5z M15 5a3 3 0 0 1 5 3 4 4 0 0 1 0 8 3 3 0 0 1-5 3V5z M7 10h2 M15 14h2',
@@ -41,6 +42,7 @@ function serverCandidateDetail(item) {
 }
 function serverMissing(ref) {return ref.kind==='server' && serverPresence(ref.id)==='missing';}
 export function referenceScopeLabel(ref) {
+  if (ref.kind==='app_selection') return `v${ref.version}`;
   const scope = ref.mode==='mention' ? '仅提及' : ref.kind==='chat' ? (ref.scope==='recent'?`最近${ref.turns || 20}轮`:'全文') : '';
   return serverMissing(ref) ? [scope,'已不存在'].filter(Boolean).join(' · ') : scope;
 }

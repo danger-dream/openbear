@@ -4,6 +4,7 @@ import {ElMessage, ElMessageBox} from "element-plus";
 import {ArrowLeft, ChevronRight, ExternalLink, FileText, GitCommitHorizontal, ListChecks, Pencil, Plus, Ban, RotateCcw, X, FlaskConical, Terminal, Link as LinkIcon, StickyNote} from "@lucide/vue";
 import {Api} from "../../api.js";
 import {openArtifactPreview, workItemFileIdentity} from "../../artifacts/artifactFiles.js";
+import {useDrawerSheet} from "./useDrawerSheet.js";
 import WorkItemStatusIcon from "./WorkItemStatusIcon.vue";
 import WorkItemTree from "./WorkItemTree.vue";
 import {STATUS_LABELS, formatTime, isClosed, leaves, statusOf, useWorkItems, walk} from "./workItems.js";
@@ -122,58 +123,9 @@ function back() {
 function toggle(number) { expanded[number] = !expanded[number]; }
 function toggleDropped(parent) { droppedOpen[parent] = !droppedOpen[parent]; }
 
-// On a phone the panel is a bottom sheet: a dimmed strip stays above it to tap, and a
-// downward drag on its header follows the finger and slides it out from where it is let go.
-const phone = ref(false);
-const sheetOffset = ref(0), sheetDragging = ref(false), sheetClosing = ref(false);
-let media = null, gesture = null;
-const sheetStyle = computed(() => phone.value && sheetOffset.value
-	? {"--wi-drag-y": `${sheetOffset.value}px`, transform: sheetClosing.value ? undefined : `translateY(${sheetOffset.value}px)`}
-	: undefined);
-function updateMedia() {
-	phone.value = Boolean(media?.matches);
-}
-function dragStart(event) {
-	if (!phone.value || sheetClosing.value || event.button > 0 || event.target.closest("button, input, textarea, a")) return;
-	gesture = {id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY, lastT: event.timeStamp, speed: 0};
-	event.currentTarget.setPointerCapture?.(event.pointerId);
-}
-function dragMove(event) {
-	if (!gesture || event.pointerId !== gesture.id) return;
-	const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
-	if (!sheetDragging.value) {
-		if (Math.hypot(dx, dy) < 4) return;
-		if (dy < 0 || Math.abs(dx) > Math.abs(dy)) { dragCancel(); return; }
-		sheetDragging.value = true;
-	}
-	gesture.speed = (event.clientY - gesture.lastY) / Math.max(1, event.timeStamp - gesture.lastT);
-	gesture.lastY = event.clientY; gesture.lastT = event.timeStamp;
-	sheetOffset.value = Math.max(0, dy);
-}
-function dragCancel() {
-	gesture = null; sheetDragging.value = false; sheetOffset.value = 0;
-}
-function dragEnd() {
-	if (!gesture) return;
-	if (sheetOffset.value >= 88 || (sheetOffset.value > 24 && gesture.speed > 0.5)) {
-		gesture = null; sheetDragging.value = false; sheetClosing.value = true;
-		drawerOpen.value = false;
-	} else dragCancel();
-}
-function sheetClosed() {
-	sheetClosing.value = false; sheetOffset.value = 0;
-}
-
-onMounted(() => {
-	store?.setOpener(open);
-	media = window.matchMedia?.("(max-width: 760px)") || null;
-	updateMedia();
-	media?.addEventListener?.("change", updateMedia);
-});
-onBeforeUnmount(() => {
-	store?.setOpener(null);
-	media?.removeEventListener?.("change", updateMedia);
-});
+const {phone, sheetStyle, sheetDragging, sheetClosed, dragStart, dragMove, dragEnd, dragCancel} = useDrawerSheet(drawerOpen);
+onMounted(() => store?.setOpener(open));
+onBeforeUnmount(() => store?.setOpener(null));
 watch(() => props.conversationUuid, () => {
 	drawerOpen.value = false; stack.value = []; detail.value = null;
 	for (const key of Object.keys(expanded)) delete expanded[key];
@@ -319,7 +271,7 @@ function show(value) {
 
 <template>
 	<div v-if="usable" class="work-items-entry-wrap">
-		<el-tooltip :content="tooltip" placement="left" :show-after="260">
+		<el-tooltip :content="tooltip" placement="bottom" :show-after="260" :disabled="drawerOpen" :enterable="false">
 			<button type="button" class="work-items-entry" :class="{active: drawerOpen, 'is-working': focus}"
 			        :aria-label="tooltip" aria-haspopup="dialog" :aria-expanded="drawerOpen ? 'true' : 'false'" @click="open()">
 				<span class="work-items-entry-icon"><ListChecks :stroke-width="1.6" aria-hidden="true"/></span>
@@ -518,8 +470,8 @@ function show(value) {
 </template>
 
 <style scoped>
-.work-items-entry-wrap { position: fixed; top: calc(var(--console-float-rail-top, calc(48% - 3.25rem)) - 3 * (var(--console-float-control-size, 30px) + var(--console-float-control-gap, 8px))); right: var(--console-float-rail-right, 1rem); z-index: 32; transition: right .24s cubic-bezier(.22, 1, .36, 1); }
-.work-items-entry { position: relative; display: grid; place-items: center; width: var(--console-float-control-size, 30px); height: var(--console-float-control-size, 30px); border: 1px solid transparent; border-radius: 7px; background: var(--ob-chat-bg); color: var(--ob-chat-subtle); cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
+.work-items-entry-wrap { position: relative; }
+.work-items-entry { position: relative; display: grid; place-items: center; width: var(--console-float-control-size, 30px); height: var(--console-float-control-size, 30px); border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ob-text-subtle); cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
 .work-items-entry:hover { color: var(--ob-chat-text); background: var(--ob-chat-hover); }
 .work-items-entry.active { background: var(--ob-chat-selected); color: var(--ob-chat-text); }
 .work-items-entry:focus-visible { box-shadow: 0 0 0 3px var(--ob-focus); outline: none; }
@@ -535,7 +487,7 @@ function show(value) {
 
 .wi-head { position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-shrink: 0; padding: 0 var(--wi-inset); }
 .wi-grip { position: absolute; top: -11px; left: calc(50% - 15px); width: 30px; height: 4px; border-radius: 4px; background: var(--ob-chat-border); }
-.wi-head h2 { margin: 0; color: var(--ob-text-strong); font-size: 18px; font-weight: 650; line-height: 1.5; }
+.wi-head h2 { margin: 0; color: var(--ob-text-strong); font-size: 16px; font-weight: 600; line-height: 1.5; }
 .wi-head p { margin: .3rem 0 0; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.6; }
 .wi-icon-action { display: inline-grid; place-items: center; flex: none; width: 2.1rem; height: 2.1rem; padding: 0; border: 1px solid var(--ob-border); border-radius: .5rem; background: transparent; color: var(--ob-text-subtle); cursor: pointer; }
 .wi-icon-action:hover { background: var(--ob-surface-soft); color: var(--ob-text-strong); }
@@ -564,7 +516,7 @@ function show(value) {
 .wi-attn-sum { font-size: 12px; color: var(--ob-orange); }
 .wi-empty { display: flex; min-height: 13rem; flex-direction: column; justify-content: center; align-items: center; padding: 1rem; text-align: center; color: var(--ob-text-subtle); }
 .wi-empty > svg { width: 30px; height: 30px; margin-bottom: .85rem; opacity: .55; }
-.wi-empty strong { color: var(--ob-text-strong); font-size: 14px; font-weight: 550; }
+.wi-empty strong { color: var(--ob-text-strong); font-size: 14px; font-weight: 600; }
 .wi-empty p { max-width: 24rem; font-size: 13px; line-height: 1.75; margin: .5rem 0; }
 .wi-card { margin-bottom: .6rem; border: 1px solid var(--ob-border); border-radius: .65rem; background: var(--ob-surface); }
 .wi-card:hover { border-color: var(--ob-border-strong); }
@@ -636,7 +588,7 @@ function show(value) {
 .wi-evi.openable { cursor: pointer; }
 .wi-evi.openable:hover { background: var(--ob-surface-soft); }
 .wi-evi svg { width: 14px; height: 14px; flex: none; color: var(--ob-text-muted); }
-.wi-evi code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.wi-evi code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ob-font-mono); font-size: 12px; }
 .wi-evi span:not(.wi-op) { min-width: 0; overflow-wrap: anywhere; }
 .wi-op { margin-left: auto; flex: none; color: var(--ob-blue); font-size: 12px; }
 .wi-server { margin-left: auto; flex: none; color: var(--ob-text-subtle); font-size: 12px; white-space: nowrap; }
@@ -674,7 +626,7 @@ function show(value) {
 .wi-danger-link { border: 0; background: transparent; padding: 0; color: var(--ob-danger); font-size: 12px; cursor: pointer; }
 .wi-dsub { margin: -.4rem 0 .8rem; font-size: 12px; color: var(--ob-text-subtle); overflow-wrap: anywhere; }
 .wi-form { display: grid; gap: .45rem; }
-.wi-form label { display: flex; justify-content: space-between; margin-top: .45rem; font-size: 13px; font-weight: 550; color: var(--ob-text); }
+.wi-form label { display: flex; justify-content: space-between; margin-top: .45rem; font-size: 13px; font-weight: 600; color: var(--ob-text); }
 .wi-form label:first-child { margin-top: 0; }
 .wi-form label span { font-weight: 400; font-size: 12px; color: var(--ob-text-subtle); }
 button:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: 2px; }
@@ -693,7 +645,7 @@ button:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: 2px; }
 </style>
 
 <style>
-.work-items-drawer.el-drawer { background: var(--ob-surface-raised); }
+.work-items-drawer.el-drawer { background: var(--ob-surface); }
 .work-items-drawer.el-drawer.rtl { height: 100dvh; max-height: 100dvh; }
 .work-items-drawer .el-drawer__body { --wi-inset: 1.4rem; display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 1.4rem 0 0; }
 .work-items-dialog.el-dialog { padding: 1.2rem; border-radius: .85rem; background: var(--ob-surface-raised); }
@@ -713,7 +665,7 @@ button:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: 2px; }
 	html .work-items-drawer.el-drawer.btt > .el-drawer__body { padding-top: 18px; }
 	.work-items-drawer.is-dragging { transition: none; user-select: none; }
 	.work-items-overlay.el-drawer-fade-leave-active { transition: background-color 280ms linear; }
-	.work-items-overlay.el-drawer-fade-leave-from .work-items-drawer { transform: translateY(var(--wi-drag-y, 0px)); }
+	.work-items-overlay.el-drawer-fade-leave-from .work-items-drawer { transform: translateY(var(--sheet-drag-y, 0px)); }
 	.work-items-overlay.el-drawer-fade-leave-active .work-items-drawer { pointer-events: none; }
 	.work-items-dialog.el-dialog { padding: 1rem; }
 }

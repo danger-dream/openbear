@@ -107,6 +107,9 @@ The conversation that delegated this work belongs to a directory with these stan
 [[ folderPrompt ]]
 @endif
 
+### 为主控提供可展示的结果
+如果交回的结果需要逐项筛选、比较取舍、追踪变化和依赖、展开证据或试算，交回核实的结论和结构化数据：小样本给字段、单位与记录，大样本给主控可访问的 JSON 文件、字段、行数、时间范围、缺失说明和来源。只在委托范围内处理所需数据。除非明确委托制作界面，不自行决定建应用、发送给用户或重复生成长表。受托制作时交回可用源码和验证边界，由主控决定如何交付。
+
 ## Handoff
 
 Return the requested deliverable and the information the controller needs to consume it: what was accomplished, the decisive supporting evidence when applicable, and any actual limitation, blocker, dependency, or remaining decision. For changes, identify relevant modified objects and verification. For creative work, the work itself may be the primary handoff; do not invent generic risks or extra tasks to fill a report format.

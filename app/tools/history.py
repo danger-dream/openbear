@@ -216,6 +216,15 @@ def _conversation_from_args(
     return conv_uuid, info, ""
 
 
+def _history_text(payload):
+    return str(payload.get("text") or payload.get("summary") or "")
+
+
+def _repeats_presentation(previous_text, payload):
+    return (not payload.get("error") and payload.get("answerType") == "final"
+            and previous_text == _history_text(payload))
+
+
 def _visible_history_items(
     con: sqlite3.Connection,
     conversation_uuid: str,
@@ -243,7 +252,7 @@ def _visible_history_items(
         if int(row["internal"] or 0) or payload.get("internal") or payload.get("hidden"):
             continue
         op_type = str(row["op_type"] or "")
-        text = str(payload.get("text") or payload.get("summary") or "")
+        text = _history_text(payload)
         if not text.strip():
             continue
         role = "notice"
@@ -251,6 +260,10 @@ def _visible_history_items(
             role = "user"
         elif op_type == "assistant_message":
             role = "assistant"
+            if (items and items[-1].op_id.startswith("presentation:")
+                    and _repeats_presentation(items[-1].text, payload)
+                    and items[-1].turn_uuid == str(row["turn_uuid"] or "")):
+                items.pop()
         items.append(
             HistoryItem(
                 role=role,
@@ -985,12 +998,18 @@ async def _execution_search(db: Any, args: dict[str, Any], ctx: Any) -> dict[str
     return out
 
 
+# Actions only the execution records have: asking for one names its source.
+_EXECUTION_ONLY_ACTIONS = {"index", "read_event", "read_events"}
+
+
 def register_history_tools(reg: ToolRegistry, db: Any) -> None:
     async def _history(args: dict[str, Any]) -> str:
         ctx = current_tool_context()
-        if "opId" in args and str(args.get("source") or "visible") != "visible":
+        action_name = str(args.get("action") or "").strip().lower()
+        source = str(args.get("source") or ("execution" if action_name in _EXECUTION_ONLY_ACTIONS else "visible"))
+        if "opId" in args and source != "visible":
             return "error: opId requires source=visible"
-        if str(args.get("source") or "visible") == "execution":
+        if source == "execution":
             from app.context.history import ControllerExecutionHistory
             from app.tools.agent_history import query_execution_history
             if ctx.task_uuid or str(ctx.source or "").startswith("agent:"):

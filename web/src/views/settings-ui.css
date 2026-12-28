@@ -1,53 +1,78 @@
 /* Settings-only admin chrome. Opt in page roots AND teleported dialogs/drawers;
    reference pages and the conversation UI keep their own existing styles. */
 .settings-ui { color: var(--ob-chat-text); }
+.settings-icon-tip.el-popper { background: var(--ob-chat-button); color: var(--ob-chat-button-text); border: 0; border-radius: 7px; font-size: var(--ob-size-caption); padding: 5px 9px; }
 .settings-ui > .settings-page-header, .settings-ui.admin-page > .settings-page-header {
   display: flex;
   flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 66px;
+  min-height: 60px;
   height: auto;
-  padding: 12px 24px;
-  border-bottom: 1px solid var(--ob-chat-line);
+  padding: 14px 24px 10px;
+  border-bottom: 0;
   background: var(--ob-chat-bg);
   backdrop-filter: none;
 }
-.settings-ui .settings-page-header h1 { font-size: 13px; font-weight: 500; line-height: 20px; }
+.settings-ui .settings-page-header h1, .settings-ui.install-page h1 { font-size: var(--ob-size-title); font-weight: var(--ob-weight-title); line-height: var(--ob-line-title); color: var(--ob-text-strong); }
 .settings-ui .settings-page-header .admin-heading,
 .settings-ui .settings-page-header .channels-heading { min-width: 0; flex-wrap: wrap; gap: 3px 10px; }
-.settings-ui .settings-page-header .text-macsub { color: var(--ob-chat-subtle); font-size: 11px; }
-.settings-ui .mac-panel { border-color: var(--ob-border); border-radius: 12px; background: var(--ob-surface); box-shadow: none; }
+.settings-ui .settings-page-header .text-macsub { color: var(--ob-chat-subtle); font-size: var(--ob-size-caption); }
+.settings-ui .mac-panel { border-color: var(--ob-border-soft); border-radius: 16px; background: var(--ob-sidebar); box-shadow: none; }
+.settings-ui .admin-stats { gap: 0; padding-top: 0; }
+.settings-ui .admin-stats .mac-panel {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  border: 0;
+  border-right: 1px solid var(--ob-border);
+  border-radius: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.settings-ui .admin-stats .mac-panel:first-child { border-radius: 12px 0 0 12px; }
+.settings-ui .admin-stats .mac-panel:last-child { border-radius: 0 12px 12px 0; border-right: 0; }
+.settings-ui .admin-stats .text-macsub { font-size: var(--ob-size-caption); }
+.settings-ui .admin-stats .text-lg { font-size: 14px; line-height: 22px; font-weight: var(--ob-weight-title); }
+.settings-ui .el-input__wrapper, .settings-ui .el-select__wrapper, .settings-ui .el-textarea__inner { border-radius: 9px; }
+.settings-ui .el-switch { --el-switch-on-color: var(--ob-success); }
 .settings-ui .el-button:not(.is-link), .settings-ui > .settings-page-header .el-button:not(.is-link) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 30px;
-  min-height: 30px;
+  height: 32px;
+  min-height: 32px;
   margin: 0;
-  padding: 0 9px;
+  padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ob-chat-subtle);
-  font-size: 12px;
+  font-size: var(--ob-size-control);
   font-weight: 400;
   box-shadow: none;
   white-space: nowrap;
 }
-.settings-ui .el-button--primary:not(.is-link), .settings-ui > .settings-page-header .el-button--primary:not(.is-link) { background: var(--ob-chat-selected); color: var(--ob-chat-text); font-weight: 500; }
-.settings-ui .el-button:not(.is-link):not(:disabled):hover { background: var(--ob-chat-hover); color: var(--ob-chat-text); }
+.settings-ui .el-button--primary:not(.is-link), .settings-ui > .settings-page-header .el-button--primary:not(.is-link) { background: var(--ob-chat-button); color: var(--ob-chat-button-text); font-weight: 500; }
+.settings-ui .el-button:not(.is-link, .el-button--primary):not(:disabled):hover { background: var(--ob-chat-hover); color: var(--ob-chat-text); }
+.settings-ui .el-button--primary:not(:disabled):hover { opacity: .86; }
+.settings-ui .el-button--success:not(.is-link) { color: var(--ob-success); }
+.settings-ui .el-button--primary.is-text { background: var(--ob-surface-soft); color: var(--ob-chat-text); }
+.settings-ui .el-button--primary.is-text:not(:disabled):hover { background: var(--ob-chat-selected); }
 .settings-ui .el-button--danger:not(.is-link) { color: var(--ob-danger); background: var(--ob-danger-soft); }
 .settings-ui .el-button--danger:not(.is-link):not(:disabled):hover { color: var(--ob-danger); background: var(--ob-danger-soft); border-color: var(--ob-danger); }
 .settings-ui .el-button:not(.is-link).is-disabled { opacity: .45; }
-.settings-ui .el-button.is-circle { width: 30px; padding: 0; }
+.settings-ui .el-button.is-circle { width: 32px; padding: 0; }
 .settings-ui .el-button:focus-visible,
 .settings-ui button:focus-visible,
 .settings-ui a:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
+.settings-ui .el-button > span:has(.ob-action-icon) { gap: 4px; }
+.settings-ui .el-button .el-icon > .lucide { width: var(--ob-icon-inline); height: var(--ob-icon-inline); stroke-width: var(--ob-icon-stroke); }
 .settings-ui .el-button + .el-button { margin-left: 0; }
-.settings-ui .el-checkbox__label { font-size: 12px; }
+.settings-ui .el-checkbox__label { font-size: var(--ob-size-caption); }
 .settings-ui .el-radio-button {
   --el-radio-button-checked-bg-color: var(--ob-chat-selected);
   --el-radio-button-checked-text-color: var(--ob-chat-text);
@@ -55,39 +80,78 @@
 }
 .settings-ui .el-radio-button:not(.is-active) .el-radio-button__inner { background: var(--ob-surface); }
 .settings-ui .el-radio-button__inner { box-shadow: none; }
-.settings-ui .el-tabs__item { color: var(--ob-chat-subtle); font-size: 12px; }
+.settings-ui .el-tabs__item { color: var(--ob-chat-subtle); font-size: var(--ob-size-control); }
 .settings-ui .el-tabs__item.is-active { color: var(--ob-chat-text); font-weight: 500; }
 .settings-ui .el-tabs__active-bar { background: var(--ob-chat-text); }
 .settings-ui .el-pagination.is-background .el-pager li.is-active { background: var(--ob-chat-selected); color: var(--ob-chat-text); }
-.settings-ui.el-dialog { border: 1px solid var(--ob-border); border-radius: 12px; background: var(--ob-surface-raised); box-shadow: var(--ob-shadow-dialog); }
+.settings-ui.el-dialog { border: 1px solid var(--ob-border); border-radius: 16px; background: var(--ob-surface-raised); box-shadow: var(--ob-shadow-dialog); }
 .settings-ui.el-drawer { background: var(--ob-surface); }
-.settings-ui .el-dialog__title, .settings-ui .el-drawer__title { color: var(--ob-text); font-size: 14px; font-weight: 500; }
+.settings-ui .el-dialog__title, .settings-ui .el-drawer__title { color: var(--ob-text-strong); font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); line-height: var(--ob-line-body); }
 .settings-ui .el-dialog__footer, .settings-ui .el-drawer__footer { border-top: 1px solid var(--ob-border); }
 /* Template editing keeps its existing split panes, save/activate guards and
    phone menu. Only the chrome around those controls is shared. */
 .settings-ui.template-page > .settings-page-header { flex-wrap: wrap; }
 .settings-ui.template-page .template-actions { flex-wrap: wrap; gap: 6px; }
-.settings-ui.template-page .template-meta { background: var(--ob-surface); }
+.settings-ui.template-page .template-meta { background: var(--ob-sidebar); }
 .settings-ui.template-page .template-preview-toolbar { background: var(--ob-surface); backdrop-filter: none; }
 .settings-ui.template-page .template-mobile-actions button,
-.settings-ui.template-page .template-more > summary { border-radius: 6px; background: transparent; color: var(--ob-chat-subtle); }
-.settings-ui.template-page .template-mobile-actions button.is-primary { color: var(--ob-chat-text); background: var(--ob-chat-selected); }
+.settings-ui.template-page .template-more > summary { border-radius: 8px; background: transparent; color: var(--ob-chat-subtle); }
+.settings-ui.template-page .template-mobile-actions button.is-primary { color: var(--ob-chat-button-text); background: var(--ob-chat-button); }
 .settings-ui.template-page .template-mobile-actions button.is-danger { color: var(--ob-danger); }
 .settings-ui.template-page .template-pane-switch button[aria-pressed="true"] { background: var(--ob-surface); color: var(--ob-chat-text); }
-.settings-ui.agents-page .agent-card { box-shadow: none; }
-.settings-ui.agents-page .agent-card h2 { font-size: 14px; font-weight: 600; }
+.settings-ui.agents-page .agent-card { min-width: 0; overflow-wrap: anywhere; }
+.settings-ui.agents-page .agent-card h2 { font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); line-height: var(--ob-line-body); }
 .settings-ui.agents-page .agent-card .admin-card-actions { flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.settings-ui.agents-page .agent-card .el-tag { border-radius: 5px; font-size: 11px; }
-.settings-ui.agents-page .agent-card .rounded-full { border-radius: 5px; }
-.settings-ui.logs-page .el-table { border: 1px solid var(--ob-border); box-shadow: none; }
-.settings-ui.install-page { background: var(--ob-chat-bg); }
-.settings-ui.install-page .install-panel { border: 1px solid var(--ob-border); border-radius: 12px; background: var(--ob-surface); padding: 16px; }
-.settings-ui.install-page h1 { font-size: 16px; font-weight: 600; }
-.settings-ui.install-page h2 { font-size: 13px; font-weight: 500; }
-.settings-ui .install-address-link { display: inline-flex; align-items: center; min-height: 30px; padding: 4px 9px; border-radius: 6px; background: var(--ob-chat-selected); color: var(--ob-chat-text); font-size: 12px; font-weight: 500; }
-.settings-ui .install-address-link:hover { background: var(--ob-chat-hover); }
+.settings-ui.agents-page .agent-card .el-tag { border-radius: 5px; font-size: var(--ob-size-caption); }
+.settings-ui.agents-page .agent-card .rounded-full { border-radius: 6px; background: var(--ob-surface-soft); }
+.settings-ui.agents-page .agent-card .rounded-full svg { display: inline; margin-right: 4px; vertical-align: -2px; }
+.settings-ui.agent-drawer .agent-prompt-layout > div { min-width: 0; }
+.settings-ui.agent-drawer pre { overflow-wrap: anywhere; }
+.settings-ui.logs-page .el-table { border: 1px solid var(--ob-border); box-shadow: none; --el-table-header-bg-color: var(--ob-sidebar); }
+.settings-ui.logs-page .el-table .cell { font-size: var(--ob-size-control); }
+.settings-ui.logs-page .el-table .el-table__row { height: 44px; }
+.settings-ui.logs-page .log-card { padding: 14px; font-size: var(--ob-size-control); overflow-wrap: anywhere; }
+.settings-ui.logs-page .log-card summary { min-height: 44px; }
+.settings-ui.logs-page .log-page-size select { min-height: 44px; border-radius: 9px; }
+.settings-ui.logs-drawer .el-drawer__body { overflow-wrap: anywhere; }
+.settings-ui.install-page { background: var(--ob-chat-bg); padding-block: 36px calc(60px + env(safe-area-inset-bottom, 0px)); overflow-wrap: anywhere; }
+.settings-ui.install-page .install-panel { border: 1px solid var(--ob-border-soft); border-radius: 16px; background: var(--ob-sidebar); padding: 20px; }
+.settings-ui.install-page h2 { font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); line-height: var(--ob-line-body); }
+.settings-ui.install-page .text-xs { font-size: var(--ob-size-control); line-height: var(--ob-line-control); }
+.settings-ui.install-page header p { font-size: var(--ob-size-caption); line-height: var(--ob-line-caption); }
+.settings-ui .install-address-link { display: inline-flex; align-items: center; min-height: 32px; padding: 4px 9px; border-radius: 8px; background: var(--ob-chat-button); color: var(--ob-chat-button-text); font-size: var(--ob-size-control); font-weight: 500; }
+.settings-ui .install-address-link:hover { opacity: .86; }
+@media (min-width: 761px) {
+  .settings-ui.agent-drawer .agent-edit-body { height: auto; min-height: 100%; }
+  .settings-ui.agent-drawer .agent-prompt-layout { flex-basis: 340px; flex-shrink: 0; }
+  .settings-ui.agent-drawer .agent-desktop-footer { position: sticky; bottom: -20px; background: var(--ob-surface); padding-bottom: 12px; z-index: 1; }
+}
 @media (max-width: 760px) {
-  .settings-ui > .settings-page-header, .settings-ui.admin-page > .settings-page-header { min-height: 48px; padding: 6px 12px; gap: 8px; }
+  .settings-icon-tip.el-popper { display: none; }
+  .settings-ui.install-page { padding: 12px 16px calc(44px + env(safe-area-inset-bottom, 0px)); }
+  /* The hub picker already displays the page name. Keep headings for screen readers. */
+  .settings-hub .install-page h1, .settings-hub .sessions-header h1 {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+  }
+  .settings-ui.install-page .install-panel { padding: 14px; }
+  .settings-ui.el-dialog { border-radius: 14px 14px 0 0; }
+  .settings-ui.el-dialog .el-dialog__footer { flex-wrap: wrap; }
+  .settings-ui.template-page .template-mobile-actions, .settings-ui.template-page .template-more[open] { position: relative; z-index: 15; }
+  .settings-ui.template-page .template-more-menu button { justify-content: flex-start; }
+  .settings-ui.template-page .template-pane-switch button { min-height: 36px; }
+  .settings-ui.template-page .template-meta .el-select__wrapper, .settings-ui.template-page .template-meta .el-input__wrapper { min-height: 40px; }
+  .settings-ui.template-page .template-preview-controls { flex-wrap: wrap; }
+  .settings-ui.template-page .template-preview-controls .template-preview-params { width: 40px; }
+  .settings-ui .el-input__inner, .settings-ui .el-textarea__inner, .settings-ui .el-select__input { font-size: 16px; }
+  .settings-ui > .settings-page-header, .settings-ui.admin-page > .settings-page-header { min-height: 48px; padding: 4px 16px; gap: 8px; }
+  .settings-ui.channels-view > .channels-header { display: grid; gap: 0 8px; }
+  .settings-ui.template-page > .settings-page-header { position: relative; z-index: 16; }
+  .settings-ui .admin-summary > summary { min-height: 36px; }
+  .settings-ui.logs-page .settings-page-header .admin-summary { flex: 1 1 0%; min-width: 0; padding: 0; }
+  .settings-ui.logs-page .admin-summary-details { inset-inline: 0; }
+  .settings-ui.logs-page .settings-page-header .el-button { flex: none; }
+  .settings-ui.channels-dialog .mac-dialog-button, .settings-ui.channels-dialog .mac-input { min-height: 40px; }
   .settings-ui .el-button:not(.is-link), .settings-ui > .settings-page-header .el-button:not(.is-link) { min-height: 40px; height: auto; }
   .settings-ui .el-button.is-circle, .settings-ui > .settings-page-header .el-button.is-circle:not(.is-link) { width: 40px; min-width: 40px; }
   .settings-ui .template-mobile-actions button, .settings-ui .template-more > summary { min-height: 40px; }

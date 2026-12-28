@@ -8,7 +8,7 @@ import json
 import pytest
 
 from app.memory.builtin import BuiltinMemoryClient
-from app.web_console.realtime import read_catalog
+from app.web_console.realtime import CatalogReader, read_catalog
 from tests.test_builtin_template_import import _login_cookie, web_env  # noqa: F401
 
 
@@ -190,6 +190,50 @@ async def test_catalog_sees_only_committed_mutations_and_recovers_snapshot(web_e
     _, items = await asyncio.to_thread(read_catalog, e.db.path, 123)
     assert any(item["name"] == "committed" for item in items.values())
     e.db.conn.commit_listeners.discard(wake.set)
+
+
+async def test_catalog_reader_tracks_deltas_retention_and_uncatalogued_metadata(web_env):
+    db = web_env.db
+    reader = CatalogReader()
+    cache = {}
+
+    async def snapshot(owner=123, archive=False):
+        result = await asyncio.to_thread(reader.read, db.path, owner, archive, cache)
+        assert not reader._conn.in_transaction
+        assert result == await asyncio.to_thread(read_catalog, db.path, owner, archive)
+        return result
+
+    try:
+        async with db.write_transaction(label="catalog-seed") as conn:
+            await conn.executemany(
+                "INSERT INTO web_conversations(conversation_uuid,owner_chat_id,internal_chat_id,title) VALUES(?,?,?,?)",
+                [("one", 123, -1, "first"), ("two", 123, -2, "second"), ("other", 456, -3, "other")],
+            )
+        first, _ = await snapshot()
+        original = reader._conn
+        async with db.write_transaction(label="catalog-delta") as conn:
+            await conn.execute("UPDATE web_conversations SET title='changed' WHERE conversation_uuid='one'")
+            await conn.execute("UPDATE web_conversations SET reference_revision=reference_revision+1 WHERE conversation_uuid='one'")
+        cursor, items = await snapshot()
+        assert cursor > first and items['chat:one']['revision'] == cursor
+        assert reader._conn is original
+        async with db.write_transaction(label="catalog-time") as conn:
+            await conn.execute("UPDATE web_conversations SET updated_at=42 WHERE conversation_uuid='one'")
+        same, items = await snapshot()
+        assert same == cursor and items['chat:one']['updatedAt'] == 42
+        async with db.write_transaction(label="catalog-retention") as conn:
+            await conn.execute("DELETE FROM web_catalog_changes WHERE seq<=?", (first,))
+        _, items = await snapshot()
+        assert items['chat:two']['revision'] == 0
+        assert items['chat:one']['revision'] == cursor
+        assert 'chat:one' not in (await snapshot(456, True))[1]
+        async with db.write_transaction(label="catalog-archive") as conn:
+            await conn.execute("UPDATE web_conversations SET archived_at=1 WHERE conversation_uuid='one'")
+        assert 'chat:one' not in (await snapshot())[1]
+        assert 'chat:one' in (await snapshot(archive=True))[1]
+    finally:
+        reader.close()
+    assert reader._conn is None
 
 
 async def test_catalog_conversation_ownership_and_archive_are_independent(web_env):

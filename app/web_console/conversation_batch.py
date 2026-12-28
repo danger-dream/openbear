@@ -5,6 +5,7 @@ from typing import Any
 
 from aiohttp import web
 
+from app.conversation_files.cleanup import EXPIRED
 from app.db.engine import now_ts
 from app.web_console.core import _WEB_SESSION_KEY
 
@@ -33,12 +34,17 @@ class WebAdminConversationBatchMixin:
         if action == "move":
             return await self._batch_move(request, owner, ids, body)
         results = []
+        approved = {}
+        if action == 'delete' and 'cleanupTokens' in body:
+            approved = self._file_cleanup().resolve(owner, ids, body['cleanupTokens'], consume=True)
+            if approved is None:
+                return web.json_response(EXPIRED, status=409)
         for conv_uuid in ids:
             row = await self._conversation_row(owner, conv_uuid)
             if row is None:
                 results.append(_failure(conv_uuid, "conversation_not_found"))
             elif action == "delete":
-                results.append(await self._batch_delete_one(request, owner, row))
+                results.append(await self._batch_delete_one(request, owner, row, approved.get(conv_uuid)))
             else:
                 results.append(await self._batch_archive_one(request, owner, row, action == "archive"))
         self._invalidate_tree_status(owner)
@@ -52,7 +58,8 @@ class WebAdminConversationBatchMixin:
         return {"ok": True, "action": action, "results": results, "succeeded": succeeded,
                 "failed": len(results) - succeeded, **extra}
 
-    async def _batch_delete_one(self, request: web.Request, owner: int, row: dict[str, Any]) -> dict[str, Any]:
+    async def _batch_delete_one(self, request: web.Request, owner: int, row: dict[str, Any],
+                                cleanup_files: dict | None = None) -> dict[str, Any]:
         conv_uuid = str(row["conversation_uuid"])
         internal_chat_id = int(row.get("internal_chat_id") or 0)
         # Unlike the single delete, a batch never stops live work as a side effect.
@@ -63,12 +70,14 @@ class WebAdminConversationBatchMixin:
                 return _failure(conv_uuid, "conversation_delete_busy", "会话正在执行其他操作")
             result = await self._delete_web_conversation_locked(
                 owner_chat_id=owner, conv_uuid=conv_uuid, internal_chat_id=internal_chat_id,
+                **({'cleanup_files': cleanup_files} if cleanup_files else {}),
             )
         if not result.get("ok"):
             return _failure(conv_uuid, str(result.get("error") or "conversation_delete_busy"), str(result.get("message") or ""))
         await self.audit("web.conversation.delete", actor="web", chat_id=owner, ip=request.remote or "",
                          detail={**result["auditDetail"], "batch": True})
-        return {"conversationUuid": conv_uuid, "ok": True}
+        return {"conversationUuid": conv_uuid, "ok": True,
+                **({'cleanup': result['cleanup']} if 'cleanup' in result else {})}
 
     async def _batch_archive_one(self, request: web.Request, owner: int, row: dict[str, Any], archive: bool) -> dict[str, Any]:
         conv_uuid = str(row["conversation_uuid"])
@@ -95,7 +104,7 @@ class WebAdminConversationBatchMixin:
         totals: dict[str, Any] = {key: 0 for key in _IMPACT_COUNTS}
         totals["cacheInvalidated"] = False
         updated = skipped = 0
-        results, moved = [], []
+        results, moved, device_changes = [], [], []
         async with self._conversation_tree_lock:
             for conv_uuid in ids:
                 row = await self._conversation_row(owner, conv_uuid)
@@ -106,6 +115,7 @@ class WebAdminConversationBatchMixin:
                     results.append({"conversationUuid": conv_uuid, "ok": True, "unchanged": True})
                     continue
                 impact = await self._tree_change_impact(owner, kind="conversation", item_id=conv_uuid, target_folder_id=target)
+                device_changes.extend(impact['deviceChanges'])
                 for key in _IMPACT_COUNTS:
                     totals[key] += int(impact[key])
                 totals["cacheInvalidated"] = totals["cacheInvalidated"] or impact["cacheInvalidated"]
@@ -121,6 +131,8 @@ class WebAdminConversationBatchMixin:
                 skipped += result["skippedRunningCount"]
                 moved.append(conv_uuid)
                 results.append({"conversationUuid": conv_uuid, "ok": True})
+        from app.web_console.work_device import summarize_changes
+        totals.update(summarize_changes(device_changes))
         if impact_only:
             return web.json_response({"ok": True, **totals})
         if getattr(self, "collab_groups", None) is not None:

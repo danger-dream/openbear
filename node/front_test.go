@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -370,4 +371,71 @@ func TestPinsAreKeptOnlyForConfiguredHTTPSAddresses(t *testing.T) {
 	if _, err := cleanPins([]string{"xyz"}); err == nil {
 		t.Fatal("a malformed pin was accepted")
 	}
+}
+
+func TestFrontErrorLogIgnoresTCPProbeEOFAndKeepsRealErrors(t *testing.T) {
+	var buf strings.Builder
+	var mu sync.Mutex
+	w := &lockedWriter{mu: &mu, b: &buf}
+	origOut := log.Writer()
+	log.SetOutput(w)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+	logger := log.New(w, "", 0)
+	exit := NewAgent(Config{URL: "http://127.0.0.1:1"}, logger)
+	exit.ConfigPath = filepath.Join(t.TempDir(), "config.json")
+	port := freePort(t)
+	if err := exit.serveFront(port); err != nil {
+		t.Fatalf("serveFront: %v", err)
+	}
+	t.Cleanup(func() { exit.serveFront(0) })
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+
+	// Plain TCP latency probes connect and immediately close: must not spam node.log.
+	for range 5 {
+		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("probe dial: %v", err)
+		}
+		conn.Close()
+	}
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	afterProbes := buf.String()
+	mu.Unlock()
+	if afterProbes != "" {
+		t.Fatalf("plain TCP probes produced unexpected front error log: %q", afterProbes)
+	}
+
+	// Non-TLS garbage triggers a real handshake error and must still be logged.
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("garbage dial: %v", err)
+	}
+	_, _ = conn.Write([]byte("NOT-TLS-RECORD\r\n"))
+	conn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got := buf.String()
+		mu.Unlock()
+		if strings.Contains(got, "http: TLS handshake error") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	got := buf.String()
+	mu.Unlock()
+	t.Fatalf("expected real TLS handshake error to be logged, got %q", got)
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	b  *strings.Builder
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
 }

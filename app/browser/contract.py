@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictStr, ValidationError, m
 
 ACTIONS = {
     "status": "Cached service/instance status; does not start a browser. nodes lists server nodes that offer a browser (main controller only).",
-    "page": "op=list|new|adopt|close; new: url?; connects only the configured browser service and verifies the new page before navigation. new/list: node? = a server name or id from status to use that server's browser instead; every later operation on the page follows it. A node browser has that machine's network, logins and IP. adopt: page handle from list (confirmation). URLs resolve in the browser's network, not OpenBear's; localhost is browser-local.",
+    "page": "op=list|new|adopt|close; new: url?; verifies the new page before navigation. new/list: node? = a server name or id from status (main controller only). Defaults to this turn's selected work node if any, otherwise the configured browser service. No fallback. Later operations follow the page. A node browser uses its own profile and the node's network. adopt: page handle from list (confirmation). URLs resolve in the browser's network, not OpenBear's; localhost is browser-local.",
     "navigate": "op=goto|back|reload (default goto); goto requires url. Waits for DOMContentLoaded. observe? as for act.",
     "snapshot": "target?, depth?, boxes?, interactive?, maxChars?. Returns versioned refs for this page. Re-snapshot after navigation/recovery.",
     "find": "text required, literal case-insensitive search in a fresh snapshot; target?, maxChars?. Returns new versioned refs.",

@@ -92,3 +92,35 @@ async def test_independent_agent_read_images_arrive_after_all_tool_results(agent
     assert result["summary"] == "done"
     assert_image_request(seen[1], picture)
     assert not execution._pending_tool_images
+
+
+async def test_independent_agent_mixed_read_reaches_next_request(agent_env, tmp_path):
+    import wave
+
+    dao, definition, make_task = agent_env
+    picture, tools, _ = setup_reads(tmp_path)
+    audio = tmp_path / 'voice.wav'
+    with wave.open(str(audio), 'wb') as writer:
+        writer.setparams((1, 2, 24000, 0, 'NONE', ''))
+        writer.writeframes(bytes(4800))
+    args = {'reads': [{'path': str(picture)}, {'path': str(audio)}]}
+    seen = []
+
+    class Backend:
+        protocol = 'responses'
+
+        async def complete(self, messages, **kwargs):
+            seen.append(copy.deepcopy(messages))
+            if len(seen) == 1:
+                call = ToolCall(id='media', name='Read', arguments=json.dumps(args))
+                return AgentResult(tool_calls=[call], finish_reason='tool_calls')
+            return AgentResult(text='done', finish_reason='stop')
+
+    execution = runner(dao, definition, await make_task(), Backend(), tools)
+    assert (await execution.run())['summary'] == 'done'
+    [media] = [m for m in seen[1] if isinstance(m.get('content'), list)
+               and any(item.get('type') == 'audio' for item in m['content'])]
+    assert media['openbear_context_source']['kind'] == 'execution'
+    assert [b['type'] for b in to_openai_responses_content(media['content'])] == [
+        'input_text', 'input_text', 'input_image', 'input_text', 'input_audio']
+    assert 'base64' not in json.dumps(seen, default=str)

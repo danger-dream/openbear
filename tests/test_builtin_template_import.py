@@ -44,7 +44,6 @@ async def web_env(tmp_path):
     db = DB(str(tmp_path / "template-import.db"))
     await db.connect()
     server = WebAdminServer(_cfg(), db, _FakeBot())  # type: ignore[arg-type]
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
@@ -55,8 +54,7 @@ async def web_env(tmp_path):
 
 
 async def _login_cookie(web_env) -> dict[str, str]:
-    key = await web_env.server.get_secret_key()
-    start = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    start = await web_env.client.post("/api/auth/login/start", json={})
     request_uuid = (await start.json())["requestUuid"]
     await web_env.server.decide_login_request(request_uuid, approved=True, decided_by=123)
     approved = await web_env.client.post(f"/api/auth/login/consume/{request_uuid}")

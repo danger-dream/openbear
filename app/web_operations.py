@@ -433,6 +433,7 @@ def assistant_event_operation_specs(
     text: str = "",
     reasoning: str = "",
     footer: str = "",
+    segment_boundary: bool = True,
     ts: int = 0,
 ) -> list[dict[str, Any]]:
     """Build native assistant text/reasoning operation specs from stream fields."""
@@ -469,20 +470,24 @@ def assistant_event_operation_specs(
         if text or not reasoning:
             specs.append(_operation_spec(
                 op_id=f"assistant:{turn_uuid}:{segment}", op_type="assistant_message", action="end", turn_uuid=turn_uuid,
-                payload={"text": text, "complete": True, "footer": str(footer or ""), "segmentIndex": segment_index},
+                payload={
+                    "text": text, "complete": True, "footer": str(footer or ""),
+                    "segmentBoundary": False, "segmentIndex": segment_index,
+                },
                 status="completed", source="assistant",
             ))
         return specs
     if typ == "cut":
+        boundary = {"segmentBoundary": True} if segment_boundary else {}
         specs.append(_operation_spec(
             op_id=f"assistant:{turn_uuid}:{segment}", op_type="assistant_message", action="end", turn_uuid=turn_uuid,
-            payload={"complete": True, "segmentBoundary": True, "segmentIndex": segment_index,
+            payload={"complete": True, **boundary, "segmentIndex": segment_index,
                      **({"text": text} if text else {})},
             status="completed", source="assistant", skip_if_missing=True,
         ))
         specs.append(_operation_spec(
             op_id=f"reasoning:{turn_uuid}:{segment}", op_type="reasoning", action="end", turn_uuid=turn_uuid,
-            payload={"complete": True, "segmentBoundary": True, "segmentIndex": segment_index,
+            payload={"complete": True, **boundary, "segmentIndex": segment_index,
                      **({"text": reasoning} if reasoning else {})},
             status="completed", source="assistant", skip_if_missing=True,
         ))
@@ -769,6 +774,16 @@ def web_event_operation_specs(event: dict[str, Any]) -> list[dict[str, Any]]:
     ts = event_ts_ms(event)
     specs: list[dict[str, Any]] = []
 
+    if typ == "presentation":
+        display = event["display"]
+        return [_operation_spec(
+            op_id="presentation:" + display["displayId"], op_type="assistant_message", action="end",
+            turn_uuid=turn_uuid, run_root_turn_uuid=run_root_turn_uuid, run_id=execution_run_uuid,
+            source="assistant", status="completed", internal=bool(event.get("internal")),
+            payload={"text": display["summary"], "presentationOnly": True, "presentations": [display],
+                     "answerSource": "runtime", "answerType": "presentation", "complete": True},
+        )]
+
     if typ == "accepted":
         task_notification = bool(event.get("taskNotification"))
         source = "task_notification" if task_notification else (event.get("source") if event.get("source") in {"telegram", "webhook", "cron", "collab"} else "user")
@@ -1019,6 +1034,7 @@ def web_event_operation_specs(event: dict[str, Any]) -> list[dict[str, Any]]:
             text=str(event.get("text") or ""),
             reasoning=str(event.get("reasoning") or ""),
             footer=str(event.get("footer") or ""),
+            segment_boundary=bool(event.get("segmentBoundary", True)),
             ts=ts,
         )
         for spec in specs:
@@ -1027,6 +1043,12 @@ def web_event_operation_specs(event: dict[str, Any]) -> list[dict[str, Any]]:
             spec_payload = spec.get("payload") if isinstance(spec.get("payload"), dict) else {}
             if execution_run_uuid:
                 spec_payload.setdefault("runId", execution_run_uuid)
+            if spec["op_type"] == "assistant_message" and typ in {"cut", "final"}:
+                if typ == "final" and event.get("presentations"):
+                    spec_payload["presentations"] = event["presentations"]
+                for key in ("answerType", "answerSource", "continuationReason"):
+                    if event.get(key):
+                        spec_payload[key] = event[key]
             if event.get("internal"):
                 spec["internal"] = True
                 spec_payload["internal"] = True

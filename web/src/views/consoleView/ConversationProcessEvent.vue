@@ -1,6 +1,6 @@
 <script setup>
 import {computed, inject, ref, watch} from 'vue';
-import {Brain, SquareTerminal, Search, FileText, FilePenLine, PencilLine, Globe, History, BookOpen, Wrench, ChevronRight, ChevronUp, ListChecks, MessagesSquare, FilePlus, MessageSquareReply, Eye, AppWindow, NotebookPen, SlidersHorizontal} from '@lucide/vue';
+import {Check, Brain, Server, SquareTerminal, Search, FileText, FilePenLine, PencilLine, Globe, History, BookOpen, Wrench, ChevronRight, ChevronUp, ListChecks, MessagesSquare, FilePlus, MessageSquareReply, Eye, AppWindow, NotebookPen, SlidersHorizontal} from '@lucide/vue';
 import ConsoleToolEvent from './ConsoleToolEvent.vue';
 import WorkDisclosure from './WorkDisclosure.vue';
 import {eventPrimaryToolName, toolDisplayState, toolPreview as argumentToolPreview, toolStatus} from './display.js';
@@ -63,6 +63,12 @@ const toolName = computed(() => {
 	const primary = eventPrimaryToolName(props.event);
 	return primary === 'Tool' ? props.event.name || primary : primary;
 });
+const toolElapsed = computed(() => {
+	if (isReasoning.value || running.value || collab.value || toolName.value === 'ContextCompaction') return '';
+	const ms = Number(props.event.durationMs || props.event.result?.durationMs || props.event.operation?.payload?.durationMs || 0);
+	if (!(ms > 0)) return '';
+	return ms < 1000 ? `${Math.round(ms)} ms` : ms < 60000 ? `${Number((ms / 1000).toFixed(1))} 秒` : workDurationLabel(ms);
+});
 const toolLabel = computed(() => processToolLabel(toolName.value, state.value.title));
 // Main-chat summaries describe the task, not the changing stdout/PID preview.
 // Keep that progress payload intact for the expanded tool/work details.
@@ -118,7 +124,7 @@ function respondRow(call) {
 	};
 }
 const processIcon = computed(() => isReasoning.value ? Brain : collab.value?.respond ? MessageSquareReply : collab.value ? (collab.value.supply ? FilePlus : MessagesSquare) : groupEvents.value.length ? ListChecks : ({
-	Bash: SquareTerminal, Read: FileText, Write: FilePenLine, Edit: PencilLine, EditBatch: PencilLine,
+	Servers: Server, Bash: SquareTerminal, Read: FileText, Write: FilePenLine, Edit: PencilLine, EditBatch: PencilLine,
 	Browser: Globe, History, Memory: BookOpen, TaskMemory: BookOpen, WorkItem: ListChecks,
 	Page: AppWindow, Notes: NotebookPen, SystemConfig: SlidersHorizontal,
 	mcp__parrot__web_search: Search, mcp__parrot__web_fetch: Globe,
@@ -153,14 +159,14 @@ const vReasoningScroll = {
 		<div class="process-row">
 			<button ref="summaryButton" type="button" class="process-summary" :aria-expanded="open" :disabled="collab && !collab.expandable && !collab.failed" @click="open = !open">
 				<component :is="processIcon" class="process-icon" :stroke-width="1.75" aria-hidden="true"/>
-				<span class="process-copy">
-				<span class="process-kind" :class="{'work-status-sweep': running}">{{ isReasoning ? (running ? '正在思考' : '思考') : collab ? collab.label : toolLabel }}</span>
+				<span class="process-copy" :class="{'has-tool-preview': !isReasoning && !collab && toolPreview}">
+				<span class="process-kind" :class="{'work-status-sweep': running}" :title="!isReasoning && !collab ? toolLabel : undefined">{{ isReasoning ? (running ? '正在思考' : '思考') : collab ? collab.label : toolLabel }}</span>
 				<template v-if="isReasoning">
 					<span v-if="running && !open && preview.text" class="process-separator">·</span>
 					<span v-if="running && !open && preview.text" v-reasoning-preview="preview" class="reasoning-preview">
 						<span class="reasoning-preview-line"></span>
 					</span>
-					<span v-else-if="!running && duration" class="process-meta">· 持续了 {{ duration }}</span>
+					<span v-else-if="!running && duration" class="process-meta" :aria-label="`持续了 ${duration}`">{{ duration }}</span>
 				</template>
 				<template v-else-if="collab">
 					<span v-if="collab.target" class="process-request-target">{{ collab.target }}</span>
@@ -169,16 +175,23 @@ const vReasoningScroll = {
 				</template>
 				<template v-else>
 					<span v-if="state.status === 'error'" class="process-error">未成功</span>
-					<span v-if="toolPreview" class="process-preview" :class="{'work-status-sweep': running}" :title="toolPreview">{{ toolPreview }}</span>
+					<span v-if="toolPreview" class="process-preview" :class="{'work-status-sweep': running, 'server-preview': toolName === 'Servers'}" :title="toolPreview">{{ toolPreview }}</span>
 				</template>
 				</span>
-				<ChevronRight v-if="!fileIdentity && !workItemNumber && (!collab || collab.expandable || collab.failed)" class="process-chevron" :stroke-width="1.75" aria-hidden="true"/>
+				<template v-if="!fileIdentity && !workItemNumber">
+					<span v-if="toolElapsed" class="process-elapsed">{{ toolElapsed }}</span>
+					<Check v-if="!isReasoning && !collab && state.status === 'ok'" class="process-complete" :stroke-width="1.65" aria-label="已完成"/>
+					<ChevronRight v-if="!collab || collab.expandable || collab.failed" class="process-chevron" :stroke-width="1.75" aria-hidden="true"/>
+				</template>
 			</button>
-			<button v-if="workItemNumber" type="button" class="process-file-open" title="打开任务" :aria-label="`打开任务 #${workItemNumber}`" @click="openWorkItem"><Eye :stroke-width="1.75" aria-hidden="true"/></button>
-			<ChevronRight v-if="workItemNumber" class="process-chevron" :stroke-width="1.75" aria-hidden="true" @click="open = !open"/>
-			<button v-if="fileIdentity" type="button" class="process-file-open" title="打开文件" :aria-label="`打开文件：${toolPreview}`" @click="openFile"><Eye :stroke-width="1.75" aria-hidden="true"/></button>
-			<!-- After the eye, so the eye sits right next to the file name. -->
-			<ChevronRight v-if="fileIdentity" class="process-chevron" :stroke-width="1.75" aria-hidden="true" @click="open = !open"/>
+			<template v-if="fileIdentity || workItemNumber">
+				<button v-if="workItemNumber" type="button" class="process-file-open" title="打开任务" :aria-label="`打开任务 #${workItemNumber}`" @click="openWorkItem"><Eye :stroke-width="1.75" aria-hidden="true"/></button>
+				<button v-if="fileIdentity" type="button" class="process-file-open" title="打开文件" :aria-label="`打开文件：${toolPreview}`" @click="openFile"><Eye :stroke-width="1.75" aria-hidden="true"/></button>
+				<!-- Status follows the file/task action so the eye stays beside the name. -->
+				<span v-if="toolElapsed" class="process-elapsed">{{ toolElapsed }}</span>
+				<Check v-if="state.status === 'ok'" class="process-complete" :stroke-width="1.65" aria-label="已完成"/>
+				<ChevronRight class="process-chevron" :stroke-width="1.75" aria-hidden="true" @click="open = !open"/>
+			</template>
 		</div>
 		<WorkDisclosure :open="open">
 			<div v-if="isReasoning" class="process-reasoning-detail">
@@ -205,24 +218,32 @@ const vReasoningScroll = {
 </template>
 
 <style scoped>
-.conversation-process { min-width: 0; color: var(--work-muted); font-size: 14px; line-height: 1.65; }
+.conversation-process { min-width: 0; color: var(--work-muted); font-size: 13px; line-height: 20px; }
 /* Native viewport rendering keeps DOM, find-in-page, selection and component
    state intact. Only settled, collapsed single-line rows have a known height:
    never guess a placeholder for a growing answer, open/closing detail or active control.
    Browsers without support simply retain the original rendering path. */
 .conversation-process:not(.is-open):not(.is-running):not(:has(.work-disclosure)) {
 	content-visibility: auto;
-	contain-intrinsic-block-size: auto 24px;
+	contain-intrinsic-block-size: auto var(--work-row-height, 26px);
 	overflow-clip-margin: 8px;
 }
-.process-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.process-summary { display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; min-height: 24px; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.process-row { display: flex; align-items: center; gap: var(--work-inline-gap, 8px); min-width: 0; }
+.process-summary { display: flex; align-items: center; gap: var(--work-inline-gap, 8px); max-width: 100%; min-width: 0; min-height: var(--work-row-height, 26px); margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 7px; transition: color .15s ease, background-color .15s ease, box-shadow .15s ease; }
+.process-summary:is(:hover, [aria-expanded=true]):not(:disabled) { color: var(--work-text); background: var(--ob-surface-soft); box-shadow: 0 0 0 4px var(--ob-surface-soft); }
+.process-summary:is(:hover, [aria-expanded=true]) :is(.process-kind, .process-preview) { color: inherit; }
+.process-elapsed { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--work-muted); }
+.process-complete { flex: none; width: 14px; height: 14px; color: var(--ob-success); }
 .process-summary:disabled { cursor: default; color: inherit; }
 .process-summary:focus-visible { outline: 2px solid var(--bear-accent, var(--ob-focus)); outline-offset: 4px; border-radius: 3px; }
-.process-icon { width: 16px; height: 16px; flex: none; align-self: center; color: var(--work-faint); }
-.process-copy { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.process-kind { flex: none; color: var(--work-faint); font-weight: 400; white-space: nowrap; }
+.process-icon { width: var(--work-icon-size, 15px); height: var(--work-icon-size, 15px); margin-bottom: 1px; flex: none; align-self: center; color: var(--work-faint); }
+.process-copy { display: flex; align-items: baseline; gap: var(--work-inline-gap, 8px); min-width: 0; }
+.process-kind { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--work-faint); font-weight: 400; white-space: nowrap; }
 .process-meta, .process-separator { flex: none; color: var(--work-faint); font-size: 13px; }
+/* The button hugs its contents. Let either short string give back unused
+   space instead of capping the name at a fraction of their combined width. */
+.has-tool-preview > :is(.process-kind, .process-preview) { flex: 1 1 0; max-width: max-content; }
+.process-kind:has(~ .process-request-status) { flex-shrink: 0; max-width: 48%; }
 .process-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--work-muted); }
 .process-error { flex: none; color: var(--ob-danger); font-size: 12px; white-space: nowrap; }
 .process-file-open { position: relative; display: grid; width: 22px; height: 22px; flex: none; place-items: center; margin: 0 0 0 -2px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--work-faint); cursor: pointer; transition: color 120ms ease, background-color 120ms ease; }
@@ -239,14 +260,17 @@ const vReasoningScroll = {
 .process-respond-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .process-request-detail { min-width: 0; margin-left: 7px; border-left: 1px solid var(--work-rule); padding: 2px 0 2px 16px; color: var(--work-detail-text); font-size: 13px; }
 .process-chevron { width: 13px; height: 13px; flex: none; align-self: center; opacity: 0; color: var(--work-faint); transition: opacity 160ms ease, transform 200ms ease; }
-.process-summary:hover .process-chevron, .process-summary:focus-visible .process-chevron, .is-open > .process-row > .process-summary .process-chevron { opacity: 1; }
-.is-open > .process-row > .process-summary .process-chevron { transform: rotate(90deg); }
 .process-row > .process-chevron { margin-left: -2px; cursor: pointer; }
-.process-row:has(> .process-summary:hover) > .process-chevron, .process-row > .process-chevron:hover, .process-summary:focus-visible ~ .process-chevron, .is-open > .process-row > .process-chevron { opacity: 1; }
-.is-open > .process-row > .process-chevron { transform: rotate(90deg); }
+.process-row:is(:hover, :has(:focus-visible)) .process-chevron { opacity: 1; }
+.is-open > .process-row .process-chevron { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) {
+	.process-complete, .process-elapsed { opacity: 0; transition: opacity .14s ease; }
+	.process-row:is(:hover, :has(:focus-visible)) :is(.process-complete, .process-elapsed),
+	.is-open > .process-row :is(.process-complete, .process-elapsed) { opacity: 1; }
+}
 .is-reasoning > .process-row > .process-summary { width: 100%; }
 .is-reasoning > .process-row > .process-summary > .process-copy { flex: 1; }
-.reasoning-preview { display: block; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; height: 1.65em; color: var(--work-muted); }
+.reasoning-preview { display: block; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; height: 20px; color: var(--work-muted); }
 .reasoning-preview[data-overflow="true"] { mask-image: linear-gradient(to right, transparent, #000 14px); }
 .reasoning-preview-line { display: inline-block; white-space: nowrap; }
 .process-reasoning-detail { padding-top: 12px; }
@@ -254,7 +278,7 @@ const vReasoningScroll = {
 .process-reasoning-scroll[data-mask-bottom="true"] { mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); }
 .process-reasoning-scroll[data-mask-top="true"] { mask-image: linear-gradient(to bottom, transparent, #000 16px); }
 .process-reasoning-scroll[data-mask-top="true"][data-mask-bottom="true"] { mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
-.process-tool-detail { min-width: 0; padding-top: 10px; }
+.process-tool-detail { min-width: 0; padding-top: 10px; padding-bottom: 6px; }
 .process-tool-content { min-width: 0; }
 .process-collapse-dock { display: none; }
 @media (max-width: 760px) {
@@ -264,7 +288,7 @@ const vReasoningScroll = {
 }
 /* One quiet shell, like ZCode's terminal panel — not a card around a second
    bordered detail box around a third set of bordered code blocks. */
-.process-tool-detail :deep(.tool-event) { margin: 0; border: 1px solid var(--work-panel-rule); border-radius: 12px; background: var(--work-panel); color: var(--work-detail-text); font-size: 13px; box-shadow: none; }
+.process-tool-detail :deep(.tool-event) { margin: 0; border: 1px solid var(--work-panel-rule); border-radius: 12px; background: var(--ob-chat-sidebar); color: var(--work-detail-text); font-size: 13px; box-shadow: none; }
 .process-tool-detail :deep(.tool-event + .tool-event) { margin-top: 12px; }
 .process-tool-detail :deep(.tool-detail) { margin: 0; border: 0; border-radius: 0; background: transparent; padding: 12px 16px; gap: 16px; }
 .process-tool-detail :deep(.tool-payload-heading) { gap: 8px; }
@@ -277,12 +301,22 @@ const vReasoningScroll = {
 @media (max-width: 640px) {
 	.process-kind:has(+ .process-request-target) { display: none; }
 }
-@media (hover: none) {
+@media (max-width: 760px), (hover: none) {
+	.process-copy { align-items: center; }
 	.process-chevron { opacity: .6; }
-	.process-summary { min-height: 32px; }
-	.conversation-process:not(.is-open):not(.is-running):not(:has(.work-disclosure)) { contain-intrinsic-block-size: auto 32px; }
+	/* The server glyph identifies the tool. Give the sentence the space instead
+	   of showing “服务器 查看指定服务器…” with the object cut off. */
+	.process-kind:has(~ .server-preview) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+	.conversation-process:not(.is-open):not(.is-running):not(:has(.work-disclosure)) { contain-intrinsic-block-size: auto 36px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+	.process-row { transition: color var(--ob-feedback); }
+	.process-row:has(.process-summary:active) .process-icon { scale: .88; }
+	.process-icon { transition: color var(--ob-feedback), scale var(--ob-press); }
+	.process-complete { transition: scale var(--ob-reveal) var(--ob-ease-out), opacity var(--ob-feedback); }
+	@starting-style { .process-complete { scale: .55; } }
 }
 @media (prefers-reduced-motion: reduce) {
-	.process-chevron { transition: none; }
+	.process-chevron, .process-summary, .process-complete, .process-elapsed { transition: none; }
 }
 </style>

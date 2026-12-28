@@ -206,6 +206,46 @@ async def test_receiver_reminded_once_to_declare_and_body_kept(env):
     assert "结论：fail，TTL 太长" in row["result_text"]
     assert await final_assistant(env, a) == "收到"
 
+async def test_request_carries_the_humans_verified_words_as_authorization(env):
+    a = await env.server._create_web_conversation(123, title="A")
+    b = await env.server._create_web_conversation(123, title="B")
+    seen = {}
+
+    async def lead(step, messages, tools, system):
+        if step == 1:
+            return tool("ConversationRequest", {"action": "send", "to": b["conversation_uuid"], "title": "部署",
+                                                "body": "部署到 TOY", "authorization": {"quote": "部署到生产库"}}, "s1")
+        if step == 2:
+            assert last_tool(messages)["error"] == "authorization_not_found"
+            return tool("ConversationRequest", {"action": "send", "to": b["conversation_uuid"], "title": "部署",
+                                                "body": "部署到 TOY", "authorization": {"quote": "帮我部署到 公司-TOY 服务器去"}}, "s2")
+        if step == 3:
+            seen["sent"] = last_tool(messages)
+            return tool("AgentWait", {"mode": "event_only"}, "w1")
+        return say("好了")
+
+    async def worker(step, messages, tools, system):
+        if step == 1:
+            seen["texts"] = user_texts(messages)
+            return tool("ConversationRequest", {"action": "respond", "outcome": "completed"}, "r1")
+        return say("已部署")
+
+    env.backend.handlers.update(lead=lead, B=worker)
+    await start(env, a, "能不能帮我部署到 [公司-TOY](https://toy.example/servers/7)  服务器去，这样我就能给我领导看了")
+    await eventually(lambda: idle(env, a))
+    await eventually(lambda: idle(env, b))
+    assert seen["sent"]["authorization"]["source"] == "message"
+    texts = seen["texts"]
+    assert "verified by the runtime" in texts and "«帮我部署到 公司-TOY 服务器去»" in texts
+    assert "carries no authorization of its own" not in texts
+    assert "转达老大的原话（已核对出处）：「帮我部署到 公司-TOY 服务器去」" in texts
+    assert await one(env.db.conn, "SELECT COUNT(*) n FROM collab_requests") == {"n": 1}
+    # Words that reached B only inside a relayed request are not the human's own words in B.
+    with pytest.raises(Exception) as caught:
+        await env.service.verify_authorization(b["conversation_uuid"], {"quote": "帮我部署到 公司-TOY 服务器去"})
+    assert getattr(caught.value, "code", "") == "authorization_not_found"
+
+
 async def test_any_conversation_is_reachable_but_wait_cycle_is_refused(env):
     a = await env.server._create_web_conversation(123, title="A")
     b = await env.server._create_web_conversation(123, title="B")
@@ -448,3 +488,25 @@ async def test_result_survives_sender_turn_end(env):
     assert await final_assistant(env, a) == "收到回复：42"
     assert (await one(env.db.conn, "SELECT state FROM collab_requests"))["state"] == "completed"
     assert "会话请求结果汇总中" in statuses and "Agent 结果汇总中" not in statuses
+
+
+@pytest.mark.parametrize('decision', ['feedback', 'reject', 'confirm_with_changes'])
+async def test_authorization_requires_consent_and_preserves_conditions(env, decision):
+    from app.collab.service import CollabError
+    from app.interaction_data import canonical_answer
+
+    item = dict(action='confirm', interactionId='q', title='升级', body='只在测试机操作', requiresAuthorization=True)
+    text = '需要先备份' + '。' * 1500 + '仅限周日'
+    result, errors = canonical_answer(item, {'decision': decision, 'text': text}, source='web')
+    assert not errors
+    await env.db.conn.execute('''INSERT INTO user_interactions(interaction_id,owner_chat_id,conversation_uuid,
+        status,expires_at_ms,created_at_ms,payload_json,result_json) VALUES ('q',123,'c','answered',1,1,?,?)''',
+        (json.dumps(item), json.dumps(result)))
+    await env.db.conn.commit()
+    value = {'interactionId': 'q', 'quote': '需要先备份'}
+    if decision != 'confirm_with_changes':
+        with pytest.raises(CollabError):
+            await env.service.verify_authorization('c', value)
+    else:
+        verified = await env.service.verify_authorization('c', value)
+        assert text in verified['text'] and item['body'] in verified['text']

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { Plus, X } from '@lucide/vue';
 import { flag } from '../serverHelpers.js';
 import { mesh, save } from './meshStore.js';
 import { exportsOf, gatewayNetProblem, nameOf, nodeState, rowButton, ruleWords, sharedBy } from './meshHelpers.js';
@@ -66,7 +67,7 @@ function confirm() {
 </script>
 <template>
   <section class="m3-pane" aria-label="共享局域网">
-    <header class="m3-pane-head"><h2>共享局域网</h2><span class="ob-grow" /><el-button type="primary" @click="startNew()">＋ 共享一个局域网</el-button></header>
+    <header class="m3-pane-head"><h2>共享局域网</h2><span class="ob-grow" /><el-button type="primary" @click="startNew()"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />共享一个局域网</el-button></header>
     <p class="m3-lead">某个节点打开「共享局域网」后，它所在的局域网就出现在这里。点一行看完整设置：哪个网关、哪些网段、谁能访问。网关掉线时，备用网关接手。</p>
     <ul class="m3-rows m3-rows-lans" :class="{'is-phone': phone}">
       <li v-if="!phone" aria-hidden="true"><div class="m3-row m3-row-head"><span>名称</span><span>网段</span><span>网关</span><span>谁能访问</span><span>状态</span></div></li>
@@ -103,8 +104,8 @@ function confirm() {
         <template v-if="draft.kind === 'new'">
           <label class="m3-field"><span>名称</span><input v-model="draft.name" class="m3-input" maxlength="40" placeholder="例如 家里" aria-label="局域网名称" /></label>
           <div class="m3-field"><span>网段</span>
-            <span class="m3-chips"><span v-for="n in draft.subnets" :key="n" class="sv-chip mono">{{ n }}<button type="button" :aria-label="`去掉 ${n}`" @click="draft.subnets = draft.subnets.filter(x => x !== n)">✕</button></span>
-              <button v-for="n in suggestions" :key="n.net" type="button" class="m3-chip-btn mono" :disabled="Boolean(n.by)" :title="n.by ? `已由 ${n.by.name} 共享` : ''" @click="addNet(n.net)">{{ n.by ? `${n.net} · 已由 ${n.by.name} 共享` : `＋ ${n.net}` }}</button></span>
+            <span class="m3-chips"><span v-for="n in draft.subnets" :key="n" class="sv-chip mono">{{ n }}<button type="button" :aria-label="`去掉 ${n}`" @click="draft.subnets = draft.subnets.filter(x => x !== n)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
+              <button v-for="n in suggestions" :key="n.net" type="button" class="m3-chip-btn mono" :disabled="Boolean(n.by)" :title="n.by ? `已由 ${n.by.name} 共享` : ''" @click="addNet(n.net)"><Plus v-if="!n.by" class="ob-action-icon ix-add-icon" aria-hidden="true" />{{ n.by ? `${n.net} · 已由 ${n.by.name} 共享` : n.net }}</button></span>
             <input v-model="draft.typed" class="m3-input mono" placeholder="例如 192.168.1.0/24，回车添加" aria-label="添加网段" @keydown.enter.prevent="addNet()" @blur="addNet()" /></div>
           <p class="instance-muted">共享以后，还要在访问规则里写上谁能访问这些网段。</p>
         </template>

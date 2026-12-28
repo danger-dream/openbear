@@ -18,7 +18,8 @@ export function unlockList(full, card) {
     const c = cards.get(item.id);
     const mine = c && (c.state !== 'error' || item.state === 'error') ? c : null;
     const state = mine ? c.state : item.state, region = mine ? c.region : item.region;
-    const notes = [...new Set([...(mine?.limit ? [mine.limit] : []), ...(item.notes || [])])];
+    const modeNote = mine?.mode === 'dns' ? ['DNS 解锁'] : [];
+    const notes = [...new Set([...(mine?.limit ? [mine.limit] : []), ...modeNote, ...(item.notes || [])])];
     const said = mine ? c.label.split('\n').slice(1) : [`${STATES[state] || '未知'}${region ? ` · ${regionName(region)}（${region}）` : ''}`];
     return {id: item.id, name: c?.name || item.name, group: item.group, state, region, notes, mark: mine?.mark || null,
       text: state === 'ok' ? region || '可用' : STATES[state] || '未知', label: [c?.name || item.name, ...said, ...notes].join('\n'), logo: serviceLogo(item.id)};

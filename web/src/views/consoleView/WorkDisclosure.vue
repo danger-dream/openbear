@@ -1,7 +1,7 @@
 <script setup>
 import {inject, onBeforeUnmount} from 'vue';
 import {WORK_MOTION} from './conversationWork.js';
-const props = defineProps({open: Boolean});
+const props = defineProps({open: Boolean, revealOnOpen: Boolean});
 const motion = inject(WORK_MOTION, null);
 const active = new Map();
 function clear(el) {
@@ -31,7 +31,12 @@ function animate(el, expanding, done) {
 		el.style.overflow = '';
 		done();
 		motion?.finish?.(snapshot);
-		queueMicrotask(() => motion?.restore?.(snapshot));
+		queueMicrotask(() => {
+			motion?.restore?.(snapshot);
+			if (expanding && props.open && props.revealOnOpen && !snapshot?.cancelled && el.isConnected) {
+				motion?.reveal?.(el.parentElement, {nearest: true});
+			}
+		});
 	};
 	if (!el.animate || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
 		finish();
@@ -40,7 +45,7 @@ function animate(el, expanding, done) {
 	const animation = el.animate(expanding
 		? [{height: '0px', opacity: 0}, {height: `${height}px`, opacity: 1}]
 		: [{height: `${height}px`, opacity: 1}, {height: '0px', opacity: 0}],
-		{duration: 260, easing: 'cubic-bezier(.4, 0, .2, 1)', fill: 'forwards'});
+		{duration: expanding ? 285 : 190, easing: 'cubic-bezier(.22, 1, .36, 1)', fill: 'forwards'});
 	pending = {animation, snapshot, frame: 0};
 	active.set(el, pending);
 	const tick = () => {

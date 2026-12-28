@@ -8,7 +8,7 @@ import {baseParse} from '@vue/compiler-dom';
 import {compile, createSSRApp, h, ref, nextTick, computed} from 'vue';
 import {renderToString} from 'vue/server-renderer';
 
-const paths=['../../App.vue','ConsoleHeader.vue','ConsoleView.vue','ConsoleComposer.vue','TurnMinimap.vue','TaskMemoryDrawer.vue','MobileConversationTools.vue','TurnList.vue'];
+const paths=['../../App.vue','ConsoleHeader.vue','ConsoleView.vue','ConversationSheet.vue','ConsoleComposer.vue','TurnMinimap.vue','TaskMemoryDrawer.vue','MobileConversationTools.vue','TurnList.vue'];
 const sources=Object.fromEntries(paths.map(path=>[path,fs.readFileSync(new URL(path,import.meta.url),'utf8')]));
 const descriptors=Object.fromEntries(paths.map(path=>[path,parse(sources[path]).descriptor]));
 const styles=Object.fromEntries(paths.map(path=>[path,postcss.parse(descriptors[path].styles.map(s=>s.content).join('\n'))]));
@@ -25,7 +25,7 @@ test('phone header reserves its identity width for the title with no path or pro
   assert.equal(css(app,'.app-shell.is-console .mobile-app-bar').display,'none');
   assert.equal(css(app,'.app-shell.is-console .app-main')['padding-top'],'0');
   assert.equal(css(app,'.mobile-app-bar').display,'flex','other app views retain navigation');
-  assert.equal(css(header,'.console-header').height,'calc(60px + env(safe-area-inset-top, 0px))');
+  assert.equal(css(header,'.console-header').height,'calc(52px + env(safe-area-inset-top, 0px))');
   for(const width of [320,360,390,430,760]){
     const env={...phone,width};
     assert.equal(css(header,'.header-title-stack',env).position,'relative');
@@ -34,17 +34,15 @@ test('phone header reserves its identity width for the title with no path or pro
     assert.equal(css(header,'.header-title-row',env).flex,'1');
     assert.equal(css(header,'.header-title-row',env).overflow,'hidden');
   }
-  for(const selector of ['.header-title-stack','.header-title-row']){
-    assert.equal(css(header,selector,desktop).display,undefined);
-    assert.equal(css(header,selector,{...desktop,width:761}).display,undefined);
-  }
-  assert.equal(css(header,'.header-subtitle',desktop)['max-width'],undefined);
-  assert.equal(css(header,'.header-title')['font-size'],'13px');
+  assert.equal(css(header,'.header-title-stack',desktop).display,'flex');
+  assert.equal(css(header,'.header-title-stack',phone).display,'block');
+  assert.equal(css(header,'.header-subtitle',desktop)['max-width'],'40%');
+  assert.equal(css(header,'.header-title')['font-size'],'var(--ob-size-nav)');
   assert.equal(css(header,'.header-metrics').display,'none');
   assert.equal(css(header,'.header-mobile-actions').display,'flex');
   assert.equal(css(app,'.app-shell.is-console .mobile-sidebar-toggle').border,'0');
   const consoleNode=nodes(app).find(n=>n.tag==='ConsoleView');
-  assert.match(consoleNode.loc.source,/#mobile-navigation/);assert.match(consoleNode.loc.source,/@click="sidebarOpen = true"/);
+  assert.match(consoleNode.loc.source,/#mobile-navigation/);assert.match(consoleNode.loc.source,/@click="toggleConversationList"/);
   assert.match(sources['ConsoleView.vue'],/<MobileConversationTools/);
   assert.match(sources[header],/<slot name="mobile-actions"\/>/);
 });
@@ -56,7 +54,7 @@ test('phone portrait and touch landscape hide the bottom keyboard hints without 
   }
   assert.notEqual(css('ConsoleComposer.vue','.composer-hints',desktop).display,'none');
   const hint=nodes('ConsoleComposer.vue').find(n=>hasClass(n,'composer-hints'));
-  assert.ok(hasClass(hint,'flex'));assert.match(hint.loc.source,/Enter 发送 · Ctrl\/⌘\+Enter 也可发送/);
+  assert.ok(hasClass(hint,'composer-hints'));assert.match(sources['ConsoleComposer.vue'], /<template #content>\s*<span v-if="desktopClient">Enter 发送 · Shift\+Enter 换行<\/span>\s*<span v-else class="composer-hints"/);assert.match(hint.loc.source,/Enter 发送 · Ctrl\/⌘\+Enter 也可发送/);
 });
 
 test('phone gives all width back to transcript, with no permanent number strip or floating tools',()=>{
@@ -72,13 +70,29 @@ test('phone gives all width back to transcript, with no permanent number strip o
   for(const event of ['open-memory','toggle-scroll-lock','scroll-to-turn'])assert.ok(sources['ConsoleView.vue'].includes(`@${event}=`));
 });
 
+test('phone places the jump above the composer without changing the transcript height',()=>{
+  const file='ConsoleView.vue';
+  for(const width of [320,390,760]){
+    const env={...phone,width}, dock=css(file,'.scroll-controls',env), jump=css(file,'.scroll-controls .scroll-bottom-button',env);
+    assert.equal(dock['align-self'],'center');
+    assert.equal(dock.height,'0');
+    assert.equal(dock.margin,'0');
+    assert.equal(jump.position,'absolute');
+    assert.equal(jump.bottom,'4px');
+    assert.equal(css(file,'.console-page',env)['--console-float-control-size'],'44px');
+    assert.equal(css(file,'.scroll-bottom-button',env).height,jump.width);
+  }
+  assert.deepEqual(css(file,'.scroll-controls .scroll-bottom-button',desktop),{});
+  assert.equal(nodes(file).filter(n=>hasClass(n,'scroll-bottom-button')).length,1);
+});
+
 test('phone gives short user messages the full row to size naturally, and wraps long links inside the bubble',()=>{
   const row=css('TurnList.vue','.user-row',phone);
   const bubble=css('TurnList.vue','.message-user',phone);
   const group=css('TurnList.vue','.user-message-group',phone);
   assert.equal(css('TurnList.vue','.timed-row-user',phone)['align-items'],'flex-end');
   assert.equal(row.width,'100%','flex column must not shrink the user row to its footer width');
-  assert.equal(group['max-width'],'100%','phone bubble uses available row width before wrapping');
+  assert.equal(group['max-width'],'94%','phone bubble retains the narrow leading inset');
   assert.equal(css('TurnList.vue','.user-message-group',desktop)['max-width'],'min(78%, 640px)','desktop width remains unchanged');
   assert.equal(bubble['min-width'],'0');
   assert.equal(bubble['max-width'],'100%');
@@ -104,21 +118,22 @@ test('editor has primary vertical space and model is an unboxed secondary text e
     assert.equal(css(f,'.composer-status .run-config-chip-strategy',env).display,'inline');
     assert.equal(css(f,'.composer-toolbar button.run-config-chip .chip-caret',env).display,'none','phone caret space goes to the model/status text');
     assert.equal(css(f,'.run-config-chip-status',env).display,'inline-flex','phone shows active thinking/Fast beside the model');
-    assert.equal(css(f,'.run-config-chip-status',env)['font-size'],'10px','status matches the compression label size');
+    assert.equal(css(f,'.run-config-chip-status',env)['font-size'],'11px');
+    assert.equal(css(f,'.composer-status .run-config-chip-strategy',env)['font-size'],'11px','status matches the compression label size');
     assert.equal(css(f,'.composer-actions',env)['margin-left'],'-9px','move the whole action group and keep the first icon position');
     assert.equal(css(f,'.composer-actions .tool-btn',env).width,'38px','closer icon pitch keeps separate non-overlapping targets');
     assert.equal(css(f,'.composer-actions .tool-btn',env).transform,undefined,'icons are not translated independently of their controls');
     assert.equal(css(f,'.composer-actions .tool-btn:hover',env).background,'radial-gradient(circle at center, var(--ob-hover) 0 16px, transparent 16.5px)','phone feedback is a centered 32px circle inside the 44px target');
-    assert.equal(css(f,':deep(.reference-editor-content)',env)['min-height'],'min(3rem, calc(var(--mobile-viewport-height, 100dvh) * .22))');
+    assert.equal(css(f,':deep(.reference-editor-content)',env)['min-height'],'min(36px, calc(var(--mobile-viewport-height, 100dvh) * .22))');
     assert.equal(css(f,':deep(.reference-editor-content)',env)['font-size'],undefined);
     assert.equal(css(f,'.composer-clear:disabled',env).display,'none');
     assert.equal(css(f,'.tool-btn',env).height,'44px');
-    assert.deepEqual([css(f,'.send-button',env).width,css(f,'.send-button',env).height],['38px','38px'],'send button is modestly smaller on touch/phone');
+    assert.deepEqual([css(f,'.send-button',env).width,css(f,'.send-button',env).height],['44px','44px'],'keep the phone send target touch-sized');
   }
   assert.equal(css(f,'.composer-actions',desktop)['margin-left'],undefined,'desktop action geometry stays unchanged');
   assert.equal(css(f,'.composer-toolbar button.run-config-chip .chip-caret',desktop).display,undefined,'desktop menu caret stays visible');
   assert.equal(css(f,'.composer-actions .tool-btn',desktop).width,undefined);
-  assert.deepEqual([css(f,'.send-button',desktop).width,css(f,'.send-button',desktop).height],['2rem','2rem'],'desktop send button stays unchanged');
+  assert.deepEqual([css(f,'.send-button',desktop).width,css(f,'.send-button',desktop).height],['36px','36px'],'desktop send target');
   assert.equal(css(f,'.composer-toolbar',{...phone,width:360}).display,'flex','narrow phone keeps one toolbar row; its actions are in the tools menu');
   assert.equal(css(f,'.tool-btn:hover',desktop).background,'var(--ob-hover)','desktop feedback stays unchanged');
   assert.equal(css(f,'.composer-actions .tool-btn:hover',desktop).background,undefined);
@@ -144,30 +159,34 @@ test('phone cumulative footer wraps in normal flow, retaining one context owner 
     assert.equal(css(file,'.composer-box',env)['margin-bottom'],undefined);
     assert.equal(css(file,'.composer-total',env)['white-space'],'nowrap');
   }
-  assert.equal(css(file,'.composer-usage-summary',desktop).display,'none');
-  assert.equal(css(file,'.composer-total::before',phone).content,'"·"');
-  assert.equal(css(file,'.composer-total > svg',phone).width,'11px');
+  assert.equal(css(file,'.composer-usage-summary',desktop).display,'flex');
+  assert.equal(css(file,'.usage-wide',phone).display,'none');
+  assert.equal(css(file,'.usage-unit',phone).display,'none');
+  assert.equal(css(file,'.composer-totals',phone).container,'totals / inline-size');
+  const totals = all.find(n=>hasClass(n,'composer-totals'));
+  assert.doesNotMatch(totals.loc.source,/<svg|ChartNoAxesCombined/);
+  assert.equal(walk([totals]).filter(n=>hasClass(n,'composer-total')).length,7);
   const meter=fs.readFileSync(new URL('./ContextUsageMeter.vue',import.meta.url),'utf8');
   const trigger=walk(baseParse(parse(meter).descriptor.template.content).children).find(n=>hasClass(n,'context-usage-trigger'));
   assert.doesNotMatch(trigger.loc.source,/context-inline-strategy|滑窗压缩|摘要压缩/);
   assert.match(trigger.loc.source,/context-ring-fill/);
 });
 
-test('desktop path/title header coexists with unchanged toolbar, editor size and floating rail',()=>{
+test('desktop breadcrumb and header tools coexist with the original model button and the turn rail',()=>{
   assert.deepEqual(css('../../App.vue','.app-shell.is-console .app-main',desktop),{});
-  for(const s of ['.header-mobile-navigation','.header-mobile-actions','.header-mobile-run'])assert.equal(css('ConsoleHeader.vue',s,desktop).display,'none');
-  assert.equal(css('ConsoleHeader.vue','.header-subtitle',desktop).display,undefined);
+  for(const s of ['.header-mobile-actions','.header-mobile-run'])assert.equal(css('ConsoleHeader.vue',s,desktop).display,'none');
+  assert.equal(css('ConsoleHeader.vue','.header-mobile-navigation',desktop).display,'flex');
+  assert.equal(css('ConsoleHeader.vue','.header-subtitle',desktop)['font-size'],'14px');
   assert.equal(css('ConsoleHeader.vue','.header-metrics',desktop).display,'flex');
-  assert.equal(css('ConsoleHeader.vue','.console-header',desktop)['min-height'],'66px');
-  assert.equal(css('ConsoleView.vue','.console-controls',desktop).display,'contents');
-  assert.equal(css('ConsoleView.vue','.search-content-toggle',desktop).top,
-    'calc(var(--console-float-rail-top) - var(--console-float-control-size) - var(--console-float-control-gap))',
-    'search occupies the former hidden-content slot, below the moved hidden icon');
-  assert.equal(css('ConsoleView.vue','.hidden-content-toggle',desktop).top,
-    'calc(var(--console-float-rail-top) - 2 * (var(--console-float-control-size) + var(--console-float-control-gap)))');
-  assert.equal(css('TaskMemoryDrawer.vue','.task-memory-entry-wrap',desktop).top,'calc(48% - 3.25rem)',
-    'memory remains in its original rail slot; neither new button overlaps it');
-  for(const [f,s] of [['ConsoleView.vue','.scroll-lock-toggle'],['TaskMemoryDrawer.vue','.task-memory-entry-wrap'],['TurnMinimap.vue','.turn-minimap']])assert.equal(css(f,s,desktop).position,'fixed');
+  assert.equal(css('ConsoleHeader.vue','.console-header',desktop)['min-height'],'56px');
+  assert.equal(css('ConsoleView.vue','.console-controls',desktop).display,'flex');
+  assert.equal(css('ConsoleView.vue','.console-navigation',desktop).display,'contents');
+  for(const s of ['.search-content-toggle','.hidden-content-toggle','.more-trigger']) assert.equal(css('ConsoleView.vue',s,desktop).position,'relative');
+  assert.equal(css('TaskMemoryDrawer.vue','.task-memory-entry-wrap',desktop).position,'relative');
+  assert.equal(css('TurnMinimap.vue','.turn-minimap',desktop).position,'fixed');
+  assert.notEqual(css('ConsoleView.vue','.scroll-lock-toggle',desktop).position,'fixed','the lock belongs to the conversation, not the viewport');
+  assert.equal(css('ConsoleView.vue','.scroll-controls .scroll-lock-toggle',phone).display,'none');
+  assert.equal(css('ConsoleView.vue','.scroll-controls .scroll-lock-toggle',desktop).display,undefined);
   assert.equal(css('ConsoleComposer.vue','.composer-toolbar',desktop).display,'grid');
   assert.equal(css('ConsoleComposer.vue','.tool-btn',desktop).width,'2rem');
   assert.equal(css('ConsoleComposer.vue','.run-config-chip-meta',desktop).display,undefined,'desktop metadata remains unchanged');
@@ -208,75 +227,75 @@ test('message hover timestamps keep desktop hover and compact-window behavior',(
 // Exercise the production formatters without importing the unrelated .vue icons in display.js.
 const displaySource=fs.readFileSync(new URL('./display.js',import.meta.url),'utf8');
 const formatterContext=vm.createContext({});
-for(const name of ['trimCompactNumber','fmtTokens','cachePct','tokenLine','conversationPathText']){
+for(const name of ['trimCompactNumber','fmtTokens','cachePct','tokenLine','conversationPathText','fmtUsageCost','fmtUsageDuration']){
   const source=displaySource.match(new RegExp(`(?:export )?function ${name}\\([^]*?^}`, 'm'))?.[0];
   assert.ok(source,`production formatter ${name}`);
   vm.runInContext(source.replace(/^export /,''),formatterContext);
 }
 const {fmtTokens,cachePct,tokenLine,conversationPathText}=vm.runInContext('({fmtTokens,cachePct,tokenLine,conversationPathText})',formatterContext);
 
-function mobileRuntime(){
+function mobileRuntime(summary = null){
   const calls=[],mounted=[],unmounted=[],watchers=[];
-  const props={conversationUuid:'A',conversationPath:'工程 / OpenBear',running:false,turns:[{id:'1',user:{content:'first'}},{id:'2',user:{content:'second'}}],activeTurnIndex:1,autoScrollLocked:true,tokenParts:{input:1250000,output:8300,cache:1000000},durationText:'12m 34s',costText:'$3.4567'};
+  const props={conversationUuid:'A',conversationPath:'工程 / OpenBear',running:false,turns:[{id:'1',user:{content:'first'}},{id:'2',user:{content:'second'}}],activeTurnIndex:1,autoScrollLocked:true,tokensText:'1.26M'};
   const media={matches:true,addEventListener(){},removeEventListener(){}};
-  const context=vm.createContext({ref,computed,nextTick,useWorkItems:()=>null,fmtTokens,cachePct,conversationPathText,useMessageVisibility:()=>({userContent:turn=>turn?.user?.content||''}),defineProps:()=>props,defineEmits:()=>((...args)=>calls.push(args)),onMounted:fn=>mounted.push(fn),onBeforeUnmount:fn=>unmounted.push(fn),watch:(getter,fn)=>watchers.push(fn),window:{matchMedia:()=>media},shortText:(s,max)=>s.slice(0,max)});
+  const context=vm.createContext({ref,computed,nextTick,useWorkItems:()=>summary ? {summary:()=>summary} : null,fmtTokens,cachePct,conversationPathText,useMessageVisibility:()=>({userContent:turn=>turn?.user?.content||''}),defineExpose:v=>{context.exposed=v;},defineProps:()=>props,defineEmits:()=>((...args)=>calls.push(args)),onMounted:fn=>mounted.push(fn),onBeforeUnmount:fn=>unmounted.push(fn),watch:(getter,fn)=>watchers.push(fn),window:{matchMedia:()=>media},shortText:(s,max)=>s.slice(0,max)});
   vm.runInContext(descriptors['MobileConversationTools.vue'].scriptSetup.content.replace(/^import .*;\n/gm,''),context);
   mounted.forEach(fn=>fn());
   return{context,props,media,calls,watchers,unmounted};
 }
 async function renderTools(runtime){
-  const bindings=vm.runInContext('({props,workItemsSummary:workItemsSummary.value,fmtTokens,cachePct,conversationPathText,phone:phone.value,menuOpen:menuOpen.value,navigationOpen:navigationOpen.value,navigationList:null,chooseAction,openNavigation,chooseTurn,revealCurrentTurn,turnLabel,emit})',runtime.context);
+  const bindings=vm.runInContext('({props,workItemsSummary:workItemsSummary.value,fmtTokens,cachePct,conversationPathText,phone:phone.value,menuOpen:menuOpen.value,navigationOpen:navigationOpen.value,navigationList:null,menuClosed,chooseAction,openNavigation,chooseTurn,revealCurrentTurn,turnLabel,emit})',runtime.context);
   const slots=[],compiled=compile(descriptors['MobileConversationTools.vue'].template.content);let tree;
   const app=createSSRApp({render(){tree=compiled.call(this,bindings,[]);return tree;}});
   app.component('ElPopover',{inheritAttrs:false,props:['visible'],render(){const children=[...(this.$slots.reference?.()||[]),...(this.visible?(this.$slots.default?.()||[]):[])];slots.push(...children);return children;}});
-  app.component('ElDrawer',{inheritAttrs:false,props:['modelValue'],emits:['opened'],render(){const children=this.modelValue?(this.$slots.default?.()||[]):[];slots.push(...children);return children;}});
-  for(const name of ['ChatLineRound','CollectionTag','DataAnalysis','EditPen','Lock','Money','MoreFilled','Timer','Unlock','Hide','Search','ListChecks','StickyNote'])app.component(name,{render:()=>h('svg')});
+  app.component('ConversationSheet',{inheritAttrs:false,props:['modelValue'],emits:['opened'],render(){const children=this.modelValue?(this.$slots.default?.()||[]):[];slots.push(...children);return children;}});
+  for(const name of ['ChatLineRound','CollectionTag','DataAnalysis','EditPen','Layers','Lock','Money','MoreFilled','Timer','Unlock','Hide','Search','ListChecks','ListOrdered','Files','LayoutGrid','StickyNote'])app.component(name,{render:()=>h('svg')});
   const html=await renderToString(app);return{html,nodes:walk([tree,...slots])};
 }
 
 test('mobile summary uses the same desktop total parts and formatters, with no new fetch or timer',()=>{
   const all=nodes('ConsoleView.vue'),header=all.find(n=>n.tag==='ConsoleHeader'),tools=all.find(n=>n.tag==='MobileConversationTools'),composer=all.find(n=>n.tag==='ConsoleComposer');
   const binding=(node,name)=>node.props.find(p=>p.name==='bind'&&p.arg?.content===name)?.exp?.content;
-  assert.equal(binding(header,'tokens-text'),'totalTokensDisplay');
-  assert.equal(binding(tools,'token-parts'),'totalTokenParts');
+  assert.equal(binding(header,'tokens-text'),undefined);
+  assert.equal(binding(composer,'token-parts'),'totalTokenParts');
+  assert.equal(binding(tools,'tokens-text'),'totalTokensDisplay');
   assert.equal(binding(tools,'conversation-path'),'props.conversationPath');
   assert.equal(binding(tools,'running'),'running');
-  assert.equal(binding(header,'tokens-detail'),'totalTokensDetail');
-  assert.equal(binding(header,'cache-percent-text'),'cachePct(totalTokenParts.cache, totalTokenParts.input)');
+  assert.equal(binding(composer,'tokens-detail'),'totalTokensDetail');
+  assert.equal(binding(header,'cache-percent-text'),undefined);
   assert.equal(cachePct(30,135),'22.2%','cache is read hits / full prompt, not output or cache writes');
   assert.equal(cachePct(0,0),'—');
   assert.equal(cachePct(0,100),'0.0%');
   assert.match(sources['ConsoleView.vue'],/const totalTokens = computed\(\(\) => totalTokenParts.value.input \+ totalTokenParts.value.output\)/);
-  assert.match(descriptors['MobileConversationTools.vue'].scriptSetup.content,/import \{cachePct, conversationPathText, fmtTokens, shortText\} from "\.\/display.js"/);
-  assert.equal(binding(header,'duration-ms'),'totalDurationMs');
-  assert.equal(binding(tools,'duration-text'),'totalDurationDisplay');
+  assert.match(tools.loc.source, /@open-usage="showUsage"/);
+  assert.equal(binding(composer,'duration-label'),undefined,'only one compact duration reaches the summary');
+  assert.match(sources['ConsoleView.vue'],/headerDurationParts\(totalDurationMs.value\)/);
   assert.equal(binding(composer,'tokens-text'),'totalTokensDisplay');
   assert.equal(binding(composer,'cache-percent-text'),'cachePct(totalTokenParts.cache, totalTokenParts.input)');
   assert.equal(binding(composer,'duration-text'),'totalDurationDisplay');
-  assert.match(sources['ConsoleView.vue'],/const totalDurationDisplay = computed\(\(\) => fmtMs\(totalDurationMs.value\)\)/);
-  assert.equal(binding(header,'cost-text'),'totalCostDisplay');
-  assert.equal(binding(tools,'cost-text'),'totalCostDisplay');
+  assert.match(sources['ConsoleView.vue'],/fmtElapsedHoursClockMs\(totalDurationMs.value\)/);
+  assert.equal(binding(header,'cost-text'),undefined);
   assert.equal(binding(composer,'cost-text'),'totalCostDisplay');
   assert.doesNotMatch(descriptors['MobileConversationTools.vue'].scriptSetup.content,/\bApi\b|fetch\(|setInterval\(/);
-  assert.equal(css('MobileConversationTools.vue','.mobile-summary-metrics dd')['font-variant-numeric'],'tabular-nums');
-  assert.equal(css('MobileConversationTools.vue','.mobile-summary-metrics dd')['overflow-wrap'],'anywhere');
-  assert.equal(css('MobileConversationTools.vue','.mobile-conversation-menu .el-drawer__body')['overflow-y'],'auto');
-  assert.match(css('MobileConversationTools.vue','.mobile-conversation-menu.el-drawer')['max-height'],/mobile-viewport-height/);
+  assert.equal(css('ConsoleView.vue','.session-usage-detail dd')['font-variant-numeric'],'tabular-nums');
+  assert.equal(css('ConsoleView.vue','.session-usage-detail dd')['overflow-wrap'],'anywhere');
+  assert.equal(css('ConversationSheet.vue','.conversation-sheet > .el-drawer__body')['overflow-y'],'auto');
+  assert.match(css('ConversationSheet.vue','.conversation-sheet.el-drawer.btt')['max-height'],/mobile-viewport-height/);
 });
 
-test('More shows read-only live totals on demand and retains every action',async()=>{
+test('More and the bottom total open the same sheet without a second ledger card',async()=>{
   const r=mobileRuntime();let view=await renderTools(r);
-  assert.doesNotMatch(view.html,/会话统计|总 Tokens|1.25M/);
+  assert.doesNotMatch(view.html,/会话累计用量|1.26M/);
   vm.runInContext('menuOpen.value=true',r.context);view=await renderTools(r);
-  for(const text of ['会话统计','总 Tokens','总耗时','总花费','1.25M','12m 34s','$3.4567'])assert.ok(view.html.includes(text),text);
-  const summary=view.nodes.find(n=>n.type==='section'&&n.props?.class==='mobile-conversation-summary');
-  assert.equal(walk([summary]).filter(n=>n.type==='button').length,0);
-  assert.equal(view.nodes.filter(n=>n.type==='button').length,8);
-  assert.doesNotMatch(view.html,/工作详情/);
-  assert.match(view.html,/隐藏内容/);
-  Object.assign(r.props,{tokenParts:{input:2500000,output:16600,cache:2000000},durationText:'25m 8s',costText:'$6.9134'});
-  view=await renderTools(r);for(const text of ['2.5M','16.6K','2M（80.0%）','25m 8s','$6.9134'])assert.ok(view.html.includes(text));
-  assert.doesNotMatch(view.html,/1.25M|12m 34s/);assert.deepEqual(r.calls,[]);
+  for(const text of ['会话累计用量','1.26M Tokens','会话资源','隐藏内容'])assert.ok(view.html.includes(text),text);
+  assert.doesNotMatch(view.html,/工作详情|mobile-summary-metrics/);
+  r.props.tokensText='2.52M';view=await renderTools(r);
+  assert.doesNotMatch(view.html,/1.26M/);
+  const item=view.nodes.find(n=>n.type==='button'&&n.children?.some(c=>c.children==='会话累计用量'));
+  assert.ok(item.children.some(n=>n.children==='2.52M Tokens'));
+  await item.props.onClick();
+  assert.deepEqual(r.calls,[['open-usage']]);
+  assert.equal(vm.runInContext('menuOpen.value',r.context),false);
 });
 
 test('full conversation path and running text stay available in More without taking header width',async()=>{
@@ -298,32 +317,40 @@ test('full conversation path and running text stay available in More without tak
   assert.deepEqual(r.calls,[]);
 });
 
-test('screenshot-sized token totals use three full-width rows, keeping cache count and percentage together',async()=>{
-  const r=mobileRuntime();vm.runInContext('menuOpen.value=true',r.context);
-  const cases=[
-    [{input:618170000,output:2640000,cache:593500000},['618.17M','2.64M','593.5M（96.0%）']],
-    [{input:1000000,output:1000,cache:1000000},['1M','1K','1M（100.0%）']],
-    [{},['0','0','0（—）']],
-  ];
-  for(const [parts,expected] of cases){
-    r.props.tokenParts=parts;
-    const view=await renderTools(r);
-    const rows=view.nodes.filter(n=>n.type==='div'&&n.props?.class==='mobile-token-row');
-    assert.equal(rows.length,3);
-    assert.deepEqual(rows.map(n=>n.children[0].children),['输入','输出','缓存']);
-    assert.deepEqual(rows.map(n=>n.children[1].children),expected);
-    for(const value of expected)assert.ok(tokenLine(parts).includes(value),'desktop uses the same formatting');
+test('the shared usage sheet never abbreviates precise input, output, read hits or cost',async()=>{
+  const sheet=nodes('ConsoleView.vue').find(n=>n.tag==='ConversationSheet');
+  assert.ok(sheet);
+  const metrics=walk(sheet.children).find(n=>n.tag==='dl'&&hasClass(n,'session-usage-detail'));
+  const render=compile(metrics.loc.source);
+  for (const [parts,expected] of [
+    [{input:618170000,output:2640000,cache:593500000},['620,810,000','618,170,000','2,640,000','593,500,000','96.0%']],
+    [{input:1000000,output:1000,cache:1000000},['1,001,000','1,000,000','1,000','1,000,000','100.0%']],
+    [{input:0,output:0,cache:0},['0','0','0','0','—']],
+  ]) {
+    const state={usageDetail:{parts,durationMs:757120,costUsd:3.4567},turnUsage:null,compactionCount:3,cachePct,
+      ...vm.runInContext('({fmtUsageDuration,fmtUsageCost})',formatterContext)};
+    const html=await renderToString(createSSRApp({render(){return render.call(this,state,[]);}}));
+    assert.deepEqual([...html.matchAll(/<dd>(.*?)<\/dd>/g)].map(m=>m[1]),[...expected,'3 次','12 分 37.12 秒','$3.4567']);
   }
-  const f='MobileConversationTools.vue';
-  for(const width of [320,390,760]){
-    const env={...phone,width};
-    assert.equal(css(f,'.mobile-summary-metrics > .mobile-summary-token-group',env)['grid-template-columns'],'minmax(0, 1fr)','token details occupy full card width, not the narrow value column');
-    assert.equal(css(f,'.mobile-token-lines',env).display,'grid');
-    assert.equal(css(f,'.mobile-token-row',env).display,'grid');
-    assert.equal(css(f,'.mobile-token-value',env)['white-space'],'nowrap');
-    assert.equal(css(f,'.mobile-token-label',env)['text-align'],'left');
-  }
-  assert.deepEqual(r.calls,[]);
+});
+
+test('multi-turn phones retain one-tap navigation and an attention cue even when the task shortcut folds',async()=>{
+  const r=mobileRuntime({total:4,done:1,attention:2});
+  r.props.notesEnabled=true;
+  let view=await renderTools(r);
+  assert.match(view.html,/更多会话操作，2 项任务等你定/);
+  assert.match(view.html,/mobile-more-dot menu-attention/);
+  const nav=view.nodes.find(n=>n.props?.['aria-label']==='对话导航');
+  nav.props.onClick();view=await renderTools(r);
+  assert.match(view.html,/选择对话轮次/);
+  assert.equal(vm.runInContext('menuOpen.value',r.context),false);
+  assert.equal(css('MobileConversationTools.vue','.menu-attention',{...phone,width:320}).display,'block');
+  assert.equal(css('MobileConversationTools.vue','.mobile-more-button',{...phone,width:320}).width,'44px');
+  vm.runInContext('navigationOpen.value=false;menuOpen.value=true',r.context);
+  view=await renderTools(r);
+  assert.match(view.html,/mobile-attention[^>]*>2 项等你定/);
+  const note=view.nodes.find(n=>n.type==='button'&&n.children?.some(c=>c.children==='便签'));
+  await note.props.onClick();assert.deepEqual(r.calls,[['open-notes']]);
 });
 
 test('phone run line sits under the title inside the title stack, never beside it, and truncates only the phase',async()=>{
@@ -353,15 +380,18 @@ test('More retains memory/follow actions and exposes titled turn navigation only
   let view=await renderTools(r);assert.match(view.html,/更多会话操作/);assert.doesNotMatch(view.html,/first|second/);
   vm.runInContext('menuOpen.value=true',r.context);view=await renderTools(r);
   const buttons=view.nodes.filter(n=>n.type==='button');
-  assert.equal(buttons.length,8);
-  assert.equal(buttons[0].props['aria-label'],'搜索此会话');
-  buttons[0].props.onClick(); assert.deepEqual(r.calls.at(-1),['open-search']);
+  assert.equal(buttons.length,12);
+  assert.equal(buttons[0].props['aria-label'],'对话导航');
+  assert.equal(buttons[1].props['aria-label'],'任务');
+  buttons[1].props.onClick(); assert.deepEqual(r.calls.pop(),['open-work-items']);
+  assert.equal(buttons[2].props['aria-label'],'搜索此会话');
+  buttons[2].props.onClick(); assert.deepEqual(r.calls.at(-1),['open-search']);
   r.calls.pop();
-  for(const event of ['open-work-items','open-hidden','open-memory','open-context','toggle-scroll-lock']){
+  for(const event of ['open-work-items','open-resources','open-hidden','open-memory','open-context','toggle-scroll-lock']){
     await vm.runInContext(`chooseAction('${event}')`,r.context);
     assert.equal(vm.runInContext('menuOpen.value',r.context),false);
   }
-  assert.deepEqual(r.calls,[['open-work-items'],['open-hidden'],['open-memory'],['open-context'],['toggle-scroll-lock']]);
+  assert.deepEqual(r.calls,[['open-work-items'],['open-resources'],['open-hidden'],['open-memory'],['open-context'],['toggle-scroll-lock']]);
   vm.runInContext('openNavigation()',r.context);view=await renderTools(r);
   const rows=view.nodes.filter(n=>n.type==='button'&&n.props.class==='mobile-turn-row');
   assert.equal(rows.length,2);assert.equal(rows[1].props['aria-current'],'true');assert.match(view.html,/first/);assert.match(view.html,/second/);
@@ -372,11 +402,13 @@ test('new drafts disable scoped tools and empty navigation, and route/desktop ch
   const r=mobileRuntime();r.props.conversationUuid='local:draft';r.props.turns=[];
   vm.runInContext('menuOpen.value=true',r.context);const view=await renderTools(r);
   const buttons=view.nodes.filter(n=>n.type==='button');
+  assert.doesNotMatch(view.html,/会话资源/);
   assert.equal(buttons[0].props.disabled,true,'local drafts cannot search the server');
   assert.equal(buttons[2].props.disabled,true,'local drafts have no tasks');
-  assert.equal(buttons[3].props.disabled,true);assert.equal(buttons[4].props.disabled,true);assert.equal(buttons[5].props.disabled,true);
-  assert.equal(buttons[6].props.disabled,true,'empty navigation remains disabled after context editor');
-  assert.equal(buttons[7].props.disabled,undefined,'following messages remains available');
+  assert.equal(buttons[3].props.disabled,undefined,'local session statistics are readable');
+  assert.equal(buttons[4].props.disabled,true);assert.equal(buttons[5].props.disabled,true);assert.equal(buttons[6].props.disabled,true);
+  assert.equal(buttons[7].props.disabled,true,'empty navigation remains disabled after context editor');
+  assert.equal(buttons[8].props.disabled,undefined,'following messages remains available');
   vm.runInContext('navigationOpen.value=true',r.context);r.watchers.forEach(fn=>fn());assert.equal(vm.runInContext('navigationOpen.value',r.context),false);
   vm.runInContext('menuOpen.value=true;navigationOpen.value=true',r.context);r.media.matches=false;vm.runInContext('updateMedia()',r.context);
   assert.equal(vm.runInContext('phone.value||menuOpen.value||navigationOpen.value',r.context),false);

@@ -45,6 +45,27 @@ func TestDeactivateKeepsPeerAndStandby(t *testing.T) {
 	}
 }
 
+// A cold candidate's path is released after its check while a probe sealed
+// for it may still be queued in the control device: that send fails as a
+// released path, which the WireGuard log leaves out.
+func TestReleasedPathSendIsReleased(t *testing.T) {
+	l := newPathLab(t)
+	cold, _ := l.prepare(t, l.udp)
+	ep, err := l.a.PathEndpoint(cold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.a.ReleasePath(cold); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.a.ControlBind().Send([][]byte{packet4()}, ep); !errors.Is(err, ErrPathReleased) || !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("control send on a released path: %v", err)
+	}
+	if err := l.a.Send([][]byte{packet4()}, ep); !errors.Is(err, ErrPathReleased) {
+		t.Fatalf("data send on a released path: %v", err)
+	}
+}
+
 func TestDeactivateCASAndDisconnectedGeneration(t *testing.T) {
 	b := newBind(t, Options{})
 	var data, control [32]byte

@@ -9,8 +9,14 @@ from tests.test_web_admin import _login_cookie
 from tests.test_webhooks_backend import env, create, accept
 
 
+async def session_cookies(env):
+    if not hasattr(env, 'login_cookie'):
+        env.login_cookie = await _login_cookie(env)
+    return {'openbear_web_session': env.login_cookie}
+
+
 async def get(env, path, **params):
-    response = await env.client.get(path, params=params, cookies={'openbear_web_session': await _login_cookie(env)})
+    response = await env.client.get(path, params=params, cookies=await session_cookies(env))
     assert response.status == 200, await response.text()
     return await response.json()
 
@@ -89,7 +95,7 @@ async def test_conversation_target_is_only_itself_and_scope_is_authorized(env):
     result = await get(env, '/api/webhooks/targets', scopeType='conversation', scopeId='same-early', search='Needle', selectedId='needle')
     assert [i['id'] for i in result['items']] == ['same-early']
     assert result['items'][0]['parentId'] == ''
-    cookies = {'openbear_web_session': await _login_cookie(env)}
+    cookies = await session_cookies(env)
     for kind, identifier in [('folder', 'private'), ('folder', 'missing'), ('conversation', 'other-owner'), ('conversation', 'archived')]:
         response = await env.client.get('/api/webhooks/targets', params={'scopeType': kind, 'scopeId': identifier}, cookies=cookies)
         assert response.status == 404
@@ -121,7 +127,7 @@ async def test_conversation_properties_no_snapshot_computation_or_mutation(env, 
     assert initial['contextMode'] == 'inherit' and initial['contextText'] == ''
     assert initial['inheritedContext'] == initial['effectiveContext'] == 'Inherited context'
     assert 'snapshotFrozen' not in initial and 'snapshotUpdateRequired' not in initial
-    cookies = {'openbear_web_session': await _login_cookie(env)}
+    cookies = await session_cookies(env)
     for mode, text, effective in [('override', 'Local text', 'Local text'), ('inherit', '', 'Inherited context')]:
         response = await env.client.put(url, json={'contextText': text}, cookies=cookies)
         assert response.status == 200

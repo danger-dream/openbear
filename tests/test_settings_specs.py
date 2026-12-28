@@ -63,7 +63,8 @@ def test_browser_settings_mention_server_nodes_only_on_a_controller():
         assert '服务器节点的浏览器' in controller[path]['desc'] and '服务器节点' not in managed[path]['desc']
         assert controller[path]['desc'].startswith(managed[path]['desc'])
     assert set(controller) - set(managed) == {'features.instances', 'features.servers', 'updates.prerelease', 'updates.autoUpdateNodes'}
-    assert {p for p in managed if controller[p] != managed[p]} == {'browser.enabled', 'browser.agentAccess'}
+    assert set(managed) - set(controller) == {'web.failedLoginCooldownMinutes'}
+    assert {p for p in managed.keys() & controller.keys() if controller[p] != managed[p]} == {'browser.enabled', 'browser.agentAccess'}
 
 
 def test_bool_setting_parse_chinese_values():

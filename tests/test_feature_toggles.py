@@ -190,11 +190,10 @@ async def test_settings_api_toggles_tools(controller):
     await svc._decide_optional_features()
     server = svc.web_admin
     server.bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=1)))
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
-        start = await client.post("/api/auth/login/start", json={"secret": await server.get_secret_key()})
+        start = await client.post("/api/auth/login/start", json={})
         req_uuid = (await start.json())["requestUuid"]
         await server.decide_login_request(req_uuid, approved=True, decided_by=123)
         cookie = {"openbear_web_session": (await client.post(f"/api/auth/login/consume/{req_uuid}")).cookies["openbear_web_session"].value}

@@ -172,7 +172,7 @@ func TestAdvertisedCostThreshold(t *testing.T) {
 		{8.1, 10, false},
 		{8.0, 10, true},
 	} {
-		if got := costDiffers(c.measured, c.advertised); got != c.want {
+		if got := costDiffers(c.measured, c.advertised, legacyCadence.changePct, legacyCadence.changeMinMs); got != c.want {
 			t.Errorf("costDiffers(%v, %v) = %v, want %v", c.measured, c.advertised, got, c.want)
 		}
 	}
@@ -573,15 +573,15 @@ func TestAdvertSeqForwardAndExpiry(t *testing.T) {
 	if fwd, _, err := s.recv("B", own); err != nil || fwd != nil {
 		t.Fatal("own advertisement:", fwd, err)
 	}
-	s.now = s.now.Add(30 * time.Second)
+	s.now = s.now.Add(advertHold)
 	s.r.Tick()
 	if len(s.r.lsdb) != 1 || s.hop("C") != "C" {
-		t.Fatal("expired at 30 s")
+		t.Fatalf("expired at %v", advertHold)
 	}
 	s.now = s.now.Add(10 * time.Millisecond)
 	s.r.Tick()
 	if len(s.r.lsdb) != 0 || s.hop("C") != "D" {
-		t.Fatalf("not expired after 30 s: %d, %s", len(s.r.lsdb), s.hop("C"))
+		t.Fatalf("not expired after %v: %d, %s", advertHold, len(s.r.lsdb), s.hop("C"))
 	}
 }
 
@@ -619,17 +619,18 @@ func TestStaticAndFallback(t *testing.T) {
 func TestAdvertLimits(t *testing.T) {
 	s := newSolo(t, []string{"B", "C"}, []string{"B"}, nil)
 	s.up("B", 10)
+	tooManyLinks := `{"o":"C","s":1,"l":[` + strings.Repeat(`["X",1,"u"],`, len([]string{"A", "B", "C"})+maxUnknownEntries) + `["B",1,"u"]]}`
 	bad := []string{
-		`{"o":"X","s":1,"l":[]}`,                                                // unknown origin
-		`{"o":"C","s":0,"l":[]}`,                                                // no seq
-		`{"o":"C","s":1,"l":[["B",1,"u"],["B",2,"u"]]}`,                         // repeated link
-		`{"o":"C","s":1,"l":[["B",-1,"u"]]}`,                                    // negative cost
-		`{"o":"C","s":1,"l":[["B",1e9,"u"]]}`,                                   // cost too large
-		`{"o":"C","s":1,"l":[["B",1,"up"]]}`,                                    // unknown state
-		`{"o":"C","s":1,"l":[["C",1,"u"]]}`,                                     // link to itself
-		`{"o":"C","s":1,"l":[["A",1,"u"],["B",1,"u"],["X",1,"u"],["Y",1,"u"]]}`, // more links than relays
-		`{"o":"C","s":1,"l":[],"r":[["Q"]]}`,                                    // unknown destination
-		`{"o":"C","s":1,"l":[],"r":[["B","C"]]}`,                                // route through itself
+		`{"o":"X","s":1,"l":[]}`,                        // unknown origin
+		`{"o":"C","s":0,"l":[]}`,                        // no seq
+		`{"o":"C","s":1,"l":[["B",1,"u"],["B",2,"u"]]}`, // repeated link
+		`{"o":"C","s":1,"l":[["B",-1,"u"]]}`,            // negative cost
+		`{"o":"C","s":1,"l":[["B",1e9,"u"]]}`,           // cost too large
+		`{"o":"C","s":1,"l":[["B",1,"up"]]}`,            // unknown state
+		`{"o":"C","s":1,"l":[["C",1,"u"]]}`,             // link to itself
+		tooManyLinks,                                    // exceeds known + rollout wave margin
+		`{"o":"C","s":1,"l":[],"r":[[""]]}`,             // empty destination
+		`{"o":"C","s":1,"l":[],"r":[["B","C"]]}`,        // route through itself
 	}
 	for _, raw := range bad {
 		if _, _, err := s.recv("B", []byte(raw)); err == nil {
@@ -1058,5 +1059,75 @@ func TestAdvertBurstOfAllRelays(t *testing.T) {
 		if a := s.r.lsdb[o]; a == nil || a.seq != s.seq[o] {
 			t.Fatalf("%s holds %v, want seq %d", o, a, s.seq[o])
 		}
+	}
+}
+
+// TestRollingWaveUnknownRelaysIgnored: during a rolling wave rollout that adds
+// or removes a relay, an advertisement signed by a known relay that lists a
+// peer or route not yet in this relay's config is accepted for all known peers
+// without incrementing Malformed.
+func TestRollingWaveUnknownRelaysIgnored(t *testing.T) {
+	now := time.Unix(1796000000, 0)
+	clk := func() time.Time { return now }
+
+	for _, compact := range []bool{false, true} {
+		name := "json"
+		var numsNew, numsOld map[string]uint32
+		if compact {
+			name = "compact"
+			numsNew = map[string]uint32{"A": 1, "B": 2, "C": 3, "D": 4}
+			numsOld = map[string]uint32{"A": 1, "B": 2, "D": 4}
+		}
+		t.Run(name, func(t *testing.T) {
+			rA := New(signed(Config{
+				Self: "A", Network: "n",
+				Relays:     []string{"B", "C", "D"},
+				Links:      []string{"B", "C", "D"},
+				NextHops:   map[string]string{"B": "B", "C": "C", "D": "D"},
+				RelayLinks: [][2]string{{"A", "B"}, {"A", "C"}, {"A", "D"}},
+				Numbers:    numsNew,
+				Quiet:      true,
+			}), clk, nil)
+			rB := New(signed(Config{
+				Self: "B", Network: "n",
+				Relays:     []string{"A", "D"},
+				Links:      []string{"A"},
+				RelayLinks: [][2]string{{"A", "B"}, {"A", "D"}},
+				Numbers:    numsOld,
+				Quiet:      true,
+			}), clk, nil)
+
+			for range warmSamples {
+				rA.Probe("B", 10*time.Millisecond)
+				rA.Probe("C", 15*time.Millisecond)
+				rA.Probe("D", 20*time.Millisecond)
+			}
+			now = now.Add(2 * time.Second)
+			rA.Tick()
+			msgs := rA.Advert(Budget{JSON: 4096, Compact: 4096}, []string{"B"})
+			if len(msgs) != 1 {
+				t.Fatalf("expected 1 advert from A, got %d", len(msgs))
+			}
+			_, _, err := rB.Receive("A", msgs[0], Budget{JSON: 4096, Compact: 4096})
+			if err != nil {
+				t.Fatalf("wave skew advert rejected: %v", err)
+			}
+			if d := rB.Status().Drops; d != (AdvertDrops{}) {
+				t.Fatalf("unexpected drops %+v", d)
+			}
+			a := rB.lsdb["A"]
+			if a == nil || a.links["B"].state != StateUp || a.links["D"].state != StateUp {
+				t.Fatalf("known links not preserved: %+v", a)
+			}
+			if _, ok := a.links["C"]; ok {
+				t.Fatalf("unknown relay C should have been ignored: %+v", a.links)
+			}
+			if a.routes["D"] != "D" || a.routes["B"] != "B" {
+				t.Fatalf("known routes not preserved: %+v", a.routes)
+			}
+			if _, ok := a.routes["C"]; ok {
+				t.Fatalf("unknown route C should have been ignored: %+v", a.routes)
+			}
+		})
 	}
 }

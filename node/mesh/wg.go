@@ -33,8 +33,9 @@ func (l *wgLog) errorf(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	// Peers that dial in have no address until they do, and keep
 	// trying to handshake when they have a keepalive; a peer whose last
-	// path was released (a cold candidate after its check) the same.
-	if strings.HasSuffix(msg, "no known endpoint for peer") || strings.HasSuffix(msg, transport.ErrNoPath.Error()) {
+	// path was released (a cold candidate after its check) the same, as
+	// does a packet queued for a path released before it went out.
+	if strings.HasSuffix(msg, "no known endpoint for peer") || strings.HasSuffix(msg, transport.ErrNoPath.Error()) || strings.HasSuffix(msg, transport.ErrPathReleased.Error()) {
 		return
 	}
 	l.mu.Lock()

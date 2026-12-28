@@ -1,14 +1,19 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import { Copy, Ellipsis, FolderOpen, Monitor as DesktopIcon, Pencil, SquareTerminal, Zap } from '@lucide/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Box, ChromeFilled, CopyDocument, Cpu, Film, Guide, Memo, Monitor, MoreFilled } from '@element-plus/icons-vue';
+import { Box, ChromeFilled, Cpu, Film, Guide, Memo, Monitor } from '@element-plus/icons-vue';
 import { Api } from '../api.js';
+import { useCurrentDevice } from '../workDevice.js';
 import { ok, relativeTime, timeLabel } from '../instances/instanceHelpers.js';
 import InstallCommand from './InstallCommand.vue';
 import InstallProgress from './InstallProgress.vue';
+import DesktopLink from './DesktopLink.vue';
+import { needsDesktopCheck } from './desktopPage.js';
 import PlatformMark from './PlatformMark.vue';
 import ServerJobs from './ServerJobs.vue';
 import BrowserUpdate from './BrowserUpdate.vue';
+import ClientUpdates from './ClientUpdates.vue';
 import {browserRestartFeedback} from './browserStatus.js';
 import {stopWorkConfirmation, stopWorkWarning, stopWorkFailure} from './stopWork.js';
 import MeshCard from './mesh/MeshCard.vue';
@@ -45,11 +50,12 @@ const props = defineProps({item: {type: Object, required: true}, settings: {type
 const emit = defineEmits(['edit', 'ssh', 'settings', 'terminal', 'desktop', 'files', 'batch', 'changed', 'removed', 'mesh', 'open']);
 const busy = ref(''), error = ref(''), enrollment = ref(null), showInstall = ref(false);
 const range = ref('live'), spanSeries = ref(null), recent = ref(null), log = ref({terminal: [], exec: []}), logTab = ref('exec');
-const removing = ref(false), uninstall = ref(true), installBrowser = ref(false);
+const removing = ref(false), installBrowser = ref(false);
 const browser = ref(null), browserOpen = ref(false), browserForm = reactive({mode: 'launch', endpoint: ''});
 let alive = true, generation = 0, installTimer, browserTimer, browserRequest = 0;
 
 const s = computed(() => props.item);
+const currentDevice = useCurrentDevice();
 const state = computed(() => !s.value.node ? 'none' : s.value.live ? 'online' : 'offline');
 const stateTone = {online: 'ok', offline: 'bad', none: 'off'};
 const stateLabel = {online: '在线', offline: '离线', none: '未安装节点'};
@@ -115,7 +121,12 @@ const checksOn = computed(() => {
   const abroad = s.value.region !== 'CN';
   return {unlock: abroad && props.settings.checks?.unlock !== false, route: abroad && props.settings.checks?.route !== false};
 });
-const routes = computed(() => routeView(s.value.node));
+// The listing leaves out each route's hops; the server's own record (loadDetail) carries them for the same check.
+const routeHops = shallowRef(null);
+const routes = computed(() => {
+  const node = s.value.node, full = routeHops.value;
+  return routeView(full && node?.route && full.at === node.route.at ? {...node, route: full} : node);
+});
 const routesShown = computed(() => Boolean(s.value.node && checksOn.value.route && (routes.value || state.value === 'online')));
 const unlockShown = computed(() => Boolean(!front.value && checksOn.value.unlock && (unlockView.value || state.value === 'online')));
 // The cell whose hops are shown: in a popover by it, on a phone in a sheet.
@@ -246,15 +257,17 @@ async function loadSeries() {
 }
 const series = computed(() => range.value === 'live' ? recent.value : spanSeries.value?.range === range.value ? spanSeries.value : null);
 const rangeLabel = computed(() => rangeName(METRIC_RANGES, range.value));
-async function loadLog() {
+async function loadDetail() {
   try {
     const item = ok(await Api.server(s.value.id)).item;
     log.value = {terminal: item.terminalLog || [], exec: item.execLog || []};
+    routeHops.value = item.node?.route || null;
   } catch { /* optional */ }
 }
+watch(() => s.value.node?.route?.at, at => { if (props.active && at && routeHops.value?.at !== at) void loadDetail(); });
 watch(range, () => { void loadSeries(); });
 watch(() => s.value.node?.enrolledAtMs, () => { liveFor = ''; void loadRecent(); void loadSeries(); });
-watch(() => props.active, value => { if (value) { void loadRecent(); void loadSeries(); void loadLog(); } });
+watch(() => props.active, value => { if (value) { void loadRecent(); void loadSeries(); void loadDetail(); } });
 
 async function run(name, fn, success) {
   if (busy.value) return;
@@ -344,14 +357,24 @@ watch(() => [s.value.id, caps.value.browser, state.value, props.active], () => {
 async function confirm(text, title, button) {
   try { await ElMessageBox.confirm(text, title, {confirmButtonText: button, cancelButtonText: '取消', type: 'warning'}); return true; } catch { return false; }
 }
+watch(() => [s.value.id, s.value.node?.enrolledAtMs, Boolean(s.value.node?.joinPending)].join(':'), () => { removing.value = false; });
 async function removeNode() {
-  const remote = uninstall.value;
-  const result = await run('revoke', async () => ok(await Api.revokeServerNode(s.value.id, remote)));
+  const item = s.value;
+  if (!item.node || !removing.value) return;
+  const result = await run('revoke', async () => ok(await Api.revokeServerNode(item.id, !joinPending.value, item.node.enrolledAtMs)));
   if (!result) return;
   removing.value = false;
-  const warning = stopWorkWarning(result.work);
-  if (warning) ElMessage.warning({message: warning, duration: 10000});
-  ElMessage.success(result.note || (result.uninstalled ? '节点已移除，并已从服务器上卸载' : remote ? '节点已移除，但没能在服务器上卸载' : '节点已移除'));
+  if (result.uninstallPending) ElMessage.info('已安排卸载，原节点上线前可以取消');
+  else {
+    const warning = stopWorkWarning(result.work);
+    if (warning) ElMessage.warning({message: warning, duration: 10000});
+    ElMessage.success(result.note || (result.uninstalled ? '节点已卸载' : '节点登记已移除'));
+  }
+  emit('changed');
+}
+async function cancelUninstall() {
+  const result = await run('cancel-uninstall', async () => ok(await Api.cancelServerUninstall(s.value.id)));
+  if (result) ElMessage.success('已取消卸载');
   emit('changed');
 }
 // Joined by a registration code looking like an existing server (same machine id and host name):
@@ -382,7 +405,14 @@ async function more(action) {
   else if (action === 'reinstall') { showInstall.value = true; enrollment.value = null; }
   else if (action === 'update') void updateNode();
   else if (action === 'downgrade' && await confirm(`这是降级：「${item.name}」的节点会从 ${item.node.version} 换成更旧的 ${item.node.update.target.version}，节点会重启，打开的终端会断开。`, '降级节点', '降级')) void updateNode(true);
-  else if (action === 'revoke') { uninstall.value = state.value === 'online'; removing.value = true; }
+  else if (action === 'revoke') {
+    // Older controllers discard the registration if the node disconnects before removal.
+    if (!joinPending.value && typeof item.node?.uninstallPending !== 'boolean') {
+      ElMessage.warning('当前主控不支持断线后继续卸载，请在主控更新后刷新页面。');
+      return;
+    }
+    removing.value = true;
+  }
   else if (action === 'unssh' && await confirm(`删除「${item.name}」的 SSH 连接信息？节点和监控数据保留。`, '移除 SSH 连接', '移除')) {
     await run('unssh', async () => { ok(await Api.updateInstanceServer(item.id, {name: item.name, auth: 'none'})); emit('changed'); }, '已移除');
   } else if (action === 'delete' && await confirm(`删除「${item.name}」的登记信息、节点和全部监控数据？${stopWorkConfirmation(Boolean(item.live))}`, '删除服务器', '删除')) {
@@ -412,7 +442,7 @@ const shown = key => props.active && tab.value === key;
 const stops = [
   every(3000, () => watching.value && state.value === 'online', loadRecent),
   every(60000, () => watching.value && range.value === '1h', loadSeries),
-  every(30000, () => props.active && tab.value === 'tools', loadLog),
+  every(30000, () => props.active && tab.value === 'tools', loadDetail),
 ];
 let scrolling = null;
 watch(mark, el => {
@@ -422,7 +452,7 @@ watch(mark, el => {
 });
 onBeforeUnmount(() => scrolling?.removeEventListener('scroll', onScroll));
 // A tab restored behind the one in front reads when it comes to the front (the watches above).
-onMounted(() => { if (props.active) { void loadRecent(); void loadLog(); void loadBrowser(); } });
+onMounted(() => { if (props.active) { void loadRecent(); void loadDetail(); void loadBrowser(); } });
 onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeout(installTimer); clearTimeout(browserTimer); });
 </script>
 <template>
@@ -433,8 +463,9 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
         <div class="ix-hero-text">
           <div class="instance-row-heading"><h2>{{ s.name }}<PlatformMark :item="s" /></h2><span class="ob-dot" :data-tone="stateTone[state]">{{ stateLabel[state] }}</span></div>
           <p class="sv-hero-meta">
+            <span v-if="currentDevice?.enrolledAtMs && currentDevice.serverId === s.id && currentDevice.enrolledAtMs === s.node?.enrolledAtMs" class="pb-tag">当前电脑</span>
             <span v-if="regionName(s.region)">{{ regionName(s.region) }}</span>
-            <button v-if="address" type="button" class="sv-copy mono" title="复制 IP" @click="copy(address, ' IP')">{{ address }}<el-icon><CopyDocument /></el-icon></button>
+            <button v-if="address" type="button" class="sv-copy mono" title="复制 IP" @click="copy(address, ' IP')">{{ address }}<Copy class="ob-action-icon" aria-hidden="true" /></button>
             <span v-if="live">已运行 {{ uptime(live.uptime) }}</span>
             <span v-else-if="state === 'offline' && s.node.lastSeenAtMs">最后在线 {{ relativeTime(s.node.lastSeenAtMs, now) }}</span>
             <span v-if="!address && s.local">主控所在服务器</span>
@@ -445,23 +476,24 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
           </p>
         </div>
         <div class="instance-actions sv-hero-actions">
-          <el-button v-if="canDesktop" type="primary" @click="emit('desktop', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2" /><path d="M8 21h8M12 17v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>查看桌面
+          <el-button v-if="canDesktop" type="primary" :tag="DesktopLink" :item="s">
+            <DesktopIcon class="ob-action-icon sv-act-icon" aria-hidden="true" />查看桌面
           </el-button>
+          <el-button v-else-if="needsDesktopCheck(s)" :tag="DesktopLink" :item="s" title="更新节点后检测图形桌面">检测桌面</el-button>
           <el-button v-if="canTerminal" :type="canDesktop ? 'default' : 'primary'" @click="emit('terminal', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2" /><path d="m7 9 3 3-3 3m5 0h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>终端
+            <SquareTerminal class="ob-action-icon sv-act-icon" aria-hidden="true" />终端
           </el-button>
           <el-button v-if="canExec" @click="emit('files', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" /></svg>文件
+            <FolderOpen class="ob-action-icon sv-act-icon" aria-hidden="true" />文件
           </el-button>
           <el-button v-if="canExec" class="sv-hide-narrow" @click="emit('batch', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" /></svg>执行命令
+            <Zap class="ob-action-icon sv-act-icon" aria-hidden="true" />执行命令
           </el-button>
           <el-button class="sv-hide-narrow" @click="emit('edit', s)">
-            <svg class="sv-act-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>编辑
+            <Pencil class="ob-action-icon sv-act-icon" aria-hidden="true" />编辑
           </el-button>
           <el-dropdown trigger="click" :disabled="Boolean(busy)" @command="more">
-            <el-button class="ix-more" aria-label="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
+            <el-button class="ix-more" aria-label="更多操作"><Ellipsis class="ob-action-icon" aria-hidden="true" /></el-button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item v-if="canDesktop" command="desktop" class="sv-only-narrow">查看桌面</el-dropdown-item>
@@ -472,7 +504,7 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
                 <el-dropdown-item v-if="canExec && s.node?.update?.downgrade && !s.node.updateAvailable" command="downgrade">降级节点到 {{ s.node.update.target.version }}…</el-dropdown-item>
                 <el-dropdown-item v-if="s.node" command="reinstall">重新安装节点…</el-dropdown-item>
                 <el-dropdown-item v-if="s.ssh && !s.usedBy.length" command="unssh" divided>移除 SSH 连接…</el-dropdown-item>
-                <el-dropdown-item v-if="s.node" command="revoke" class="ob-danger" :divided="!(s.ssh && !s.usedBy.length)">移除节点…</el-dropdown-item>
+                <el-dropdown-item v-if="s.node && !s.node.uninstallPending" command="revoke" class="ob-danger" :divided="!(s.ssh && !s.usedBy.length)">移除节点…</el-dropdown-item>
                 <el-dropdown-item v-if="!s.local" command="delete" class="ob-danger" :disabled="s.usedBy.length > 0">{{ s.usedBy.length ? '删除（正在被实例使用）' : '删除服务器…' }}</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -482,6 +514,12 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
     </header>
     <p v-if="error" role="alert" class="instance-error instance-banner">{{ error }}</p>
     <p v-if="incompatibleLine" role="alert" class="instance-error instance-banner" data-node-incompatible>{{ incompatibleLine }}</p>
+    <div v-if="s.node?.uninstallPending" role="status" class="pb-notice sv-join" data-uninstall-pending>
+      <span>{{ s.node.uninstalling ? '正在卸载节点…' : '待卸载 · 原节点上线后自动卸载节点。' }}</span>
+      <span class="ob-grow" />
+      <el-button v-if="!s.node.uninstalling" :disabled="Boolean(busy)" :loading="busy === 'cancel-uninstall'" @click="cancelUninstall">取消卸载</el-button>
+    </div>
+    <p v-else-if="s.node?.uninstallFailed" role="alert" class="instance-error instance-banner">自动卸载失败，已保留节点登记。请检查后重新移除。</p>
     <div v-if="s.node?.updateAvailable" class="pb-notice" role="status" :data-node-state="s.node.update?.state">
       <span v-if="caps.exec !== false">{{ updateLine }}，更新时节点会重启，打开的终端会断开。</span>
       <span v-else>{{ updateLine }}；它关闭了命令执行，需要在服务器上重新运行安装命令来更新。</span>
@@ -489,6 +527,7 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
       <el-button v-if="caps.exec !== false" size="small" :loading="busy === 'update'" @click="updateNode">更新</el-button>
       <el-button v-else size="small" @click="showInstall = true">安装命令</el-button>
     </div>
+    <ClientUpdates v-if="s.node?.client" single :items="[s]" :now="now" @changed="emit('changed')" />
     <div v-if="joinPending" class="pb-notice sv-join" role="status" data-join-pending>
       <span v-if="joinPending.name">这台机器通过注册码「{{ joinPending.code }}」接入，机器 ID 和主机名与「{{ joinPending.name }}」相同：可能是它重装后重新接入，也可能是从同一模板克隆的另一台。请确认。</span>
       <span v-else>这台机器通过注册码「{{ joinPending.code }}」接入时，和一台已删除的服务器像是同一台。请确认是否保留。</span>
@@ -599,7 +638,7 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
           </section>
           <div class="dt-system-side">
             <BillingCard :server="s" :now="now" :busy="Boolean(busy)" @edit="emit('edit', s)" @renew="renew" />
-            <SshCard v-if="s.ssh || showDesktop" :server="s" :via="sshVia" :busy="Boolean(busy)" @check="checkSsh" @edit="emit('ssh', s)" @desktop="emit('desktop', s)" />
+            <SshCard v-if="s.ssh || showDesktop" :server="s" :via="sshVia" :busy="Boolean(busy)" @check="checkSsh" @edit="emit('ssh', s)" @changed="emit('changed')" />
           </div>
         </div>
       </div>
@@ -656,7 +695,7 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
     </template>
     <div v-else class="ix-grid sv-cards dt-grid">
       <BillingCard :server="s" :now="now" :busy="Boolean(busy)" @edit="emit('edit', s)" @renew="renew" />
-      <SshCard v-if="s.ssh || showDesktop" :server="s" :via="sshVia" :busy="Boolean(busy)" @check="checkSsh" @edit="emit('ssh', s)" @desktop="emit('desktop', s)" />
+      <SshCard v-if="s.ssh || showDesktop" :server="s" :via="sshVia" :busy="Boolean(busy)" @check="checkSsh" @edit="emit('ssh', s)" @changed="emit('changed')" />
       <MeshCard :server-id="s.id" :active="active" @open="emit('mesh', $event)" />
     </div>
 
@@ -682,15 +721,15 @@ onBeforeUnmount(() => { alive = false; stops.forEach(stop => stop()); clearTimeo
       </form>
     </el-dialog>
     <el-dialog v-model="removing" title="移除节点" width="440px" class="admin-dialog instance-dialog instance-ui servers-ui" append-to-body>
-      <p class="sv-remove-text">移除后「{{ s.name }}」上的节点立即断开，需要重新安装才能再连接。历史监控数据保留。</p>
-      <p v-if="uninstall" class="sv-remove-text">{{ stopWorkConfirmation(state === 'online') }}</p>
-      <label class="ob-check">
-        <input v-model="uninstall" type="checkbox" />
-        <span>同时从服务器上卸载节点程序<small class="instance-muted">{{ state === 'online' ? '停止服务并删除程序、配置和 systemd 单元' : '节点不在线，只能在主控这边移除' }}</small></span>
-      </label>
+      <p v-if="joinPending" class="sv-remove-text">只移除「{{ s.name }}」的重复登记，不影响原机器上的节点和任务。</p>
+      <template v-else>
+        <p v-if="state === 'online'" class="sv-remove-text">将卸载「{{ s.name }}」的节点，保留历史监控数据。</p>
+        <p v-else class="sv-remove-text">「{{ s.name }}」离线，原节点上线后将自动卸载节点，保留历史监控数据。上线前可取消。</p>
+        <p class="sv-remove-text">{{ stopWorkConfirmation(true) }}</p>
+      </template>
       <template #footer>
         <el-button @click="removing = false">取消</el-button>
-        <el-button type="danger" :loading="busy === 'revoke'" @click="removeNode">移除</el-button>
+        <el-button type="danger" :loading="busy === 'revoke'" @click="removeNode">确认移除</el-button>
       </template>
     </el-dialog>
     <CalibrateDialog v-if="s.traffic" v-model="calibOpen" :server="s" :phone="phone" @changed="emit('changed')" />

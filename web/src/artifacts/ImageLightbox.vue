@@ -1,12 +1,16 @@
 <script setup>
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from "vue";
-import {artifactFromUrl} from "./artifactFiles.js";
+import {Copy} from "@lucide/vue";
+import {copyArtifactPath} from "./copyArtifactPath.js";
+import {artifactFromUrl, artifactSharedPath, formatFileSize} from "./artifactFiles.js";
 import {onArtifactDownload} from "./artifactDownload.js";
 
 const props = defineProps({
 	urlList: {type: Array, default: () => []},
+	pictures: Array,
 	initialIndex: {type: Number, default: 0},
 	infinite: {type: Boolean, default: true},
+	paused: Boolean,
 	closeOnPressEscape: {type: Boolean, default: true},
 	hideOnClickModal: {type: Boolean, default: true},
 	teleported: {type: Boolean, default: true},
@@ -40,9 +44,17 @@ const isSingle = computed(() => (props.urlList?.length || 0) <= 1);
 const isFirst = computed(() => activeIndex.value <= 0);
 const isLast = computed(() => activeIndex.value >= (props.urlList?.length || 1) - 1);
 const currentImg = computed(() => String(props.urlList?.[activeIndex.value] || ""));
+const picture = computed(() => props.pictures?.[activeIndex.value]);
+const pictureMeta = computed(() => picture.value?.record?.metadata);
+const pictureName = computed(() => {
+	const label = picture.value?.label, file = pictureMeta.value?.fileName;
+	return label && label !== file ? `${label} · ${file}` : file;
+});
+const dimensions = ref("");
 const currentIdentity = computed(() => artifactFromUrl(currentImg.value));
 const downloadHref = computed(() => currentIdentity.value?.downloadUrl || currentImg.value);
 const downloadFileName = computed(() => {
+	if (pictureMeta.value?.fileName) return pictureMeta.value.fileName;
 	const raw = currentImg.value.split("?")[0].split("#")[0];
 	const tail = raw.split("/").pop() || "";
 	let seg = tail;
@@ -226,6 +238,7 @@ function onDownloadClick(event) {
 }
 
 function handleImgLoad() {
+	dimensions.value = `${imgRef.value?.naturalWidth} × ${imgRef.value?.naturalHeight}`;
 	loading.value = false;
 	loadError.value = false;
 }
@@ -490,6 +503,7 @@ function onTouchEnd(event) {
 }
 
 function onKeydown(event) {
+	if (props.paused) return;
 	switch (event.key) {
 		case "Escape":
 			if (props.closeOnPressEscape) {
@@ -529,6 +543,7 @@ watch(() => props.initialIndex, (val) => {
 });
 
 watch(currentImg, () => {
+	dimensions.value = "";
 	loading.value = true;
 	loadError.value = false;
 	nextTick(() => {
@@ -585,15 +600,21 @@ defineExpose({setActiveItem, prev, next, reset: () => resetTransform(true), togg
 			     @click.self="hideOnClickModal && hide()"></div>
 
 			<header class="image-lightbox-topbar">
-				<div class="image-lightbox-status">
-					<span v-if="!isSingle" class="el-image-viewer__progress image-lightbox-pill" aria-label="图片序号">{{ activeIndex + 1 }} / {{ urlList.length }}</span>
-					<button v-if="Math.round(scale * 100) !== 100 || mode === 'original'"
-					        type="button"
-					        class="image-lightbox-pill is-interactive"
-					        title="点击还原到适应屏幕"
-					        aria-label="还原缩放比例"
-					        @click.stop="handleActions('reset')">{{ zoomPercent }}</button>
-				</div>
+				<slot name="status" :index="activeIndex" :zoom="zoomPercent">
+					<div class="image-lightbox-status">
+						<div v-if="pictureMeta" class="image-lightbox-info">
+							<strong :title="pictureName">{{ pictureName }}</strong>
+							<small>{{ [dimensions, formatFileSize(pictureMeta.sizeBytes)].filter(Boolean).join(' · ') }}</small>
+						</div>
+						<span v-if="!isSingle" class="el-image-viewer__progress image-lightbox-pill" aria-label="图片序号">{{ activeIndex + 1 }} / {{ urlList.length }}</span>
+						<button v-if="Math.round(scale * 100) !== 100 || mode === 'original'"
+						        type="button"
+						        class="image-lightbox-pill is-interactive"
+						        title="点击还原到适应屏幕"
+						        aria-label="还原缩放比例"
+						        @click.stop="handleActions('reset')">{{ zoomPercent }}</button>
+					</div>
+				</slot>
 				<div class="image-lightbox-top-actions">
 					<a v-if="currentImg"
 					   class="image-lightbox-icon-btn image-lightbox-download"
@@ -606,6 +627,7 @@ defineExpose({setActiveItem, prev, next, reset: () => resetTransform(true), togg
 					   @click.stop="onDownloadClick">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 17v3h14v-3"/></svg>
 					</a>
+					<slot name="actions" :index="activeIndex"/>
 					<button type="button"
 					        class="el-image-viewer__btn el-image-viewer__close image-lightbox-icon-btn"
 					        aria-label="关闭图片预览"
@@ -681,8 +703,11 @@ defineExpose({setActiveItem, prev, next, reset: () => resetTransform(true), togg
 					<button type="button" class="image-lightbox-tool" aria-label="向右旋转" title="向右旋转 90°" @click="handleActions('clockwise')">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 7v6h-6"/><path d="M20.5 13a9 9 0 1 1-2.2-6.3L21 9.5"/></svg>
 					</button>
-					<i class="el-image-viewer__actions__divider image-lightbox-divider" aria-hidden="true"></i>
-					<a v-if="currentImg"
+					<i v-if="!pictures || artifactSharedPath(pictureMeta)" class="el-image-viewer__actions__divider image-lightbox-divider" aria-hidden="true"></i>
+					<button v-if="artifactSharedPath(pictureMeta)" type="button" class="image-lightbox-tool" aria-label="复制工作区路径" title="复制工作区路径" @click="copyArtifactPath(pictureMeta)">
+						<Copy :size="18" :stroke-width="1.8"/>
+					</button>
+					<a v-else-if="!pictures && currentImg"
 					   class="image-lightbox-tool"
 					   :href="downloadHref"
 					   :download="downloadFileName"
@@ -734,7 +759,12 @@ defineExpose({setActiveItem, prev, next, reset: () => resetTransform(true), togg
 	gap: 8px;
 	pointer-events: auto;
 }
+.image-lightbox-status { min-width: 0; }
+.image-lightbox-info { min-width: 0; padding: 6px 10px; border-radius: 9px; color: white; background: rgb(22 22 26 / .76); text-align: left; }
+.image-lightbox-info strong, .image-lightbox-info small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 500 13px/1.5 system-ui, sans-serif; }
+.image-lightbox-info small { color: #d3d4dc; font-size: 11px; }
 .image-lightbox-pill {
+	flex: none;
 	position: static;
 	transform: none;
 	display: inline-flex;
@@ -746,7 +776,7 @@ defineExpose({setActiveItem, prev, next, reset: () => resetTransform(true), togg
 	background: rgb(22 22 26 / 0.76);
 	backdrop-filter: blur(10px);
 	color: #f4f4f6;
-	font: 600 12px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font: 600 12px/1 var(--ob-font-mono);
 	letter-spacing: 0.02em;
 }
 .image-lightbox-pill.is-interactive {
@@ -872,7 +902,7 @@ defineExpose({setActiveItem, prev, next, reset: () => resetTransform(true), togg
 	background: transparent;
 	color: #f4f4f6;
 	text-decoration: none;
-	font: 600 12px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font: 600 12px/1 var(--ob-font-mono);
 	cursor: pointer;
 	transition: background 0.14s ease;
 }

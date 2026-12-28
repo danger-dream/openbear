@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="obd">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>OpenBear 设置</title>
+  <link rel="stylesheet" href="../.generated/theme.css">
+  <link rel="stylesheet" href="frame.css">
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <header>
+    <img src="../.generated/icon.png" alt="" draggable="false" width="22" height="22">
+    <h1>OpenBear 设置</h1>
+    <button id="navToggle" aria-label="切换设置导航" aria-controls="sidebar" aria-expanded="true" title="切换设置导航"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button>
+    <span id="sectionTitle"></span>
+    <button id="connection" hidden><i></i><span></span></button>
+    <div id="obd-controls"></div>
+  </header>
+  <aside id="sidebar">
+    <div class="search"><label for="query" aria-label="搜索设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></svg></label><input id="query" type="search" placeholder="搜索全部设置" aria-label="搜索全部设置" autocomplete="off"></div>
+    <nav aria-label="设置分区">
+      <div class="caption" id="localGroup">本机</div>
+      <div class="caption" id="hostGroup">主控</div>
+      <div id="matches"></div>
+      <p id="empty" hidden>没有匹配的设置</p>
+    </nav>
+  </aside>
+  <div id="divider" role="separator" aria-label="调整导航宽度" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击还原"></div>
+  <button id="shade" aria-label="收起设置导航" hidden></button>
+  <main>
+    <section id="host" hidden>
+      <div id="placeholder" role="status"><h2 id="linkTitle"></h2><p id="linkHint"></p><button id="retry">立即重连</button></div>
+    </section>
+    <section id="general">
+      <h2>启动与关闭</h2>
+      <div class="group">
+        <label><span>登录系统时启动 OpenBear<small id="startHint" hidden>安装客户端后可用</small></span><input type="checkbox" role="switch" id="start"></label>
+        <label><span>自启时仅在后台运行<small>手动启动时仍显示主窗口</small></span><input type="checkbox" role="switch" id="background"></label>
+        <label>关闭主窗口时<span class="choice"><select id="closeMode"></select></span></label>
+      </div>
+      <h2>窗口</h2>
+      <div class="group">
+        <label><span>记住主窗口布局<small>恢复上次的位置、大小和最大化状态</small></span><input type="checkbox" role="switch" id="rememberMain"></label>
+        <div class="row"><span>重置主窗口<small>恢复默认大小并在当前屏幕居中</small></span><button data-command="resetWindow">重置</button></div>
+        <label><span>记住其他窗口布局<small>分别记住下载、设置、登录和预览等窗口的位置与大小</small></span><input type="checkbox" role="switch" id="rememberAux"></label>
+        <label><span>记住远程桌面布局<small>按设备和协议保存窗口位置与大小，不改变远端分辨率</small></span><input type="checkbox" role="switch" id="rememberDesktop"></label>
+      </div>
+    </section>
+    <section id="appearance" hidden>
+      <h2>主题</h2>
+      <div class="themes">
+        <button data-theme="light" aria-pressed="false">
+          <span class="mini light" aria-hidden="true"><span><img width="15" height="15" src="../.generated/icon.png" alt=""><i></i><i></i></span><span><i></i><i></i><i></i></span><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></b></span>
+          <span class="theme-name"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg>浅色</span>
+        </button>
+        <button data-theme="dark" aria-pressed="false">
+          <span class="mini dark" aria-hidden="true"><span><img width="15" height="15" src="../.generated/icon.png" alt=""><i></i><i></i></span><span><i></i><i></i><i></i></span><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></b></span>
+          <span class="theme-name"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path></svg>深色</span>
+        </button>
+        <button data-theme="auto" aria-pressed="false">
+          <span class="mini auto" aria-hidden="true"><span><img width="15" height="15" src="../.generated/icon.png" alt=""><i></i><i></i></span><span><i></i><i></i><i></i></span><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></b></span>
+          <span class="theme-name"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>跟随系统</span>
+        </button>
+      </div>
+      <h2>聊天预览</h2>
+      <div class="dialogue"><span>查看今天的任务</span><div><img width="27" height="27" src="../.generated/icon.png" alt=""><div><b>OpenBear</b><p>已完成 3 项任务，还有 1 项等待你确认。</p></div></div><div>继续对话… <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m16 12-4-4-4 4"></path><path d="M12 16V8"></path></svg></div></div>
+      <p>外观只影响这台电脑，聊天和设置窗口保持一致。</p>
+    </section>
+    <section id="notifications" hidden>
+      <div class="heading"><h2>桌面通知</h2><button data-command="test">发送测试通知</button></div>
+      <div class="group">
+        <label><span>允许桌面通知<small>正在前台查看的会话不会弹出通知</small></span><input type="checkbox" role="switch" id="notices"></label>
+        <label>任务完成<input type="checkbox" role="switch" id="completed"></label>
+        <label>失败或中断<input type="checkbox" role="switch" id="failed"></label>
+        <label>等待确认<input type="checkbox" role="switch" id="waiting"></label>
+      </div>
+      <h2>显示方式</h2>
+      <div class="group">
+        <label>显示屏幕<span class="choice"><select id="display"></select></span></label>
+        <label>弹出位置<span class="placement"><span id="screen" aria-hidden="true"></span><span class="choice"><select id="position"></select></span></span></label>
+        <label><span>停留时间<small>鼠标悬停时暂停计时</small></span><span class="choice"><select id="duration"></select></span></label>
+      </div>
+    </section>
+    <section id="shortcuts" hidden>
+      <div class="heading"><h2>键盘快捷键</h2><button data-command="resetKeys">恢复默认</button></div>
+      <p>点击快捷键后按下新组合，按 Esc 取消。</p>
+      <div class="group">
+        <div class="row"><span>唤起或隐藏主窗口<small>全局快捷键</small></span><button data-key="toggle" aria-label="录制唤起或隐藏主窗口快捷键"></button></div>
+        <div class="row"><span>新会话<small>仅在主窗口生效</small></span><button data-key="newChat" aria-label="录制新会话快捷键"></button></div>
+        <div class="row"><span>打开设置<small>在客户端内生效</small></span><button data-key="settings" aria-label="录制打开客户端设置快捷键"></button></div>
+      </div>
+      <p id="keyWarning" class="warning" role="alert" hidden></p>
+      <p>远程桌面窗口获得焦点时，按键交给远端处理。</p>
+    </section>
+    <section id="about" hidden>
+      <div class="product">
+        <img src="../.generated/icon.png" alt="" width="50" height="50" draggable="false">
+        <div><h2>OpenBear Desktop</h2><small id="version"></small></div>
+      </div>
+      <div class="group">
+        <div>
+          <div class="row"><span role="status"><span id="state"></span><small id="message"></small></span><button data-command="check">检查更新</button></div>
+          <div id="updateProgress" hidden>
+            <div><span id="updateAmount"></span><strong id="updatePercent"></strong></div>
+            <progress aria-label="客户端更新进度" aria-describedby="updateAmount"></progress>
+          </div>
+        </div>
+        <div class="row" id="next" hidden><span id="target"></span><button class="primary" id="updateAction"></button></div>
+        <details hidden><summary>更新说明</summary><p id="notes"></p></details>
+      </div>
+      <div id="controllerVersion" class="row" hidden>
+        <span class="host-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect><rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect><line x1="6" x2="6.01" y1="6" y2="6"></line><line x1="6" x2="6.01" y1="18" y2="18"></line></svg></span><div><h2>OpenBear 主控</h2><small id="serverVersion"></small></div>
+        <button data-jump="controller-version">查看主控版本</button>
+      </div>
+      <h2>更新设置</h2>
+      <div class="group">
+        <label><span>自动下载更新<small id="autoHint"></small></span><input type="checkbox" role="switch" id="auto"></label>
+        <label><span>开发通道<small id="devHint"></small></span><input type="checkbox" role="switch" id="dev"></label>
+        <div id="prerelease" class="row" hidden><span>主控接收测试版<small>主控与节点的 Beta 和 RC 更新</small></span><button data-jump="system-settings" data-path="updates.prerelease">管理</button></div>
+        <div class="row"><span>恢复上个版本<small id="previous"></small></span><button data-command="rollback">恢复</button></div>
+      </div>
+      <button id="packages" data-jump="client" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13V7"></path><path d="m15 10-3 3-3-3"></path><rect width="20" height="14" x="2" y="3" rx="2"></rect><path d="M12 17v4"></path><path d="M8 21h8"></path></svg>其他平台安装包与 ASAR <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+    </section>
+  </main>
+  <div id="feedback" role="status" hidden></div>
+  <template id="navIcons">
+    <svg data-icon="sliders" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H3"></path><path d="M12 19H3"></path><path d="M14 3v4"></path><path d="M16 17v4"></path><path d="M21 12h-9"></path><path d="M21 19h-5"></path><path d="M21 5h-7"></path><path d="M8 10v4"></path><path d="M8 12H3"></path></svg>
+    <svg data-icon="contrast" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v2"></path><path d="M14.837 16.385a6 6 0 1 1-7.223-7.222c.624-.147.97.66.715 1.248a4 4 0 0 0 5.26 5.259c.589-.255 1.396.09 1.248.715"></path><path d="M16 12a4 4 0 0 0-4-4"></path><path d="m19 5-1.256 1.256"></path><path d="M20 12h2"></path></svg>
+    <svg data-icon="bell" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"></path><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"></path></svg>
+    <svg data-icon="keyboard" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 8h.01"></path><path d="M12 12h.01"></path><path d="M14 8h.01"></path><path d="M16 12h.01"></path><path d="M18 8h.01"></path><path d="M6 8h.01"></path><path d="M7 16h10"></path><path d="M8 12h.01"></path><rect width="20" height="16" x="2" y="4" rx="2"></rect></svg>
+    <svg data-icon="info" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
+    <svg data-icon="network" viewBox="0 0 24 24" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"></rect><rect x="2" y="16" width="6" height="6" rx="1"></rect><rect x="9" y="2" width="6" height="6" rx="1"></rect><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"></path><path d="M12 12V8"></path></svg>
+    <svg data-icon="scroll" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 12h-5"></path><path d="M15 8h-5"></path><path d="M19 17V5a2 2 0 0 0-2-2H4"></path><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"></path></svg>
+    <svg data-icon="bot" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg>
+    <svg data-icon="controls" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 17H5"></path><path d="M19 7h-9"></path><circle cx="17" cy="17" r="3"></circle><circle cx="7" cy="7" r="3"></circle></svg>
+    <svg data-icon="laptop" viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="12" x="3" y="4" rx="2" ry="2"></rect><line x1="2" x2="22" y1="20" y2="20"></line></svg>
+    <svg data-icon="list" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h1"></path><path d="M3 12h1"></path><path d="M3 19h1"></path><path d="M8 5h1"></path><path d="M8 12h1"></path><path d="M8 19h1"></path><path d="M13 5h8"></path><path d="M13 12h8"></path><path d="M13 19h8"></path></svg>
+    <svg data-icon="download" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13V7"></path><path d="m15 10-3 3-3-3"></path><rect width="20" height="14" x="2" y="3" rx="2"></rect><path d="M12 17v4"></path><path d="M8 21h8"></path></svg>
+  </template>
+  <script src="settings-keys.js"></script>
+  <script src="settings-nav.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

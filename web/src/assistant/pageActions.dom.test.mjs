@@ -137,3 +137,12 @@ test('a request from a task of another page is refused before it touches this pa
   assert.equal(here.ok, true);
   assert.equal(document.querySelector('.el-dialog input').value, 'y');
 });
+
+
+test('a revealed credential textarea remains a password in page assistant reads', async () => {
+  page('<div data-credential-value><textarea aria-label="密码"></textarea></div>');
+  document.querySelector('textarea').value = 'demo-private-value';
+  const result = await runPageRequest({action:'read', params:{}});
+  assert.equal(result.fields[0].type, 'password');
+  assert.doesNotMatch(JSON.stringify(result), /demo-private-value/);
+});

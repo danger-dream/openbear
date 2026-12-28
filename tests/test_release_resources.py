@@ -14,9 +14,32 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_tracked_tree_has_no_unapproved_public_source():
-    paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
-    rejected = [path for path in paths if path and not candidate.valid_path(path)]
+    # Before staging a cross-directory move the index still names the old files.
+    # Audit the actual source tree, including the new client and desktop inputs.
+    def paths(*args):
+        return set(subprocess.check_output(['git', 'ls-files', '-z', *args], cwd=ROOT).decode().split('\0'))
+
+    tracked = paths()
+    added = paths('--others', '--exclude-standard', '--', 'client', 'web/desktop')
+    rejected = sorted(path for path in tracked | added if path and not candidate.valid_path(path)
+                      and not candidate.moved_desktop_page(ROOT, path))
     assert rejected == []
+
+
+def test_moved_desktop_page_allows_only_removal_not_reintroduction(tmp_path):
+    name = 'client/ui/downloads.js'
+    assert not candidate.valid_path(name)
+    assert not candidate.moved_desktop_page(tmp_path, name)
+    web = tmp_path / 'web/desktop/ui/downloads.js'
+    web.parent.mkdir(parents=True)
+    web.write_text('active')
+    assert candidate.moved_desktop_page(tmp_path, name)
+    assert not candidate.moved_desktop_page(tmp_path, 'client/src/downloads.js')
+    assert not candidate.moved_desktop_page(tmp_path, 'client/ui/../downloads.js')
+    old = tmp_path / name
+    old.parent.mkdir(parents=True)
+    old.write_text('legacy')
+    assert not candidate.moved_desktop_page(tmp_path, name)
 
 
 @pytest.mark.parametrize('path', [
@@ -87,3 +110,12 @@ def test_pinned_whitespace_policy_still_checks_first_party(repo):
     (repo / 'first-party.py').write_text('value = 1 \n')
     _git(repo, 'add', 'first-party.py')
     assert _git(repo, 'diff', '--cached', '--check', check=False).returncode != 0
+
+
+def test_distribution_license(tmp_path):
+    from scripts import updater
+
+    assert 'LICENSE' in build.TOP_FILES and 'LICENSE' in updater.REPLACE_FILES
+    shutil.copy2(ROOT / 'LICENSE', tmp_path)
+    assert 'LICENSE' in build.audit_package(tmp_path)
+    assert (ROOT / 'node/LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()

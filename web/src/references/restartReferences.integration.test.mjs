@@ -23,7 +23,7 @@ function harness({draft='',confirm=async()=>{},remove=async()=>({deletedRootTurn
  const ctx=vm.createContext({componentMounted:true,activeConversationUuid:ref('current'),isLocalConversation:ref(false),deletingTurnUuid:ref(''),running:ref(false),turns:ref([turn]),draft:ref(draft),draftEditRevision:0,lastFrameSeq:ref(1),plainText:x=>x,
   ElMessageBox:{confirm},ElMessage:{warning(){},success(){},error:x=>calls.errors.push(x)},apiError:String,
   Api:{deleteConversationTurnSuffix:async (...args)=>{calls.deleted.push(args);return remove();}},
-  closeWs:()=>calls.closed++,resetOperationStore:()=>{calls.resets++;operations=[];},loadRequestGeneration:0,
+  closeWs:()=>calls.closed++,resetOperationStore:()=>{calls.resets++;operations=[];},loadRequestGeneration:0,overviewFilesRevision:ref(0),
   orderedOperationsList:()=>operations,replaceOperationSnapshots:next=>{operations=next;},
   projectOperationMessages:next=>next.map(op=>({role:'user',content:op.opId})),
   messages:ref([{role:'user',content:'survivor'},{role:'user',content:'deleted'}]),chatState:ref({operations}),
@@ -42,6 +42,7 @@ test('committed deletion clears the removed turn before its fresh HTTP state arr
  try{
   const job=h.run();await flush();
   assert.equal(h.calls.resets,1);
+  assert.equal(h.ctx.overviewFilesRevision.value,1, 'invalidate loaded history at commit, not after the HTTP refresh');
   assert.deepEqual(h.ctx.messages.value.map(m=>m.content),['survivor']);
   assert.deepEqual(h.ctx.chatState.value.operations.map(op=>op.opId),['survivor']);
   pending.resolve();await job;
@@ -54,7 +55,7 @@ test('cancelled restart preserves original editor state and never calls DELETE',
  const h=harness({draft:original,confirm:async()=>{throw 'cancel';}});try{await h.run();assert.equal(h.ctx.draft.value,original);assert.equal(h.calls.deleted.length,0);}finally{h.stop();}
 });
 test('failed restart does not create a recovered draft or discard current references',async()=>{
- const h=harness({draft:original,remove:async()=>{throw Error('failure');}});try{await h.run();assert.equal(h.ctx.draft.value,original);assert.equal(h.calls.saved.length,0);assert.equal(h.calls.errors.length,1);}finally{h.stop();}
+ const h=harness({draft:original,remove:async()=>{throw Error('failure');}});try{await h.run();assert.equal(h.ctx.draft.value,original);assert.equal(h.calls.saved.length,0);assert.equal(h.calls.errors.length,1);assert.equal(h.ctx.overviewFilesRevision.value,0);}finally{h.stop();}
 });
 test('edits made while DELETE is pending survive even if user clears them again',async()=>{
  const pending=deferred(),h=harness({remove:()=>pending.promise});try{const job=h.run();await flush();h.ctx.draft.value='new edit';h.ctx.draft.value='';pending.resolve({});await job;assert.equal(h.ctx.draft.value,'');assert.equal(h.calls.saved.length,0);}finally{h.stop();}

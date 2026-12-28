@@ -17,10 +17,22 @@ export function createMessageVisibility({conversationUuid, operations, api, befo
     snapshot.value = empty(); busy.value = false; managing.value = false;
     selecting.value = false; selected.value = new Set(); undoIds.value = []; mobileMenu.value = null;
   }, {flush: 'sync'});
-  const canTarget = value => {
-    const op = operations.value.get(visibilityOperationId(value));
-    return Boolean(op && !op.internal && !op.payload?.internal && !op.payload?.hidden && types.has(op.opType));
-  };
+  // The operation map is replaced on every frame. Notify a mounted row only
+  // when its own eligibility changes, including reclassification as internal.
+  const targetTypes = new WeakMap();
+  function targetType(value) {
+    if (!value || typeof value !== 'object') return '';
+    let type = targetTypes.get(value);
+    if (!type) {
+      type = computed(() => {
+        const op = operations.value.get(visibilityOperationId(value));
+        return op && !op.internal && !op.payload?.internal && !op.payload?.hidden && types.has(op.opType) ? op.opType : '';
+      });
+      targetTypes.set(value, type);
+    }
+    return type.value;
+  }
+  const canTarget = value => Boolean(targetType(value));
   const isHidden = value => hiddenIds.value.has(visibilityOperationId(value));
   function apply(value, preservePosition = true) {
     if (!value || value.conversationUuid !== conversationUuid.value || Number(value.revision) < snapshot.value.revision) return false;
@@ -88,8 +100,8 @@ export function createMessageVisibility({conversationUuid, operations, api, befo
     let targets = assistantTargetsByEvents.get(events);
     if (!targets) {
       targets = computed(() => events.filter(value => {
-        const op = operations.value.get(visibilityOperationId(value));
-        return canTarget(value) && op.opType !== 'user_message' && !isHidden(value);
+        const type = targetType(value);
+        return type && type !== 'user_message' && !isHidden(value);
       }));
       assistantTargetsByEvents.set(events, targets);
     }

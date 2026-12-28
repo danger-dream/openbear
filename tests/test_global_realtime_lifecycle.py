@@ -220,8 +220,10 @@ async def test_close_before_start_and_restart_keep_one_owned_task():
 async def test_real_subscriber_receives_reconnect_and_socket_closes(web_env):
     env = web_env
     cookie = await _login_cookie(env)
+    # This subscriber reads after shutdown. A late automatic reply can replace
+    # the peer's close code with a local write failure before we inspect it.
     ws = await env.client.ws_connect(
-        "/api/events/ws", headers={"Cookie": f"openbear_web_session={cookie}"},
+        "/api/events/ws", headers={"Cookie": f"openbear_web_session={cookie}"}, autoclose=False,
     )
     hub = env.server.global_realtime
     try:
@@ -230,7 +232,9 @@ async def test_real_subscriber_receives_reconnect_and_socket_closes(web_env):
         assert hub.task.done() and not hub.clients
         assert hub.wake.set not in env.db.conn.commit_listeners
         assert (await ws.receive_json(timeout=2))["type"] == "reconnect"
-        assert (await ws.receive(timeout=2)).type == WSMsgType.CLOSE
+        frame = await ws.receive(timeout=2)
+        assert frame.type == WSMsgType.CLOSE
+        assert frame.data == 1012
         assert ws.close_code == 1012
         await completed(asyncio.create_task(hub.close()))
     finally:

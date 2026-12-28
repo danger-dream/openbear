@@ -1,6 +1,7 @@
 """Owner APIs for the Servers page and the public node endpoints. Node routes
 bypass cookie auth by name; each authenticates on its own (one-time code,
 signed challenge) or serves only non-secret files."""
+import asyncio
 import json
 import re
 import sqlite3
@@ -11,12 +12,14 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from app.instances.contracts import InstanceError
-from app.servers import install as installer
+from app.servers import desktop_releases, install as installer, native_desktop, node_packages
 from app.servers.hub import handshake_source
+from app.servers.obd_pair import Pairing
 from app.servers.service import FILE_CHUNK
+from app.update import client as client_release
 
 PUBLIC_ROUTES = frozenset({'server_node_enroll', 'server_node_connect', 'server_node_install', 'server_node_install_windows', 'server_node_download',
-                           'server_node_hello'})
+                           'server_node_desktop_download', 'server_node_hello'})
 UPLOAD_LIMIT = 4 * 1024 ** 3
 # A file that says it is empty (/proc and the like) is read until it ends, up to this much.
 UNSIZED_DOWNLOAD_LIMIT = 64 * 1024 ** 2
@@ -79,6 +82,72 @@ def install(app, host, service):
         except ValueError:
             raise InstanceError('command_not_found', 404) from None
 
+    # The console always has a ServerService on a controller, including with
+    # 主机 off. Self-updating needs only a signed-in owner, never a paired node.
+    async def client_installers(r, o): return await service.client_updates.installers(force=r.query.get('check') == '1')
+    async def client_update(r, o): return await service.client_updates.update(r.query)
+    async def client_core(r, o): return {'ok': True, **await service.client_updates.envelope(r.match_info['sha256'])}
+    async def client_report(r, o): return await service.clients.report(o, await body(r, 4096))
+    async def client_check(r, o): return await service.clients.check(o)
+    async def client_prepare(r, o): return await service.clients.prepare(o, (await body(r)).get('devices'))
+
+    async def client_development(r, o):
+        return await asyncio.to_thread(service.client_updates.development_files, r.headers.get('X-OpenBear-Development-Key'))
+
+    async def client_development_file(request):
+        try:
+            owner_of(request)
+            file, size, filename = await asyncio.to_thread(service.client_updates.development_file,
+                request.headers.get('X-OpenBear-Development-Key'), request.match_info['sha256'], request.match_info['name'])
+        except InstanceError as exc:
+            return failure(exc)
+        return await stream_client_file(request, file, size, f'attachment; filename="{filename}"')
+
+    async def client_installer(request):
+        try:
+            owner_of(request)
+            file, size = await service.client_updates.installer(request.match_info['sha256'], request.query)
+        except InstanceError as exc:
+            error = failure(exc)
+            if exc.status >= 500:
+                error.headers['Retry-After'] = str(client_release.RETRY_SECONDS)
+            return error
+        return await stream_client_file(request, file, size, 'attachment')
+
+    async def stream_client_file(request, file, size, disposition):
+        with file:
+            # A slow upstream fetch can outlive an owner permission change.
+            try:
+                owner_of(request)
+            except InstanceError as exc:
+                return failure(exc)
+            response = web.StreamResponse(headers={'Content-Type': 'application/octet-stream', 'Content-Disposition': disposition,
+                                                   'Cache-Control': 'no-store, no-transform', 'X-Content-Type-Options': 'nosniff'})
+            response.content_length = size
+            await response.prepare(request)
+            while size:
+                chunk = await asyncio.to_thread(file.read, min(client_release.INSTALLER_CHUNK, size))
+                if not chunk:
+                    if request.transport:
+                        request.transport.close()
+                    return response
+                await response.write(chunk)
+                size -= len(chunk)
+            await response.write_eof()
+            return response
+
+    app.router.add_get('/api/client/installers', wrap(client_installers))
+    app.router.add_get('/api/client/development', wrap(client_development), allow_head=False)
+    app.router.add_get('/api/client/development/{sha256}/{name}', client_development_file, allow_head=False)
+    app.router.add_get('/api/client/installer/{sha256}', client_installer, allow_head=False)
+    app.router.add_get('/api/client/update', wrap(client_update))
+    app.router.add_get('/api/client/core/{sha256}', wrap(client_core))
+    app.router.add_post('/api/client/report', wrap(client_report))
+
+    pairing = Pairing(service)
+
+    async def pair_begin(r, o): return pairing.begin(o, await body(r, 512))
+    async def pair_finish(r, o): return await pairing.finish(o, await body(r, 16384))
     async def listing(r, o): return await service.list(o)
     async def commands(r, o): return await service.commands(o)
     async def add_command(r, o): return await service.save_command(o, await body(r))
@@ -102,7 +171,9 @@ def install(app, host, service):
     async def node_install(r, o):
         data = await body(r)
         return await service.install(o, r.match_info['id'], browser=browser_flag(data), force=data.get('force', False))
-    async def revoke(r, o): return await service.revoke(o, r.match_info['id'], uninstall=r.query.get('uninstall') == '1')
+    async def revoke(r, o):
+        return await service.revoke(o, r.match_info['id'], uninstall=r.query.get('uninstall') == '1', enrolled=r.query.get('enrolledAtMs'))
+    async def cancel_uninstall(r, o): return await service.removals.cancel(o, r.match_info['id'])
     async def settle_join(r, o): return await service.settle_join(o, r.match_info['id'], await body(r))
     async def metrics(r, o):
         after = r.query.get('after', '0')
@@ -114,10 +185,16 @@ def install(app, host, service):
     async def latency_summary(r, o): return await service.latency.summary(o)
     async def latency_refresh(r, o): return await service.latency.refresh()
     async def latency(r, o): return await service.latency.series(o, r.match_info['id'], r.query.get('range', '24h'))
-    async def ip_quality(r, o): return await service.ip_quality(o, r.match_info['id'])
-    async def ip_intel(r, o): return await service.intel.report(o, r.match_info['id'])
-    async def ip_ports(r, o): return await service.intel.scan(o, r.match_info['id'])
     def family(value): return int(value) if str(value) in ('4', '6') else 0
+    def opt_family(value): return int(value) if str(value) in ('4', '6') else None
+    async def ip_quality(r, o): return await service.ip_quality(o, r.match_info['id'], family=opt_family(r.query.get('family')))
+    async def ip_quality_run(r, o):
+        data = await body(r) if r.can_read_body else {}
+        return await service.run_ip_quality(o, r.match_info['id'], family=opt_family((data or {}).get('family')))
+    async def ip_intel(r, o): return await service.intel.report(o, r.match_info['id'], family=opt_family(r.query.get('family')))
+    async def ip_ports(r, o):
+        data = await body(r) if r.can_read_body else {}
+        return await service.intel.scan(o, r.match_info['id'], family=opt_family((data or {}).get('family')))
     async def bgp(r, o): return await service.bgp.view(o, r.match_info['id'], family(r.query.get('family', '4')))
     async def bgp_refresh(r, o): return await service.bgp.view(o, r.match_info['id'], family((await body(r)).get('family', 4)), fresh=True)
     async def reminders(r, o): return {'ok': True, 'items': await service.reminders.recent(o)}
@@ -127,11 +204,19 @@ def install(app, host, service):
     async def update_all(r, o): return await service.start_node_updates(o)
     async def update_run(r, o): return service.node_update_run(o)
     async def push_url(r, o): return await service.push_node_url(o)
-    async def update_one(r, o): return await service.update_node(o, r.match_info['id'], downgrade=(await body(r)).get('downgrade') is True)
+    async def update_one(r, o):
+        data = await body(r)
+        if data.get('desktop') is True:
+            await service.components.ensure_node_build(o, r.match_info['id'])
+        return await service.update_node(o, r.match_info['id'], downgrade=data.get('downgrade') is True)
     async def renew(r, o): return await service.renew(o, r.match_info['id'])
     async def calibrate(r, o): return await service.calibrate_traffic(o, r.match_info['id'], await body(r))
     async def uncalibrate(r, o): return await service.calibrate_traffic(o, r.match_info['id'], None)
     async def files(r, o): return await service.list_files(o, r.match_info['id'], r.query.get('path', '/'))
+    async def file_guide(r, o):
+        if await body(r, 128) != {}:
+            raise InstanceError('invalid_parameters')
+        return await service.components.file_guide(o, r.match_info['id'])
     async def file_op(r, o): return await service.file_op(o, r.match_info['id'], await body(r))
     async def file_job(r, o): return await service.file_op_job(o, r.match_info['id'], r.match_info['job'])
     async def test_access(r, o): return await service.onboarding.test_access((await body(r)).get('url'))
@@ -148,6 +233,22 @@ def install(app, host, service):
     async def update_browser(r, o): return await service.update_browser(o, r.match_info['id'], await body(r))
     async def desktop_config(r, o): return await service.desktop.get_config(o, r.match_info['id'])
     async def save_desktop_config(r, o): return await service.desktop.save_config(o, r.match_info['id'], await body(r))
+    async def offline(r, o):
+        return {'ok': True, 'packages': await asyncio.to_thread(node_packages.inventory)}
+
+    async def import_package(r, o):
+        await node_packages.import_file(r)
+        return {**await offline(r, o), **await service.node_release(follow=False)}
+
+    async def prepare_package(r, o):
+        await node_packages.prepare((await body(r)).get('name'))
+        return await offline(r, o)
+
+    async def desktop_status(r, o): return await service.components.status(o, r.match_info['id'])
+    async def desktop_guide(r, o): return await service.components.guide(o, r.match_info['id'])
+    async def desktop_install(r, o):
+        return await service.components.install(o, r.match_info['id'], enable=(await body(r)).get('enable') is True)
+    async def desktop_uninstall(r, o): return await service.components.uninstall(o, r.match_info['id'])
     async def jobs(r, o): return await service.jobs_list(o, r.match_info['id'])
 
     async def job_status(r, o):
@@ -210,6 +311,10 @@ def install(app, host, service):
         ('POST', '/exec', batch), ('GET', '/exec/{job}', job), ('POST', '/node-update', update_all), ('GET', '/node-update', update_run), ('POST', '/node-url', push_url),
         ('POST', '/access-points/test', test_access), ('GET', '/registration-codes', codes), ('POST', '/registration-codes', add_code),
         ('DELETE', '/registration-codes/{code}', revoke_code), ('POST', '/batch-install', batch_install), ('GET', '/batch-install/{job}', batch_status),
+        ('POST', '/obd-pair/begin', pair_begin), ('POST', '/obd-pair/finish', pair_finish),
+        ('POST', '/client-update/check', client_check), ('POST', '/client-update', client_prepare),
+        ('GET', '/node-release/packages', offline), ('POST', '/node-release/import', import_package),
+        ('POST', '/node-release/prepare', prepare_package),
         ('GET', '/node-release', node_release), ('POST', '/node-release/check', check_node_release),
         ('GET', '/mesh', mesh), ('PUT', '/mesh/draft', mesh_draft), ('POST', '/mesh/members', mesh_add), ('DELETE', '/mesh/members/{sid}', mesh_remove),
         ('POST', '/mesh/apply', mesh_apply), ('POST', '/mesh/discard', mesh_discard), ('POST', '/mesh/rollback', mesh_rollback),
@@ -220,16 +325,22 @@ def install(app, host, service):
         ('GET', '/bench/catalog', bench_catalog), ('GET', '/bench/runs', bench_runs), ('POST', '/bench/runs', bench_create),
         ('GET', '/bench/runs/{run}', bench_run), ('POST', '/bench/runs/{run}/stop', bench_stop), ('DELETE', '/bench/runs/{run}', bench_delete),
         ('GET', '/{id}', get), ('PATCH', '/{id}', update), ('DELETE', '/{id}', delete), ('POST', '/{id}/enrollment', enrollment),
-        ('POST', '/{id}/install', node_install), ('DELETE', '/{id}/node', revoke), ('POST', '/{id}/join', settle_join), ('GET', '/{id}/metrics', metrics),
+        ('POST', '/{id}/install', node_install), ('DELETE', '/{id}/node', revoke),
+        ('POST', '/{id}/node/cancel-uninstall', cancel_uninstall), ('POST', '/{id}/join', settle_join), ('GET', '/{id}/metrics', metrics),
         ('POST', '/{id}/node/update', update_one), ('POST', '/{id}/renew', renew), ('GET', '/{id}/files', files),
         ('PUT', '/{id}/traffic/calibration', calibrate), ('DELETE', '/{id}/traffic/calibration', uncalibrate),
         ('GET', '/{id}/traffic', traffic_stats), ('GET', '/{id}/disks', disks), ('GET', '/{id}/latency', latency), ('GET', '/{id}/ip-quality', ip_quality),
-        ('GET', '/{id}/ip-intel', ip_intel), ('POST', '/{id}/ip-intel/ports', ip_ports),
+        ('POST', '/{id}/ip-quality', ip_quality_run), ('GET', '/{id}/ip-intel', ip_intel), ('POST', '/{id}/ip-intel/ports', ip_ports),
         ('GET', '/{id}/bgp', bgp), ('POST', '/{id}/bgp/refresh', bgp_refresh),
+        ('POST', '/{id}/files/access-guide', file_guide),
         ('POST', '/{id}/files/op', file_op), ('GET', '/{id}/files/op/{job}', file_job),
         ('GET', '/{id}/browser', browser), ('PUT', '/{id}/browser', set_browser), ('POST', '/{id}/browser/restart', restart_browser),
         ('POST', '/{id}/browser/update', update_browser),
         ('GET', '/{id}/desktop/config', desktop_config), ('PUT', '/{id}/desktop/config', save_desktop_config),
+        ('GET', '/{id}/desktop/status', desktop_status),
+        ('POST', '/{id}/desktop/guide', desktop_guide),
+        ('POST', '/{id}/desktop/install', desktop_install),
+        ('POST', '/{id}/desktop/uninstall', desktop_uninstall),
         ('GET', '/{id}/jobs', jobs), ('GET', '/{id}/jobs/{job}', job_status), ('POST', '/{id}/jobs/{job}/stop', job_stop),
         ('GET', '/{id}/net/addresses', net_addresses), ('POST', '/{id}/net/probes', net_probe),
         ('GET', '/{id}/processes', processes), ('POST', '/{id}/processes/kill', kill_process), ('GET', '/{id}/details', host_details), ('POST', '/{id}/unlock', unlock_check), ('GET', '/{id}/unlock-full', unlock_full), ('POST', '/{id}/route', route_check),
@@ -246,6 +357,38 @@ def install(app, host, service):
             return failure(exc)
         return await service.terminal(request, owner, request.match_info['id'])
     app.router.add_get('/api/servers/{id}/terminal', terminal)
+
+    async def desktop_download(request):
+        try:
+            owner_of(request)
+        except InstanceError as exc:
+            return failure(exc)
+        target = request.match_info['target']
+        if target not in installer.DESKTOP_PACKAGES:
+            return failure(InstanceError('not_found', 404))
+        if installer.DESKTOP_BIN.is_dir() and not (installer.DESKTOP_BIN / 'manifest.json').exists() and any(installer.DESKTOP_BIN.glob('*.zip')):
+            # A single local archive without a manifest is for manual download only.
+            path = installer.desktop_package(target)
+            if not path:
+                return failure(InstanceError('not_found', 404))
+        else:
+            try:
+                path = (await desktop_releases.prepare(target))['path']
+            except desktop_releases.PackageError as exc:
+                return failure(InstanceError(str(exc), 404 if str(exc) == 'desktop_package_unavailable' else 503))
+            except OSError:
+                return failure(InstanceError('desktop_cache_unavailable', 503))
+        return web.FileResponse(path, headers={'Content-Type': 'application/zip', 'Cache-Control': 'no-store',
+                                               'Content-Disposition': f'attachment; filename="{path.name}"',
+                                               'X-Content-Type-Options': 'nosniff'})
+    app.router.add_get('/api/servers/desktop/packages/{target}', desktop_download)
+
+    async def desktop_native(request):
+        try:
+            return await native_desktop.native_ws(request, host, service, owner_of(request), owner_of)
+        except InstanceError as exc:
+            return failure(exc)
+    app.router.add_get('/api/servers/{id}/desktop/native', desktop_native)
 
     async def desktop_vnc(request):
         try:
@@ -378,17 +521,29 @@ def install(app, host, service):
         return await service.hub.handle(request)
 
     async def script(request):
-        return web.Response(text=installer.script(), content_type='text/x-shellscript', headers={'Cache-Control': 'no-store'})
-
-    async def windows_script(request):
-        return web.Response(text=installer.windows_script(), content_type='text/plain', charset='utf-8', headers={'Cache-Control': 'no-store'})
+        windows = request.path.endswith('/install.ps1')
+        text = await asyncio.to_thread(installer.requested_script, windows, request.query.get('builds'))
+        if text is None:
+            return web.json_response({'ok': False, 'error': 'not_found'}, status=404)
+        return web.Response(text=text, content_type='text/plain' if windows else 'text/x-shellscript', charset='utf-8',
+                            headers={'Cache-Control': 'no-store'})
 
     async def download(request):
         # Only names the manifest lists; a release binary is fetched from GitHub once, then cached.
-        path = await installer.fetch_binary(request.match_info['name'])
+        name = request.match_info['name']
+        digest = request.query.get('sha256')
+        if digest is None:
+            digest = service.legacy_download(name, request.headers.get('User-Agent', ''))
+        path = await installer.fetch_binary(name, digest)
         if path is None:
             return web.json_response({'ok': False, 'error': 'not_found'}, status=404)
         return web.FileResponse(path, headers={'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store'})
+
+    async def download_desktop(request):
+        path = await desktop_releases.available(request.match_info['target'], request.query.get('sha256'))
+        if path is None:
+            return web.json_response({'ok': False, 'error': 'not_found'}, status=404)
+        return web.FileResponse(path, headers={'Content-Type': 'application/zip', 'Cache-Control': 'no-store'})
 
     async def hello(request):
         # Lets an access point be checked: which controller answers here. Public, no secret.
@@ -400,5 +555,6 @@ def install(app, host, service):
     app.router.add_post('/api/server-nodes/v1/enroll', enroll, name='server_node_enroll')
     app.router.add_get('/api/server-nodes/v1/connect', connect, name='server_node_connect')
     app.router.add_get('/api/server-nodes/v1/install.sh', script, name='server_node_install')
-    app.router.add_get('/api/server-nodes/v1/install.ps1', windows_script, name='server_node_install_windows')
+    app.router.add_get('/api/server-nodes/v1/install.ps1', script, name='server_node_install_windows')
     app.router.add_get('/api/server-nodes/v1/download/{name}', download, name='server_node_download')
+    app.router.add_get('/api/server-nodes/v1/desktop/{target}', download_desktop, name='server_node_desktop_download')

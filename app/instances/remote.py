@@ -27,6 +27,16 @@ def _source_context():
         packages = source_files(ROOT / 'benchmark-package')
     except PackageError as exc:
         raise InstanceError('benchmark_package_invalid', 409) from exc
+    # The previous generation is for already-open tabs on this controller only.
+    marker = ROOT / 'web/dist/.openbear-assets.json'
+    excluded = {marker.relative_to(ROOT).as_posix()}
+    if marker.is_file() and not marker.is_symlink():
+        try:
+            manifest = json.loads(marker.read_bytes())
+            for name in set(manifest['retained']) - set(manifest['active']):
+                excluded.add('web/dist/assets/' + name)
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            raise InstanceError('web_dist_missing', 409) from exc
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode='w:gz') as archive:
         for name in BUILD_INPUTS:
@@ -36,7 +46,7 @@ def _source_context():
                     raise InstanceError('web_dist_missing', 409)
                 continue
             def keep(info):
-                return None if any(fnmatch.fnmatch(info.name, p) for p in EXCLUDED) else info
+                return None if info.name in excluded or any(fnmatch.fnmatch(info.name, p) for p in EXCLUDED) else info
             archive.add(path, arcname=name, filter=keep)
         for path in packages:
             archive.add(path, arcname=path.relative_to(ROOT).as_posix(), recursive=False)

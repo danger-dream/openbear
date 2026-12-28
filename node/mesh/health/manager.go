@@ -729,17 +729,21 @@ func (m *Manager) prepared(v prepared) {
 		}
 		return
 	}
+	now := time.Now()
 	p.path = v.path
 	p.token = nonce()
-	p.track = newTracker(m.cfg.Parameters, time.Now())
+	p.track = newTracker(m.cfg.Parameters, now)
 	p.ready = false
 	p.routeReady = false
 	p.pending = map[uint64]string{}
 	p.echoes = nil
 	p.early = map[uint64]time.Time{}
-	p.next = time.Now()
+	p.next = now
 	m.backend.Handshake(p.config.Peer, p.path)
-	p.lastKick = time.Now()
+	if !m.isColdCheck(p, now) {
+		m.backend.Warm(p.config.Peer, p.path)
+	}
+	p.lastKick = now
 }
 func (m *Manager) failed(p *candidateState, now time.Time) {
 	if p.path.ID != "" && (p.config.ID != m.active || p.config.Punch) {
@@ -808,8 +812,11 @@ func (m *Manager) send(peer string, path Path, v message, id uint64) error {
 	v.Revision = m.cfg.Revision
 	v.From = m.cfg.Self
 	v.To = peer
-	raw, err := json.Marshal(v)
-	if err != nil {
+	var raw []byte
+	var err error
+	if v.Version >= wire.CompactControl {
+		raw = encodeCompact(v)
+	} else if raw, err = json.Marshal(v); err != nil {
 		return err
 	}
 	if len(raw) > maxMessage {
@@ -946,6 +953,9 @@ func (m *Manager) tick(now time.Time) {
 		}
 		if more && now.Sub(p.lastKick) >= m.cfg.Parameters.HandshakeGrace {
 			m.backend.Handshake(p.config.Peer, p.path)
+			if !m.isColdCheck(p, now) {
+				m.backend.Warm(p.config.Peer, p.path)
+			}
 			p.lastKick = now
 		}
 		if p.ready && (p.config.ID != m.active || p.config.Punch) && m.candidates[p.config.ID] != nil && p.track.stats.Failures >= m.cfg.Parameters.ConsecutiveFailures {
@@ -954,7 +964,7 @@ func (m *Manager) tick(now time.Time) {
 			m.failed(p, now)
 			continue
 		}
-		if (!p.ready || !p.routeReady) && now.Sub(p.since) > 10*time.Second && (p.config.ID != m.active || p.config.Punch) {
+		if (!p.ready || (!m.isColdCheck(p, now) && !p.routeReady)) && now.Sub(p.since) > 10*time.Second && (p.config.ID != m.active || p.config.Punch) {
 			reason := "probe timeout"
 			p.lastErr = candTimeout
 			if p.ready {
@@ -968,7 +978,11 @@ func (m *Manager) tick(now time.Time) {
 		if !now.Before(p.next) {
 			m.probe(p, now)
 		}
-		if p.config.ID != m.active && m.candidates[p.config.ID] != nil && now.Sub(p.since) > 10*time.Second && p.config.ID != m.standby(now) && (m.proposal == nil || m.proposal.candidate != p.config.ID) {
+		if m.isColdCheck(p, now) && (p.ready || now.Sub(p.since) > 10*time.Second) {
+			if p.ready {
+				p.lastErr = ""
+				m.pathReady(p)
+			}
 			m.backend.Release(p.path)
 			p.path = Path{}
 			p.ready = false
@@ -976,7 +990,7 @@ func (m *Manager) tick(now time.Time) {
 			p.retry = now.Add(m.cfg.Parameters.ColdRetry)
 			continue
 		}
-		if p.ready && (!p.routeReady || p.reprepare) {
+		if p.ready && !m.isColdCheck(p, now) && (!p.routeReady || p.reprepare) {
 			if now.Sub(p.lastWarm) >= time.Second {
 				m.backend.Warm(p.config.Peer, p.path)
 				p.lastWarm = now
@@ -1106,6 +1120,20 @@ func (m *Manager) standby(now time.Time) string {
 		}
 	}
 	return ""
+}
+
+// isColdCheck reports whether p is an extra failover candidate behind a working
+// active entry and a preferred standby, opened only for periodic control
+// reachability/RTT checks rather than data-plane readiness.
+func (m *Manager) isColdCheck(p *candidateState, now time.Time) bool {
+	if m.cfg.Mode != "failover" || m.active == "" || m.rescuing || m.candidates[p.config.ID] != p {
+		return false
+	}
+	standby := m.standby(now)
+	return standby != "" &&
+		p.config.ID != m.active &&
+		p.config.ID != standby &&
+		(m.proposal == nil || m.proposal.candidate != p.config.ID)
 }
 
 func (m *Manager) choose(now time.Time) {
@@ -1239,7 +1267,7 @@ func (m *Manager) receive(r Received) {
 	// The revision is not compared: the controller sends a new revision only
 	// to the nodes whose config changed, so peers routinely run different
 	// ones. Authorization comes from this node's own config.
-	v, err := decode(r.Payload)
+	v, err := decode(r.Payload, m.cfg.Network, r.Peer, m.cfg.Self)
 	if err != nil || v.Network != m.cfg.Network || v.From != r.Peer || v.To != m.cfg.Self {
 		return
 	}
@@ -1624,24 +1652,29 @@ func (m *Manager) noticeLinkUp(l Link) bool {
 }
 
 func (m *Manager) broadcast(n Notice, except string) {
-	now := time.Now()
 	for _, l := range m.cfg.Links {
 		// A relay link not up gets the claims with the next refresh
 		// after it is.
 		if !m.owners.relays[l.Peer] || l.Peer == except || !m.noticeLinkUp(l) {
 			continue
 		}
-		key := l.Peer + ":" + n.Member
-		since, expires := now, now.Add(time.Duration(n.LeaseMs)*time.Millisecond)
-		var retry time.Duration
-		if old, ok := m.notices[key]; ok {
-			since, retry = old.since, old.retry
-			if old.notice.Owner == n.Owner && old.notice.Seq == n.Seq {
-				expires = old.expires
-			}
-		}
-		m.notices[key] = outboundNotice{notice: n, peer: l.Peer, next: now, expires: expires, since: since, retry: retry}
+		m.broadcastTo(l, n)
 	}
+}
+
+// broadcastTo has n sent over l until the neighbor confirms it.
+func (m *Manager) broadcastTo(l Link, n Notice) {
+	now := time.Now()
+	key := l.Peer + ":" + n.Member
+	since, expires := now, now.Add(time.Duration(n.LeaseMs)*time.Millisecond)
+	var retry time.Duration
+	if old, ok := m.notices[key]; ok {
+		since, retry = old.since, old.retry
+		if old.notice.Owner == n.Owner && old.notice.Seq == n.Seq {
+			expires = old.expires
+		}
+	}
+	m.notices[key] = outboundNotice{notice: n, peer: l.Peer, next: now, expires: expires, since: since, retry: retry}
 }
 
 // reportUnconfirmed names each neighbor whose leases expired unanswered,
@@ -1677,7 +1710,7 @@ func (m *Manager) acceptNotice(r Received, v message, now time.Time) {
 	changed, err := m.owners.accept(r.Peer, n, now)
 	if errors.Is(err, errReplay) {
 		if old, ok := m.store.state.Claims[n.Member]; ok && old.Owner == n.Owner && old.Seq == n.Seq && old.Refresh == n.Refresh {
-			m.send(r.Peer, r.Path, message{Type: "owner-ack", Notice: &n}, 0)
+			m.ackNotice(r, v, n)
 		}
 		return
 	}
@@ -1704,8 +1737,40 @@ func (m *Manager) acceptNotice(r Received, v message, now time.Time) {
 			}
 		}
 	}
-	m.send(r.Peer, r.Path, message{Type: "owner-ack", Notice: &n}, 0)
-	m.broadcast(n, r.Peer)
+	m.ackNotice(r, v, n)
+	if changed {
+		m.broadcast(n, r.Peer)
+	} else {
+		m.relayRefresh(n, r.Peer)
+	}
+}
+
+// ackNotice answers a notice unless its sender asked for no answer: a
+// refresh, which the next one makes up for.
+func (m *Manager) ackNotice(r Received, v message, n Notice) {
+	if !v.NoAck {
+		m.send(r.Peer, r.Path, message{Type: "owner-ack", Notice: &n}, 0)
+	}
+}
+
+// relayRefresh sends a refresh of a claim the relays hold already to every
+// linked relay once, asking for no answer: there is one every LeaseRefresh
+// and the lease outlasts several, while a notice resent until answered
+// cost every link a message and its answer for every member each time. A
+// neighbor still waiting to confirm the claim gets it as broadcast sends.
+func (m *Manager) relayRefresh(n Notice, except string) {
+	for _, l := range m.cfg.Links {
+		if !m.owners.relays[l.Peer] || l.Peer == except || !m.noticeLinkUp(l) {
+			continue
+		}
+		if _, waiting := m.notices[l.Peer+":"+n.Member]; waiting {
+			m.broadcastTo(l, n)
+			continue
+		}
+		if p, ok := m.peerPath(l.Peer); ok {
+			m.send(l.Peer, p, message{Type: "owner", Notice: &n, NoAck: true}, 0)
+		}
+	}
 }
 func (m *Manager) refresh(now time.Time) {
 	if m.cfg.Role != "relay" {
@@ -1731,6 +1796,6 @@ func (m *Manager) refresh(now time.Time) {
 			continue
 		}
 		m.lastRefresh[member] = now
-		m.broadcast(n, "")
+		m.relayRefresh(n, "")
 	}
 }

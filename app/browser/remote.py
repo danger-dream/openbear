@@ -31,6 +31,11 @@ async def _node(link, method, params, timeout):
         reply = await link.call(method, params, timeout)
     except LookupError:
         raise NodeUnavailable("node_offline", "not_started") from None
+    except PermissionError as exc:
+        # The hub validates the frozen work device again immediately before RPC.
+        if str(exc) != "work_device_registration_changed":
+            raise
+        raise NodeUnavailable(str(exc), "not_started") from None
     except ConnectionError:
         raise WorkerError("browser_connection_lost", "unknown") from None
     if not reply.get("ok"):

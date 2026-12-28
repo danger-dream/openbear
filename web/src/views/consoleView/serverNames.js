@@ -1,13 +1,20 @@
-import {reactive} from 'vue';
+import {reactive, ref} from 'vue';
 
 // Servers tool calls carry server ids; rows show names. The list is fetched
 // when an unknown id is shown, at most every ten seconds, and rows re-render
 // once it arrives.
 const names = reactive({});
+export const serverNamesVersion = ref(0);
 let pending = null, fetchedAt = 0;
 
 export function rememberServerNames(items) {
-	for (const item of items || []) if (item?.id && item.name) names[item.id] = item.name;
+	let changed = false;
+	for (const item of items || []) {
+		if (!item?.id || !item.name || names[item.id] === item.name) continue;
+		names[item.id] = item.name;
+		changed = true;
+	}
+	if (changed) serverNamesVersion.value += 1;
 }
 
 export function serverName(id) {

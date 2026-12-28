@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import * as Vue from 'vue';
 
-// Execute the real presentation composable, substituting only media and UI IO.
-export function mobileAssetsRuntime({ phone = false, onBeforeUnmount = () => {}, notices = [] } = {}) {
-  const isPhone = Vue.ref(phone);
+export function assetRuntime(api, phone = false) {
+  const isPhone = Vue.ref(phone), cleanups = [], scope = Vue.effectScope();
+  const context = vm.createContext({...Vue, Api: api, apiError: e => e.message, useAdminPhone: () => isPhone,
+    onBeforeUnmount: fn => cleanups.push(fn)});
   const source = fs.readFileSync(new URL('../components/useMobileAssets.js', import.meta.url), 'utf8');
-  const context = vm.createContext({ ...Vue, useAdminPhone: () => isPhone, onBeforeUnmount,
-    ElMessage: { error: text => notices.push(text) }, apiError: error => error?.message || String(error) });
-  vm.runInContext(source.replace(/^import .*;\n/gm, '').replace('export function useMobileAssets', 'function useMobileAssets'), context);
-  return { useMobileAssets: context.useMobileAssets, isPhone };
+  vm.runInContext(source.replace(/^import .*;\n/gm, '').replaceAll('export function', 'function'), context);
+  return {isPhone, detail: (...args) => scope.run(() => context.useAssetDetail(...args)),
+    search: (...args) => scope.run(() => context.useDocumentBodies(...args)),
+    stop() {scope.stop(); cleanups.forEach(fn => fn());}};
 }

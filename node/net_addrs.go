@@ -41,14 +41,10 @@ func (a *Agent) netAddrs() map[string]any {
 	return map[string]any{"interfaces": netInterfaces(ifaces, a.meshNode().meshPrefixes())}
 }
 
-// Hyper-V's internal switches; an external switch carries the machine's real address.
-var windowsVirtualSwitches = []string{"vEthernet (WSL", "vEthernet (Default Switch)", "vEthernet (nat)", "vEthernet (DockerNAT)"}
-
 func netInterfaces(ifaces []netIface, mesh []netip.Prefix) []netInterface {
 	out := []netInterface{}
 	for _, i := range ifaces {
-		if i.flags&net.FlagLoopback != 0 || meshVirtualBridge(i.name) ||
-			slices.ContainsFunc(windowsVirtualSwitches, func(p string) bool { return strings.HasPrefix(i.name, p) }) {
+		if i.flags&net.FlagLoopback != 0 || meshVirtualBridge(i.name) {
 			continue
 		}
 		var v4, v6 []netip.Prefix

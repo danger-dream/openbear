@@ -29,6 +29,8 @@ from app.webhooks.repository import many, one
 log = logging.getLogger(__name__)
 
 TICK_S = 15
+# How often the STUN servers sources naming none ask are checked against the ones the servers share.
+STUN_S = 60
 CHECK_S = 600
 OFFLINE_S = 120
 RETRY_MIN_S, RETRY_MAX_S = 30, 1800
@@ -64,7 +66,8 @@ STATE_TEXT = {'rrset_review': RRSET_WARNING, 'ok': '正常', 'pending': '等待�
               'node_outdated': '节点版本过旧，需要更新节点', 'conn_unavailable': '连接来源地址不可用',
               'probe_refused': '节点拒绝了取 IP 参数', 'ambiguous': '认不出服务商上哪条同名记录归 OpenBear 管理，没有写入'}
 PROBE_ERRORS = {'timeout': '超时', 'no_address': '没有地址', 'http_error': '查询接口出错', 'parse_error': '无法解析结果',
-                'capability_disabled': '节点关闭了命令执行', 'iface_not_found': '找不到网卡', 'unsupported': '节点不支持'}
+                'capability_disabled': '节点关闭了命令执行', 'iface_not_found': '找不到网卡', 'unsupported': '节点不支持',
+                'proxied': 'STUN 查到的地址和本机公网地址对不上，经过了代理'}
 METHOD_TEXT = {'url': '接口', 'url_cn': '接口（国内）', 'url_intl': '接口（国外）', 'nic': '网卡', 'stun': 'STUN', 'cmd': '命令', 'conn': '连接来源', 'fixed': '固定值'}
 
 
@@ -158,6 +161,8 @@ class Ddns:
         self.gates = {}     # account id -> (concurrency, times of recent calls)
         self.locks = collections.defaultdict(asyncio.Lock)
         self.detected = {}
+        self.stun = {}      # server id -> (shared endpoints by family, whether abroad) for the desired watch
+        self.stun_ms = 0
         self.refreshing = set()  # account ids whose zone list is being refreshed
         self.tasks = set()
         self.started_ms = 0
@@ -745,39 +750,78 @@ class Ddns:
         rows = await many(self.db.conn, 'SELECT * FROM ddns_records WHERE enabled=1')
         return [r for r in map(decode, rows) if server_id in self._servers_of(r)]
 
+    @staticmethod
+    def _spec(rec, policy):
+        servers, abroad = policy
+        return model.probe_spec(rec['source'], rec['family'], rec['policy']['allowPrivate'],
+                                stun=servers.get(rec['family']), abroad=abroad)
+
+    async def _stun_servers(self, owner, family, mesh=None):
+        urls = await self.service.stun_servers(owner, mesh=mesh, family=family)
+        return [s.removeprefix('stun:') for s in urls]
+
+    async def _watch_settings(self, owner):
+        mesh = await self.service.mesh.stun_servers(owner)
+        servers = {family: await self._stun_servers(owner, family, mesh) for family in ('v4', 'v6')}
+        return servers, await self.service._profiles(owner)
+
+    @staticmethod
+    def _abroad(profiles, sid):
+        region = (profiles.get(sid) or {}).get('region') or ''
+        return bool(region) and region.upper() != 'CN'
+
     async def _fits(self, rec):
         """Fail too_many_probes when the record would leave a node with more probes than it runs."""
         if model.method_of(rec['source'], rec['family']) in ('', 'conn'):
             return
-        spec = model.probe_spec(rec['source'], rec['family'], rec['policy']['allowPrivate'])
         for sid in self._servers_of(rec):
-            specs = [model.probe_spec(r['source'], r['family'], r['policy']['allowPrivate']) for r in await self._records_for(sid)
-                     if r['id'] != rec.get('id') and model.method_of(r['source'], r['family']) != 'conn']
-            if len(model.merge_probes(specs + [spec])) > model.MAX_PROBES:
+            records = [r for r in await self._records_for(sid) if r['id'] != rec.get('id')]
+            probes, _ = await self._probes(sid, [*records, rec])
+            if len(probes) > model.MAX_PROBES:
                 fail('too_many_probes', 409)
 
-    async def _probes(self, server_id):
-        specs = [model.probe_spec(r['source'], r['family'], r['policy']['allowPrivate']) for r in await self._records_for(server_id)
-                 if model.method_of(r['source'], r['family']) != 'conn']
-        return model.merge_probes(specs)
+    async def _probes(self, server_id, records, settings=None):
+        records = [r for r in records if model.method_of(r['source'], r['family']) != 'conn']
+        policy = ({}, False)
+        if any(model.method_of(r['source'], r['family']) == 'stun' for r in records):
+            servers, profiles = settings or await self._watch_settings(records[0]['owner'])
+            policy = (servers, self._abroad(profiles, server_id))
+        return model.merge_probes([self._spec(r, policy) for r in records]), policy
+
+    async def _refresh_stun(self):
+        """Reconcile desired watches with each node's acknowledgement, not the last attempted settings."""
+        by_owner = collections.defaultdict(set)
+        for row in await many(self.db.conn, 'SELECT * FROM ddns_records WHERE enabled=1'):
+            rec = decode(row)
+            if model.method_of(rec['source'], rec['family']) == 'stun':
+                by_owner[rec['owner']].update(self._servers_of(rec))
+        for owner, nodes in by_owner.items():
+            settings = await self._watch_settings(owner)
+            servers, profiles = settings
+            for sid in nodes:
+                if (self.stun.get(sid) != (servers, self._abroad(profiles, sid))
+                        or sid not in self.sent or sid in self.refused):
+                    await self.push(sid, settings=settings)
 
     @staticmethod
     def _ddns_ready(session):
         return session is not None and 'ddns' in session.features and not getattr(session, 'incompatible', '')
 
-    async def push(self, server_id, *, force=False):
+    async def push(self, server_id, *, force=False, settings=None):
         """Send the node every probe its records need (ddns.watch replaces the whole list)."""
         session = self.hub.sessions.get(server_id)
         if not self._ddns_ready(session):
             return
         async with self.locks[server_id]:
-            probes = await self._probes(server_id)
-            if not force and self.sent.get(server_id) == probes:
+            probes, policy = await self._probes(server_id, await self._records_for(server_id), settings)
+            self.stun[server_id] = policy
+            if not force and self.sent.get(server_id) == probes and server_id not in self.refused:
                 return
             self.offered[server_id] = {p['key'] for p in probes}
             try:
                 reply = await self.hub.call(server_id, 'ddns.watch', {'probes': probes}, WATCH_TIMEOUT_S)
             except (LookupError, ConnectionError, TimeoutError):
+                self.refused[server_id] = 'unconfirmed'
                 return
             finally:
                 self.offered.pop(server_id, None)
@@ -830,7 +874,9 @@ class Ddns:
             fail('invalid_family')
         if not isinstance(server_id, str) or not server_id:
             fail('server_required')
-        base = {'family': family, 'stun': model.DEFAULT_STUN, 'iface': '', 'bindIface': '', 'v6Select': model.DEFAULT_V6_SELECT}
+        profiles = await self.service._profiles(owner)
+        base = {'family': family, 'stun': await self._stun_servers(owner, family), 'iface': '', 'bindIface': '',
+                'v6Select': model.DEFAULT_V6_SELECT, 'abroad': self._abroad(profiles, server_id)}
         if family == 'v6':
             results, interfaces = self._clean_results(await self._probe(owner, server_id, {**base, 'methods': ['url', 'nic', 'stun'],
                                                                                          'urls': model.DEFAULT_URLS[family]}))
@@ -848,7 +894,7 @@ class Ddns:
             results = [{**r, 'method': 'url_cn'} if r['method'] == 'url' else r for r in results]
             if not isinstance(abroad, BaseException):
                 results[1:1] = [{**r, 'method': 'url_intl'} for r in self._clean_results(abroad)[0] if r['method'] == 'url']
-        region = ((await self.service._profiles(owner)).get(server_id) or {}).get('region') or ''
+        region = (profiles.get(server_id) or {}).get('region') or ''
         method, notes = model.recommend(family, results, interfaces, await self._mesh_seen(owner, server_id, family), region)
         results = [{**r, 'error': PROBE_ERRORS.get(r['error'], r['error']), 'errorCode': r['error']} for r in results]
         return {'ok': True, 'results': results, 'interfaces': interfaces, 'recommend': method, 'notes': notes}
@@ -890,11 +936,15 @@ class Ddns:
         if source['kind'] == 'fixed':
             ok = not model.check_address(source['fixed'], family, True)[1]
             return {'value': source['fixed'] if ok else '', 'method': 'fixed', 'auto': False, 'notes': []}
-        key = (owner, dumps(source), family)
+        sid, method = source['serverId'], source['method']
+        stun, abroad = None, False
+        if method in ('auto', 'stun'):
+            stun = await self._stun_servers(owner, family)
+            abroad = self._abroad(await self.service._profiles(owner), sid)
+        key = (owner, dumps(source), family, tuple(stun or ()), abroad)
         cached = self.detected.get(key)
         if cached and self.now() - cached[0] < DETECT_CACHE_S * 1000:
             return cached[1]
-        sid, method = source['serverId'], source['method']
         auto = method == 'auto'
         out = {'value': '', 'method': model.method_of(source, family), 'auto': auto, 'notes': []}
         session = self.hub.sessions.get(sid)
@@ -917,11 +967,11 @@ class Ddns:
                 # The diagnosis asks with the default parameters; the watch will ask with the record's
                 # own (an IPv6 selection, a network card, URLs), so what they see is asked again.
                 resolved = {**source, 'resolvedMethod': diag['recommend'] if diag['recommend'] in model.RESOLVED else ''}
-                spec = model.probe_spec(resolved, family, False)
-                if spec['key'] != model.probe_spec({**resolved, 'params': model.default_params()}, family, False)['key']:
+                spec = model.probe_spec(resolved, family, False, stun=stun, abroad=abroad)
+                if spec['key'] != model.probe_spec({**resolved, 'params': model.default_params()}, family, False, stun=stun, abroad=abroad)['key']:
                     out['value'] = await self._probe_value(owner, sid, spec, out['notes'], diag['recommend'])
             else:
-                out['value'] = await self._probe_value(owner, sid, model.probe_spec(source, family, False), out['notes'], method)
+                out['value'] = await self._probe_value(owner, sid, model.probe_spec(source, family, False, stun=stun, abroad=abroad), out['notes'], method)
         except DdnsError as exc:
             text = {'node_offline': '节点离线，暂时检测不到地址'}.get(exc.error, exc.message or exc.error)
             out['notes'].append({'level': 'warn', 'text': text})
@@ -940,7 +990,8 @@ class Ddns:
             return seen['value']
         result = await self._probe(owner, sid, {'family': spec['family'], 'methods': [spec['method']], 'urls': spec['urls'], 'stun': spec['stun'],
                                                 'iface': spec['iface'], 'bindIface': spec['bindIface'], 'v6Select': spec['v6Select'],
-                                                'cmd': spec['cmd'], 'allowPrivate': spec['allowPrivate']})
+                                                'cmd': spec['cmd'], 'allowPrivate': spec['allowPrivate'],
+                                                'abroad': spec.get('abroad', False)})
         found = next((r for r in self._clean_results(result)[0] if r['method'] == spec['method']), {})
         if found.get('error'):
             notes.append({'level': 'warn', 'text': f'{METHOD_TEXT.get(method, method)}方式取 IP 失败：{PROBE_ERRORS.get(found["error"], found["error"])}'})
@@ -951,6 +1002,7 @@ class Ddns:
         if not connected:
             self.left[server_id] = self.now()
             self.sent.pop(server_id, None)
+            self.stun.pop(server_id, None)
             # What it saw before going away no longer says where it is: only a report after it is
             # back may switch a record back to it (the value is kept for a probe still failing then).
             for seen in self.obs.get(server_id, {}).values():
@@ -1002,7 +1054,7 @@ class Ddns:
     async def _observed(self, server_id, failing):
         for rec in await self._records_for(server_id):
             if rec['desired'] and model.method_of(rec['source'], rec['family']) != 'conn':
-                key = model.probe_spec(rec['source'], rec['family'], rec['policy']['allowPrivate'])['key']
+                key = self._spec(rec, self.stun.get(server_id, ({}, False)))['key']
                 seen = self.obs.get(server_id, {}).get(key)
                 if key in failing and seen:
                     await self._event(rec['owner'], rec['id'], 'address', f'取 IP 失败（{PROBE_ERRORS.get(seen["error"], seen["error"])}），DNS 保持 {rec["desired"]}',
@@ -1031,8 +1083,10 @@ class Ddns:
             return self._conn(session, family)
         if not self._ddns_ready(session):
             return None, ('node_outdated', model.MESSAGES['node_outdated'])
-        key = model.probe_spec(src, family, rec['policy']['allowPrivate'])['key']
+        key = self._spec(rec, self.stun.get(server_id, ({}, False)))['key']
         if server_id in self.refused and key not in {p['key'] for p in self.sent.get(server_id, ())}:
+            if self.refused[server_id] == 'unconfirmed':
+                return None, ('probe_refused', '节点尚未确认取 IP 参数，保留原解析，稍后自动重试')
             return None, ('probe_refused', f'节点拒绝了下发的取 IP 参数（{self.refused[server_id]}），这台节点上新的探测都没有运行；'
                                                  '检查这台节点上各条解析的取 IP 参数，或更新节点')
         seen = self.obs.get(server_id, {}).get(key)
@@ -1459,6 +1513,12 @@ class Ddns:
         """Look at every record's source, run the syncs that are due, refresh zone lists an hour
         old and drop old events."""
         now = self.now()
+        if now - self.stun_ms >= STUN_S * 1000:
+            self.stun_ms = now
+            try:
+                await self._refresh_stun()
+            except Exception:  # noqa: BLE001 - records keep the servers they had; the next round tries again
+                log.exception('ddns stun refresh failed')
         for row in await many(self.db.conn, 'SELECT * FROM ddns_records WHERE enabled=1'):
             await self._evaluate(decode(row), now)
         for row in await many(self.db.conn, "SELECT id FROM ddns_records WHERE enabled=1 AND state!='failed' AND next_ms>0 AND next_ms<=?", (now,)):
@@ -1641,7 +1701,7 @@ class Ddns:
                     pid = taken.id
             stored = {**source, 'resolvedMethod': detected[family]['method'] if source['method'] == 'auto' and detected[family]['method'] in model.RESOLVED else ''}
             try:
-                await self._fits({'source': stored, 'backup': backup, 'policy': policy, 'family': family})
+                await self._fits({'owner': owner, 'source': stored, 'backup': backup, 'policy': policy, 'family': family})
             except DdnsError as exc:
                 skipped.append({**label, 'reason': 'error', 'error': exc.error, 'message': exc.message})
                 continue

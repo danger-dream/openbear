@@ -144,7 +144,7 @@ test('mesh board layout: rules, events, security', {skip: !chromium, timeout: 30
       await press(panel.getByRole('button', {name: '允许所有成员互相 ping'}));
       for (let i = 0; i < 5; i++) {
         await back();
-        await press(panel.getByRole('button', {name: '＋ 添加规则'}));
+        await press(panel.getByRole('button', {name: '添加规则', exact: true}));
       }
       await h.saved(d => d.rules.length === 6, 'six rules');
       await back();

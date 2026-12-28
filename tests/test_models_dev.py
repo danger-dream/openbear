@@ -577,3 +577,343 @@ async def test_status_only_reports_an_active_refresh_not_a_sleeping_periodic_tas
     finally:
         release.set()
         await catalog.stop()
+
+
+def _rich_catalog_payload() -> dict:
+    return {
+        "models": {
+            "google/gemini-4-neon": {"id": "google/gemini-4-neon", "name": "Gemini 4 Neon"},
+            "anthropic/claude-sonnet-4-6": {"id": "anthropic/claude-sonnet-4-6", "name": "Claude Sonnet 4.6"},
+        },
+        "providers": {
+            "relay": {
+                "id": "relay",
+                "name": "AAA Relay",
+                "models": {
+                    "gemini-4-neon": {
+                        "id": "gemini-4-neon",
+                        "name": "Gemini 4 Neon (Relay)",
+                        "limit": {"context": 500_000, "output": 16_384},
+                    }
+                },
+            },
+            "google": {
+                "id": "google",
+                "name": "Google",
+                "models": {
+                    "gemini-4-neon": {
+                        "id": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "reasoning": True,
+                        "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}],
+                        "modalities": {"input": ["text", "image"]},
+                        "limit": {"context": 1_048_576, "output": 65_536},
+                        "cost": {"input": 2, "output": 12, "cache_read": 0.2},
+                    }
+                },
+            },
+            "anthropic": {
+                "id": "anthropic",
+                "name": "Anthropic",
+                "models": {
+                    "claude-sonnet-4-6": {
+                        "id": "claude-sonnet-4-6",
+                        "name": "Claude Sonnet 4.6",
+                        "reasoning": True,
+                        "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
+                        "modalities": {"input": ["text", "image"]},
+                        "limit": {"context": 1_000_000, "output": 64_000},
+                        "cost": {"input": 3, "output": 15, "cache_read": 0.3},
+                    }
+                },
+            },
+        },
+    }
+
+
+def test_match_model_source_exact_prefix_and_thinking_suffix(tmp_path) -> None:
+    catalog = _catalog_from_cache(tmp_path, _rich_catalog_payload())
+
+    exact = catalog.match_model_source("gemini-4-neon")
+    assert exact["confidence"] == "exact"
+    assert exact["source"]["providerId"] == "google"
+    assert exact["metadata"]["contextWindow"] == 1_048_576
+    assert exact["metadata"]["thinkingLevels"] == ["low", "medium", "high"]
+
+    prefixed = catalog.match_model_source("google/gemini-4-neon")
+    assert prefixed["confidence"] == "exact"
+    assert prefixed["source"]["providerId"] == "google"
+
+    suggested = catalog.match_model_source("gemini-4-neon-low")
+    assert suggested["confidence"] == "suggested"
+    assert suggested["suffix"] == "-low"
+    assert suggested["source"]["providerId"] == "google"
+    assert suggested["source"]["modelId"] == "gemini-4-neon"
+    assert suggested["metadata"]["contextWindow"] == 1_048_576
+    assert "thinkingLevels" not in suggested["metadata"]
+
+    missing = catalog.match_model_source("my-unknown-local-model")
+    assert missing["confidence"] == "none"
+    assert missing["source"] is None
+
+
+def test_search_models_ranks_canonical_first_and_matches_keywords(tmp_path) -> None:
+    catalog = _catalog_from_cache(tmp_path, _rich_catalog_payload())
+
+    default_items = catalog.search_models("")
+    assert all(item["isDefault"] for item in default_items)
+    assert {(item["providerId"], item["modelId"]) for item in default_items} == {
+        ("google", "gemini-4-neon"),
+        ("anthropic", "claude-sonnet-4-6"),
+    }
+
+    neon_hits = catalog.search_models("neon")
+    assert [item["providerId"] for item in neon_hits] == ["google", "relay"]
+    assert neon_hits[0]["contextWindow"] == 1_048_576
+    assert neon_hits[0]["metadata"]["maxTokens"] == 65_536
+
+    # Canonical family provider (e.g. zhipuai-coding-plan for canonical zhipuai/glm-5.4)
+    # must rank ahead of third-party providers like tencent-token-plan.
+    family_payload = _rich_catalog_payload()
+    family_payload["models"]["zhipuai/glm-5.4"] = {"id": "zhipuai/glm-5.4", "name": "GLM-5.4"}
+    family_payload["providers"]["tencent-token-plan"] = {
+        "id": "tencent-token-plan",
+        "name": "Tencent Token Plan",
+        "models": {"glm-5.4": {"id": "glm-5.4", "name": "GLM-5.4", "limit": {"context": 1_000_000, "output": 131_072}}},
+    }
+    family_payload["providers"]["zhipuai-coding-plan"] = {
+        "id": "zhipuai-coding-plan",
+        "name": "Zhipu AI Coding Plan",
+        "models": {"glm-5.4": {"id": "glm-5.4", "name": "GLM-5.4", "limit": {"context": 1_000_000, "output": 131_072}}},
+    }
+    family_dir = tmp_path / "family"
+    family_dir.mkdir()
+    family_catalog = _catalog_from_cache(family_dir, family_payload)
+    assert family_catalog.match_model_source("glm-5.4")["source"]["providerId"] == "zhipuai-coding-plan"
+    assert family_catalog.match_model_source("GLM-5.4")["candidates"][0]["providerId"] == "zhipuai-coding-plan"
+    assert [item["providerId"] for item in family_catalog.search_models("glm-5.4")] == [
+        "zhipuai-coding-plan",
+        "tencent-token-plan",
+    ]
+
+    # Uppercase local ID (e.g. GLM-5.3) must not stop at third-party relays that happen to use uppercase
+    # when the canonical lowercase model exists under the official provider.
+    case_payload = _rich_catalog_payload()
+    case_payload["models"]["zhipuai/glm-5.3"] = {"id": "zhipuai/glm-5.3", "name": "GLM-5.3"}
+    case_payload["providers"]["zhipuai"] = {
+        "id": "zhipuai",
+        "name": "Zhipu AI",
+        "models": {"glm-5.3": {"id": "glm-5.3", "name": "GLM-5.3", "limit": {"context": 1_000_000, "output": 131_072}}},
+    }
+    case_payload["providers"]["thirdparty"] = {
+        "id": "thirdparty",
+        "name": "Third Party",
+        "models": {"GLM-5.3": {"id": "GLM-5.3", "name": "GLM-5.3", "limit": {"context": 128_000, "output": 8_192}}},
+    }
+    case_dir = tmp_path / "case_variant"
+    case_dir.mkdir()
+    case_catalog = _catalog_from_cache(case_dir, case_payload)
+    case_matched = case_catalog.match_model_source("GLM-5.3")
+    assert case_matched["source"]["providerId"] == "zhipuai"
+    assert case_matched["source"]["modelId"] == "glm-5.3"
+    assert case_matched["candidates"][0]["providerId"] == "zhipuai"
+
+
+def test_create_and_update_provider_auto_bind_preserve_existing_and_switch_primary(tmp_path) -> None:
+    catalog = _catalog_from_cache(tmp_path, _rich_catalog_payload())
+    raw: dict = {"models": {"providers": {}}}
+
+    # 1) Create channel: exact + suffix models get auto-bound metadata instead of 128K defaults
+    channel_admin.create_provider_mutator(
+        {
+            "name": "parrot",
+            "baseUrl": "http://127.0.0.1:22122/v1",
+            "protocol": "responses",
+            "models": [
+                {"id": "gemini-4-neon-high", "name": "gemini-4-neon-high"},
+                {"id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6"},
+            ],
+        },
+        catalog=catalog,
+    )(raw)
+    assert raw["models"]["primary"] == "parrot/gemini-4-neon-high"
+    p_models = {m["id"]: m for m in raw["models"]["providers"]["parrot"]["models"]}
+    assert p_models["gemini-4-neon-high"]["contextWindow"] == 1_048_576
+    assert p_models["gemini-4-neon-high"]["thinkingLevels"] == []
+    assert p_models["gemini-4-neon-high"]["modelsDev"]["providerId"] == "google"
+    assert p_models["claude-sonnet-4-6"]["contextWindow"] == 1_000_000
+    assert p_models["claude-sonnet-4-6"]["thinkingLevels"] == ["low", "high"]
+
+    # Simulate user manually customizing an existing model
+    p_models["claude-sonnet-4-6"]["contextWindow"] = 333_333
+
+    # 2) Update channel: upstream renamed gemini-4-neon-high -> gemini-4-neon;
+    # existing claude-sonnet-4-6 must keep 333_333, new model auto-binds, and primary switches cleanly.
+    channel_admin.update_provider_mutator(
+        "parrot",
+        {
+            "models": [
+                {"id": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                {"id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6"},
+            ],
+            "newPrimary": "parrot/gemini-4-neon",
+        },
+        catalog=catalog,
+    )(raw)
+    validated = ModelsConfig.model_validate(raw["models"])
+    assert validated.primary == "parrot/gemini-4-neon"
+    assert validated.resolve("parrot/gemini-4-neon") is not None
+    updated_models = {m["id"]: m for m in raw["models"]["providers"]["parrot"]["models"]}
+    assert updated_models["claude-sonnet-4-6"]["contextWindow"] == 333_333
+    assert updated_models["gemini-4-neon"]["contextWindow"] == 1_048_576
+    assert updated_models["gemini-4-neon"]["thinkingLevels"] == ["low", "medium", "high"]
+
+
+def test_create_model_with_models_dev_stamps_binding_in_one_save(tmp_path) -> None:
+    catalog = _catalog_from_cache(tmp_path, _rich_catalog_payload())
+    raw = {
+        "models": {
+            "providers": {
+                "parrot": {
+                    "baseUrl": "http://127.0.0.1:22122/v1",
+                    "apiKey": "",
+                    "protocol": "responses",
+                    "models": [{"id": "existing"}],
+                }
+            },
+            "primary": "parrot/existing",
+        }
+    }
+    channel_admin.create_model_mutator(
+        "parrot",
+        {
+            "id": "company-neon",
+            "name": "Company Neon",
+            "contextWindow": 1_048_576,
+            "maxTokens": 65_536,
+            "reasoning": True,
+            "modelsDev": {"providerId": "google", "modelId": "gemini-4-neon"},
+            "bindMetadata": True,
+        },
+        catalog=catalog,
+    )(raw)
+    created = ModelsConfig.model_validate(raw["models"]).resolve("parrot/company-neon")
+    assert created is not None
+    state = channel_admin.model_to_json(created[1], models_dev_catalog=catalog)["modelsDev"]
+    assert state["bound"] is True
+    assert state["needsSync"] is False
+    assert state["providerId"] == "google"
+    assert state["modelId"] == "gemini-4-neon"
+
+
+def test_source_matches_returns_suffix_suggestion_and_batch_preview_handles_suggested(tmp_path) -> None:
+    catalog = _catalog_from_cache(tmp_path, _rich_catalog_payload())
+    models = ModelsConfig.model_validate({
+        "providers": {
+            "parrot": {
+                "baseUrl": "http://127.0.0.1:22122/v1",
+                "apiKey": "",
+                "protocol": "responses",
+                "models": [{"id": "gemini-4-neon-low"}],
+            }
+        },
+        "primary": "parrot/gemini-4-neon-low",
+    })
+    matches = channel_admin.models_dev_source_matches(models, "parrot", catalog)
+    item = matches["items"][0]
+    assert item["matchConfidence"] == "suggested"
+    assert "-low" in item["matchReason"]
+    assert item["suggestedSource"]["providerId"] == "google"
+    assert item["suggestedSource"]["modelId"] == "gemini-4-neon"
+
+    preview = channel_admin.models_dev_batch_sync_preview(
+        models,
+        "parrot",
+        catalog,
+        [{
+            "localModelId": "gemini-4-neon-low",
+            "source": {"providerId": "google", "modelId": "gemini-4-neon"},
+            "matchKind": "suggested",
+        }],
+    )
+    assert preview["items"][0]["metadata"]["contextWindow"] == 1_048_576
+    assert "thinkingLevels" not in preview["items"][0]["metadata"]
+
+
+def test_extract_and_apply_upstream_metadata_with_catalog_fallback(tmp_path) -> None:
+    catalog = _catalog_from_cache(tmp_path, _rich_catalog_payload())
+
+    # Parrot /v1/models shape for a brand-new model not yet in models.dev
+    parrot_entry = {
+        "type": "model",
+        "id": "claude-opus-5-5",
+        "display_name": "Claude Opus 5.5",
+        "context_window": 1_000_000,
+        "max_output_tokens": 128_000,
+        "architecture": {"input_modalities": ["text", "image", "pdf"]},
+        "capabilities": {"vision": True, "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"]},
+    }
+    extracted = channel_admin.extract_upstream_model_metadata(parrot_entry)
+    assert extracted["contextWindow"] == 1_000_000
+    assert extracted["maxTokens"] == 128_000
+    assert extracted["input"] == ["text", "image", "pdf"]
+    assert extracted["reasoning"] is True
+    assert extracted["thinkingLevels"] == ["low", "medium", "high", "xhigh", "max"]
+
+    # OpenRouter pricing shape (USD per token -> USD per 1M tokens)
+    or_extracted = channel_admin.extract_upstream_model_metadata({
+        "id": "custom/or-model",
+        "context_length": 200_000,
+        "top_provider": {"max_completion_tokens": 32_768},
+        "pricing": {"prompt": "0.000003", "completion": "0.000015"},
+    })
+    assert or_extracted["contextWindow"] == 200_000
+    assert or_extracted["maxTokens"] == 32_768
+    assert or_extracted["cost"] == {"input": 3.0, "output": 15.0}
+
+    # Create channel: upstream wins for context/output/thinking, catalog fills cost & binding
+    raw: dict = {"models": {"providers": {}}}
+    channel_admin.create_provider_mutator(
+        {
+            "name": "parrot",
+            "baseUrl": "http://127.0.0.1:22122/v1",
+            "protocol": "responses",
+            "models": [
+                {"id": "claude-opus-5-5", "name": "Claude Opus 5.5", "upstreamMetadata": extracted},
+                {
+                    "id": "claude-sonnet-4-6",
+                    "name": "Claude Sonnet 4.6",
+                    "upstreamMetadata": {
+                        "context_window": 1_000_000,
+                        "max_output_tokens": 128_000,
+                        "architecture": {"input_modalities": ["text", "image", "pdf"]},
+                        "capabilities": {"reasoning_efforts": ["low", "medium", "high", "max"]},
+                    },
+                },
+            ],
+        },
+        catalog=catalog,
+    )(raw)
+    models_by_id = {m["id"]: m for m in raw["models"]["providers"]["parrot"]["models"]}
+    # Brand-new model gets full upstream specs even without catalog entry
+    assert models_by_id["claude-opus-5-5"]["contextWindow"] == 1_000_000
+    assert models_by_id["claude-opus-5-5"]["maxTokens"] == 128_000
+    assert models_by_id["claude-opus-5-5"]["thinkingLevels"] == ["low", "medium", "high", "xhigh", "max"]
+    # Known model fuses upstream maxTokens (128K) + catalog cost ($3/$15) & binding
+    assert models_by_id["claude-sonnet-4-6"]["maxTokens"] == 128_000
+    assert models_by_id["claude-sonnet-4-6"]["thinkingLevels"] == ["low", "medium", "high", "max"]
+    assert models_by_id["claude-sonnet-4-6"]["cost"]["input"] == 3.0
+    assert models_by_id["claude-sonnet-4-6"]["modelsDev"]["providerId"] == "anthropic"
+
+
+
+def test_channel_save_does_not_guess_that_an_audio_model_is_an_empty_default(tmp_path):
+    catalog = _catalog_from_cache(tmp_path, _rich_catalog_payload())
+    raw = {'models': {'providers': {}}}
+    model = {'id': 'claude-sonnet-4-6', 'input': ['text', 'audio'], 'contextWindow': 128000, 'maxTokens': 8192}
+    channel_admin.create_provider_mutator({'name': 'local', 'baseUrl': 'http://localhost/v1', 'protocol': 'responses', 'models': [model]})(raw)
+    channel_admin.update_provider_mutator('local', {'models': [{'id': model['id']}]}, catalog=catalog)(raw)
+    saved = raw['models']['providers']['local']['models'][0]
+    assert saved['input'] == model['input']
+    assert saved['contextWindow'] == 128000 and saved['maxTokens'] == 8192
+    assert not saved.get('modelsDev')

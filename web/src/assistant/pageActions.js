@@ -66,6 +66,7 @@ function precedingLabel(el) {
 }
 
 function fieldKind(el) {
+  if (el.closest('[data-credential-value]')) return 'password';
   if (el.isContentEditable) return 'rich-text';
   if (el.tagName === 'SELECT') return 'select';
   if (el.tagName === 'TEXTAREA') return 'textarea';

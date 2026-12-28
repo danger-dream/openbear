@@ -15,6 +15,7 @@ _TOOL_EMOJI = {
     "Edit": "✏️",
     "EditBatch": "✏️",
     "Bash": "💻",
+    "Wait": "⏳",
     "Agent": "🧑‍💻",
     "AgentContinue": "🧑‍💻",
     "AgentInfo": "📋",
@@ -134,8 +135,23 @@ def _agent_tool_start_line(tool_name: str, arguments: str) -> str | None:
     return None
 
 
+def _wait_preview(args: dict[str, Any]) -> str:
+    seconds = args.get("seconds")
+    reason = _short_text(str(args.get("reason") or ""), 60)
+    if type(seconds) is not int or seconds <= 0:
+        return reason
+    duration = f"{seconds} 秒"
+    if seconds % 3600 == 0:
+        duration = f"{seconds // 3600} 小时"
+    elif seconds % 60 == 0:
+        duration = f"{seconds // 60} 分钟"
+    return f"{duration} · {reason}" if reason else duration
+
+
 def format_tool_running_status_line(tool_name: str, arguments: str) -> str | None:
-    """Return a dynamic status label while a long-running Agent tool is executing."""
+    """Return a dynamic status label while a long-running tool is executing."""
+    if tool_name == "Wait":
+        return f"等待 {_wait_preview(_load_json_obj(arguments))}".strip()
     items = _agent_items(arguments)
     if tool_name in {"Agent", "AgentContinue"} and items:
         agent = str(items[0].get("workerType") or items[0].get("subagent_type") or "general-purpose")
@@ -481,6 +497,8 @@ def format_tool_line(tool_name: str, arguments: str, preview_len: int = 60) -> s
         preview = f"{path} · {len(args['edits'])} 段" if path else f"{len(args['edits'])} 段"
     elif tool_name == "TaskMemory":
         preview = _task_memory_preview(args)
+    elif tool_name == "Wait":
+        preview = _wait_preview(args)
     else:
         preview = _extract_preview(arguments)
     if not preview:

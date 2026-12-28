@@ -619,6 +619,23 @@ func (s *e2eSessions) handshake(id string) int64 {
 	return 0
 }
 
+// warm opens inner sessions and starts handshakes with nodes that have active
+// restored flows, so read-only streams resume without waiting for the peer's
+// rekey timeout after a restart.
+func (s *e2eSessions) warm(nodes []*e2eNode) int {
+	warmed := 0
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		if s.peer(n, true, true) {
+			kick(s.dev, n.key)
+			warmed++
+		}
+	}
+	return warmed
+}
+
 // rerouted starts a handshake with each node whose next hop changed: one
 // lost on the old way (a punched link that went down while the other end
 // still used it) would otherwise be tried again only after RekeyTimeout.

@@ -14,14 +14,17 @@ import math
 import os
 import re
 import shlex
+import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.conversation_files import capture
+from app.conversation_files.paths import MAX_DECLARED, OUTPUT, TEMP
 from app.logging import get_logger
-from app.tools import processes
+from app.tools import processes, secret_refs
 from app.tools.base import ToolRegistry, current_tool_context
 
 log = get_logger("tools.bash")
@@ -147,7 +150,7 @@ def _detect_blocked_sleep(command: str) -> str | None:
     if not m:
         return None
     secs = int(m.group(1))
-    if secs < 2:
+    if secs < 10:
         return None
     return f"sleep {secs}"
 
@@ -242,7 +245,9 @@ def _artifact_dir() -> Path:
 class SpoolingTextBuffer:
     """完整落盘 + 内存 head/tail 预览，避免海量输出撑爆内存。"""
 
-    def __init__(self, *, inline_limit: int, spool_max_bytes: int = _DEFAULT_SPOOL_MAX_BYTES) -> None:
+    def __init__(self, *, inline_limit: int, spool_max_bytes: int = _DEFAULT_SPOOL_MAX_BYTES,
+                 mask: secret_refs.OutputMask | None = None) -> None:
+        self.mask = mask or None
         self.inline_limit = max(1, int(inline_limit))
         self.spool_max_bytes = max(self.inline_limit, int(spool_max_bytes))
         self.head_cap = max(1, self.inline_limit // 2)
@@ -260,6 +265,8 @@ class SpoolingTextBuffer:
         self.overflowed = False
 
     def append(self, chunk: bytes) -> None:
+        if chunk and self.mask:
+            chunk = self.mask.feed(chunk)
         if not chunk:
             return
         if self.total_bytes + len(chunk) > self.spool_max_bytes:
@@ -301,6 +308,9 @@ class SpoolingTextBuffer:
         return text[-max_chars:].strip()
 
     def close(self) -> None:
+        if self.mask and not self._fh.closed:
+            mask, self.mask = self.mask, None
+            self.append(mask.flush())
         try:
             self._fh.flush()
         except Exception:
@@ -471,22 +481,61 @@ def _format_bash_result(command: str, rc: int, buf: SpoolingTextBuffer, *, inter
 
 
 
-async def _spawn(command: str, cwd: str | None) -> asyncio.subprocess.Process:
-    return await asyncio.create_subprocess_shell(
-        command,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        cwd=cwd,
-        env=_shell_env(),
-        start_new_session=True,
-    )
+_BASH_BIN = shutil.which("bash") or ""
+
+
+def _feed_script(fd: int, data: bytes) -> None:
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    except OSError:
+        pass  # the shell exited before reading the whole script
+    finally:
+        os.close(fd)
+
+
+async def _spawn(command: str, cwd: str | None, extra_env: dict[str, str] | None = None) -> asyncio.subprocess.Process:
+    env = {**_shell_env(), **(extra_env or {})}
+    if not _BASH_BIN:
+        return await asyncio.create_subprocess_shell(
+            command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            cwd=cwd,
+            env=env,
+            start_new_session=True,
+        )
+    # The script arrives through a pipe so the command text never appears in
+    # any process command line (`pkill -f` inside it must not match its own
+    # shell). Its first statement closes that pipe so children do not hold it.
+    read_fd, write_fd = os.pipe()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            _BASH_BIN,
+            f"/dev/fd/{read_fd}",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            cwd=cwd,
+            env=env,
+            start_new_session=True,
+            pass_fds=(read_fd,),
+        )
+    except BaseException:
+        os.close(write_fd)
+        raise
+    finally:
+        os.close(read_fd)
+    script = f"exec {read_fd}<&-; {command}".encode()
+    asyncio.get_running_loop().run_in_executor(None, _feed_script, write_fd, script)
+    return proc
 
 
 
 
 def make_bash_tool(default_timeout_s: float = 120.0, output_limit: int = 30000,
                    max_timeout_s: float = 600.0, spool_max_bytes: int = _DEFAULT_SPOOL_MAX_BYTES,
-                   auto_background_after_s: float = 15.0):
+                   auto_background_after_s: float = 15.0, secret_source=None):
     async def _bash(args: dict[str, Any]) -> str:
         command = str(args.get("command", ""))
         if not command.strip():
@@ -526,11 +575,24 @@ def make_bash_tool(default_timeout_s: float = 120.0, output_limit: int = 30000,
         if expanded_cwd and not os.path.isdir(expanded_cwd):
             return f"error: cwd does not exist: {cwd}"
         ctx = current_tool_context()
+        if args.get("secrets") and (ctx.agent_session_uuid or ctx.task_uuid):
+            # Child Agents have no credential store; naming one must not hand it over.
+            return "error: secrets_main_controller_only: 只有主控能引用凭据；需要的信息由主控写进任务说明"
+        try:
+            secret_env = await secret_refs.resolve(secret_source() if secret_source else None, args.get("secrets"))
+        except secret_refs.SecretRefError as e:
+            return f"error: {e}"
         if timeout != requested_timeout and ctx.progress_update:
             await ctx.progress_update(f"💻 Bash 超时已调整\n{timeout_note}")
-        log.info("执行Bash", 命令=command[:200], 超时=timeout, 请求超时=requested_timeout, 目录=cwd or ".", 请求后台=background_requested, 实际后台=False)
+        log.info("执行Bash", 命令=command[:200], 超时=timeout, 请求超时=requested_timeout, 目录=cwd or ".", 请求后台=background_requested, 实际后台=False,
+                 凭据=",".join(secret_env))
+        dirs = await capture.prepare_bash(expanded_cwd, args.get('outputFiles'))
+        if any(key in secret_env for key in (OUTPUT, TEMP)):
+            return 'error: OPENBEAR_OUTPUT_DIR 和 OPENBEAR_TEMP_DIR 是保留变量'
+        if not dirs and (OUTPUT in command or TEMP in command) and ctx.conversation_uuid:
+            return 'error: 无法准备会话文件目录'
         try:
-            proc = await _spawn(command, expanded_cwd)
+            proc = await _spawn(command, expanded_cwd, {**secret_env, **dirs})
         except Exception as e:
             return f"error: failed to start process: {e}"
 
@@ -545,7 +607,8 @@ def make_bash_tool(default_timeout_s: float = 120.0, output_limit: int = 30000,
             turn_uuid=ctx.turn_uuid,
             run_root_turn_uuid=ctx.run_root_turn_uuid or ctx.turn_uuid,
         )
-        buf = SpoolingTextBuffer(inline_limit=output_limit, spool_max_bytes=spool_max_bytes)
+        buf = SpoolingTextBuffer(inline_limit=output_limit, spool_max_bytes=spool_max_bytes,
+                                 mask=secret_refs.OutputMask(secret_env) if secret_env else None)
         progress_update = ctx.progress_update
         detached = False
         # Retained as a function/config compatibility argument; automatic detach
@@ -569,6 +632,7 @@ def make_bash_tool(default_timeout_s: float = 120.0, output_limit: int = 30000,
             if not detached:
                 processes.unregister(proc.pid)
                 buf.close()
+                capture.record(buf.output_path, 'log')
         if buf.truncated:
             log.info("Bash输出已落盘并截断回灌", 命令=command[:120], 字节=buf.total_bytes, 路径=buf.output_path)
         return _format_bash_result(command, rc, buf, interrupted=interrupted, note=note, timeout_note=timeout_note)
@@ -833,15 +897,20 @@ async def _process_tool(args: dict[str, Any]) -> str:
 def register_bash_tool(reg: ToolRegistry, *, default_timeout_s: float = 120.0,
                        output_limit: int = 30000, max_timeout_s: float = 600.0,
                        spool_max_bytes: int = _DEFAULT_SPOOL_MAX_BYTES,
-                       auto_background_after_s: float = 15.0) -> None:
+                       auto_background_after_s: float = 15.0, secret_source=None) -> None:
+    """secret_source: () -> the memory client whose credentials `secrets` names."""
     effective_default = max(1.0, min(default_timeout_s, max_timeout_s))
     reg.add(
         "Bash",
-        "Run a shell command and wait for its terminal result. Commands are killed on timeout and large output is spooled to disk. background/run_in_background are accepted only as compatibility flags and do not detach execution; Bash never emits a later completion notification.",
+        "Run a command with bash and wait for its terminal result. Commands are killed on timeout and large output is spooled to disk. "
+        "Pass stored credentials through secrets instead of writing their values into the command. "
+        "background/run_in_background are accepted only as compatibility flags and do not detach execution; Bash never emits a later completion notification.",
         {
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "要执行的 shell 命令"},
+                "command": {"type": "string", "description": "要执行的 shell 命令。Web 会话中生成文件可写到 $OPENBEAR_OUTPUT_DIR；仅可丢弃的临时文件写到 $OPENBEAR_TEMP_DIR，删除会话时可清理。"},
+                "outputFiles": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_DECLARED,
+                                "description": "可选，列出预计新建或改写的具体本地文件，便于在会话中查找。相对路径按 cwd 解析；不填目录、通配符、只读输入或凭据。"},
                 "timeout": {
                     "type": "number",
                     "minimum": 1,
@@ -850,13 +919,14 @@ def register_bash_tool(reg: ToolRegistry, *, default_timeout_s: float = 120.0,
                     "description": f"超时秒数，默认 {effective_default:g}，最大 {max_timeout_s:g}；超出范围会被限制到 1–{max_timeout_s:g} 秒，不能通过此参数延长系统上限。",
                 },
                 "cwd": {"type": "string", "description": "工作目录，默认进程当前目录"},
+                "secrets": secret_refs.SCHEMA,
                 "description": {"type": "string", "description": "一句话说明这个命令做什么，便于进度展示"},
                 "background": {"type": "boolean", "description": "兼容参数；即使为 true 也会等待命令结束"},
                 "run_in_background": {"type": "boolean", "description": "background 的兼容别名；不会分离执行"},
             },
             "required": ["command"],
         },
-        make_bash_tool(default_timeout_s, output_limit, max_timeout_s, spool_max_bytes, auto_background_after_s),
+        make_bash_tool(default_timeout_s, output_limit, max_timeout_s, spool_max_bytes, auto_background_after_s, secret_source),
     )
     reg.add(
         "Process",

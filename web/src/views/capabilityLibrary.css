@@ -1,0 +1,153 @@
+/* Skills and MCP share the same fixed summary, filters and scrolling catalogue.
+   The detail panels are teleported; their rules must not depend on the page. */
+.cap-library {
+  --cap-inset: clamp(24px, 4vw, 64px);
+  --cap-width: min(1344px, calc(100% - 2 * var(--cap-inset)));
+  min-width: 0;
+  min-height: 0;
+  background: var(--ob-surface);
+  color: var(--ob-text-strong);
+  overflow-wrap: anywhere;
+}
+.cap-library .admin-stats {
+  flex: none;
+  align-items: stretch;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.75fr);
+  margin: 28px auto 0;
+  width: var(--cap-width);
+  padding: 18px 0;
+  border-radius: 16px;
+  background: var(--ob-sidebar);
+}
+.cap-library.mcp-page .admin-stats { grid-template-columns: minmax(132px, 1.35fr) repeat(5, minmax(0, 1fr)); }
+.cap-library .admin-stats > div { min-width: 0; padding: 0 clamp(14px, 1.8vw, 28px); }
+.cap-library .admin-stats > div + div { border-left: 1px solid var(--ob-border); }
+.cap-library .admin-stats > div > :first-child { color: var(--ob-text-subtle); font-size: var(--ob-size-control); line-height: var(--ob-line-control); }
+.cap-library .admin-stats > div > :last-child {
+  margin-top: 6px;
+  line-height: 32px;
+  font-weight: var(--ob-weight-title);
+  font-size: 23px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.5px;
+}
+.cap-library .admin-stats > div > .font-mono { font-size: var(--ob-size-body); font-weight: var(--ob-weight-medium); letter-spacing: 0; }
+.cap-library .admin-filters { width: var(--cap-width); margin: 20px auto 12px; flex: none; }
+.cap-library .cap-search { display: flex; align-items: center; gap: 14px; }
+.cap-library .cap-search .el-input { flex: 1 1 0%; min-width: 0; max-width: 440px; }
+.cap-library .cap-search .el-input__wrapper {
+  min-height: 36px;
+  background: var(--ob-surface-soft);
+  border-radius: 9px;
+  box-shadow: none;
+}
+.cap-library .cap-search .el-input__wrapper.is-focus { box-shadow: inset 0 0 0 1px var(--ob-focus); }
+.cap-library .cap-search .el-select { width: 132px; }
+.cap-library .cap-search .el-select__wrapper { min-height: 36px; border-radius: 9px; }
+.cap-library .cap-search :is(.el-input__inner,.el-checkbox__label,.el-select__wrapper) { font-size: var(--ob-size-control); }
+.cap-library .cap-search .el-checkbox { margin: 0; }
+.cap-library .el-icon > .lucide { width: var(--ob-icon-inline); height: var(--ob-icon-inline); stroke-width: var(--ob-icon-stroke); }
+.cap-library .cap-grid .ob-action-icon { margin-left: 2px; }
+.cap-library .admin-list { padding: 0 0 48px; overscroll-behavior: contain; }
+.cap-library .admin-list > * { width: var(--cap-width); margin-inline: auto; }
+.cap-library .cap-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.cap-library .cap-grid article {
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--ob-border);
+  border-radius: 15px;
+  background: var(--ob-surface);
+}
+.cap-library .cap-grid h2 { min-width: 0; font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); line-height: var(--ob-line-body); }
+.cap-library .cap-grid .cap-title { min-height: 30px; }
+.cap-library .cap-grid .el-tag, .cap-detail .el-tag {
+  flex: none;
+  max-width: 100%;
+  min-height: 22px;
+  height: auto;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border-color: transparent;
+  white-space: normal;
+  line-height: 1.4;
+  font-size: var(--ob-size-caption);
+}
+.cap-library .cap-grid .el-button.is-text {
+  margin: 0;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: var(--ob-size-control);
+  font-weight: var(--ob-weight-regular);
+}
+.cap-library .cap-grid .el-button.is-text:not(.el-button--danger,.is-disabled) { color: var(--ob-text-subtle); }
+.cap-library .cap-grid .el-button.is-text:not(.is-disabled):hover { color: var(--ob-text-strong); background: var(--ob-surface-soft); }
+.cap-library .cap-grid .el-button.el-button--danger.is-text:not(.is-disabled):hover { color: var(--ob-danger); background: var(--ob-danger-soft); }
+.cap-detail { color: var(--ob-text); overflow-wrap: anywhere; }
+.cap-detail :is(.el-drawer__title,.el-dialog__title) { min-width: 0; color: var(--ob-text-strong); font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); line-height: var(--ob-line-body); }
+.cap-detail .el-drawer__close-btn { flex: none; }
+.cap-detail .el-button { border-radius: 8px; font-size: var(--ob-size-control); }
+.cap-detail .el-button + .el-button { margin-left: 0; }
+.cap-detail .el-button--primary:not(.is-disabled) {
+  --el-button-bg-color: var(--ob-chat-button);
+  --el-button-text-color: var(--ob-chat-button-text);
+  --el-button-border-color: transparent;
+  --el-button-hover-bg-color: color-mix(in srgb, var(--ob-chat-button) 88%, var(--ob-surface));
+  --el-button-hover-text-color: var(--ob-chat-button-text);
+  --el-button-hover-border-color: transparent;
+}
+.cap-detail h3 { font-size: var(--ob-size-section); font-weight: var(--ob-weight-title); line-height: var(--ob-line-body); }
+.cap-detail .cap-block { min-width: 0; padding: 16px; border-radius: 14px; background: var(--ob-sidebar); border: 1px solid var(--ob-border-soft); }
+.cap-detail .cap-block code { font-size: var(--ob-size-control); }
+.cap-library :is(summary, button):focus-visible, .cap-detail :is(summary, button):focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 1px; }
+@media (min-width: 1280px) {
+  .cap-library .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+}
+@media (min-width: 761px) {
+  .cap-library .admin-stats { display: grid; }
+  .cap-detail.el-drawer { min-width: min(480px, 95vw); }
+  .cap-detail .el-drawer__header { margin: 0; min-height: 56px; padding: 12px 24px; border-bottom: 1px solid var(--ob-border); }
+  .cap-detail .el-drawer__body { padding: 20px 24px; }
+}
+@media (min-width: 761px) and (max-width: 1040px) {
+  .cap-library { --cap-inset: 20px; }
+  .cap-library .admin-stats > div { padding-inline: 10px; }
+  .cap-library .cap-search { gap: 10px; }
+}
+@media (min-width: 761px) and (max-height: 620px) {
+  .cap-library .admin-stats { margin-top: 10px; padding-block: 8px; }
+  .cap-library .admin-filters { margin-block: 10px; }
+}
+@media (max-width: 760px) {
+  .cap-library { --cap-inset: 14px; }
+  .cap-library .admin-summary { padding-inline: var(--cap-inset); color: var(--ob-text-subtle); font-size: var(--ob-size-caption); }
+  .cap-library .admin-summary > summary { min-height: 34px; }
+  .cap-library .admin-filters { margin: 0 auto; padding: 4px 0 10px; border: none; }
+  .cap-library .cap-search .el-input__wrapper, .cap-library .cap-search .el-select__wrapper { min-height: 40px; padding-inline: 8px; }
+  .cap-library .cap-search .el-checkbox { height: 40px; }
+  .cap-library .cap-search .el-input__inner, .cap-detail .el-input__inner { font-size: 16px; }
+  .cap-library .admin-list { padding-bottom: max(36px, env(safe-area-inset-bottom)); }
+  .cap-library .cap-grid { gap: 10px; }
+  .cap-library .cap-grid .cap-title { min-height: 24px; }
+  .cap-library .cap-grid article { border-radius: 14px; padding: 12px; background: var(--ob-sidebar); border-color: var(--ob-border-soft); }
+  .cap-library .cap-grid .el-button.is-text { min-height: 36px; }
+  .cap-detail .cap-block { padding: 12px; }
+  .cap-detail .el-button { min-height: 40px; }
+}
+@media (max-width: 360px) {
+  .cap-library { --cap-inset: 12px; }
+  .cap-library .cap-search .el-input__wrapper { padding-inline: 6px; }
+  .cap-library .cap-search .el-input__prefix-inner .el-input__icon { margin-right: 4px; }
+  .cap-library .cap-search .el-input__suffix-inner .el-input__icon { margin-left: 4px; }
+}
+@media (hover: hover) {
+  .cap-library .cap-grid article:hover { border-color: var(--ob-border-strong); transform: translateY(-1px); box-shadow: var(--ob-shadow-panel); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cap-library .cap-grid article { transition: border-color .18s ease, transform .18s ease, box-shadow .18s ease; }
+  .cap-detail details[open] p, .cap-library details[open] p { animation: cap-disclose .16s ease-out; }
+  @keyframes cap-disclose { from { opacity: 0; transform: translateY(-3px); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cap-library .cap-grid article:hover { transform: none; }
+}

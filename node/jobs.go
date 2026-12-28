@@ -65,6 +65,8 @@ type jobSpec struct {
 	Stdin     bool   `json:"stdin,omitempty"`
 	// Bypass: the command runs past a transparent proxy (bypassedCommand), asked for while it was in place.
 	Bypass bool `json:"bypass,omitempty"`
+	// Secrets names the credentials in the runner's environment; their values stay off the disk.
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 type jobExit struct {
@@ -156,10 +158,11 @@ func (s *jobStore) start(raw json.RawMessage) (any, error) {
 	var p struct {
 		Command string `json:"command"`
 		Cwd     string `json:"cwd"`
-		Stdin   string `json:"stdin"`
-		Bypass  bool   `json:"bypass"`
+		Stdin   string            `json:"stdin"`
+		Bypass  bool              `json:"bypass"`
+		Env     map[string]string `json:"env"`
 	}
-	if json.Unmarshal(raw, &p) != nil || strings.TrimSpace(p.Command) == "" || len(p.Command) > jobCommandMax || len(p.Stdin) > jobStdinMax {
+	if json.Unmarshal(raw, &p) != nil || strings.TrimSpace(p.Command) == "" || len(p.Command) > jobCommandMax || len(p.Stdin) > jobStdinMax || !validEnv(p.Env) {
 		return nil, errors.New("invalid_params")
 	}
 	if p.Cwd != "" {
@@ -188,6 +191,9 @@ func (s *jobStore) start(raw json.RawMessage) (any, error) {
 	now := time.Now()
 	spec := jobSpec{ID: strconv.FormatInt(now.UnixMilli(), 36) + randomHex(4), Command: p.Command, Cwd: p.Cwd, Shell: jobShell(),
 		StartedAt: now.UnixMilli(), LogLimit: jobLogLimit, Stdin: p.Stdin != "", Bypass: p.Bypass && bypass.Active()}
+	if len(p.Env) > 0 {
+		spec.Secrets = envNames(p.Env)
+	}
 	dir := filepath.Join(s.dir, spec.ID)
 	if err = os.Mkdir(dir, 0o700); err != nil {
 		return nil, fileError(err)
@@ -201,6 +207,7 @@ func (s *jobStore) start(raw json.RawMessage) (any, error) {
 		return nil, fileError(err)
 	}
 	cmd := exec.Command(runner, "job-run", dir)
+	cmd.Env = withEnv(nil, p.Env)
 	if err = startRunner(cmd); err != nil {
 		os.RemoveAll(dir)
 		return nil, errors.New("start_failed")
@@ -472,6 +479,7 @@ type jobLog struct {
 	half        int64
 	f           *os.File
 	start, size int64
+	mask        *secretMask
 }
 
 func newJobLog(dir string, limit int64) (*jobLog, error) {
@@ -492,6 +500,24 @@ func (l *jobLog) open(start int64) error {
 func (l *jobLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	n := len(p)
+	if l.mask != nil {
+		p = l.mask.feed(p)
+	}
+	l.write(p)
+	return n, nil
+}
+
+// drain writes what the mask still holds back, once the command is done.
+func (l *jobLog) drain() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.mask != nil {
+		l.write(l.mask.drain())
+	}
+}
+
+func (l *jobLog) write(p []byte) {
 	// A write that fits in a fresh segment is kept whole; a longer one (the
 	// pipe hands over what piled up, which can be far more than a line) is
 	// split across segments.
@@ -519,7 +545,6 @@ func (l *jobLog) Write(p []byte) (int, error) {
 		}
 		rest = rest[n:]
 	}
-	return len(p), nil
 }
 
 func (l *jobLog) Close() error {
@@ -585,6 +610,14 @@ func RunJob(ctx context.Context, dir string) error {
 		return finish(-1, "")
 	}
 	defer cleanup()
+	if len(spec.Secrets) > 0 {
+		env := map[string]string{}
+		for _, k := range spec.Secrets {
+			env[k] = os.Getenv(k)
+		}
+		cmd.Env = withEnv(cmd.Env, env)
+		out.mask = newSecretMask(env)
+	}
 	if spec.Bypass {
 		bypassedCommand(cmd)
 	}
@@ -634,6 +667,7 @@ func RunJob(ctx context.Context, dir string) error {
 	// A stopped job is recorded as ended only once its whole group is.
 	<-settled
 	flush()
+	out.drain()
 	if cmd.ProcessState == nil {
 		return finish(-1, "")
 	}

@@ -95,13 +95,15 @@ export function activityReadRequests(items = []) {
 }
 
 export function eligibleActivityRead(snapshot = {}) {
-  const {item, conversationUuid, loadedConversationUuid, visible, focused, atLatest, ready, running, operation} = snapshot;
-  if (!item?.activityUnread || item.running || running || !ready || !visible || !focused || !atLatest) return null;
+  const {item, conversationUuid, loadedConversationUuid, visible, focused, ready, running, operation} = snapshot;
+  if (!item?.activityUnread || item.running || running || !ready || !visible || !focused) return null;
   if (!conversationUuid || conversationUuid !== loadedConversationUuid || item.conversationUuid !== conversationUuid) return null;
   const result = item.activityResult || {};
   // The global tree can arrive before this tab's timeline. Do not acknowledge
   // it until the exact terminal operation revision is loaded and rendered here.
   if (!result.opId || operation?.opId !== result.opId || Number(operation.revision || 0) < Number(result.opRevision || 1)) return null;
+  // Reading the viewport can force layout. Only measure a candidate we could acknowledge.
+  if (!snapshot.atLatest) return null;
   return {conversationUuid, version: Number(item.activityVersion)};
 }
 

@@ -7,6 +7,7 @@ import {referenceDisplayText, referenceErrorText, referenceToken, referenceKey, 
 import {createOperationFrameBuffer} from './operationFrameBuffer.js';
 import {createAttachmentDraftStorage, planAttachmentDraftRecord} from './attachmentDraftStorage.js';
 import {initialConversationTitle} from '../../conversationTitle.js';
+import {newConversationWorkDevice, workDeviceError} from '../../workDevice.js';
 import {applyOperationFrame, deriveOperationRunState, projectOperationMessages, shouldApplyOperationFrame, isRootRunTerminalFrame, isTerminalOperationFrame} from '../../timelineProjection.js';
 import {createMemoryAttachmentDraftDriver} from './attachmentDraftMemoryDriver.mjs';
 import {extensionDraft, forgetExtensionDraft, setExtensionDraft} from './extensionDrafts.js';
@@ -79,7 +80,7 @@ function harness({local = false, halfOpenFirst = false, createConversation} = {}
     probeSocket: (socket) => probeSocket(socket, timer),
     waitForSocketOpen: (socket) => waitForSocketOpen(socket, timer),
     restoreOutboundDraft, referenceDisplayText, referenceErrorText, referencesInText, initialConversationTitle, planAttachmentDraftRecord, referenceCatalog: {ready:true,connected:true},
-    props, composer: {value: null},
+    props, newConversationWorkDevice, workDeviceError, workDevicePicker: {value: null}, composer: {value: null},
     attachmentRestoring: {value: false},
     compacting: {value: false}, modelMutating: {value: false}, sendPending: {value: false}, running: {value: false},
     draft: {value: "original message"}, pendingAttachments: {value: []}, attachmentPreviews: {value: {}},
@@ -568,6 +569,22 @@ test("unavailable folder defaults restore the draft without creating or sending 
   assert.equal(h.context.sendPending.value, false);
 });
 
+test('the first send takes the desktop device at submit, not after async preparation', async () => {
+  const created = [];
+  const h = harness({local: true, createConversation: async body => {
+    created.push(body);
+    return {conversation: {conversationUuid: 'conv-created'}};
+  }});
+  let serverId = 'at-submit';
+  h.context.newConversationWorkDevice = () => ({defaultWorkServerId: serverId});
+  const sending = h.run('send()');
+  serverId = 'later';
+  await sending;
+  assert.equal(created.length, 1);
+  assert.equal(created[0].defaultWorkServerId, 'at-submit');
+  assert.equal(Object.hasOwn(h.sends()[0], 'defaultWorkServerId'), false);
+});
+
 test("first local conversation binds its pending receipt to the created server conversation", async () => {
   const h = harness({local: true});
   await h.run("send()");
@@ -729,4 +746,40 @@ test('saving a draft as a real conversation also closes the persona selection bo
   await h.run("selectPromptTemplate('7')");
   assert.equal(h.context.savedPersona, undefined);
   assert.equal(h.context.promptTemplateSaving.value, false);
+});
+
+
+test('a changed work-device rejects a stale send and restores the draft without replaying', async () => {
+  const h = harness();
+  const expected = {serverId: 'first', cwd: '/shown', asSystem: false, enrolledAtMs: 1};
+  let refreshes = 0;
+  h.context.workDevicePicker.value = {captureForSend: () => expected, refresh: () => refreshes++};
+  const sending = h.run('send()');
+  h.context.workDevicePicker.value.captureForSend = () => ({...expected, asSystem: true});
+  await sending;
+  assert.deepEqual(h.sends()[0].expectedWorkDevice, expected);
+  h.sockets[0].emit('message', JSON.stringify({type: 'error', requestId: h.sends()[0].requestId, error: 'work_device_changed'}));
+  await flush();
+  assert.equal(refreshes, 1);
+  assert.match(h.warnings.at(-1), /工作设备/);
+  assert.equal(h.context.draft.value, 'original message');
+  assert.equal(h.sends().length, 1);
+});
+
+test('manually choosing controller on a draft never submits a stale paired-computer hint or follow-up PUT', async () => {
+  const requests = [];
+  const h = harness({local: true, createConversation: async body => {
+    requests.push(body);
+    return {conversation: {conversationUuid:'created'}};
+  }});
+  const c = h.context;
+  Object.assign(c, {loading: {value:false}, propertyPersisting:{value:false}, workDevicesEnabled:{value:true},
+    beginModelMutation:()=>()=>{}, newConversationWorkDevice:(_id,_variant,override)=>override ? {workDevice:override} : {defaultWorkServerId:'stale'},
+    migrateAttachmentDraft:()=>{}});
+  c.Api.setWorkDevice = ()=>assert.fail('not atomic');
+  vm.runInContext(between('async function saveConversationWorkDevice(', 'defineExpose('), c);
+  await h.run("saveConversationWorkDevice({serverId:'',cwd:'/chosen'})");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].workDevice.cwd, '/chosen');
+  assert.equal(requests[0].defaultWorkServerId, undefined);
 });

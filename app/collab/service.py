@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import uuid
 from typing import Any
 
@@ -35,6 +36,42 @@ from app.collab.store import (
 from app.logging import get_logger
 
 log = get_logger("collab")
+
+# Web operation sources typed or chosen by the human, never relayed by the runtime.
+HUMAN_SOURCES = ("user", "telegram", "queued_steering", "recommendation")
+MIN_QUOTE_CHARS = 4
+
+
+def _flat(text: str) -> str:
+    """Whitespace-collapsed text as the human sees it: links read as their labels."""
+    return " ".join(re.sub(r"\[([^\]]*)\]\([^)\s]*\)", r"\1", str(text or "")).split())
+
+
+def _answer_text(result: dict[str, Any]) -> str:
+    parts = [result.get("text"), result.get("value"), *(result.get("selectedLabels") or [])]
+    for answer in result.get("answers") or []:
+        if isinstance(answer, dict):
+            parts += [answer.get("text"), *(answer.get("selectedLabels") or [])]
+    return "\n".join(str(part) for part in parts if isinstance(part, str) and part.strip())
+
+
+def _authorization_context(text: str) -> str:
+    if len(text) > 32768:
+        raise CollabError("authorization_too_long", "原始消息或问答过长，无法完整转达条件。请提供较短的明确授权。")
+    return text
+
+
+def _authorized_answer(item: dict, answer: dict) -> bool:
+    if (item.get("sensitive") or answer.get("sensitive") or answer.get("sensitiveRedacted")
+            or answer.get("cancelled") or answer.get("authorizationGranted") is False
+            or answer.get("confirmed") is False or answer.get("approved") is False
+            or answer.get("decision") in ("reject", "cancel", "feedback")):
+        return False
+    if item.get("requiresAuthorization") and answer.get("authorizationGranted") is not True:
+        return False
+    if answer.get("action") == "confirm":
+        return answer.get("confirmed") is True and answer.get("decision") in ("confirm", "confirm_with_changes")
+    return answer.get("action") in ("prompt", "select", "questionnaire")
 
 
 class CollabError(Exception):
@@ -182,8 +219,51 @@ class CollabService:
                     frontier.append(nxt)
         return False
 
+    async def verify_authorization(self, sender_uuid: str, value: Any) -> dict[str, Any]:
+        """Find the quoted words verbatim in the sender conversation's own human
+        messages or answered interactions; relayed requests never qualify."""
+        if not isinstance(value, dict):
+            raise CollabError("invalid_authorization", "authorization 须为对象：{quote, turnUuid 或 interactionId}")
+        quote = _flat(value.get("quote") or "")
+        if len(quote.replace(" ", "")) < MIN_QUOTE_CHARS:
+            raise CollabError("quote_too_short", f"authorization.quote 要逐字引用老大的原话，至少 {MIN_QUOTE_CHARS} 个字")
+        turn = str(value.get("turnUuid") or "").strip()
+        interaction = str(value.get("interactionId") or "").strip()
+        if not interaction:
+            sql = ("SELECT turn_uuid,payload_json,created_at_ms FROM web_operations WHERE conversation_uuid=?"
+                   " AND op_type='user_message' AND source IN (" + ",".join("?" for _ in HUMAN_SOURCES) + ")")
+            params: list[Any] = [sender_uuid, *HUMAN_SOURCES]
+            if turn:
+                sql += " AND (turn_uuid=? OR run_root_turn_uuid=?)"
+                params += [turn, turn]
+            for row in await many(self.db.conn, sql + " ORDER BY created_at_ms DESC", tuple(params)):
+                text = str(loads(row["payload_json"], {}).get("text") or "")
+                if quote in _flat(text):
+                    return {"quote": quote, "source": "message", "turnUuid": row["turn_uuid"],
+                            "text": _authorization_context(text), "atMs": int(row["created_at_ms"] or 0)}
+        if not turn:
+            sql = ("SELECT interaction_id,payload_json,result_json,resolved_at_ms FROM user_interactions"
+                   " WHERE conversation_uuid=? AND status='answered'")
+            params = [sender_uuid]
+            if interaction:
+                sql += " AND interaction_id=?"
+                params.append(interaction)
+            for row in await many(self.db.conn, sql + " ORDER BY resolved_at_ms DESC", tuple(params)):
+                answer = loads(row["result_json"], {})
+                item = loads(row["payload_json"], {})
+                if not isinstance(answer, dict) or not isinstance(item, dict) or quote not in _flat(_answer_text(answer)):
+                    continue
+                if not _authorized_answer(item, answer):
+                    raise CollabError("authorization_not_granted", "这份回答不能作为授权转达，请引用明确同意的原话。")
+                question = {k: item[k] for k in ("title", "body", "questions", "options") if k in item}
+                context = dumps({"question": question, "answer": answer})
+                return {"quote": quote, "source": "interaction", "interactionId": row["interaction_id"],
+                        "text": _authorization_context(context), "atMs": int(row["resolved_at_ms"] or 0)}
+        raise CollabError("authorization_not_found", "在本会话老大本人发的消息和问卷回答里找不到这句原话。"
+                          "请逐字引用；给了 turnUuid 或 interactionId 时，只在那一处查找。")
+
     async def send(self, *, sender_uuid: str, root_turn_uuid: str, target_uuid: str, title: str, body: str,
-                   parent_request: str = "", tool_call_id: str = "") -> dict[str, Any]:
+                   parent_request: str = "", tool_call_id: str = "", authorization: Any = None) -> dict[str, Any]:
         sender = await self.conversation(sender_uuid)
         target = await self.conversation(target_uuid)
         if not sender:
@@ -191,6 +271,9 @@ class CollabService:
         if not target:
             raise CollabError("target_not_found", "目标会话不存在")
         await self._allowed_target(sender, target)
+        verified = await self.verify_authorization(sender_uuid, authorization) if authorization else None
+        if verified:
+            verified["completeSource"] = True
         if await self._would_deadlock(sender_uuid, target_uuid):
             raise CollabError("wait_cycle", "对方（直接或间接）正在等待你，再给它发请求会互相卡死。"
                               "请改用 ConversationRequest(action=respond, outcome=needs_input) 把问题回给上游。")
@@ -210,15 +293,18 @@ class CollabService:
         ts = now_ms()
         async with self.db.write_transaction(label="collab-send") as conn:
             await conn.execute("""INSERT INTO collab_requests(request_uuid,owner_chat_id,from_conversation_uuid,from_root_turn_uuid,
-                from_tool_call_id,to_conversation_uuid,group_uuid,parent_request_uuid,chain_json,title,body,
-                state,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)""",
+                from_tool_call_id,to_conversation_uuid,group_uuid,parent_request_uuid,chain_json,title,body,authorization_json,
+                state,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)""",
                 (request_uuid, int(sender["owner_chat_id"]), sender_uuid, root_turn_uuid, tool_call_id, target_uuid,
                  member["group_uuid"] if member else (await member_row(conn, sender_uuid) or {}).get("group_uuid", ""),
-                 parent_request, dumps(chain), title, body, ts, ts))
+                 parent_request, dumps(chain), title, body, dumps(verified) if verified else "", ts, ts))
             await add_event(conn, request_uuid, "sent", body)
         self.wake()
         await self._publish_change(sender_uuid, target_uuid)
-        return {"requestId": request_uuid, "state": "queued", "stateLabel": STATE_LABELS["queued"]}
+        result = {"requestId": request_uuid, "state": "queued", "stateLabel": STATE_LABELS["queued"]}
+        if verified:
+            result["authorization"] = {k: v for k, v in verified.items() if k != "text"}
+        return result
 
     async def supply(self, *, sender_uuid: str, request_uuid: str, text: str) -> dict[str, Any]:
         row = await self.request(request_uuid)

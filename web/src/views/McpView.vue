@@ -1,6 +1,8 @@
 <script setup>
 import MobileAdminSummary from "../components/MobileAdminSummary.vue";
 import AdminPageHeader from "../components/AdminPageHeader.vue";
+import "./capabilityLibrary.css";
+import { ChevronRight, RefreshCw, Search } from "@lucide/vue";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Api, apiError } from "../api";
@@ -856,7 +858,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="admin-page mcp-page h-full flex flex-col bg-macbg" v-loading="loading || reloading">
+  <div class="admin-page mcp-page cap-library h-full flex flex-col" v-loading="loading || reloading">
     <AdminPageHeader
       title="MCP 管理"
       subtitle="外部工具服务 · 连接状态、接口与审批策略"
@@ -866,15 +868,15 @@ onMounted(load);
       <template #actions>
         <el-switch class="admin-mobile-only mcp-global-switch" :model-value="summary.enabled" :loading="mcpToggling" size="small" active-text="全局 MCP 开关" aria-label="全局 MCP 开关" title="全局 MCP 开关" @change="setMcpEnabled" />
         <a v-if="settingsEntryAvailable" :href="settingsHref" class="admin-header-link" :title="mcpSettingPaths.length ? `已发现 ${mcpSettingPaths.length} 个 MCP 设置项` : '打开设置页'">打开 MCP 设置</a>
-        <el-button :icon="'Refresh'" :loading="loading" @click="load">刷新状态</el-button>
+        <el-button :icon="RefreshCw" :loading="loading" @click="load">刷新状态</el-button>
       </template>
       <template #primary><el-button :loading="reloading" @click="reloadMcp"><span class="admin-desktop-only">重新加载配置</span><span class="admin-mobile-only">重新加载</span></el-button></template>
     </AdminPageHeader>
 
-    <section class="admin-desktop-only admin-stats grid grid-cols-1 gap-3 px-6 pt-5 shrink-0 md:grid-cols-6">
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">全局 MCP 开关</div>
-        <div class="mt-2 flex items-center gap-3">
+    <section class="admin-desktop-only admin-stats">
+      <div>
+        <div>全局 MCP 开关</div>
+        <div class="flex items-center gap-2">
           <el-switch
             :model-value="summary.enabled"
             :loading="mcpToggling"
@@ -887,52 +889,52 @@ onMounted(load);
           <el-tag :type="summary.enabled ? 'success' : 'info'" round>{{ enabledText(summary.enabled) }}</el-tag>
         </div>
       </div>
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">已配置 MCP 数</div>
-        <div class="mt-1 text-lg font-semibold">{{ summary.serverCount }}</div>
+      <div>
+        <div>已配置 MCP 数</div>
+        <div>{{ summary.serverCount }}</div>
       </div>
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">已连接数</div>
-        <div class="mt-1 text-lg font-semibold text-ob-success">{{ summary.connectedCount }}</div>
+      <div>
+        <div>已连接数</div>
+        <div class="text-ob-success">{{ summary.connectedCount }}</div>
       </div>
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">可用接口数</div>
-        <div class="mt-1 text-lg font-semibold text-macblue">{{ summary.visibleTools }}</div>
+      <div>
+        <div>可用接口数</div>
+        <div>{{ summary.visibleTools }}</div>
       </div>
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">过滤接口数</div>
-        <div class="mt-1 text-lg font-semibold" :class="summary.filteredTools ? 'text-ob-warning' : ''">{{ summary.filteredTools }}</div>
+      <div>
+        <div>过滤接口数</div>
+        <div :class="summary.filteredTools ? 'text-ob-warning' : ''">{{ summary.filteredTools }}</div>
       </div>
-      <div class="mac-panel px-4 py-3">
-        <div class="text-[11px] text-macsub">提示词数</div>
-        <div class="mt-1 text-lg font-semibold text-ob-violet">{{ summary.promptCount }}</div>
+      <div>
+        <div>提示词数</div>
+        <div>{{ summary.promptCount }}</div>
       </div>
     </section>
 
     <MobileAdminSummary :items="[{ label: '全局开关', value: enabledText(summary.enabled) }, { label: '已配置 MCP', value: summary.serverCount }, { label: '已连接', value: summary.connectedCount }, { label: '可用接口', value: summary.visibleTools }, { label: '过滤接口', value: summary.filteredTools }, { label: '提示词', value: summary.promptCount }]">连接 {{ summary.connectedCount }}/{{ summary.serverCount }} · 接口 {{ summary.visibleTools }} · 过滤 {{ summary.filteredTools }}</MobileAdminSummary>
 
-    <section class="admin-filters mx-6 mt-4 shrink-0 rounded-2xl border border-macborder bg-ob-surface/75 p-3 backdrop-blur">
-      <div class="flex flex-col gap-3 lg:flex-row lg:items-center">
-        <el-input v-model="query" clearable :prefix-icon="'Search'" placeholder="搜索 MCP 名称、接口名、说明或参数" class="lg:max-w-lg" />
+    <section class="admin-filters">
+      <div class="cap-search">
+        <el-input v-model="query" clearable :prefix-icon="Search" placeholder="搜索 MCP" aria-label="搜索 MCP 名称、接口名、说明或参数" title="搜索 MCP 名称、接口名、说明或参数" />
         <el-checkbox v-model="showDisabled">显示停用</el-checkbox>
-        <div class="ml-auto text-xs text-macsub">当前显示 {{ filteredServerCards.length }} / {{ serverCards.length }} 个 MCP</div>
-      </div>
-      <div class="admin-desktop-only mt-3 rounded-xl border border-ob-warning/25 bg-[var(--ob-warning-soft)] px-3 py-2 text-xs leading-5 text-ob-warning">
-        敏感连接配置已隐藏：启动命令、环境变量、请求头、令牌和接口密钥不会从本页返回；卸载仅移除 OpenBear 注册，不会卸载外部软件或关闭远程服务。
-      </div>
-      <div v-if="!settingsEntryAvailable" class="admin-desktop-only mt-2 text-xs text-macsub">
-        当前未发现 Web 设置页里的 MCP 配置项；可手动编辑配置文件后点击「重新加载配置」热应用。
+        <div class="ml-auto text-xs text-macsub">显示 {{ filteredServerCards.length }} / {{ serverCards.length }} 个 MCP</div>
       </div>
     </section>
 
-    <main class="admin-list min-h-0 flex-1 overflow-y-auto p-6">
+    <main class="admin-list min-h-0 flex-1 overflow-y-auto">
+      <p class="mb-2 text-xs leading-5 text-ob-warning">
+        敏感连接配置已隐藏：启动命令、环境变量、请求头、令牌和接口密钥不会从本页返回；卸载仅移除 OpenBear 注册，不会卸载外部软件或关闭远程服务。
+      </p>
+      <p v-if="!settingsEntryAvailable" class="mb-2 text-xs leading-5 text-macsub">
+        当前未发现 Web 设置页里的 MCP 配置项；可手动编辑配置文件后点击「重新加载配置」热应用。
+      </p>
       <details class="mcp-help admin-inline-help">
         <summary>关于 MCP 与安全配置</summary>
         <p>MCP 是 OpenBear 接入外部工具服务的方式；本页每张卡就是一个 MCP，卡内「接口」就是 OpenBear 可以调用的外部能力。这里展示连接状态、接口说明、参数摘要，以及风险与审批策略。</p>
         <p>启动命令、环境变量、请求头、令牌、密钥与错误明文已隐藏；卸载只移除 OpenBear 注册，不卸载外部软件或关闭远程服务。</p>
         <p v-if="!settingsEntryAvailable">未发现详细配置入口；可手动编辑配置文件后重新加载配置。</p>
       </details>
-      <el-empty v-if="!serverCards.length" description="尚未配置 MCP" class="mac-panel py-12">
+      <el-empty v-if="!serverCards.length" description="尚未配置 MCP" class="py-12">
         <p class="mx-auto max-w-xl text-sm leading-6 text-macsub">
           配置 MCP 后，OpenBear 才能接入外部工具服务。本页会按「一个 MCP 一张卡」展示连接状态、接口数量、审批策略和可用接口列表。
         </p>
@@ -942,19 +944,19 @@ onMounted(load);
         </template>
       </el-empty>
 
-      <el-empty v-else-if="!filteredServerCards.length" description="没有匹配的 MCP 或接口" class="mac-panel py-12">
+      <el-empty v-else-if="!filteredServerCards.length" description="没有匹配的 MCP 或接口" class="py-12">
         <template #extra>
           <el-button type="primary" plain round @click="query = ''">清空搜索</el-button>
         </template>
       </el-empty>
 
-      <div v-else class="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
-        <article v-for="card in filteredServerCards" :key="card.key" class="mcp-card mac-panel mac-shadow p-4">
-          <div class="flex items-start justify-between gap-3">
+      <div v-else class="cap-grid">
+        <article v-for="card in filteredServerCards" :key="card.key" class="mcp-card">
+          <div class="flex items-center justify-between gap-3">
             <div class="min-w-0 flex-1">
-              <div class="flex min-w-0 flex-wrap items-center gap-2">
+              <div class="cap-title flex min-w-0 flex-wrap items-center gap-2">
                 <span class="mcp-mark">MCP</span>
-                <h2 class="truncate text-[15px] font-semibold" :title="serverName(card)">{{ serverName(card) }}</h2>
+                <h2 class="truncate" :title="serverName(card)">{{ serverName(card) }}</h2>
                 <el-tag :type="statusType(card.status)" size="small" round>{{ statusText(card.status) }}</el-tag>
               </div>
             </div>
@@ -1012,7 +1014,7 @@ onMounted(load);
           <div class="mcp-tool-preview">
             <div class="flex items-center justify-between gap-3">
               <span class="text-xs font-semibold text-ob-text">接口预览</span>
-              <span class="text-[11px] text-macsub">{{ card.visibleTools }} 个可用</span>
+              <span class="text-xs text-macsub">{{ card.visibleTools }} 个可用</span>
             </div>
             <div v-if="card.tools.length" class="mt-2 flex flex-wrap gap-2">
               <button
@@ -1034,21 +1036,21 @@ onMounted(load);
           </div>
 
           <div class="mcp-card-footer">
-            <span class="truncate text-[11px] text-macsub" :title="card.key">{{ card.key }}</span>
-            <div class="flex shrink-0 items-center gap-1">
+            <span class="truncate text-xs text-macsub" :title="card.key">{{ card.key }}</span>
+            <div class="flex flex-wrap items-center justify-end">
               <el-button size="small" text :loading="isServerToggling(card)" :disabled="card.status !== 'connected' || isServerToggling(card)" @click="refreshServerTools(card)">刷新工具</el-button>
               <el-button size="small" text type="primary" @click="openServer(card)">Agent 访问</el-button>
               <el-button size="small" text type="danger" :loading="isServerToggling(card)" :disabled="isServerToggling(card)" @click="uninstallServer(card)">卸载</el-button>
-              <el-button size="small" text type="primary" @click="openServer(card)">查看详情 →</el-button>
+              <el-button size="small" text type="primary" @click="openServer(card)">查看详情<ChevronRight class="ob-action-icon" aria-hidden="true" /></el-button>
             </div>
           </div>
         </article>
       </div>
     </main>
 
-    <el-drawer append-to-body class="admin-drawer mcp-drawer" v-model="drawerOpen" :before-close="closeDrawer" size="44%" :title="drawerTitle" direction="rtl">
-      <div v-if="drawerItem" class="space-y-4 text-sm">
-        <section class="rounded-2xl border border-macborder bg-ob-surface/80 p-4 text-xs leading-6 text-ob-text">
+    <el-drawer append-to-body class="admin-drawer mcp-drawer cap-detail" v-model="drawerOpen" :before-close="closeDrawer" size="44%" :title="drawerTitle" direction="rtl">
+      <div v-if="drawerItem" class="mcp-detail space-y-4 text-sm">
+        <section class="text-xs leading-5 text-macsub">
           连接信息为安全摘要，Agent 访问设置可在下方修改。敏感连接配置与错误明文不会在详情中展示；如需修改连接参数，请到配置文件或设置入口处理后重新加载。
         </section>
 
@@ -1082,7 +1084,7 @@ onMounted(load);
             <el-descriptions-item label="错误明文">{{ drawerItem.errorPresent ? '已隐藏' : '无' }}</el-descriptions-item>
           </el-descriptions>
 
-          <section v-if="status.toolSelectionAvailable" class="mcp-tool-selection rounded-2xl border border-macborder bg-ob-surface p-4" aria-label="工具启停">
+          <section v-if="status.toolSelectionAvailable" class="mcp-tool-selection cap-block" aria-label="工具启停">
             <h3 class="mb-2 text-sm font-medium">工具启停</h3>
             <p class="mb-3 text-xs leading-5 text-macsub">停用的工具不会发送给模型，也不能调用。新增工具默认启用；原有允许 / 拒绝规则仍然有效。</p>
             <div v-if="drawerItem.status === 'awaiting_confirmation'" class="mb-3 text-xs leading-5 text-ob-warning">
@@ -1113,7 +1115,7 @@ onMounted(load);
             </div>
           </section>
 
-          <section class="rounded-2xl border border-macborder bg-ob-surface p-4" aria-label="允许 Agent 访问">
+          <section class="cap-block" aria-label="允许 Agent 访问">
             <h3 class="mb-2 text-sm font-semibold">允许 Agent 访问</h3>
             <p class="mb-3 text-xs leading-5 text-macsub">仅设置此 MCP 可向 Agent 开放的工具范围，不影响主控访问，也不会替代 Agent 预设、本轮工具授权或调用审批。</p>
             <fieldset :disabled="isServerToggling(drawerItem) || !status.agentAccessAvailable" class="space-y-3 min-w-0">
@@ -1129,7 +1131,7 @@ onMounted(load);
                   <button type="button" class="text-macsub" @click="accessDraft.tools = []">清空选择</button>
                 </div>
                 <p v-if="drawerItem.status !== 'connected'" class="text-xs text-ob-warning">服务未连接，暂无法确认工具列表；已选项已保留。</p>
-                <label v-for="choice in accessChoices" :key="choice.name" class="flex items-start gap-2 rounded-xl border border-macborder p-2">
+                <label v-for="choice in accessChoices" :key="choice.name" class="mcp-access-choice flex items-start gap-2">
                   <input type="checkbox" v-model="accessDraft.tools" :value="choice.name" class="mt-1 shrink-0" />
                   <span class="min-w-0 break-all text-xs leading-5"><code>{{ choice.name }}</code>
                     <span v-if="!choice.tool" class="text-ob-warning"> · 当前未发现 · 已保留</span>
@@ -1152,7 +1154,7 @@ onMounted(load);
             <el-button :loading="isServerToggling(drawerItem)" :disabled="drawerItem.status !== 'connected' || isServerToggling(drawerItem)" @click="refreshServerTools(drawerItem)">刷新工具</el-button>
           </div>
 
-          <div class="rounded-2xl border border-macborder bg-ob-surface p-4">
+          <div class="cap-block">
             <h3 class="mb-2 text-sm font-semibold">简介</h3>
             <p class="text-sm leading-6 text-ob-text">{{ serverIntro(drawerItem) }}</p>
           </div>
@@ -1167,7 +1169,7 @@ onMounted(load);
             </div>
           </div>
 
-          <div class="rounded-2xl border border-macborder bg-ob-surface p-4">
+          <div class="cap-block">
             <h3 class="mb-2 text-sm font-semibold">风险与审批分布</h3>
             <div class="flex flex-wrap gap-2">
               <el-tag v-for="item in riskCountItems(drawerItem)" :key="item.key" :type="riskType(item.key)" effect="plain">{{ item.label }}：{{ item.count }}</el-tag>
@@ -1179,7 +1181,7 @@ onMounted(load);
             </div>
           </div>
 
-          <div class="rounded-2xl border border-macborder bg-ob-surface p-4">
+          <div class="cap-block">
             <h3 class="mb-3 text-sm font-semibold">接口清单与参数详情</h3>
             <el-empty v-if="!drawerItem.tools?.length" description="此 MCP 暂无接口" :image-size="72" />
             <div v-else class="space-y-2">
@@ -1198,7 +1200,7 @@ onMounted(load);
             </div>
           </div>
 
-          <div v-if="drawerItem.prompts?.length" class="rounded-2xl border border-macborder bg-ob-surface p-4">
+          <div v-if="drawerItem.prompts?.length" class="cap-block">
             <h3 class="mb-3 text-sm font-semibold">提示词清单</h3>
             <div class="space-y-2">
               <div v-for="prompt in drawerItem.prompts" :key="prompt.name" class="rounded-xl border border-ob-violet/25 bg-[var(--ob-violet-soft)] px-3 py-2">
@@ -1225,11 +1227,11 @@ onMounted(load);
             <el-descriptions-item label="Agent 访问">{{ !drawerItem.agentAccessAllowed ? '未开放' : drawerItem.agentDelegatable ? '已开放' : '已开放但当前不可用' }}</el-descriptions-item>
             <el-descriptions-item label="过滤原因">{{ drawerItem.filtered ? filterReasonText(drawerItem.filterReason) : '—' }}</el-descriptions-item>
           </el-descriptions>
-          <div class="rounded-2xl border border-macborder bg-ob-surface p-4">
+          <div class="cap-block">
             <h3 class="mb-2 text-sm font-semibold">接口说明</h3>
             <p class="whitespace-pre-wrap text-sm leading-6 text-ob-text">{{ drawerItem.description || '暂无说明' }}</p>
           </div>
-          <div class="rounded-2xl border border-macborder bg-ob-surface p-4">
+          <div class="cap-block">
             <h3 class="mb-3 text-sm font-semibold">参数</h3>
             <div v-if="toolParameters(drawerItem).length" class="space-y-2">
               <div v-for="param in toolParameters(drawerItem)" :key="param.name" class="parameter-row">
@@ -1244,7 +1246,7 @@ onMounted(load);
             </div>
             <p v-else class="text-sm text-macsub">{{ noParameterText(drawerItem) }}</p>
           </div>
-          <div v-if="annotationItems(drawerItem).length" class="rounded-2xl border border-macborder bg-ob-surface p-4">
+          <div v-if="annotationItems(drawerItem).length" class="cap-block">
             <h3 class="mb-2 text-sm font-semibold">接口只读信息</h3>
             <div class="flex flex-wrap gap-2">
               <el-tag v-for="item in annotationItems(drawerItem)" :key="item.key" effect="plain">{{ item.label }}：{{ item.value }}</el-tag>
@@ -1271,283 +1273,137 @@ onMounted(load);
 .mcp-tool-more summary { min-height: 32px; line-height: 32px; cursor: pointer; }
 @media (max-width: 767px) { .mcp-selection-list { max-height: 45vh; } }
 
-.mcp-help { margin-bottom: 12px; color: var(--ob-text-subtle); font-size: 12px; }
-.mcp-help summary { cursor: pointer; min-height: 28px; line-height: 28px; }
+.mcp-help { margin-bottom: 12px; color: var(--ob-text-subtle); font-size: var(--ob-size-caption); }
+.mcp-help summary { cursor: pointer; min-height: 32px; line-height: 32px; font-size: var(--ob-size-control); font-weight: var(--ob-weight-medium); }
 .mcp-help p { max-width: 80ch; padding: 6px 0; line-height: 1.7; }
 .settings-link {
   display: inline-flex;
   align-items: center;
-  height: 32px;
+  min-height: 34px;
   padding: 0 12px;
-  border: 1px solid rgb(var(--ob-blue-rgb) / 0.28);
-  border-radius: 999px;
-  background: rgb(var(--ob-surface-rgb) / 0.88);
-  color: var(--ob-blue);
-  font-size: 12px;
-  font-weight: 500;
+  border: 1px solid var(--ob-border);
+  border-radius: 9px;
+  background: var(--ob-surface);
+  color: var(--ob-text-strong);
+  font-size: var(--ob-size-control);
+  font-weight: var(--ob-weight-medium);
 }
-.settings-link:hover {
-  background: rgb(var(--ob-blue-rgb) / 0.08);
-}
-.mcp-card {
-  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
-}
-.mcp-card:hover {
-  border-color: rgb(var(--ob-blue-rgb) / 0.18);
-  transform: translateY(-1px);
-}
+.settings-link:hover { background: var(--ob-hover); }
+.mcp-card { display: flex; flex-direction: column; }
 .mcp-mark {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  height: 24px;
-  min-width: 42px;
-  border-radius: 999px;
-  background: rgb(var(--ob-blue-rgb) / 0.1);
-  color: var(--ob-blue);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--ob-surface-soft);
+  color: var(--ob-text-subtle);
+  font-size: var(--ob-size-caption);
+  font-weight: var(--ob-weight-title);
+  letter-spacing: .03em;
 }
-.mcp-card-controls {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
-}
-.mcp-card-controls :deep(.el-select) {
-  width: 118px;
-}
-.mcp-facts {
+.mcp-card-controls { display: flex; flex: none; align-items: center; gap: 12px; }
+.mcp-card-controls :deep(.el-select) { width: 138px; }
+.mcp-card-controls :deep(.el-select__wrapper) { min-height: 32px; border-radius: 8px; font-size: var(--ob-size-control); }
+.mcp-facts, .mcp-health {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 12px;
-}
-.mcp-facts > span {
-  border-radius: 999px;
-  background: rgb(var(--ob-border-rgb) / 0.045);
-  padding: 4px 9px;
-  color: var(--ob-text);
-  font-size: 11px;
-  line-height: 1.35;
-}
-.mcp-facts > span.is-warning {
-  background: rgb(var(--ob-orange-rgb) / 0.11);
-  color: var(--ob-warning);
-}
-.mcp-facts strong {
-  color: var(--ob-text-strong);
-  font-weight: 700;
-}
-.mcp-health {
-  display: flex;
-  min-width: 0;
   align-items: center;
-  gap: 7px;
-  margin-top: 11px;
+  gap: 5px 12px;
+  margin-top: 10px;
+  font-size: var(--ob-size-caption);
+  line-height: var(--ob-line-caption);
   color: var(--ob-text-subtle);
-  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
-.status-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 999px;
-  background: var(--ob-text-muted);
-}
-.status-dot.is-online {
-  background: var(--ob-success);
-  box-shadow: 0 0 0 3px rgb(var(--ob-success-rgb) / 0.11);
-}
-.failure-text {
-  margin-left: auto;
-  color: var(--ob-danger);
-}
-.mcp-error-line {
-  margin-top: 9px;
-  border-radius: 9px;
-  background: rgb(var(--ob-surface-rgb) / 0.72);
-  padding: 6px 9px;
-  color: var(--ob-danger);
-  font-size: 11px;
-}
+.mcp-facts > span.is-warning { color: var(--ob-warning); }
+.mcp-facts strong { color: var(--ob-text-strong); font-weight: var(--ob-weight-title); }
+.mcp-health { gap: 6px; margin-top: 6px; }
+.status-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--ob-text-muted); }
+.status-dot.is-online { background: var(--ob-success); }
+.failure-text { margin-left: auto; color: var(--ob-danger); }
+.mcp-error-line { margin-top: 6px; color: var(--ob-danger); font-size: var(--ob-size-caption); }
 .mcp-intro {
   display: -webkit-box;
   overflow: hidden;
-  margin-top: 12px;
+  margin-top: 9px;
   color: var(--ob-text);
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: var(--ob-size-body);
+  line-height: var(--ob-line-body);
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
 }
-.mcp-tool-preview {
-  margin-top: 12px;
-  border-top: 1px solid rgb(var(--ob-border-rgb) / 0.07);
-  padding-top: 11px;
-}
+.mcp-tool-preview { margin-top: 12px; border-top: 1px solid var(--ob-border); padding-top: 11px; flex: 1; }
 .tool-chip {
   max-width: min(100%, 220px);
   overflow: hidden;
-  border: 1px solid rgb(var(--ob-border-rgb) / 0.09);
-  border-radius: 9px;
-  background: rgb(var(--ob-surface-rgb) / 0.78);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--ob-surface-soft);
   padding: 5px 9px;
   color: var(--ob-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  font-size: 11px;
-  line-height: 1.25;
+  font-family: var(--ob-font-mono);
+  font-size: var(--ob-size-caption);
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
-.tool-chip:hover {
-  border-color: rgb(var(--ob-blue-rgb) / 0.25);
-  background: rgb(var(--ob-blue-rgb) / 0.055);
-  color: var(--ob-blue);
-}
-.tool-chip.risk-destructive,
-.tool-chip.risk-secret {
-  border-color: rgb(var(--ob-danger-rgb) / 0.16);
-}
-.tool-chip.more-tools {
-  border-style: dashed;
-  color: var(--ob-blue);
-  font-family: inherit;
-  font-weight: 650;
-}
-.mcp-card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 10px;
-  border-top: 1px solid rgb(var(--ob-border-rgb) / 0.06);
-  padding-top: 5px;
-}
-.tool-row {
-  display: flex;
+.tool-chip:hover { border-color: var(--ob-border-strong); color: var(--ob-text-strong); }
+.tool-chip.risk-destructive, .tool-chip.risk-secret { color: var(--ob-danger); background: var(--ob-danger-soft); }
+.tool-chip.more-tools { border: 1px dashed var(--ob-border-strong); color: var(--ob-text-subtle); font-family: inherit; font-weight: var(--ob-weight-title); }
+.mcp-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.mcp-card-footer > div { flex: none; max-width: 100%; }
+.mcp-detail :deep(.el-descriptions__table) { table-layout: fixed; }
+.mcp-detail :deep(.el-descriptions__label) { width: 96px; font-weight: var(--ob-weight-medium); background: var(--ob-sidebar); }
+.mcp-detail :deep(.el-descriptions__cell) { overflow-wrap: anywhere; word-break: normal; }
+.mcp-detail :deep(.el-radio) { margin-right: 14px; }
+.mcp-detail :deep(.el-input__wrapper) { min-height: 36px; border-radius: 9px; }
+.mcp-access-choice { cursor: pointer; padding: 10px 0; border-block-start: 1px solid var(--ob-border); }
+.mcp-access-choice input { width: 16px; height: 16px; accent-color: var(--ob-text-strong); }
+.mcp-access-choice + .mcp-access-choice { margin-top: 0; }
+.mcp-detail fieldset:disabled :is(.mcp-access-choice, button) { cursor: not-allowed; }
+.mcp-detail fieldset:disabled button:not(.is-loading) { color: var(--ob-text-muted); opacity: .65; }
+.mcp-page :deep(.el-switch.is-checked .el-switch__inner-wrapper),
+.mcp-detail :deep(.el-switch.is-checked .el-switch__inner-wrapper) { color: var(--ob-bg); }
+.tool-row, .parameter-row {
   width: 100%;
-  align-items: center;
-  gap: 12px;
-  border-radius: 14px;
-  border: 1px solid rgb(var(--ob-border-rgb) / 0.08);
-  background: rgb(var(--ob-surface-rgb) / 0.82);
+  border-radius: 10px;
+  border: 1px solid var(--ob-border-soft);
+  background: var(--ob-surface);
   padding: 10px 12px;
   text-align: left;
-  transition: background 0.16s ease, border-color 0.16s ease;
 }
-.tool-row:hover {
-  border-color: rgb(var(--ob-blue-rgb) / 0.2);
-  background: rgb(var(--ob-blue-rgb) / 0.045);
-}
-.parameter-row {
-  border-radius: 14px;
-  border: 1px solid rgb(var(--ob-border-rgb) / 0.08);
-  background: rgb(var(--ob-border-rgb) / 0.025);
-  padding: 10px 12px;
-}
+.tool-row { display: flex; align-items: center; gap: 12px; }
+.tool-row:hover { border-color: var(--ob-border-strong); }
 .schema-preview {
   max-height: 320px;
   overflow: auto;
   border-radius: 12px;
-  background: rgb(var(--ob-border-rgb) / 0.04);
+  background: var(--ob-sidebar);
   padding: 12px;
   color: var(--ob-text);
-  font-size: 12px;
-  line-height: 1.65;
+  font-size: var(--ob-size-control);
+  line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
 }
 code {
-  border-radius: 6px;
-  background: rgb(var(--ob-border-rgb) / 0.05);
-  padding: 1px 5px;
-  color: var(--ob-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  color: var(--ob-text-strong);
+  font-family: var(--ob-font-mono);
 }
-</style>
-
-<style>
-/* OpenBear system dark theme */
-html.dark .settings-link {
-		border: 1px solid rgb(var(--ob-blue-rgb) / 0.28);
-		background: rgb(var(--ob-surface-soft-rgb) / 0.88);
-		color: var(--ob-blue);
-	}
-html.dark .mcp-card:hover {
-		border-color: rgb(var(--ob-blue-rgb) / 0.18);
-	}
-html.dark .mcp-mark {
-		color: var(--ob-blue);
-	}
-html.dark .mcp-facts > span {
-		background: rgb(var(--ob-surface-rgb) / 0.056);
-		color: var(--ob-text);
-	}
-html.dark .mcp-facts > span.is-warning {
-		color: var(--ob-warning);
-	}
-html.dark .mcp-facts strong {
-		color: var(--ob-text-strong);
-	}
-html.dark .mcp-health {
-		color: var(--ob-text);
-	}
-html.dark .status-dot {
-		background: var(--ob-surface-soft);
-	}
-html.dark .failure-text {
-		color: var(--ob-danger);
-	}
-html.dark .mcp-error-line {
-		background: rgb(var(--ob-surface-soft-rgb) / 0.72);
-		color: var(--ob-danger);
-	}
-html.dark .mcp-intro {
-		color: var(--ob-text);
-	}
-html.dark .mcp-tool-preview {
-		border-top: 1px solid rgb(var(--ob-border-rgb) / 0.102);
-	}
-html.dark .tool-chip {
-		border: 1px solid rgb(var(--ob-border-rgb) / 0.131);
-		background: rgb(var(--ob-surface-soft-rgb) / 0.78);
-		color: var(--ob-text);
-	}
-html.dark .tool-chip:hover {
-		border-color: rgb(var(--ob-blue-rgb) / 0.25);
-		color: var(--ob-blue);
-	}
-html.dark .tool-chip.risk-destructive,
-html.dark .tool-chip.risk-secret {
-		border-color: rgb(var(--ob-danger-rgb) / 0.16);
-	}
-html.dark .tool-chip.more-tools {
-		color: var(--ob-blue);
-	}
-html.dark .mcp-card-footer {
-		border-top: 1px solid rgb(var(--ob-border-rgb) / 0.087);
-	}
-html.dark .tool-row {
-		border: 1px solid rgb(var(--ob-border-rgb) / 0.116);
-		background: rgb(var(--ob-surface-soft-rgb) / 0.82);
-	}
-html.dark .tool-row:hover {
-		border-color: rgb(var(--ob-blue-rgb) / 0.2);
-	}
-html.dark .parameter-row {
-		border: 1px solid rgb(var(--ob-border-rgb) / 0.116);
-		background: rgb(var(--ob-surface-rgb) / 0.035);
-	}
-html.dark .schema-preview {
-		background: rgb(var(--ob-surface-rgb) / 0.05);
-		color: var(--ob-text);
-	}
-html.dark .mcp-page code,
-html.dark .mcp-drawer code {
-		background: var(--ob-code-bg);
-		color: var(--ob-text-strong);
-	}
+@media (max-width: 760px) {
+  .mcp-detail :deep(.el-input__wrapper), .mcp-help summary { min-height: 40px; }
+  .mcp-page .admin-filters .cap-search { gap: 7px; }
+  .mcp-page .admin-filters .ml-auto { font-size: var(--ob-size-caption); max-width: 34%; white-space: normal; }
+  .mcp-page .mcp-card .mcp-card-controls :deep(.el-select__wrapper) { min-height: 40px; }
+  .mcp-page .mcp-card :deep(.el-switch) { min-height: 36px; }
+  .mcp-page .mcp-card .tool-chip { min-height: 34px; }
+  .mcp-page .mcp-card-footer { margin-top: 10px; }
+  .mcp-page .mcp-card-footer > div { justify-content: space-between; width: 100%; }
+  .mcp-page .mcp-card-footer :deep(.el-button.is-text) { padding-inline: 5px; }
+  .mcp-detail fieldset button, .mcp-tool-more summary { min-height: 36px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tool-row, .tool-chip { transition: border-color .16s ease, background-color .16s ease, color .16s ease; }
+}
 </style>

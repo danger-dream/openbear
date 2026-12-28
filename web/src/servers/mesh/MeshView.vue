@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, ref, watch } from 'vue';
+import { X } from '@lucide/vue';
 import { ElMessage } from 'element-plus';
 import { MOBILE_VIEWPORT_QUERY } from '../../mobileViewport.js';
 import { MeshApi } from './meshApi.js';
@@ -268,13 +269,13 @@ onBeforeUnmount(() => { media?.removeEventListener?.('change', syncPhone); docum
       <p v-if="!board && (actionError || mesh.conflict)" role="alert" class="m3-joined m3-failed"><span>{{ actionError || '草稿已被其他页面或工具修改。本地编辑已保留；请载入最新草稿后重新修改，避免覆盖他人的更改。' }}</span>
         <el-button v-if="mesh.conflict" size="small" @click="reloadDraft">载入最新草稿</el-button>
         <el-button v-else-if="unsaved() && !mesh.saving" size="small" @click="save">重新保存</el-button>
-        <button v-if="!mesh.conflict" type="button" class="ix-icon-button" aria-label="关闭提示" @click="mesh.error = ''">✕</button></p>
+        <button v-if="!mesh.conflict" type="button" class="ix-icon-button" aria-label="关闭提示" @click="mesh.error = ''"><X class="ob-action-icon" aria-hidden="true" /></button></p>
       <p v-if="joining" class="m3-joined" role="status"><span>正在往 <b>{{ joining.name }}</b> 上安装组网服务（不影响它现有的网络，最多约 3 分钟），装好后加入草稿…</span></p>
       <p v-else-if="joinedMember" class="m3-joined" role="status"><span>{{ joinedText }}</span>
         <el-button size="small" @click="openMachine(joined)">查看和修改它的设置</el-button>
         <el-button size="small" @click="showOnBoard(joined)">在画板上看</el-button>
         <el-button size="small" type="primary" :disabled="applyBlocked()" @click="applyNow(); joined = ''">应用</el-button>
-        <button type="button" class="ix-icon-button" aria-label="关闭提示" @click="joined = ''">✕</button></p>
+        <button type="button" class="ix-icon-button" aria-label="关闭提示" @click="joined = ''"><X class="ob-action-icon" aria-hidden="true" /></button></p>
 
       <main class="m3-page" :class="board ? 'is-classic' : tab === 'overview' ? 'is-board' : tab === 'machines' && machine ? 'is-detail' : 'is-scroll'">
         <MeshBoard v-if="board" :key="phone ? 'phone' : 'desktop'" :phone="phone" :active="active" :items="items" :focus="focus" @apply="applyNow" @open-server="emit('open-server', $event)" @pin-path="pinPath" />

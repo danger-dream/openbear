@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -80,6 +82,18 @@ func dialForward(t *testing.T, c *ForwardConfig) net.Conn {
 	}
 	t.Cleanup(func() { conn.Close() })
 	return conn
+}
+
+// refused: the allow list turned the client away. It is reset as soon as it
+// is accepted, which on a busy machine can come before its connect returns.
+func refused(t *testing.T, c *ForwardConfig) bool {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", netip.AddrPortFrom(loopback, uint16(c.Forwards[0].Listen)).String(), 2*time.Second)
+	if err != nil {
+		return errors.Is(err, syscall.ECONNRESET)
+	}
+	defer conn.Close()
+	return closed(conn)
 }
 
 func TestForwardTCPToLoopback(t *testing.T) {
@@ -177,8 +191,7 @@ func TestForwardProxyProtocol(t *testing.T) {
 func TestForwardAllowList(t *testing.T) {
 	e := echo(t)
 	s, c := fwdLab(t, Forward{Proto: "tcp", Host: "127.0.0.1", Port: int(e.Port()), Allow: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}, nil)
-	conn := dialForward(t, c)
-	if !closed(conn) {
+	if !refused(t, c) {
 		t.Fatal("a client outside the allow list was served")
 	}
 	if s.Status().Forwards[0].Refused != 1 {

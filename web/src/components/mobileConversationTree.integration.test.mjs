@@ -56,7 +56,7 @@ function harness(t, {phone=true, storedView='recent', blockedStorage=false}={}) 
   });
   scope.run(()=>vm.runInContext(descriptor.scriptSetup.content.replace(/^import[\s\S]*?;\n/gm,'')+`
     globalThis.s={selecting,isSelected,selectableRow,toggleSelected,clickConversation,sidebarView,isDirectoryView,sidebarScroll,sidebarScrollKey,switchSidebarView,sidebarTabKeydown,showRecentActivity,revealInFolders,revealDraft,locatingConversation,
-      activeConversationRow,recentClock,recentConversationRows,recentUnreadRows,recentUnreadCount,recentWaitingCount,recentRunningCount,recentLabel,displayRows,visibleRows,query,initialized,loading,
+      activeCount,activeConversationRow,recentClock,recentConversationRows,recentUnreadRows,recentUnreadCount,recentWaitingCount,recentRunningCount,recentLabel,displayRows,visibleRows,query,initialized,loading,
       activityItems,recentItems,pendingRows,folderWaitingCount,collapsedFolderActivity,isActivityWaiting,activityReadBusy,titleGenerating,referenceCatalog,rootFolders,stateFor,expanded,selectedFolderId,selectedTargetLabel,emit,menu,listRef,runMenuAction,
       activateRow,toggleRow,dragStart,dropIntent,dragOver,drop,clearDrag,rootDropTarget,drag,moveInFlight,rowId,rowLabel,rowLoading,nodePath,indentation,isExpanded,running,isTitleGenerating,liveConversationTitle,conversationOrigin,
       loadChildren,searchHasMore,searchRows,searchLoading,runSearch,locateAndOpen,openMenu,openRootMenu,openMoreMenu,rowKeydown,moreMenuKeydown,clearDropTarget,closeOverview,enterOverview,leaveOverview,markActivityRead,openActivityConversation};
@@ -76,33 +76,32 @@ function harness(t, {phone=true, storedView='recent', blockedStorage=false}={}) 
   return {s,ctx,api,props,catalog,events,reads,requests,scrolled,stored,intervals,mounted,unmounted,render,run:code=>vm.runInContext(code,ctx)};
 }
 
-async function renderCreationMenu(x) {
-  const items=[], folders=[];
-  const bindings=proxyRefs({...x.s,promptFolder:id=>folders.push(id)});
-  const draw=compile(templateNodes.find(n=>n.tag==='el-dropdown-menu').loc.source);
-  const app=createSSRApp({render(){return draw.call(this,bindings,[]);}});
+const shell=parse(fs.readFileSync(new URL('../App.vue', import.meta.url),'utf8')).descriptor;
+const createGroup=walk(baseParse(shell.template.content).children).find(n=>n.props?.some(p=>p.name==='class'&&p.value?.content==='sidebar-create'));
+for(const folderId of ['F',''])test(`one shared create control preserves ${folderId?'selected-folder':'root'} and temporary actions`,async t=>{
+  const x=harness(t);x.s.selectedFolderId.value=folderId;
+  const items=[],folders=[],calls=[];
+  const bindings={newChatShortcut:null,selectedFolderId:folderId,conversationTreeRef:{selectedTargetLabel:x.s.selectedTargetLabel.value,createFolder:()=>folders.push(folderId)},
+    handleTreeNewConversation:id=>calls.push(id),startConsoleNewSession:()=>calls.push(folderId)};
+  const draw=compile(createGroup.loc.source);
+  let group;
+  const app=createSSRApp({render(){return group=draw.call(this,bindings,[]);}});
+  app.component('el-dropdown',{render(){return this.$slots.dropdown();}});
   app.component('el-dropdown-menu',{render(){return h('ul',this.$slots.default?.());}});
-  app.component('el-dropdown-item',{props:{divided:Boolean},render(){
+  app.component('el-dropdown-item',{render(){
     const children=this.$slots.default?.()||[];
     const node=h('li',this.$attrs,children);
-    items.push({node,divided:this.divided,label:walk(children).filter(n=>typeof n.children==='string').map(n=>n.children).join('').trim()});
+    items.push({node,label:walk(children).filter(n=>typeof n.children==='string').map(n=>n.children).join('').trim()});
     return node;
   }});
-  app.component('el-icon',{render(){return h('i',this.$slots.default?.());}});
-  for(const name of ['ChatLineRound','FolderAdd'])app.component(name,icons[name]);
-  await renderToString(app);return {items,folders};
-}
-
-for(const folderId of ['F',''])test(`toolbar creation menu separates temporary chat from ${folderId ? 'selected-folder actions' : 'root-folder creation'} without duplicates`,async t=>{
-  const x=harness(t);x.s.selectedFolderId.value=folderId;
-  const {items,folders}=await renderCreationMenu(x);
-  assert.deepEqual(items.map(i=>i.label),folderId?['新建会话 · 目录 F','新建目录 · 目录 F','新建临时会话']:['新建根级目录','新建临时会话']);
-  assert.deepEqual(items.map(i=>i.divided),folderId?[false,false,true]:[false,true]);
-  await items.at(-1).node.props.onClick();
-  assert.deepEqual(x.events.at(-1),['new-conversation','']);
-  assert.equal(x.s.selectedFolderId.value,folderId,'creation uses the existing parent handler rather than changing selection ahead of draft confirmation');
-  if(folderId){await items[0].node.props.onClick();assert.deepEqual(x.events.at(-1),['new-conversation','F']);}
-  await items.at(-2).node.props.onClick();assert.deepEqual(folders,[folderId]);
+  for(const name of ['SquarePen','MessageSquareText','FolderPlus'])app.component(name,{render:()=>h('svg')});
+  await renderToString(app);
+  assert.equal(templateNodes.filter(n=>n.tag==='el-dropdown-menu').length,0);
+  assert.deepEqual(items.map(i=>i.label),[folderId?'新建目录 · 目录 F':'新建根级目录','新建临时会话']);
+  walk([group]).find(n=>classes(n,'sidebar-new-session')).props.onClick();
+  items[0].node.props.onClick();items[1].node.props.onClick();
+  assert.deepEqual(calls,[folderId,'']);assert.deepEqual(folders,[folderId]);
+  assert.equal(x.s.selectedFolderId.value,folderId);
 });
 
 for(const phone of [true,false])test(`${phone?'phone':'desktop'} recent group conversations stay flat even when their directory branch is expanded`,async t=>{
@@ -236,7 +235,7 @@ test('outstanding work, counts and read-all remain accessible in both views',asy
   assert.equal(x.s.sidebarView.value,'recent');assert.equal(x.s.query.value,'');assert.equal(x.s.recentLabel(conversation('fail',{activityState:'failed'})),'失败');
 });
 
-for(const phone of [true,false]) for(const mode of ['recent','folders']) test(`${phone?'phone':'desktop'} ${mode} keeps all counts visible and shows read-all only with unread conversations`,async t=>{
+for(const phone of [true,false]) for(const mode of ['recent','folders']) test(`${phone?'phone':'desktop'} ${mode} hides empty states and shows read-all only with unread conversations`,async t=>{
   const x=harness(t,{phone});await x.s.switchSidebarView(mode);
   const states=[
     [[],[0,0,0]],
@@ -249,7 +248,9 @@ for(const phone of [true,false]) for(const mode of ['recent','folders']) test(`$
   ];
   for(const [items,counts] of states){
     x.s.activityItems.value=items;x.s.pendingRows.value=pendingConversationRows({activityItems:items});await settle();const view=await x.render();
-    const activity=view.nodes.find(n=>classes(n,'sidebar-activity'));assert.ok(activity,'status row stays mounted even when idle');
+    const activity=view.nodes.find(n=>classes(n,'sidebar-activity'));assert.ok(activity);
+    assert.equal(Boolean(activity.dirs[0].value),counts.some(Boolean),'idle state takes no space');
+    assert.deepEqual(walk([activity]).filter(n=>classes(n,'activity-cell')).map(n=>classes(n,'is-empty')),counts.map(n=>!n));
     assert.deepEqual(walk([activity]).filter(n=>classes(n,'activity-cell')).map(n=>['recent-waiting-count','sidebar-unread-cell','sidebar-running-count'].find(name=>classes(n,name))),['recent-waiting-count','sidebar-unread-cell','sidebar-running-count'],'three cells in a fixed order; none is set apart');
     const readAllHost=walk([activity]).find(n=>classes(n,'sidebar-unread-cell'));
     assert.equal(walk([readAllHost]).some(n=>classes(n,'recent-read-all')),Boolean(counts[1]),'read-all lives inside the unread cell');
@@ -302,13 +303,14 @@ for(const phone of [true,false]) for(const mode of ['recent','folders']) test(`$
   assert.ok(!(await x.render()).nodes.some(n=>classes(n,'recent-read-all')));
 });
 
-test('status geometry keeps breakpoint heights and splits the row into three equal cells',()=>{
-  const css=postcss.parse(descriptor.styles[0].content),heights=[];
-  css.walkRules('.sidebar-activity',r=>r.walkDecls('height',d=>heights.push([r.parent.type==='root'?'base':r.parent.params,d.value])));
-  assert.deepEqual(heights,[['base','27px'],['(max-width:760px), (hover:none) and (pointer:coarse)','44px']]);
+test('activity fits under the tabs without empty counters or a fixed footer',()=>{
+  const css=postcss.parse(descriptor.styles[0].content);
   const decls=selector=>{const out={};css.walkRules(r=>{if(r.parent.type==='root'&&r.selector.split(',').map(s=>s.trim()).includes(selector))r.walkDecls(d=>{out[d.prop]=d.value;});});return out;};
-  assert.equal(decls('.sidebar-activity').display,'grid');
-  assert.equal(decls('.sidebar-activity')['grid-template-columns'],'repeat(3, minmax(0, 1fr))');
+  assert.equal(decls('.sidebar-activity').display,'flex');
+  assert.equal(decls('.sidebar-activity').order,undefined);
+  assert.equal(decls('.activity-cell.is-empty').display,'none');
+  assert.equal(decls('.sidebar-activity')['flex-wrap'],'wrap');
+  assert.ok(classNode('sidebar-activity').loc.end.offset<classNode('sidebar-panel').loc.start.offset);
   const cell=decls('.activity-cell');
   assert.equal(cell['justify-content'],'center');assert.equal(cell['white-space'],'nowrap');assert.equal(cell['font-variant-numeric'],'tabular-nums');
   assert.ok(Object.keys(decls('.activity-cell:hover')).includes('background'),'every cell has the same hover surface');
@@ -342,6 +344,56 @@ test('recent menu locate still reveals its conversation in folders without openi
   assert.ok(x.scrolled.includes('[data-tree-id="c"]'));assert.deepEqual(selected(await x.render()),['c']);assert.equal(x.s.locatingConversation.value,false);
 });
 
+test('the title targets a missing chat by exact UUID, without revealing a folder until Locate is chosen',async t=>{
+  const x=harness(t), menu=()=>x.run('titleMenu.value');
+  x.props.activeConversationUuid='outside';
+  assert.equal(await menu().prepare('outside'),true);
+  assert.deepEqual(x.requests,[['locate','outside']]);
+  assert.equal(x.s.sidebarView.value,'recent');assert.equal(x.s.selectedFolderId.value,'chosen');
+  await menu().run('conversation-properties','outside',false);
+  assert.equal(x.events.find(e=>e[0]==='conversation-properties')[1].conversationUuid,'outside');
+  assert.ok(!x.events.some(e=>e[0]==='show-sidebar'));
+  await menu().run('locate','outside',false);
+  assert.ok(x.events.some(e=>e[0]==='show-sidebar'));assert.equal(x.s.sidebarView.value,'folders');
+  assert.ok(x.scrolled.includes('[data-tree-id="outside"]'));
+  assert.equal(x.s.menu.value.open,false,'the sidebar context menu is independent');
+});
+
+test('an immediate second title action uses the moved folder even while the recent alias awaits its status packet',t=>{
+  const x=harness(t);
+  x.ctx.initial=conversation('c');
+  x.ctx.moved=conversation('c',{folderId:'G',parentId:'G',path:'目录 G'});
+  x.run('applyStatus({items:[],recentItems:[initial]});applyMoveOrganization(initial,"G",{item:moved,folderPath:["G"]})');
+  assert.equal(x.run('titleMenu.value.row.folderId'),'G');
+  assert.equal(x.run('titleMenu.value.row.path'),'目录 G');
+  assert.equal(x.s.recentItems.value[0].lastInteractionAtMs,1000);
+});
+
+test('the title ignores stale lookups and stale actions, and uses both live and tree restrictions',async t=>{
+  const x=harness(t), menu=()=>x.run('titleMenu.value');
+  x.props.activeConversationUuid='outside';
+  const pending=menu().prepare('outside');x.props.activeConversationUuid='c';
+  assert.equal(await pending,false);
+  assert.equal(x.run('knownConversationRows().some(row=>row.conversationUuid==="outside")'),false);
+  await menu().run('delete-conversation','outside',false);
+  for (const action of ['duplicate','generate-title','refresh-prompt','delete-conversation']) {
+    assert.equal(menu().disabled(action,menu().row,true),true);
+    assert.equal(menu().disabled(action,conversation('c',{running:true})),true);
+  }
+  await menu().run('delete-conversation','c',true);
+  assert.ok(!x.events.some(e=>e[0]==='delete-conversation'));
+  assert.equal(menu().disabled('generate-title',conversation('c',{lastInteractionAtMs:0})),true);
+  x.s.titleGenerating.value=new Set(['c']);assert.equal(menu().generating,true);
+  assert.equal(menu().disabled('generate-title',menu().row),true);
+  assert.equal(menu().disabled('move',conversation('c',{assistant:true})),true);
+  x.props.draftConversation=conversation('local:new',{local:true});x.props.activeConversationUuid='local:new';
+  assert.equal(await menu().prepare('local:new'),true);assert.deepEqual(x.requests,[['locate','outside']]);
+  for (const action of ['pin','rename','duplicate','generate-title','refresh-prompt','move','view-resources','archive']) assert.equal(menu().disabled(action,menu().row),true,action);
+  for (const action of ['conversation-properties','locate','delete-conversation']) assert.equal(menu().disabled(action,menu().row),false,action);
+  await menu().run('delete-conversation','local:new',false);
+  assert.equal(x.events.find(e=>e[0]==='delete-conversation')[1].conversationUuid,'local:new');
+});
+
 test('a new local draft is revealed in the real directory rather than disappearing from recents',async t=>{
   const x=harness(t);x.props.draftConversation=conversation('local:new',{local:true});x.props.activeConversationUuid='local:new';await settle();
   await x.s.revealDraft('F');assert.equal(x.s.sidebarView.value,'folders');assert.equal(x.s.selectedFolderId.value,'F');
@@ -369,7 +421,7 @@ test('compiled navigation keeps one scroller, fixed controls, shared theme token
   css.walkRules('.tree-list',r=>r.walkDecls('overflow',d=>overflow=d.value));assert.equal(overflow,'auto');
   css.walkRules('.sidebar-panel',r=>{r.walkDecls('min-height',d=>minHeight=d.value);r.walkDecls('flex',d=>flex=d.value);});assert.equal(minHeight,'0');assert.equal(flex,'1');
   const touch=[];css.walkAtRules('media',r=>{if(r.params.includes('max-width:760px'))r.walkRules(rule=>{if(rule.selector.includes('.sidebar-tabs button'))rule.walkDecls('min-height',d=>touch.push(d.value));});});assert.ok(touch.includes('44px'));
-  assert.match(descriptor.styles[0].content,/\.sidebar-tabs button\[aria-selected="true"\].*var\(--ob-surface-raised\)/);
+  assert.match(descriptor.styles[0].content,/\.sidebar-tabs button\[aria-selected="true"\].*var\(--ob-chat-selected\)/);
 });
 
 test('collapsed directories summarize running and unread descendants; expanding, local reads and moves update them',async t=>{

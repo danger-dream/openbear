@@ -1,12 +1,14 @@
 """HTTP API for hierarchical Markdown knowledge-base notes, assets, and Markdown import."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import io
+import uuid
 import zipfile
 from urllib.parse import quote
 
 from app.kb_notes import KBNoteError, KBNotesDAO, import_from_markdown_or_zip
-from app.kb_notes.dao import MAX_ASSET_BYTES
 from app.kb_notes.markdown_import import MAX_ZIP_TOTAL_BYTES as _MAX_IMPORT_BYTES
 from app.web_console.core import *
 
@@ -304,44 +306,64 @@ class WebAdminKBNotesMixin:
     async def handle_api_kb_note_asset_upload(self, request: web.Request) -> web.Response:
         session: WebSession = request[_WEB_SESSION_KEY]
         if not (request.content_type or "").lower().startswith("multipart/"):
-            return web.json_response({"ok": False, "error": "multipart_required", "message": "请使用 multipart/form-data 上传图片"}, status=400)
+            return web.json_response({"ok": False, "error": "multipart_required", "message": "请使用 multipart/form-data 上传文件"}, status=400)
+        dao = self._kb_notes()
         reader = await request.multipart()
-        file_bytes = b""
-        filename = "image.png"
+        filename = "file"
         mime_type = ""
         note_uuid = ""
-        while True:
-            part = await reader.next()
-            if part is None:
-                break
-            if part.name == "noteUuid":
-                note_uuid = (await part.text()).strip()
-            elif part.name == "file":
-                filename = part.filename or "image.png"
-                mime_type = part.headers.get("Content-Type", "")
-                chunks = bytearray()
-                while True:
-                    chunk = await part.read_chunk(65536)
-                    if not chunk:
-                        break
-                    chunks.extend(chunk)
-                    if len(chunks) > MAX_ASSET_BYTES:
-                        return web.json_response(
-                            {"ok": False, "error": "asset_too_large", "message": f"单张图片不能超过 {MAX_ASSET_BYTES // (1024 * 1024)} MiB"},
-                            status=413,
-                        )
-                file_bytes = bytes(chunks)
-
+        tmp_path: Path | None = None
+        size_bytes = 0
+        head_buf = bytearray()
+        hasher = hashlib.sha256()
         try:
-            stored = await self._kb_notes().store_asset(
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "noteUuid":
+                    note_uuid = (await part.text()).strip()
+                elif part.name == "file":
+                    filename = part.filename or "file"
+                    mime_type = part.headers.get("Content-Type", "")
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+                    tmp_dir = dao.asset_root / "blobs" / ".tmp"
+                    tmp_dir.mkdir(parents=True, exist_ok=True)
+                    tmp_path = tmp_dir / f"upload-{uuid.uuid4().hex}.tmp"
+                    size_bytes = 0
+                    head_buf.clear()
+                    hasher = hashlib.sha256()
+                    with tmp_path.open("wb") as fp:
+                        while True:
+                            chunk = await part.read_chunk(262144)
+                            if not chunk:
+                                break
+                            if len(head_buf) < 2048:
+                                head_buf.extend(chunk[: 2048 - len(head_buf)])
+                            hasher.update(chunk)
+                            size_bytes += len(chunk)
+                            await asyncio.to_thread(fp.write, chunk)
+
+            if tmp_path is None or size_bytes <= 0:
+                return web.json_response({"ok": False, "error": "empty_asset", "message": "上传文件内容为空"}, status=400)
+
+            stored = await dao.store_asset_from_file(
                 session.chat_id,
-                data=file_bytes,
+                temp_path=tmp_path,
+                size_bytes=size_bytes,
+                sha256_hex=hasher.hexdigest(),
+                head_bytes=bytes(head_buf),
                 filename=filename,
                 mime_type=mime_type,
                 note_uuid=note_uuid,
             )
+            tmp_path = None
         except KBNoteError as exc:
             return self._kb_note_error_response(exc)
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
         return web.json_response({"ok": True, "asset": stored})
 
     async def handle_api_kb_note_asset_get(self, request: web.Request) -> web.StreamResponse:
@@ -352,13 +374,24 @@ class WebAdminKBNotesMixin:
         except KBNoteError as exc:
             return self._kb_note_error_response(exc)
 
+        force_download = str(request.query.get("download") or "").lower() in {"1", "true", "yes"}
+        is_image = bool(asset.get("isImage"))
+        content_type = str(asset["mimeType"] or "application/octet-stream")
         headers = {
             "Cache-Control": "private, max-age=31536000, immutable",
             "X-Content-Type-Options": "nosniff",
         }
-        if asset["mimeType"] == "image/svg+xml":
+        if not is_image or force_download:
+            raw_name = str(asset.get("filename") or "file").replace("\r", "").replace("\n", "").replace('"', "_")
+            ascii_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", raw_name).strip("._-") or "file"
+            encoded = quote(raw_name, safe="")
+            headers["Content-Disposition"] = f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
+            headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+            if content_type.lower() in {"text/html", "application/xhtml+xml", "image/svg+xml"}:
+                content_type = "application/octet-stream"
+        elif content_type == "image/svg+xml":
             headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-        return web.FileResponse(path=asset["path"], headers={**headers, "Content-Type": asset["mimeType"]})
+        return web.FileResponse(path=asset["path"], headers={**headers, "Content-Type": content_type})
 
     async def handle_api_kb_notes_files_import(self, request: web.Request) -> web.Response:
         session: WebSession = request[_WEB_SESSION_KEY]

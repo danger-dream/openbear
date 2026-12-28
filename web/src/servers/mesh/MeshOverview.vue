@@ -438,7 +438,7 @@ onBeforeUnmount(() => observer?.disconnect());
       <input v-model="search" class="m3-float m3-search" list="m3-names" placeholder="找节点，回车定位" aria-label="找节点" @keydown.enter.prevent="find" @change="find" />
       <datalist id="m3-names"><option v-for="m in live" :key="m.serverId" :value="m.name" /></datalist>
       <div class="m3-ctl">
-        <el-button class="m3-float" @click="emit('join')">＋ 加入服务器</el-button>
+        <el-button class="m3-float" @click="emit('join')"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />加入服务器</el-button>
         <el-button class="m3-float" @click="toggleAll">{{ allOpen ? '全部收起' : '全部展开' }}</el-button>
         <el-button v-if="!phone" class="m3-float" title="把拖开的分组放回原位" @click="arrange">自动排列</el-button>
       </div>
@@ -446,9 +446,9 @@ onBeforeUnmount(() => observer?.disconnect());
     <div class="m3-pathbar m3-float">
       <span class="m3-faint">路线</span>
       <MeshNodeSelect v-model="route.from" :options="routeOptions" placeholder="从…" aria-label="起点" width="170px" />
-      <button type="button" class="ix-icon-button" title="交换起点和终点" aria-label="交换起点和终点" @click="swap"><ArrowLeftRight :size="14" /></button>
+      <button type="button" class="ix-icon-button" title="交换起点和终点" aria-label="交换起点和终点" @click="swap"><ArrowLeftRight class="ob-action-icon" aria-hidden="true" /></button>
       <MeshNodeSelect v-model="route.to" :options="routeOptions" placeholder="到…" aria-label="终点" width="170px" />
-      <button v-if="route.from || route.to" type="button" class="ix-icon-button" aria-label="清除路线" @click="clearPath"><X :size="14" /></button>
+      <button v-if="route.from || route.to" type="button" class="ix-icon-button" aria-label="清除路线" @click="clearPath"><X class="ob-action-icon" aria-hidden="true" /></button>
     </div>
     <p v-if="linking" class="m3-pill m3-float" role="status">连接：已选 <b>{{ nm(linking) }}</b>，再点另一个节点<button type="button" class="ix-text-button" @click="linking = ''">取消</button></p>
     <p v-else-if="route.picking" class="m3-pill m3-float" role="status">路线：从 <b>{{ nm(route.from) }}</b> 出发，点终点那个节点<button type="button" class="ix-text-button" @click="clearPath">取消</button></p>
@@ -459,7 +459,7 @@ onBeforeUnmount(() => observer?.disconnect());
       </div>
       <section v-if="focusInfo" class="m3-float m3-fcard" :aria-label="focusInfo.name">
         <h3><span class="pb-dot" :data-tone="focusInfo.tone" aria-hidden="true"></span><span v-if="focusInfo.flag" class="sv-flag" aria-hidden="true">{{ focusInfo.flag }}</span><span class="m3-ellipsis">{{ focusInfo.name }}</span>
-          <span class="ob-grow" /><button type="button" class="ix-icon-button" aria-label="关闭" @click="focusId = ''"><X :size="14" /></button></h3>
+          <span class="ob-grow" /><button type="button" class="ix-icon-button" aria-label="关闭" @click="focusId = ''"><X class="ob-action-icon" aria-hidden="true" /></button></h3>
         <p class="m3-faint">{{ focusInfo.region }} · {{ focusInfo.role }} · <span class="mono">{{ focusInfo.address }}</span></p>
         <p v-if="focusInfo.funcs.length" class="m3-tags"><span v-for="[k, t] in focusInfo.funcs" :key="k" class="pb-tag is-plain">{{ t }}</span></p>
         <p class="m3-faint">{{ focusInfo.state }}</p>
@@ -500,10 +500,10 @@ onBeforeUnmount(() => observer?.disconnect());
     </div>
     <div class="m3-br">
       <div class="m3-float m3-zoom">
-        <button type="button" class="ix-icon-button" aria-label="放大" @click="zoomAt(1.25)"><Plus :size="15" /></button>
+        <button type="button" class="ix-icon-button" aria-label="放大" @click="zoomAt(1.25)"><Plus class="ob-action-icon" aria-hidden="true" /></button>
         <span class="m3-z">{{ Math.round(view.z * 100) }}%</span>
-        <button type="button" class="ix-icon-button" aria-label="缩小" @click="zoomAt(0.8)"><Minus :size="15" /></button>
-        <button type="button" class="ix-icon-button" aria-label="适应画面" @click="fit"><Maximize :size="14" /></button>
+        <button type="button" class="ix-icon-button" aria-label="缩小" @click="zoomAt(0.8)"><Minus class="ob-action-icon" aria-hidden="true" /></button>
+        <button type="button" class="ix-icon-button" aria-label="适应画面" @click="fit"><Maximize class="ob-action-icon" aria-hidden="true" /></button>
       </div>
       <div v-if="!phone" class="m3-float m3-mini">
         <svg viewBox="0 0 196 116" aria-label="小地图" @click="miniClick">

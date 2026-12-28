@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>OpenBearDesktop</string>
+    <key>CFBundleIdentifier</key><string>de.openbear.node.display</string>
+    <key>CFBundleName</key><string>OpenBear Desktop</string>
+    <key>CFBundleDisplayName</key><string>OpenBear Desktop</string>
+    <key>CFBundleIconFile</key><string>OpenBear.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSScreenCaptureUsageDescription</key><string>在已授权的 OpenBear 远程桌面会话中共享显示器画面。</string>
+    <key>NSAudioCaptureUsageDescription</key><string>仅在开启系统声音时传输 Mac 播放的声音。</string>
+    <key>NSAccessibilityUsageDescription</key><string>仅在开启远程控制时向当前登录会话发送键盘和鼠标操作。</string>
+</dict>
+</plist>

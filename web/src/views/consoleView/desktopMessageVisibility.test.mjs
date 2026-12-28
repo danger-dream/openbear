@@ -30,14 +30,16 @@ test('desktop message menu and checkboxes are docked beside the first line, not 
   const file = 'MessageVisibilityAction.vue';
   for (const selector of ['.message-visibility-action.placement-gutter', '.message-visibility-action.placement-footer.is-selecting']) {
     const value = css(file, selector);
-    assert.equal(value.position, 'absolute'); assert.equal(value.top, '0'); assert.equal(value.left, '-30px');
+    assert.equal(value.position, 'absolute'); assert.equal(value.top, '0'); assert.equal(value.left, 'calc(-30px - var(--work-indent, 0px))');
   }
   assert.equal(css(file, '.message-visibility-action').opacity, '0');
   assert.equal(css(file, '.message-visibility-action.is-open').opacity, '1');
-  assert.equal(css(file, '.message-visibility-action:focus-within').opacity, '1');
+  assert.equal(css(file, '.message-visibility-action:has(:focus-visible)').opacity, '1');
+  assert.equal(css(file, '.message-visibility-action:focus-within').opacity, undefined);
+  assert.equal(css('TurnList.vue', '.visibility-hover-surface:focus-within :deep(.message-visibility-action)').opacity, undefined);
   assert.equal(css(file, '.message-visibility-action', 390).opacity, undefined);
   assert.equal(css(file, '.visibility-more', 390).height, '44px');
-  assert.equal(css('TurnList.vue', '.visibility-hover-surface::before').width, '32px', 'pointer can cross the gap to the outside menu');
+  assert.equal(css('TurnList.vue', '.visibility-hover-surface::before').width, 'calc(32px + var(--work-indent, 0px))', 'pointer can cross the gap to the outside menu');
   assert.match(descriptors['TurnList.vue'].template.content, /:target="entry.event" desktop-placement="gutter"/);
   const compiled = compileStyle({source: descriptors['TurnList.vue'].styles[0].content, filename: 'TurnList.vue', id: 'data-v-test', scoped: true});
   assert.deepEqual(compiled.errors, []);
@@ -60,7 +62,7 @@ test('desktop selection uses a custom round check and gutter marker without pain
   assert.match(descriptors['TurnList.vue'].template.content, /:target="entry.event" desktop-placement="gutter" :turn="turn"/);
 });
 
-test('desktop batch bar is compact and removed from flex sizing; restore entry leaves the header', () => {
+test('desktop batch bar is compact and removed from flex sizing; restore is in the header tools disclosure', () => {
   const bar = css('MessageVisibilityBar.vue', '.message-visibility-bar');
   assert.equal(bar.position, 'absolute'); assert.equal(bar.width, 'max-content'); assert.equal(bar.left, '50%');
   assert.equal(bar.bottom, 'calc(var(--console-composer-height, 135px) + 14px)');
@@ -68,7 +70,8 @@ test('desktop batch bar is compact and removed from flex sizing; restore entry l
   const template = descriptors['ConsoleView.vue'].template.content;
   const controls = template.slice(template.indexOf('<aside class="console-controls"'), template.indexOf('</aside>'));
   assert.match(controls, /hidden-content-toggle/);
-  assert.equal(css('ConsoleView.vue', '.hidden-content-toggle').position, 'fixed');
+  assert.match(controls, /class="conversation-more-panel"[\s\S]*hidden-content-toggle/);
+  assert.equal(css('ConsoleView.vue', '.hidden-content-toggle').position, 'relative');
   assert.equal(css('ConsoleView.vue', '.console-controls', 390).display, 'none');
 });
 

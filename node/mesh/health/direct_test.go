@@ -22,6 +22,13 @@ type sentMessage struct {
 	path Path
 }
 
+// read is s as its receiver reads it: a compact message leaves out the
+// network and ends, which only the receiver knows.
+func (s sentMessage) read() message {
+	v, _ := decode(s.raw, "", "", s.peer)
+	return v
+}
+
 type primeCall struct {
 	at    time.Time
 	addrs []netip.AddrPort
@@ -79,9 +86,7 @@ func (b *offerBackend) SendTest(target netip.AddrPort, _ [8]byte, _ byte) error 
 func (b *offerBackend) types() []string {
 	var out []string
 	for _, s := range b.sent {
-		var v message
-		json.Unmarshal(s.raw, &v)
-		out = append(out, s.peer+":"+v.Type)
+		out = append(out, s.peer+":"+s.read().Type)
 	}
 	return out
 }
@@ -217,8 +222,7 @@ func TestRelayForwardsRelayOffers(t *testing.T) {
 	if !slices.Equal(b.types(), []string{"S2:offer", "S2:punch"}) {
 		t.Fatalf("sent %v, want the offer and the punch state to S2", b.types())
 	}
-	var v message
-	json.Unmarshal(b.sent[1].raw, &v)
+	v := b.sent[1].read()
 	if v.Punch.Hops != 1 || !v.Punch.Opened {
 		t.Fatalf("forwarded %+v", v.Punch)
 	}
@@ -255,8 +259,7 @@ func TestSiteRelayAnswersAMembersEntryOffer(t *testing.T) {
 	if !slices.Equal(b.types(), []string{"SG:offer"}) {
 		t.Fatalf("sent %v, want the answer through SG", b.types())
 	}
-	var v message
-	json.Unmarshal(b.sent[0].raw, &v)
+	v := b.sent[0].read()
 	if v.Offer.To != "M" || !slices.Contains(v.Offer.Candidates, "lan:10.20.20.7:51820") || v.Offer.Ack != "s/1" {
 		t.Fatalf("answer %+v", v.Offer)
 	}
@@ -330,8 +333,8 @@ func (p *pair) step(d time.Duration) {
 			sent := b.sent
 			b.sent = nil
 			for _, s := range sent {
-				var v message
-				if json.Unmarshal(s.raw, &v) != nil {
+				v, err := decode(s.raw, p.m[from].cfg.Network, from, s.peer)
+				if err != nil {
 					continue
 				}
 				var to string
@@ -1334,8 +1337,7 @@ func TestTrialPingsLeaveTheLinkAlone(t *testing.T) {
 		r.Path = path
 		m.receive(r)
 		for _, s := range b.sent {
-			var v message
-			json.Unmarshal(s.raw, &v)
+			v := s.read()
 			if v.Type == "pong" && s.path == path && v.Token == token {
 				return true
 			}

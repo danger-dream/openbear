@@ -455,7 +455,7 @@ func (e *engine) status() Status {
 	local := e.bind.localAddrs()
 	s := Status{Iface: e.name, TLSCertificate: e.bind.certificate(), Peers: []PeerStatus{}}
 	if u := e.cfg.underlay; u.limit > 0 {
-		s.OwnMTU = &OwnMTUStatus{Iface: u.iface, IfaceMTU: u.mtu, MTU: e.cfg.ownMTU() - e2eOverhead}
+		s.OwnMTU = &OwnMTUStatus{Iface: u.iface, IfaceMTU: u.mtu, MTU: e.cfg.ownMTU() - e2eOverhead, Whole: u.limit - e2eOverhead}
 	}
 	s.Resources.Profile = e.resourceStart
 	if e.resourceStart != "" && resourceProfile(e.cfg) != e.resourceStart {

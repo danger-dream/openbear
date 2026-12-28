@@ -86,7 +86,7 @@ func TestSummarizeComputesMedianRTTJitterAndLoss(t *testing.T) {
 }
 
 func TestMeasurePrefersUDPReflectorAndFallsBackToTCP(t *testing.T) {
-	var udpCalls, tcpCalls int
+	var udpCalls, tcpCalls atomic.Int32
 	svc := &Service{
 		Spacing: -1,
 		Now:     func() time.Time { return time.UnixMilli(1700000001000) },
@@ -94,14 +94,14 @@ func TestMeasurePrefersUDPReflectorAndFallsBackToTCP(t *testing.T) {
 			return netip.MustParseAddr("127.0.0.1"), nil
 		},
 		ProbeUDP: func(ctx context.Context, addr netip.AddrPort, count int, timeout time.Duration) ([]time.Duration, string) {
-			udpCalls++
+			udpCalls.Add(1)
 			if addr.Port() == 51999 {
 				return []time.Duration{20 * time.Millisecond, 21 * time.Millisecond, 19 * time.Millisecond, 20 * time.Millisecond, 22 * time.Millisecond}, transport.ProbeOK
 			}
 			return nil, transport.ProbeTimeout
 		},
 		ProbeTCP: func(ctx context.Context, addr string, timeout time.Duration) (time.Duration, string) {
-			tcpCalls++
+			tcpCalls.Add(1)
 			return 35 * time.Millisecond, transport.ProbeOK
 		},
 	}
@@ -123,8 +123,8 @@ func TestMeasurePrefersUDPReflectorAndFallsBackToTCP(t *testing.T) {
 	if got[2].Method != MethodTCP || got[2].RTTMs == nil || *got[2].RTTMs != 35.0 {
 		t.Fatalf("expected fallback to TCP when UDP times out, got %+v", got[2])
 	}
-	if udpCalls != 2 || tcpCalls != 10 {
-		t.Fatalf("expected 2 UDP calls and 10 TCP calls, got %d and %d", udpCalls, tcpCalls)
+	if udpCalls.Load() != 2 || tcpCalls.Load() != 10 {
+		t.Fatalf("expected 2 UDP calls and 10 TCP calls, got %d and %d", udpCalls.Load(), tcpCalls.Load())
 	}
 }
 

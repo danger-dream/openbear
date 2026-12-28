@@ -25,3 +25,15 @@ func StatusPath(dir string) string {
 	}
 	return filepath.Join(dir, "status.json")
 }
+
+// FlowsPath is where the data plane keeps the active flow table across restarts
+// and crashes: dir itself, or the RAM disk on OpenWrt to avoid flash wear.
+func FlowsPath(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if OpenWrt() {
+		return filepath.Join(runDir, "flows.bin")
+	}
+	return filepath.Join(dir, "flows.bin")
+}

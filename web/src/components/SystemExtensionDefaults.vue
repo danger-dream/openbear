@@ -54,7 +54,7 @@ onMounted(load);
 		<template v-else-if="state">
 			<ul class="system-extensions__list">
 				<li v-for="item in items" :key="item.key" class="system-extensions__row">
-					<div class="system-extensions__text"><span>{{ item.label }}</span><small :title="item.hint">{{ item.hint }}</small></div>
+					<div class="system-extensions__text"><span>{{ item.label }}</span><small :title="item.hint" tabindex="0">{{ item.hint }}</small></div>
 					<span class="system-extensions__tokens" :title="`开启后每次请求约多 ${item.tokens} token`">≈{{ fmtTokens(item.tokens) }}</span>
 					<el-switch :model-value="item.enabled" :loading="saving === item.key" :disabled="busy" :aria-label="`${item.label}扩展`" @update:model-value="toggle(item, $event)"/>
 				</li>
@@ -73,31 +73,33 @@ onMounted(load);
 </template>
 
 <style>
-.system-extensions { overflow: hidden; margin: 0 0 14px; border: 1px solid var(--ob-border); border-radius: 12px; background: var(--ob-surface); }
-.system-extensions__heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--ob-border); background: var(--ob-hover); }
-.system-extensions__heading h3 { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ob-text-strong); font-size: 13px; font-weight: 600; }
+.system-extensions { overflow: hidden; margin: 0 0 36px; border: 1px solid var(--ob-border-soft); border-radius: 16px; background: var(--ob-sidebar); }
+.system-extensions__heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 16px 20px 0; }
+.system-extensions__heading h3 { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ob-text-strong); font-size: 16px; font-weight: 600; }
 .system-extensions__state { flex-shrink: 0; padding: 3px 8px; border: 1px solid var(--ob-border); border-radius: 4px; color: var(--ob-text-subtle); background: var(--ob-surface-soft); font-size: 11px; line-height: 1.4; }
-.system-extensions__desc { margin: 0; padding: 12px 16px 6px; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
-.system-extensions__list { margin: 0; padding: 0 8px; list-style: none; }
+.system-extensions__desc { margin: 0; padding: 12px 20px 6px; color: var(--ob-text-subtle); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.system-extensions__list { margin: 0; padding: 0 12px; list-style: none; }
 .system-extensions__row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 7px 8px; border-radius: 8px; }
 .system-extensions__list .system-extensions__row:hover { background: var(--ob-hover); }
 .system-extensions__text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-.system-extensions__text > span { color: var(--ob-text); font-size: 13px; line-height: 1.5; }
-.system-extensions__text small { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.45; }
+.system-extensions__text > span { color: var(--ob-text); font-size: 14px; line-height: 1.5; }
+.system-extensions__text small { overflow-wrap: anywhere; color: var(--ob-text-subtle); font-size: 12px; line-height: 1.45; }
+.system-extensions__list small:not(:focus) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.system-extensions__list small:focus-visible { outline: 2px solid var(--ob-focus); border-radius: 4px; }
 .system-extensions__tokens { flex: none; color: var(--ob-text-subtle); font-size: 12px; font-variant-numeric: tabular-nums; }
 .system-extensions__row .el-switch { flex: none; }
-.system-extensions__auto { margin: 4px 8px 0; padding: 10px 8px 7px; border-top: 1px solid var(--ob-border-soft); border-radius: 0; }
+.system-extensions__auto { margin: 4px 12px 0; padding: 10px 8px 7px; border-top: 1px solid var(--ob-border-soft); border-radius: 0; }
 .system-extensions__empty { padding: 10px 16px 14px; color: var(--ob-text-muted); font-size: 12px; }
 .system-extensions__error { display: flex; align-items: center; gap: 10px; margin: 6px 16px 0; color: var(--ob-danger); font-size: 12px; }
 .system-extensions__error button { border: 0; background: transparent; color: var(--ob-blue); font: inherit; cursor: pointer; }
 .system-extensions__foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--ob-border); background: rgb(var(--ob-surface-soft-rgb) / 0.35); color: var(--ob-text-subtle); font-size: 11px; font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) {
-	.system-extensions__heading { padding: 12px 13px; }
+	.system-extensions { margin-bottom: 24px; }
+	.system-extensions__heading { padding: 14px 14px 0; }
 	.system-extensions__desc { padding: 11px 13px 4px; }
 	.system-extensions__list { padding: 0 5px; }
 	.system-extensions__row { min-height: 52px; }
 	.system-extensions__auto { margin: 4px 5px 0; }
-	.system-extensions__text > span { font-size: 14px; }
 	.system-extensions__foot { padding: 10px 13px 12px; }
 	.system-extensions__error { margin: 6px 13px 0; }
 }

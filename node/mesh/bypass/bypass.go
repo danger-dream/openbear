@@ -107,22 +107,32 @@ func Resolver() *net.Resolver {
 		return net.DefaultResolver
 	}
 	servers := upstreams()
-	// A UDP "connection" opens whether or not the server answers: each dial, the resolver's
-	// retry after a timeout among them, starts at the next server.
+	// A and AAAA consume separate turns. After either times out, simple rotation
+	// can send its retry straight back to the silent server.
 	var turn atomic.Uint32
+	retryAfter := make([]atomic.Int64, len(servers))
 	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		first := int(turn.Add(1) - 1)
+		first := int((turn.Add(1) - 1) % uint32(len(servers)))
+		now := time.Now().UnixNano()
 		var last error
-		for i := range servers {
-			s := servers[(first+i)%len(servers)]
-			c, err := DialContext(ctx, Dialer(2*time.Second), network, net.JoinHostPort(s, "53"))
-			if err == nil {
+		// Preserve round robin among healthy servers. If none can be dialled,
+		// a recently failed server is still better than no attempt.
+		for pass := 0; pass < 2; pass++ {
+			for i := range servers {
+				index := (first + i) % len(servers)
+				if (retryAfter[index].Load() > now) != (pass == 1) {
+					continue
+				}
+				c, err := DialContext(ctx, Dialer(upstreamWait), network, net.JoinHostPort(servers[index], "53"))
+				if err != nil {
+					last = err
+					continue
+				}
 				if u, ok := c.(*net.UDPConn); ok {
-					return upstreamUDP{u}, nil
+					return upstreamUDP{u, &retryAfter[index]}, nil
 				}
 				return c, nil
 			}
-			last = err
 		}
 		return nil, last
 	}}
@@ -133,7 +143,18 @@ func Resolver() *net.Resolver {
 const upstreamWait = 2 * time.Second
 
 // upstreamUDP is a UDP socket to an upstream whose deadlines go no further than upstreamWait.
-type upstreamUDP struct{ *net.UDPConn }
+type upstreamUDP struct {
+	*net.UDPConn
+	retryAfter *atomic.Int64
+}
+
+func (u upstreamUDP) Read(p []byte) (int, error) {
+	n, err := u.UDPConn.Read(p)
+	if err != nil {
+		u.retryAfter.Store(time.Now().Add(upstreamWait).UnixNano())
+	}
+	return n, err
+}
 
 func (u upstreamUDP) SetDeadline(t time.Time) error { return u.UDPConn.SetDeadline(soon(t)) }
 

@@ -162,7 +162,7 @@ defineExpose({busy});
       <div v-if="result" class="dd-note" :data-tone="result[0]" role="status">{{ result[1] }}</div>
 
       <details class="dd-adv" :open="advanced" @toggle="advanced = $event.target.open">
-        <summary><ChevronRight :size="15" class="dd-adv-chev" aria-hidden="true" />高级选项<span class="instance-muted">（API 端点、代理、默认 TTL）</span></summary>
+        <summary><ChevronRight class="ob-action-icon dd-adv-chev" aria-hidden="true" />高级选项<span class="instance-muted">（API 端点、代理、默认 TTL）</span></summary>
         <div class="dd-adv-grid">
           <label class="dd-field dd-full"><span>API 端点</span><input v-model="form.settings.endpoint" v-bind="noAutofill" class="mono" placeholder="默认使用官方地址" autocapitalize="off" /></label>
           <label class="dd-field"><span>代理</span><input v-model="form.settings.proxy" v-bind="noAutofill" class="mono" placeholder="例如 http://127.0.0.1:7890" autocapitalize="off" />

@@ -43,39 +43,31 @@ test('context editor save controls fit desktop, phone, dark and a phone with the
       await page.getByRole('checkbox',{name:'选择 a',exact:true}).check();
       await page.getByRole('button',{name:'删除…',exact:true}).click();
       await page.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
-      if(name==='keyboard')await page.getByRole('button',{name:'操作',exact:true}).click();
-      if(full)assert.equal(await page.getByRole('button',{name:'保存到原会话',exact:true}).isDisabled(),true);
-      await page.getByRole('button',{name:'校验并预览',exact:true}).click();
-      if(name==='keyboard')await page.getByRole('button',{name:'正文',exact:true}).click();
-      await page.locator('.ce-help[role="status"]').filter({hasText:'自动处理 25 组'}).waitFor();
-      if(full)assert.equal(await page.locator('.ce-help[role="status"]').count(),1);
-      if(name==='keyboard')await page.getByRole('button',{name:'操作',exact:true}).click();
-      if(full)assert.equal(await page.getByRole('button',{name:'保存副本',exact:true}).isDisabled(),false);
-      await page.getByRole('button',{name:'保存到原会话',exact:true}).click();
-      const dialog=page.getByRole('dialog',{name:'保存到原会话',exact:true});
-      await dialog.waitFor();if(full)assert.equal(writes.length,0);
-      if(full)assert.match(await dialog.innerText(),/原始聊天和工具执行记录不变/);
-      await page.waitForFunction(()=>document.getAnimations().every(a=>a.playState!=='running'));
-      const bounds=await dialog.boundingBox();assert.ok(bounds.x>=0 && bounds.x+bounds.width<=width+1);
-      if(shots)await page.screenshot({path:`${shots}/${name}-confirm.png`,animations:'disabled'});
-      await dialog.getByRole('button',{name:'保存到原会话',exact:true}).click();
+      if(name==='keyboard'){
+        assert.equal(await page.locator('.ce-compact-toolbar').getByRole('button',{name:'保存',exact:true}).isDisabled(),false);
+        await page.locator('.ce-compact-toolbar').getByRole('button',{name:'保存',exact:true}).click();
+      } else {
+        assert.equal(await page.getByRole('button',{name:'保存副本',exact:true}).count(),0);
+        assert.equal(await page.getByRole('button',{name:'保存',exact:true}).isDisabled(),false);
+        await page.getByRole('button',{name:'保存',exact:true}).click();
+      }
       await page.waitForFunction(()=>window.saved?.conversationUuid==='original');
       if(full){assert.equal(writes[0].body.working.entries.length,1);assert.equal(writes[0].body.revision,0);assert.equal(writes[0].body.snapshotToken,'initial');}
-      if(full)assert.match(await page.locator('.ce-status').innerText(),/已保存到原会话/);
+      if(full)assert.match(await page.locator('.ce-status').innerText(),/已保存到当前会话/);
       if(full)assert.equal(await page.locator('.context-editor').count(),1);
+      if(shots)await page.screenshot({path:`${shots}/${name}-saved.png`,animations:'disabled'});
       const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth);assert.equal(overflow,false);
-      if(width<760)assert.equal(await page.getByRole('textbox',{name:'副本标题',exact:true}).evaluate(el=>getComputedStyle(el).fontSize),'16px');
+      if(width<760 && name!=='keyboard')assert.equal(await page.getByRole('searchbox',{name:'搜索上下文',exact:true}).evaluate(el=>getComputedStyle(el).fontSize),'16px');
       // A server-side conflict leaves the current editor available instead of navigating away.
       if(full){
-        await page.getByRole('button',{name:'校验并预览',exact:true}).click();backend.conflict();
-        await page.getByRole('button',{name:'保存到原会话',exact:true}).click();
-        await page.getByRole('dialog',{name:'保存到原会话',exact:true}).getByRole('button',{name:'保存到原会话',exact:true}).click();
+        await page.getByRole('button',{name:'目录',exact:true}).click();
+        await page.getByRole('checkbox',{name:'选择 u',exact:true}).check();
+        await page.getByRole('button',{name:'删除…',exact:true}).click();
+        await page.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
+        backend.conflict();
+        await page.locator('.ce-compact-toolbar').getByRole('button',{name:'保存',exact:true}).click();
         await page.getByRole('alert').filter({hasText:'409'}).waitFor();
         assert.equal(await page.locator('.context-editor').count(),1);
-        await page.getByRole('textbox',{name:'副本标题',exact:true}).fill('Context copy');
-        await page.getByRole('button',{name:'保存副本',exact:true}).click();
-        await page.waitForFunction(()=>window.created?.conversationUuid==='copy');
-        assert.equal(writes.at(-1).method,'branch');assert.equal(writes.at(-1).body.title,'Context copy');
       }
       // The existing generic Monaco worker does not implement JSON language services.
       const knownWorkerError=/Missing requestHandler or method: (?:findDocumentColors|findDocumentSymbols|getFoldingRanges|resetSchema)/;

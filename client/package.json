@@ -1,0 +1,28 @@
+{
+  "name": "openbear-desktop",
+  "productName": "OpenBear Desktop",
+  "desktopName": "openbear-desktop.desktop",
+  "description": "OpenBear 桌面客户端",
+  "author": "OpenBear <desktop@openbear.invalid>",
+  "version": "0.1.1-dev.1",
+  "private": true,
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "pack": "node scripts/pack.cjs",
+    "test": "node test/surface.cjs && node test/settings.cjs && node test/contracts.cjs && node test/notices.cjs && node test/updates.cjs && node test/installer.cjs && node test/install-win.cjs && node test/install-posix.cjs && node test/desktop-size.cjs && node test/obd-pair.cjs",
+    "prestart": "node scripts/assets.cjs"
+  },
+  "build": {
+    "mac": {"identity": null, "forceCodeSigning": false, "notarize": false},
+    "dmg": {"sign": false},
+    "afterPack": "./scripts/mac-sign.cjs"
+  },
+  "devDependencies": {
+    "@electron/asar": "3.4.1",
+    "@electron/osx-sign": "1.3.3",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "homepage": "https://github.com/danger-dream/openbear"
+}

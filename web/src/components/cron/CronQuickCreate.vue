@@ -2,6 +2,7 @@
 import {computed,nextTick,onBeforeUnmount,ref,watch} from 'vue';
 import {ElMessage,ElMessageBox} from 'element-plus';
 import {Api} from '../../api.js';
+import {mobileSelectOptions} from '../../mobileSelect.js';
 import Field from '../webhooks/WebhookField.vue';
 import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import CronCalendarPopover from './CronCalendarPopover.vue';
@@ -63,10 +64,10 @@ defineExpose({canLeave});
       <div v-if="error" class="cron-alert" role="alert">{{ error }} <el-button v-if="!loaded" link @click="load">重试</el-button></div>
       <template v-if="loaded && !loading">
         <Field v-model="draft.name" label="任务名称" placeholder="例如：每日新闻汇总" :disabled="disabled" :error="errorFor('name')" data-autofocus />
-        <Field v-model="draft.folderId" label="所属目录" filterable :options="folders.map(f=>({value:f.id,label:f.path || f.name}))" :disabled="disabled" :error="errorFor('folderId')" @update:model-value="editor.loadInheritance($event)" />
+        <Field v-model="draft.folderId" label="所属目录" placeholder="请选择所属目录" filterable :options="folders.map(f=>({value:f.id,label:f.path || f.name}))" :disabled="disabled" :error="errorFor('folderId')" @update:model-value="editor.loadInheritance($event)" />
         <el-config-provider :locale="zhCn">
           <Field label="日期范围" v-slot="{id}">
-            <el-date-picker :id="id" v-model="dates" type="daterange" format="YYYY-MM-DD" value-format="YYYY-MM-DD" range-separator="-" popper-class="cron-cal-range-panel" start-placeholder="开始日期" end-placeholder="结束日期" :editable="false" :clearable="false" :disabled="disabled" :disabled-date="disabledDate" class="cron-cal-range-picker" />
+            <el-date-picker :id="id" v-model="dates" type="daterange" format="YYYY-MM-DD" value-format="YYYY-MM-DD" range-separator="-" popper-class="cron-cal-range-panel" :popper-options="mobileSelectOptions()" start-placeholder="开始日期" end-placeholder="结束日期" :editable="false" :clearable="false" :disabled="disabled" :disabled-date="disabledDate" class="cron-cal-range-picker" />
           </Field>
           <div class="cron-cal-time-repeat">
             <Field label="时间" v-slot="{id}"><el-time-picker :id="id" v-model="timeOfDay" format="HH:mm:ss" value-format="HH:mm:ss" :clearable="false" :editable="false" :disabled="disabled" /></Field>

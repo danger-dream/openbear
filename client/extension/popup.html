@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>OpenBear · 标签页分享</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body data-state="idle">
+  <header>
+    <img src="icon.png" width="30" height="30" alt="">
+    <strong>OpenBear</strong>
+    <span id="state" role="status">未读取</span>
+  </header>
+  <section id="shareEntry">
+    <h1>分享一个标签页</h1>
+    <p>在独立窗口预览，随时停止。核对后可复制一张画面给 OpenBear。</p>
+    <button id="share" class="primary">打开分享窗口</button>
+  </section>
+  <main>
+    <h1 id="heading">只摘录当前页文字</h1>
+    <p id="hint">先在页面上选中一段可见正文，再授权预览。请勿选择隐私、凭证或表单内容。</p>
+    <blockquote id="quote" hidden tabindex="0" dir="auto"></blockquote>
+    <p id="error" role="alert" hidden></p>
+  </main>
+  <footer>
+    <button id="stop">取消</button>
+    <button id="read" class="primary">授权读取一次</button>
+    <button id="copy" class="primary" hidden>复制到剪贴板</button>
+  </footer>
+  <p id="note">仅在本机预览 · 不会自动发送</p>
+</body>
+</html>

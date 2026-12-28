@@ -8,7 +8,8 @@ let elapsedTimer = 0;
 function paintElapsed(el) {
 	const state = el?._openbearElapsedState || {};
 	const format = elapsedFormats[state.format] || fmtLiveElapsedMs;
-	el.textContent = state.active && state.startAt ? format(Date.now() - state.startAt) : state.fallback;
+	const text = state.active && state.startAt ? format(Date.now() - state.startAt) : state.fallback;
+	if (el.textContent !== text) el.textContent = text;
 }
 
 function ensureElapsedTicker() {

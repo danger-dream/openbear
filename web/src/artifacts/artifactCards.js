@@ -1,11 +1,9 @@
 import {createVNode, render} from "vue";
-import ArtifactCard from "./ArtifactCard.vue";
-import ArtifactImagePath from "./ArtifactImagePath.vue";
-import {artifactFromUrl} from "./artifactFiles.js";
+import ArtifactRun from "./ArtifactRun.vue";
+import {artifactFromUrl, artifactRecord} from "./artifactFiles.js";
 
 const mountedRoots = new WeakMap();
 const SLOT = "[data-artifact-slot]";
-const IMAGE_PATH_SLOT = "[data-artifact-image-path]";
 
 // Split phrasing ancestors rather than inserting a block inside <p>/<strong>/<h2>.
 // List items and blockquotes remain the card's container, preserving their order.
@@ -21,73 +19,96 @@ function liftCard(slot, target) {
 	}
 }
 
+// Only consume plain separators. A heading, list boundary, live caret or other
+// meaningful markup must stay in the Markdown tree, even without text.
+function separatorBetween(first, next) {
+	if (first.parentNode !== next.parentNode) return null;
+	let text = "";
+	for (let node = first.nextSibling; node && node !== next; node = node.nextSibling) {
+		if (node.nodeType !== 3 && !(node.matches?.("br, p") && !node.querySelector(":not(br)"))) return null;
+		text += node.textContent;
+	}
+	return /^[\s·、，,|｜/／•;；]*$/u.test(text) ? text.trim() : null;
+}
+
 export function prepareArtifactCards(target) {
-	const occurrences = new Map();
-	for (const link of Array.from(target.querySelectorAll("a[href]"))) {
-		// Keep tables, examples, linked images and explicit download links intact.
-		if (link.closest("pre, code, table") || link.querySelector("img") || link.hasAttribute("download")) continue;
-		const identity = artifactFromUrl(link.getAttribute("href"));
-		if (!identity || identity.download) continue;
-		const occurrence = occurrences.get(identity.key) || 0;
-		occurrences.set(identity.key, occurrence + 1);
+	const runs = new Map(), occurrences = new Map();
+	let first;
+	for (const node of target.querySelectorAll("a[href], img[src]")) {
+		const image = node.tagName === "IMG";
+		if (node.closest("pre, code, table") || node.querySelector("img") || node.hasAttribute("download") || (image && node.closest("a"))) continue;
+		const url = node.getAttribute(image ? "src" : "href");
+		const identity = artifactFromUrl(url);
+		if (!identity && !(image && /^https?:\/\//i.test(url))) continue;
+		if (!image && identity.download) continue;
+		const resource = identity?.key || url;
+		const occurrence = occurrences.get(resource) || 0;
+		occurrences.set(resource, occurrence + 1);
+		const key = `${resource}:${occurrence}`;
 		const slot = target.ownerDocument.createElement("div");
 		slot.className = "md-artifact-slot";
-		slot.dataset.artifactSlot = `${identity.key}:${occurrence}`;
-		slot.dataset.artifactHref = identity.contentUrl;
-		slot.dataset.artifactLabel = link.textContent.trim();
-		// Preserve the existing compact layout of emoji + standalone file links.
-		const paragraph = link.closest("p");
-		if (paragraph && !paragraph.querySelector("img") && paragraph.querySelectorAll("a").length === 1) {
+		slot.dataset.artifactSlot = key;
+		const label = (image ? node.getAttribute("alt") || "" : node.textContent).trim();
+		const paragraph = node.closest("p");
+		let standalone = false;
+		if (!image && paragraph && !paragraph.querySelector("img") && paragraph.querySelectorAll("a").length === 1) {
 			const rest = paragraph.cloneNode(true);
 			rest.querySelector("a").remove();
 			for (const caret of rest.querySelectorAll(".md-live-caret")) caret.remove();
-			if (/^[\s\p{Extended_Pictographic}\uFE0F\u200D]*$/u.test(rest.textContent)) {
-				paragraph.replaceWith(slot);
-				continue;
-			}
+			standalone = /^[\s\p{Extended_Pictographic}\uFE0F\u200D]*$/u.test(rest.textContent);
 		}
-		link.replaceWith(slot);
-		liftCard(slot, target);
+		if (standalone) paragraph.replaceWith(slot);
+		else { node.replaceWith(slot); liftCard(slot, target); }
+		const separator = first ? separatorBetween(first, slot) : null;
+		if (separator === null) {
+			first = slot;
+			runs.set(key, []);
+		} else {
+			while (first.nextSibling !== slot) first.nextSibling.remove();
+			slot.remove();
+		}
+		runs.get(first.dataset.artifactSlot).push({key, href: identity?.contentUrl || url, label, separator, image});
 	}
-	const imageOccurrences = new Map();
-	for (const image of Array.from(target.querySelectorAll("img[src]"))) {
-		// Linked images and tables retain their original markup and interactions.
-		if (image.closest("a, pre, code, table")) continue;
-		const identity = artifactFromUrl(image.getAttribute("src"));
-		if (!identity) continue;
-		const occurrence = imageOccurrences.get(identity.key) || 0;
-		imageOccurrences.set(identity.key, occurrence + 1);
-		const slot = target.ownerDocument.createElement("span");
-		slot.dataset.artifactImagePath = `${identity.key}:${occurrence}`;
-		slot.dataset.artifactHref = identity.contentUrl;
-		slot.dataset.artifactLabel = (image.getAttribute("alt") || "").trim();
-		image.after(slot);
-	}
+	return runs;
 }
 
 export function indexArtifactCards(root, keys) {
 	for (const slot of root.querySelectorAll(SLOT)) keys.set(slot, `artifact:${slot.dataset.artifactSlot}`);
-	for (const slot of root.querySelectorAll(IMAGE_PATH_SLOT)) keys.set(slot, `artifact-image:${slot.dataset.artifactImagePath}`);
 }
-export function isArtifactSlot(node) { return node.nodeType === 1 && (node.hasAttribute("data-artifact-slot") || node.hasAttribute("data-artifact-image-path")); }
+export function isArtifactSlot(node) { return node.nodeType === 1 && node.hasAttribute("data-artifact-slot"); }
 
-export function syncArtifactCards(root, appContext) {
+export function syncArtifactCards(root, appContext, runs) {
 	const mounted = mountedRoots.get(root) || new Map();
-	const slots = new Set(root.querySelectorAll(`${SLOT}, ${IMAGE_PATH_SLOT}`));
+	const slots = new Set(root.querySelectorAll(SLOT));
 	for (const slot of mounted.keys()) if (!slots.has(slot)) { render(null, slot); mounted.delete(slot); }
 	for (const slot of slots) {
-		const href = slot.dataset.artifactHref, label = slot.dataset.artifactLabel;
-		const image = slot.hasAttribute("data-artifact-image-path");
-		const previous = mounted.get(slot);
-		if (previous?.href === href && previous?.label === label && previous?.image === image) continue;
-		const vnode = image ? createVNode(ArtifactImagePath, {href, label}) : createVNode(ArtifactCard, {href, label});
+		const entries = runs?.get(slot.dataset.artifactSlot);
+		if (!entries) continue;
+		const signature = JSON.stringify(entries);
+		if (mounted.get(slot)?.signature === signature) continue;
+		for (const entry of entries) {
+			const identity = artifactFromUrl(entry.href);
+			entry.record = identity ? artifactRecord(identity) : null;
+		}
+		const vnode = createVNode(ArtifactRun, {entries});
 		if (appContext) vnode.appContext = appContext;
 		render(vnode, slot);
-		mounted.set(slot, {href, label, image});
+		mounted.set(slot, {signature, entries});
 	}
 	mountedRoots.set(root, mounted);
 }
 export function unmountArtifactCards(root) {
 	for (const slot of (mountedRoots.get(root) || new Map()).keys()) render(null, slot);
 	mountedRoots.delete(root);
+}
+
+// Include collapsed pictures and offscreen rows, not just mounted <img>s.
+export function messagePictures(root) {
+	const mounted = mountedRoots.get(root);
+	const pictures = [];
+	for (const node of root.querySelectorAll(`${SLOT}, img`)) {
+		if (isArtifactSlot(node)) pictures.push(...(mounted?.get(node)?.entries || []));
+		else if (!node.closest(SLOT) && (node.currentSrc || node.src)) pictures.push({node, href: node.currentSrc || node.src, label: node.alt});
+	}
+	return pictures;
 }

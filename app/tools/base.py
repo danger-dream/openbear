@@ -13,10 +13,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from app.conversation_files import capture
 from app.interaction_data import redact_result
 from app.logging import get_logger
 from app.runtime.lifecycle import current_session
 from app.runtime.tool_result import ToolOutcome
+from app.runtime.work_device import DEVICE_TOOLS, TurnDevice, run_on_device
 from app.tools.json_repair import extract_balanced_json
 from app.tools.truncate import truncate_tool_result
 
@@ -147,6 +149,8 @@ class ToolRuntimeContext:
     tool_call_id: str = ""
     # Transient structured media; never serialize base64 into tool text/audit/history.
     tool_images: list[dict[str, Any]] = field(default_factory=list)
+    presentations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    publish_presentation: Callable[[dict[str, Any], str], Awaitable[bool]] | None = None
     # Set only by the trusted interaction callback when a user submitted text.
     # A denied shared approval must not truncate that text with ordinary output.
     preserve_user_answer: bool = False
@@ -176,6 +180,7 @@ class ToolRuntimeContext:
     # this runtime callback so the model chooses event-only vs delayed review,
     # while Web owns reliable wake-up, aggregation, and same-root-turn routing.
     agent_wait: Callable[[dict[str, Any]], Awaitable[str]] | None = None
+    wait_for_input: Callable[[int], Awaitable[str]] | None = None
     execution_id: str = ""
     run_id: str = ""
     # Host-injected external-event authority; never model arguments.
@@ -191,6 +196,8 @@ class ToolRuntimeContext:
     terminal_policy: Callable[[str], Awaitable[None]] | None = None
     # Last dispatch result, including cancellation when the await is interrupted.
     tool_outcome: ToolOutcome | None = None
+    # Frozen by the ordinary controller at turn entry, never supplied by the model.
+    work_device: TurnDevice | None = field(default=None, repr=False)
 
 
 _TOOL_CONTEXT: ContextVar[ToolRuntimeContext] = ContextVar(
@@ -272,6 +279,7 @@ class ToolRegistry:
         # File tools register their actual injected cache, not necessarily the
         # process-global fallback. Window owners invalidate only their scope.
         self.file_state: Any = None
+        self.conversation_files = None
         # Trusted wiring only; MCP eligibility is resolved against the live manager.
         self.mcp_manager: Any = None
         self.mcp_tool_identities: dict[str, tuple[str, str]] = {}
@@ -410,9 +418,13 @@ class ToolRegistry:
         execution_context.preserve_user_answer = False
         image_start = len(execution_context.tool_images)
         token = _TOOL_CONTEXT.set(execution_context)
+        files_token = capture.start(execution_context, self.conversation_files)
         try:
             try:
-                result = await tool.handler(args)
+                if execution_context.work_device and tool.source == 'builtin' and tool.name in DEVICE_TOOLS:
+                    result = await run_on_device(tool.name, args, execution_context, tool.handler)
+                else:
+                    result = await tool.handler(args)
             except asyncio.CancelledError:
                 execution_context.tool_outcome = ToolOutcome(
                     "", "cancelled", "unknown",
@@ -430,6 +442,7 @@ class ToolRegistry:
                 return outcome
         finally:
             _TOOL_CONTEXT.reset(token)
+            await capture.finish(files_token)
         if isinstance(result, ToolOutcome):
             outcome = result
         else:

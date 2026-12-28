@@ -28,7 +28,7 @@ const COLORS = {
   duckdns: '#d4a20b', dynv6: '#4a9b4a', gcore: '#ff4c00', vercel: '#111111', digitalocean: '#0080ff', linode: '#00a95c', vultr: '#007bfc',
   hetzner: '#d50c2d', dynadot: '#2a6ebb', spaceship: '#5a4ff3', cloudns: '#1d8ed6', ns1: '#6d3fa0', rainyun: '#3d7eff', dnsla: '#3a7bd5',
   namecheap: '#de3723', aliyun: '#ff6a00', tencent: '#00a3ff', huawei: '#c7000b', baidu: '#2932e1', volc: '#3370ff', route53: '#8c4fff',
-  rfc2136: '#5b6472', callback: '#737378',
+  rfc2136: '#5b6472', callback: '#737378', sinan: '#1d4ed8',
 };
 export function providerMark(provider) {
   const name = String(provider?.name || provider?.type || '?');

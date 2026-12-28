@@ -69,7 +69,7 @@ func TestLossNoiseDoesNotFlap(t *testing.T) {
 // with denominator always 100 even when fewer than 100 probes were seen.
 func TestLossRate(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	m := newMetric(0, &DefaultTuning)
+	m := newMetric(0, &DefaultTuning, &legacyCadence)
 	exact := func(what string, want float64) {
 		t.Helper()
 		if got := m.windowLoss(); math.Abs(got-want) > 1e-9 {
@@ -116,7 +116,7 @@ func TestSlowLoss(t *testing.T) {
 		}
 	}
 
-	m, now := newMetric(0, &DefaultTuning), start
+	m, now := newMetric(0, &DefaultTuning, &legacyCadence), start
 	feed(m, &now, false, 10)
 	feed(m, &now, true, 1)
 	feed(m, &now, false, 1)
@@ -129,7 +129,7 @@ func TestSlowLoss(t *testing.T) {
 
 	// One probe in 125 lost, as runs of two every 250 s: the 100-probe window
 	// is clear most of the time, the slow rate is not.
-	m, now = newMetric(0, &DefaultTuning), start
+	m, now = newMetric(0, &DefaultTuning, &legacyCadence), start
 	feed(m, &now, false, 10)
 	clean := 0
 	for cycle := 0; cycle < 16; cycle++ {
@@ -150,7 +150,7 @@ func TestSlowLoss(t *testing.T) {
 
 	// An outage: its run of losses and the time it lasts leave the slow rate
 	// where the last answer left it.
-	m, now = newMetric(0, &DefaultTuning), start
+	m, now = newMetric(0, &DefaultTuning, &legacyCadence), start
 	feed(m, &now, false, 10)
 	feed(m, &now, true, 1)
 	feed(m, &now, false, 20)
@@ -235,7 +235,7 @@ func TestLateAnswersDoNotFlap(t *testing.T) {
 // and show.
 func TestLateAnswerBarelyMoves(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	m := newMetric(0, &DefaultTuning)
+	m := newMetric(0, &DefaultTuning, &legacyCadence)
 	feed := func(ms float64, k int) {
 		for i := 0; i < k; i++ {
 			now = now.Add(time.Second)

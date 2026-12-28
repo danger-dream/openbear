@@ -30,6 +30,9 @@ type message struct {
 	Sequence   uint64  `json:"seq,omitempty"`
 	Reclaim    bool    `json:"reclaim,omitempty"`
 	Notice     *Notice `json:"notice,omitempty"`
+	// NoAck, on a notice, asks for no owner-ack: a refresh the next one
+	// makes up for. Nodes from before it answer every notice.
+	NoAck bool `json:"na,omitempty"`
 	// MSig: a commit's claim, signed by the member (signing.go).
 	MSig string `json:"msig,omitempty"`
 	// Claim: a conflict's newer claim, as the member signed it.
@@ -118,10 +121,16 @@ func nonce() string {
 	}
 	return hex.EncodeToString(b[:])
 }
-func decode(payload []byte) (message, error) {
+
+// decode reads a control message from peer to self in network, in either
+// form: a compact one names neither its network nor its ends.
+func decode(payload []byte, network, peer, self string) (message, error) {
 	var m message
 	if len(payload) > maxMessage {
 		return m, errors.New("control payload exceeds limit")
+	}
+	if len(payload) > 0 && payload[0] == compactMagic {
+		return decodeCompact(payload, network, peer, self)
 	}
 	// Any version decodes: the envelope is the same in all, and one this
 	// node does not speak still says which ones its sender does.

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
+import { ChevronRight, Plus, X } from '@lucide/vue';
 import { ElMessage } from 'element-plus';
 import { copyTextToClipboard } from '../../utils/clipboard.js';
 import { bytes, noAutofill } from '../serverHelpers.js';
@@ -91,7 +92,7 @@ const portErrors = i => errorsAt(mesh.errors, `members[${props.index}].proxy.por
       <MeshFr label="所在出口组">
         <div class="m3-ctl">
           <span v-for="g in myGroups" :key="g.id" class="m3-chip-btn"><button type="button" class="ix-text-button" @click="emit('group', g.id)">{{ g.name }}</button>
-            <button type="button" class="ix-icon-button" :aria-label="`移出出口组 ${g.name}`" title="移出" @click="leaveGroup(g)">✕</button></span>
+            <button type="button" class="ix-icon-button" :aria-label="`移出出口组 ${g.name}`" title="移出" @click="leaveGroup(g)"><X class="ob-action-icon" aria-hidden="true" /></button></span>
           <span v-if="!myGroups.length" class="m3-faint">不在任何出口组里</span>
           <select class="m3-sel" value="" aria-label="加到出口组" @change="joinGroup($event.target.value); $event.target.value = ''">
             <option value="">＋ 加到出口组…</option>
@@ -121,8 +122,8 @@ const portErrors = i => errorsAt(mesh.errors, `members[${props.index}].proxy.por
     <MeshFr label="代理端口" :errors="at('ports')" hint="这台上的程序（或开放后局域网里的设备）连这里，就从选的出口或出口组出去。比如路由器上开 1080，路由器上的 Clash 连 127.0.0.1:1080。">
       <button v-for="(p, i) in ports" :key="p.id" type="button" class="m3-rel" @click="port = {member: id, id: p.id}">
         <span class="ob-grow"><b class="mono">:{{ p.port }}</b> · {{ p.listen === 'lan' && p.address ? `局域网 ${p.address}` : '仅本机' }} · 走 {{ portTarget(mesh.work, p) || '还没选' }}
-          <span v-if="portErrors(i)" class="m3-tag" data-kind="bad">需修改</span></span><span class="m3-chev">›</span></button>
-      <div class="m3-ctl"><el-button size="small" @click="port = {member: id, create: true}">＋ 新建代理端口</el-button></div>
+          <span v-if="portErrors(i)" class="m3-tag" data-kind="bad">需修改</span></span><ChevronRight class="ob-action-icon m3-chev" aria-hidden="true" /></button>
+      <div class="m3-ctl"><el-button size="small" @click="port = {member: id, create: true}"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />新建代理端口</el-button></div>
     </MeshFr>
     <MeshPortEdit :at="port" :phone="phone" @close="port = null" />
   </section>

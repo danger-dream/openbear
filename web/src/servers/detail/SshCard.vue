@@ -4,25 +4,48 @@ import { ElMessage } from 'element-plus';
 import { Key } from '@element-plus/icons-vue';
 import { Api } from '../../api.js';
 import { ok } from '../../instances/instanceHelpers.js';
-import { canDesktop as checkDesktop, hasDesktop as checkHasDesktop, noAutofill, platformOf, safeError } from '../serverHelpers.js';
+import { canDesktop as checkDesktop, hasDesktop as checkHasDesktop, hasLegacyDesktop, noAutofill, platformOf, safeError } from '../serverHelpers.js';
+import DesktopLink from '../DesktopLink.vue';
+import { desktopState } from '../desktopPage.js';
 import CardIcon from './CardIcon.vue';
 
 // 连接属性: SSH login and (for Windows / macOS) RDP / VNC desktop credentials and port.
 // via: how the SSH login is reached when not directly (经出口, or 经 <relay>).
 const props = defineProps({server: {type: Object, required: true}, busy: Boolean, active: {type: Boolean, default: true}, via: {type: String, default: ''}});
-const emit = defineEmits(['check', 'edit', 'desktop']);
+const emit = defineEmits(['check', 'edit', 'changed']);
 
 const platform = computed(() => platformOf(props.server));
 const isMac = computed(() => platform.value === 'darwin');
 const showDesktop = computed(() => checkHasDesktop(props.server));
+const legacy = computed(() => hasLegacyDesktop(props.server));
 const canOpenDesktop = computed(() => checkDesktop(props.server));
+const desktop = computed(() => desktopState(props.server));
+const desktopBusy = ref(false);
+
+async function uninstallNativeDesktop() {
+  if (!desktop.value.canManage || desktopBusy.value || !props.server?.id) return;
+  desktopBusy.value = true;
+  try {
+    const status = ok(await Api.uninstallServerDesktop(props.server.id)).desktopStatus;
+    if (status?.installed !== false || status?.running !== false) {
+      ElMessage.warning('还不能确认卸载结果，请稍后查看组件状态。');
+      return;
+    }
+    ElMessage.success('已卸载原生桌面组件');
+    emit('changed');
+  } catch (e) {
+    ElMessage.error(safeError(e));
+  } finally {
+    desktopBusy.value = false;
+  }
+}
 
 const desktopCfg = ref(null);
 const dialogOpen = ref(false), saving = ref(false);
 const form = reactive({port: '', defaultPort: 3389, username: '', password: '', domain: '', hasSaved: false});
 
 async function loadDesktopConfig() {
-  if (!showDesktop.value || !props.server?.id) {
+  if (!legacy.value || !props.server?.id) {
     desktopCfg.value = null;
     return;
   }
@@ -96,7 +119,7 @@ const desktopSummary = computed(() => {
   };
 });
 
-watch(() => [props.server?.id, props.server?.ssh?.username, props.server?.ssh?.auth, showDesktop.value], () => {
+watch(() => [props.server?.id, props.server?.ssh?.username, props.server?.ssh?.auth, legacy.value], () => {
   void loadDesktopConfig();
 });
 onMounted(() => { void loadDesktopConfig(); });
@@ -137,14 +160,33 @@ onMounted(() => { void loadDesktopConfig(); });
       <p class="instance-muted sv-conn-empty">尚未登记 SSH 连接信息。</p>
     </div>
 
-    <!-- RDP / VNC Desktop section (Windows & macOS) -->
-    <div v-if="showDesktop" class="sv-conn-block is-desktop" data-desktop-props>
+    <div v-if="showDesktop && server.node" class="sv-conn-block is-desktop" data-native-desktop>
+      <div class="sv-conn-subhead">
+        <strong>原生桌面</strong>
+        <span class="ob-grow" />
+        <DesktopLink v-if="canOpenDesktop && desktop.state !== 'no_display'" :item="server" class="ix-text-button">{{ desktop.first ? '启用原生桌面' : '查看桌面' }}</DesktopLink>
+        <button
+          v-if="desktop.canManage && desktop.installed && !desktop.pending"
+          type="button"
+          class="ix-text-button ix-danger-text"
+          :disabled="busy || desktopBusy"
+          @click="uninstallNativeDesktop"
+        >卸载桌面组件</button>
+      </div>
+      <p v-if="!desktop.builtin || !desktop.ready" class="instance-muted sv-conn-empty">
+        {{ desktop.title }}<template v-if="desktop.version"> · v{{ desktop.version }}</template><template v-if="desktop.progress != null"> · {{ desktop.progress }}%</template>
+      </p>
+      <p v-if="desktop.builtin && desktop.ready && server.live?.desktopStatus?.reason === 'migration_permissions'" class="instance-muted sv-conn-empty">{{ server.live.desktopStatus.detail }}</p>
+      <p v-if="desktop.detail && !desktop.ready" class="instance-muted sv-conn-empty">{{ desktop.detail }}</p>
+    </div>
+    <div v-if="legacy" class="sv-conn-block is-desktop" data-desktop-props>
       <div class="sv-conn-subhead">
         <strong>{{ isMac ? 'VNC 屏幕共享' : 'RDP 远程桌面' }}</strong>
         <span class="ob-grow" />
-        <button v-if="canOpenDesktop" type="button" class="ix-text-button" @click="emit('desktop')">查看桌面</button>
+        <DesktopLink v-if="canOpenDesktop" :item="server" legacy class="ix-text-button">改用 {{ isMac ? 'VNC' : 'RDP' }}</DesktopLink>
         <button type="button" class="ix-text-button" @click="openDesktopDialog">设置</button>
       </div>
+      <p v-if="!isMac" class="instance-muted sv-conn-empty">使用 RDP 会挤掉当前登录用户。</p>
       <dl class="ix-facts">
         <div><dt>协议</dt><dd class="ix-ellipsis">{{ desktopSummary.proto }}</dd></div>
         <div><dt>转发端口</dt><dd class="mono ix-ellipsis">{{ desktopSummary.port }}</dd></div>

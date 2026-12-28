@@ -41,9 +41,8 @@ async def defaults(env, folder_id=""):
 
 async def baseline(env):
     await _login_cookie(env)
-    response = await env.client.patch("/api/conversations/defaults", json=CHEAP)
-    assert response.status == 200, await response.text()
-    return (await response.json())["defaults"]
+    env.server.config.models.primary = CHEAP["mainModel"]
+    return (await defaults(env))["defaults"]
 
 
 async def test_independent_nearest_inheritance_and_explicit_follow_values(web_env):
@@ -94,7 +93,22 @@ async def test_creating_project_conversation_uses_folder_values_without_pollutin
     assert (await defaults(env))["defaults"] == fallback
 
 
-async def test_first_project_creation_seeds_previous_fallback_not_the_project_model(web_env):
+async def test_folder_model_without_its_own_thinking_starts_at_that_model_default(web_env):
+    env = web_env
+    # The primary openai/gpt defaults to medium, which openai/cheap also offers.
+    await _login_cookie(env)
+    project = await folder(env, "cheap project", defaults={"mainModel": "openai/cheap"})
+    agents = await folder(env, "cheap agents", defaults={"agentModel": "openai/cheap"})
+    values = (await defaults(env, project))["defaults"]
+    assert (values["mainModel"], values["mainThinkingLevel"]) == ("openai/cheap", "low")
+    values = (await defaults(env, agents))["defaults"]
+    assert (values["mainModel"], values["mainThinkingLevel"]) == ("openai/gpt", "medium")
+    assert (values["agentModel"], values["agentThinkLevel"]) == ("openai/cheap", "low")
+    created = await env.client.post("/api/conversations", json={"folderId": project})
+    assert (await created.json())["state"]["thinkingLevel"] == "low"
+
+
+async def test_project_creation_does_not_change_the_fallback(web_env):
     env = web_env
     env.server.config.models.primary = "openai/cheap"
     await _login_cookie(env)
@@ -104,6 +118,7 @@ async def test_first_project_creation_seeds_previous_fallback_not_the_project_mo
     assert created.status == 200, await created.text()
     assert (await created.json())["state"]["model"] == "openai/gpt"
     assert (await defaults(env))["defaults"]["mainModel"] == "openai/cheap"
+    assert (await (await env.db.conn.execute("SELECT COUNT(*) AS n FROM web_conversation_defaults")).fetchone())["n"] == 0
 
 
 async def test_model_only_overrides_normalize_inherited_capabilities_without_freezing_fields(web_env):
@@ -192,7 +207,7 @@ async def test_unknown_or_foreign_folder_defaults_are_not_exposed_or_used_for_cr
         assert (await env.client.post("/api/conversations", json={"folderId": folder_id})).status == 404
 
 
-async def test_removed_folder_model_falls_back_to_remembered_model_without_erasing_setting(web_env):
+async def test_removed_folder_model_falls_back_to_the_primary_model_without_erasing_setting(web_env):
     env = web_env
     await baseline(env)
     project = await folder(env, "project", defaults={"mainModel": "openai/gpt"})

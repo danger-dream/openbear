@@ -1,7 +1,7 @@
 <script setup>
 import {computed, ref, watch} from 'vue';
 import {ElDialog, ElDrawer} from 'element-plus';
-import {ArrowRight, Close, Warning} from '@element-plus/icons-vue';
+import {ChevronRight as ArrowRight, X as Close, CircleAlert as Warning} from "@lucide/vue";
 import {useAdminPhone} from '../adminViewport.js';
 import {activityLabel} from '../conversationActivity.js';
 

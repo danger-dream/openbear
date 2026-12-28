@@ -24,12 +24,12 @@ test("phone memory and other tools are in the header menu, not a permanent rail"
   assert.match(consoleSource, /@open-memory="taskMemoryDrawer\?\.open\(\)"/);
   assert.match(consoleSource, /@open-context="contextEditor\?\.open\(\)"/);
   const template = parse(consoleSource).descriptor.template.content;
-  assert.ok(template.indexOf('<ContextEditor') < template.indexOf('class="console-controls"'), 'editor overlay must not be inside the mobile-hidden rail');
+  assert.ok(template.indexOf('<ContextEditor') > template.indexOf('</ConsoleHeader>') && template.indexOf('<ContextEditor') < template.indexOf('class="console-navigation"'), 'editor overlay must not be inside the mobile-hidden rail');
   const editorStyles = readFileSync(new URL('./contextEditor/style.css', import.meta.url), 'utf8');
   assert.match(editorStyles, /@media\s*\(max-width:\s*760px\)\s*\{\s*\.context-editor-entry\s*\{\s*display:\s*none;/);
   const menu = readFileSync(new URL('./MobileConversationTools.vue', import.meta.url), 'utf8');
   assert.match(menu, /chooseAction\('open-context'\)/);
-  assert.match(source, /defineExpose\(\{open: openDrawer\}\)/);
+  assert.match(source, /defineExpose\(\{open: openDrawer, overviewEdit\}\)/);
   assert.match(source, /async function openDrawer\(\) \{\s*if \(!usableConversationUuid\.value\) return;/);
 });
 

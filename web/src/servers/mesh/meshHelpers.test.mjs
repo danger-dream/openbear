@@ -277,6 +277,8 @@ test('every event kind the data plane and the controller record reads in Chinese
     ['entry.unavailable', 'no ready entry', ['没有可用入口', '没有可用的入口', '']],
     ['entry.prepare', 'c1 seq=12: initial', ['准备切换入口', '第 1 个入口（Berlin · UDP）：首次选定', '']],
     ['state.error', 'open /var/lib/x: permission denied', ['状态没保存', '入口状态没能保存到磁盘：系统不允许（权限或防火墙限制）', 'raw']],
+    ['mtu.own', "Ethernet 1280: this node's own packets past 1136 bytes in fragments and TCP within it, up to the network's 1340", ['本机组网包上限', '本机网卡 Ethernet 的 MTU 是 1280，装不下组网的满尺寸包：本机发出的组网包超过 1136 字节的拆成两片发出，TCP 保持在 1136 字节以内不拆，组网网卡和全网一样是 1340', '']],
+    ['mtu.own', "none: this node's own packets up to the network's 1340 bytes whole", ['本机组网包上限', '本机网卡装得下组网的满尺寸包，本机发出的组网包上限回到全网的 1340 字节', '']],
     ['mtu.own', "eth0 1400: this node's own packets up to 1264 bytes, the network's 1348", ['本机组网包上限', '本机网卡 eth0 的 MTU 是 1400，装不下组网的满尺寸包：本机发出的组网包上限调到 1264 字节（全网 1348）', '']],
     ['mtu.own', "none: this node's own packets up to the network's 1348 bytes", ['本机组网包上限', '本机网卡装得下组网的满尺寸包，本机发出的组网包上限回到全网的 1348 字节', '']],
     ['route.error', 'route update failed', ['系统路由出错', '更新系统路由失败：路由更新失败', '']],

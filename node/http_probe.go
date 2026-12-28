@@ -27,9 +27,12 @@ import (
 // public addresses are dialled; nothing of the body is sent back but those findings.
 
 const (
-	httpProbeMaxRequests = 40
-	httpProbeMaxBody     = 4 << 20
-	httpProbeWorkers     = 6
+	httpProbeMaxRequests   = 40
+	httpProbeMaxBody       = 4 << 20
+	httpProbeMaxReturnBody = 64 << 10
+	httpProbeMaxHeaders    = 10
+	httpProbeMaxMatchers   = 40
+	httpProbeWorkers       = 6
 )
 
 var (
@@ -50,9 +53,11 @@ type httpProbeRequest struct {
 	// Find: the first group of the first match of each pattern (of the last with Last);
 	// Contains: whether the body holds each text, ignoring case; JSON: the value at each
 	// dotted path of a JSON body, numbers indexing arrays.
-	Find     []httpProbeFind `json:"find"`
-	Contains []string        `json:"contains"`
-	JSON     []string        `json:"json"`
+	Find            []httpProbeFind `json:"find"`
+	Contains        []string        `json:"contains"`
+	JSON            []string        `json:"json"`
+	ResponseHeaders []string        `json:"responseHeaders"`
+	BodyLimit       int             `json:"bodyLimit"`
 }
 
 type httpProbeFind struct {
@@ -61,14 +66,16 @@ type httpProbeFind struct {
 }
 
 type httpProbeResult struct {
-	ID       string   `json:"id"`
-	Status   int      `json:"status"`
-	URL      string   `json:"url,omitempty"`
-	Size     int      `json:"size"`
-	Error    string   `json:"error,omitempty"`
-	Find     []string `json:"find"`
-	Contains []bool   `json:"contains"`
-	JSON     []string `json:"json"`
+	ID       string            `json:"id"`
+	Status   int               `json:"status"`
+	URL      string            `json:"url,omitempty"`
+	Size     int               `json:"size"`
+	Error    string            `json:"error,omitempty"`
+	Find     []string          `json:"find"`
+	Contains []bool            `json:"contains"`
+	JSON     []string          `json:"json"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	Body     string            `json:"body,omitempty"`
 }
 
 type httpProbe struct {
@@ -81,7 +88,7 @@ func (a *Agent) netHTTP(ctx context.Context, raw json.RawMessage) (any, error) {
 		Family   int                `json:"family"`
 		Requests []httpProbeRequest `json:"requests"`
 	}
-	if json.Unmarshal(raw, &p) != nil || (p.Family != 4 && p.Family != 6) || len(p.Requests) == 0 || len(p.Requests) > httpProbeMaxRequests {
+	if json.Unmarshal(raw, &p) != nil || (p.Family != 0 && p.Family != 4 && p.Family != 6) || len(p.Requests) == 0 || len(p.Requests) > httpProbeMaxRequests {
 		return nil, errors.New("invalid_params")
 	}
 	probes := make([]httpProbe, len(p.Requests))
@@ -92,7 +99,7 @@ func (a *Agent) netHTTP(ctx context.Context, raw json.RawMessage) (any, error) {
 		}
 		probes[i] = probe
 	}
-	network := map[int]string{4: "tcp4", 6: "tcp6"}[p.Family]
+	network := map[int]string{0: "tcp", 4: "tcp4", 6: "tcp6"}[p.Family]
 	results := make([]httpProbeResult, len(probes))
 	var wg sync.WaitGroup
 	gate := make(chan struct{}, httpProbeWorkers)
@@ -115,7 +122,9 @@ func checkHTTPProbe(r httpProbeRequest) (httpProbe, error) {
 	}
 	if !strings.HasPrefix(r.URL, "https://") || len(r.URL) > 2048 || len(r.Body) > 16<<10 ||
 		(r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodHead) ||
-		len(r.Find)+len(r.Contains)+len(r.JSON) > 20 {
+		len(r.Find)+len(r.Contains)+len(r.JSON) > httpProbeMaxMatchers ||
+		len(r.ResponseHeaders) > httpProbeMaxHeaders ||
+		r.BodyLimit < 0 || r.BodyLimit > httpProbeMaxReturnBody {
 		return httpProbe{}, errors.New("invalid_params")
 	}
 	probe := httpProbe{request: r}
@@ -191,12 +200,37 @@ func runHTTPProbe(ctx context.Context, network string, probe httpProbe) httpProb
 	}
 	defer resp.Body.Close()
 	result.Status, result.URL = resp.StatusCode, resp.Request.URL.String()
+	if len(r.ResponseHeaders) > 0 {
+		hdrs := map[string]string{}
+		for _, name := range r.ResponseHeaders {
+			key := strings.ToLower(strings.TrimSpace(name))
+			if key == "" {
+				continue
+			}
+			if val := resp.Header.Get(name); val != "" {
+				if len(val) > 256 {
+					val = val[:256]
+				}
+				hdrs[key] = val
+			}
+		}
+		if len(hdrs) > 0 {
+			result.Headers = hdrs
+		}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, httpProbeMaxBody))
 	if err != nil && len(body) == 0 {
 		result.Error = probeError(err)
 		return result
 	}
 	result.Size = len(body)
+	if r.BodyLimit > 0 && len(body) > 0 {
+		n := len(body)
+		if n > r.BodyLimit {
+			n = r.BodyLimit
+		}
+		result.Body = string(body[:n])
+	}
 	for i, re := range probe.patterns {
 		matches := re.FindAllSubmatch(body, -1)
 		if len(matches) == 0 {

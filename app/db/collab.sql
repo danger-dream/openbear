@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS collab_requests (
   target_root_turn_uuid  TEXT NOT NULL DEFAULT '',
   declaration_json       TEXT NOT NULL DEFAULT '',
   late_result_json       TEXT NOT NULL DEFAULT '',
+  authorization_json     TEXT NOT NULL DEFAULT '', -- the human's own words, verified in the sender conversation
   created_at_ms          INTEGER NOT NULL,
   updated_at_ms          INTEGER NOT NULL,
   delivered_at_ms        INTEGER NOT NULL DEFAULT 0,

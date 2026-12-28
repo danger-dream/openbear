@@ -33,3 +33,17 @@ func TestWGLogLimitsEachFormat(t *testing.T) {
 		t.Fatalf("after a minute: %q, want %q", got[3], want)
 	}
 }
+
+func TestWGLogLeavesOutReleasedPaths(t *testing.T) {
+	var got []string
+	l := newWGLog(func(msg string) { got = append(got, msg) })
+	l.errorf("%v - Failed to send data packets: %v", "peer(d)", transport.ErrPathReleased)
+	if len(got) != 0 {
+		t.Fatalf("a packet queued for a released path shown: %q", got)
+	}
+	// A connection that failed under a live path still is.
+	l.errorf("%v - Failed to send data packets: %v", "peer(d)", &net.OpError{Op: "writev", Net: "tcp", Err: net.ErrClosed})
+	if len(got) != 1 {
+		t.Fatalf("a failed write not shown: %q", got)
+	}
+}

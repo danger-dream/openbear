@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"log"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -67,8 +68,15 @@ type streamBind struct {
 }
 
 func (b *streamBind) options(c *Config) transport.Options {
-	return transport.Options{ListenUDP: c.Self.Listen.UDP, ListenTCP: c.Self.Listen.TCP, ListenTLS: c.Self.Listen.TLS,
-		TLSDir: filepath.Join(b.dir, "tls"), MTU: c.Network.MTU, ResourceProfile: resourceProfile(c), Reflector: c.isRelay() && c.Self.Listen.UDP != 0, UDP: c.wantsUDP(),
+	var routes []netip.Prefix
+	if c.Self.GatewayRoutes != nil {
+		routes = append(routes, *c.Self.GatewayRoutes...)
+	}
+	if c.Self.Gateway != nil {
+		routes = append(routes, c.Self.Gateway.Subnets...)
+	}
+	return transport.Options{TURN: transport.TURNOptions{Address: c.Self.Address, Prefix: c.Network.Prefix, Key: c.Self.TURNKey, Routes: routes}, ListenUDP: c.Self.Listen.UDP, ListenTCP: c.Self.Listen.TCP, ListenTLS: c.Self.Listen.TLS,
+		TLSDir: filepath.Join(b.dir, "tls"), MTU: c.Network.MTU, ResourceProfile: resourceProfile(c), Reflector: c.isRelay() && c.Self.Listen.UDP != 0, STUNServer: c.Self.STUN && c.Self.Listen.UDP != 0, UDP: c.wantsUDP(),
 		Protocol: protocol, LargeFrames: largePool, SendLarge: c.largePackets(), Logf: func(format string, args ...any) { log.Printf("transport: "+format, args...) }}
 }
 

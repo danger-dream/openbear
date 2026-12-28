@@ -4,15 +4,51 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --ob-ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ob-ease-space: cubic-bezier(.55, 0, .2, 1);
+  --ob-press: 100ms;
+  --ob-feedback: 150ms;
+  --ob-reveal: 240ms;
+  --ob-fold: 190ms;
+  --ob-shift: 285ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ob-press: 0s;
+    --ob-feedback: 0s;
+    --ob-reveal: 0s;
+    --ob-fold: 0s;
+    --ob-shift: 0s;
+  }
+}
+
+
 html, body, #app {
   height: 100%;
   margin: 0;
 }
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--ob-font-ui);
   background: var(--ob-bg);
   color: var(--ob-text);
   -webkit-font-smoothing: antialiased;
+}
+
+code, pre, kbd, samp { font-family: var(--ob-font-mono); }
+input::placeholder, textarea::placeholder { color: var(--ob-placeholder); opacity: 1; }
+input:disabled::placeholder, textarea:disabled::placeholder { color: var(--ob-text-disabled); }
+:where(button, .el-icon, .conversation-work, .tool-icon) svg.lucide:not([stroke-width]),
+:where(button, .el-icon, .conversation-work, .tool-icon) svg.lucide[stroke-width="2"] {
+  stroke-width: var(--ob-icon-stroke);
+}
+.ob-action-icon {
+  flex: none;
+  width: var(--ob-icon-inline);
+  height: var(--ob-icon-inline);
+  stroke-width: var(--ob-icon-stroke);
+  display: inline-block;
+  vertical-align: -0.16em;
 }
 
 /* macOS 风格滚动条 */
@@ -25,6 +61,30 @@ body {
 .el-button { border-radius: 8px; }
 .el-input__wrapper, .el-textarea__inner { border-radius: 8px; }
 .el-card { border-radius: 12px; }
+:root, html.dark {
+  --el-border-radius-base: 8px;
+  --el-dialog-border-radius: 16px;
+  --el-messagebox-border-radius: 14px;
+}
+.el-dropdown-menu { padding: 5px; }
+.el-dropdown-menu .el-dropdown-menu__item { border-radius: 6px; }
+.el-dropdown-menu .el-dropdown-menu__item:not(.is-disabled):focus { color: var(--ob-text-strong); background: var(--ob-hover); }
+.el-select-dropdown .el-select-dropdown__item { margin-inline: 4px; border-radius: 6px; }
+.el-button--primary:not(.is-plain,.is-link,.is-text) {
+  --el-button-bg-color: var(--ob-chat-button);
+  --el-button-border-color: var(--ob-chat-button);
+  --el-button-hover-bg-color: color-mix(in srgb, var(--ob-chat-button) 87%, var(--ob-chat-panel));
+  --el-button-hover-border-color: var(--el-button-hover-bg-color);
+  --el-button-active-bg-color: var(--ob-chat-button);
+  --el-button-active-border-color: var(--ob-chat-button);
+  --el-button-disabled-bg-color: var(--ob-text-disabled);
+  --el-button-disabled-border-color: var(--ob-text-disabled);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .el-dropdown-menu .el-dropdown-menu__item, .el-select-dropdown .el-select-dropdown__item {
+    transition: background-color .14s ease, color .14s ease;
+  }
+}
 .composer-menu-popper.el-popper {
   overflow: hidden;
   border: 1px solid var(--ob-border);
@@ -33,6 +93,44 @@ body {
   padding: 0.28rem;
   box-shadow: var(--ob-shadow-popover);
   backdrop-filter: blur(16px);
+}
+
+/* Popper owns transform for placement. Scale around its anchored edge. */
+@media (prefers-reduced-motion: no-preference) {
+  :is(.composer-menu-popper, .conversation-title-popover, .visibility-action-popover).el-popper {
+    transform-origin: var(--el-popper-transform-origin, center);
+    transition: opacity var(--ob-feedback), scale var(--ob-reveal) var(--ob-ease-out);
+  }
+  :is(.composer-menu-popper, .conversation-title-popover, .visibility-action-popover).el-popper:is(.el-fade-in-linear-enter-from,.el-fade-in-linear-leave-to) { scale: .978; }
+  :is(.conversation-title-actions, .visibility-action-menu, .conversation-more-panel) button,
+  .console-header :is(.header-title-trigger, .header-metrics, .console-controls button, .header-mobile-actions button),
+  .tools-row {
+    transition: background-color var(--ob-feedback), color var(--ob-feedback), scale var(--ob-press);
+  }
+  .console-header :is(.header-title-trigger,.header-metrics,.console-controls button,.header-mobile-actions button):active:not(:disabled) { scale: .94; }
+  :is(.conversation-title-actions, .visibility-action-menu, .conversation-more-panel) button:active:not(:disabled),
+  .tools-row:not(.is-disabled):active { scale: .98; }
+  .el-message, .el-notification {
+    transition-duration: var(--ob-reveal);
+    transition-timing-function: var(--ob-ease-out);
+  }
+  .el-message-fade-enter-from.is-center:not(.is-bottom), .el-message-fade-leave-to.is-center:not(.is-bottom) { transform: translate(-50%, -9px); }
+  .el-message-fade-leave-active, .el-notification-fade-leave-active { transition-duration: var(--ob-feedback); }
+  .dialog-fade-enter-active, .dialog-fade-leave-active { animation-duration: var(--ob-reveal); }
+  .dialog-fade-leave-active { animation-duration: var(--ob-fold); }
+  .dialog-fade-enter-active .el-overlay-dialog, .fade-in-linear-enter-active .el-overlay-message-box {
+    animation: ob-dialog-in var(--ob-reveal) var(--ob-ease-out);
+  }
+  .dialog-fade-leave-active .el-overlay-dialog, .fade-in-linear-leave-active .el-overlay-message-box {
+    animation: ob-dialog-in var(--ob-fold) ease-in reverse;
+  }
+}
+@keyframes ob-dialog-in { from { opacity: 0; transform: translateY(-7px); } }
+@media (prefers-reduced-motion: reduce) {
+  .dialog-fade-enter-active, .dialog-fade-leave-active,
+  :is(.dialog-fade-enter-active, .dialog-fade-leave-active) .el-overlay-dialog,
+  :is(.fade-in-linear-enter-active, .fade-in-linear-leave-active) .el-overlay-message-box { animation: none; }
+  .el-message, .el-notification, :is(.composer-menu-popper, .conversation-title-popover, .visibility-action-popover).el-popper { transition: none; }
 }
 
 /* macOS 卡片阴影 */

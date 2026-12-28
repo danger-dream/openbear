@@ -14,6 +14,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from app.conversation_files.capture import Capture
+from app.conversation_files.protection import protection
 from app.instances.contracts import InstanceError
 from app.webhooks.repository import many
 
@@ -217,6 +219,10 @@ class Transfers:
     async def run(self, job):
         began = False
         try:
+            if job['direction'] == 'upload':
+                source = str(Path(job['localPath']).resolve())
+                if '/artifacts/sessions/' in source or '/tool_artifacts/' in source:
+                    _file_guard = protection(self.service.db).reserve(source)
             while job['waiting']:
                 self.check_cancel(job)
                 if self.turn(job):
@@ -247,6 +253,15 @@ class Transfers:
                     job['cleanupPending'] = True
             job['endedAtMs'] = now_ms()
             await self.save(job)
+            origin = job['origin'] or {}
+            if job['state'] == 'done' and origin.get('conversationUuid'):
+                with contextlib.suppress(Exception):
+                    files = Capture(self.service.db, self.service.host.workspace_dir, origin['conversationUuid'],
+                                    origin.get('turnUuid'))
+                    files.add(Path(source) if job['direction'] == 'upload' else Path(job['localPath']),
+                              'download' if job['direction'] == 'download' else 'reference',
+                              sha=job['sha256'])
+                    await files.flush()
             with contextlib.suppress(Exception):
                 await self.service._log(job['owner'], job['serverId'], 'ai',
                                         f"文件传输 {job['direction']} {job['remotePath']}（{job['bytes']} 字节）", job['createdAtMs'],

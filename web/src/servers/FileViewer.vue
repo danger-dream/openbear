@@ -1,7 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
+import { Download } from '@lucide/vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Download } from '@element-plus/icons-vue';
 import { Api } from '../api.js';
 import { ok } from '../instances/instanceHelpers.js';
 import { IMAGE_LIMIT, TEXT_LIMIT, decodeText, imageType, imageUrl, language, readLimited } from './fileKinds.js';
@@ -89,7 +89,7 @@ onBeforeUnmount(() => { if (url.value.startsWith('blob:')) URL.revokeObjectURL(u
       <p v-if="loading" class="instance-muted fv-note" role="status">正在读取…</p>
       <div v-else-if="error" class="fv-note">
         <p class="instance-error">{{ error }}</p>
-        <el-button size="small" @click="emit('download')"><el-icon><Download /></el-icon>下载</el-button>
+        <el-button size="small" @click="emit('download')"><Download class="ob-action-icon ix-add-icon" aria-hidden="true" />下载</el-button>
       </div>
       <div v-else-if="image" class="fv-image"><img :src="url" :alt="entry.name" /></div>
       <div v-else class="fv-editor"><CodeEditor v-model="text" :language="lang" :label="`编辑 ${entry.name}`" /></div>

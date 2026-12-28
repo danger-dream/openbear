@@ -106,6 +106,11 @@ CREATE INDEX IF NOT EXISTS server_bench_runs_server ON server_bench_runs(server_
 CREATE TABLE IF NOT EXISTS server_unlock_full (
  server_id TEXT PRIMARY KEY, owner INTEGER NOT NULL, at_ms INTEGER NOT NULL, source TEXT NOT NULL, report BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS server_ip_quality (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT NOT NULL, owner INTEGER NOT NULL,
+ family TEXT NOT NULL, ip TEXT NOT NULL, at_ms INTEGER NOT NULL, source TEXT NOT NULL, report BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS server_ip_quality_lookup ON server_ip_quality(owner, server_id, family, at_ms DESC);
 CREATE TABLE IF NOT EXISTS server_desktop_configs (
  server_id TEXT PRIMARY KEY, owner INTEGER NOT NULL, sealed TEXT NOT NULL, updated_ms INTEGER NOT NULL
 );

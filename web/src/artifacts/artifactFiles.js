@@ -1,14 +1,18 @@
 import {shallowReactive} from "vue";
+import {Api} from '../api.js';
+import {native} from '../native/index.js';
 import { contextFetch, contextResourceUrl, onSessionEnd } from '../sessionBoundary.js';
 import MarkdownIt from "markdown-it";
 import cjkFriendly from "markdown-it-cjk-friendly";
 
 export const SUMMARY_LIMIT = 96 * 1024;
 export const TEXT_PREVIEW_LIMIT = 2 * 1024 * 1024;
+const DESKTOP_HTML_LIMIT = 16 * 1024 * 1024;
 const TEXT_CACHE_LIMIT = 8 * 1024 * 1024;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const ARTIFACT_PATH = new RegExp(`^/api/conversations/(${UUID})/artifacts/(${UUID})/content$`, "i");
 const TOOL_FILE_PATH = new RegExp(`^/api/conversations/(${UUID})/operations/([^/]+)/file/content$`, "i");
+const RESOURCE_FILE_PATH = new RegExp(`^/api/conversations/(${UUID})/resources/([^/]+)/content$`, "i");
 const WORK_ITEM_FILE_PATH = new RegExp(`^/api/conversations/(${UUID})/work-items/([0-9.]+)/file/content$`, "i");
 const records = new Map(), texts = new Map(), readingStates = new Map();
 let cachedBytes = 0, cacheGeneration = 0;
@@ -37,6 +41,8 @@ export function artifactFromUrl(value, origin = globalThis.location?.origin) {
 		if (url.origin !== origin || url.username || url.password || !["http:", "https:"].includes(url.protocol)) return null;
 		const tool = url.pathname.match(TOOL_FILE_PATH);
 		if (tool) return toolFileIdentity(tool[1], decodeURIComponent(tool[2]));
+		const resource = url.pathname.match(RESOURCE_FILE_PATH);
+		if (resource) return resourceFileIdentity(resource[1], decodeURIComponent(resource[2]));
 		const workItem = url.pathname.match(WORK_ITEM_FILE_PATH);
 		if (workItem && url.searchParams.get("ref")) return workItemFileIdentity(workItem[1], workItem[2], url.searchParams.get("ref"));
 		const match = url.pathname.match(ARTIFACT_PATH);
@@ -52,6 +58,14 @@ export function artifactFromUrl(value, origin = globalThis.location?.origin) {
 export function toolFileIdentity(conversationUuid, operationId) {
 	const contentUrl = `/api/conversations/${conversationUuid}/operations/${encodeURIComponent(operationId)}/file/content`;
 	return {conversationUuid, artifactUuid: operationId, toolFile: true, key: `${conversationUuid}:op:${operationId}`, contentUrl: contextResourceUrl(contentUrl), metadataUrl: contentUrl.slice(0, -8), downloadUrl: contextResourceUrl(`${contentUrl}?download=1`), download: false};
+}
+
+// Resource ids are opaque. Keep preview, download and the mobile share sheet
+// bound to the same conversation endpoint, never to a display path.
+export function resourceFileIdentity(conversationUuid, id) {
+	const base = `/api/conversations/${encodeURIComponent(conversationUuid)}/resources/${encodeURIComponent(id)}`;
+	return {conversationUuid, artifactUuid: id, toolFile: true, resource: true, key: `${conversationUuid}:resource:${id}`,
+		contentUrl: contextResourceUrl(`${base}/content`), metadataUrl: base, downloadUrl: contextResourceUrl(`${base}/content?download=1`), download: false};
 }
 
 // A file named in a work item's record. The server resolves the path from that
@@ -163,10 +177,19 @@ export async function loadArtifactMetadata(record, {force = false} = {}) {
 	if (record.metadataRequest) return record.metadataRequest;
 	if (!force && record.metadata && Date.now() - record.checkedAt < 60000) return record.metadata;
 	record.busy = true; record.metadataError = "";
-	const promise = request(record.identity.metadataUrl, response => response.json(), record.identity.toolFile).then(result => {
+	const identity = record.identity;
+	const pending = identity.resource
+		? Api.conversationResource(identity.conversationUuid, identity.artifactUuid).catch(error => {
+			if (!error.response) throw new Error('连接失败，暂时无法读取文件，请重试。');
+			throw responseError(error.response.status, true);
+		})
+		: request(identity.metadataUrl, response => response.json(), identity.toolFile);
+	const promise = pending.then(result => {
 		assertCurrentRecord(record);
 		const meta = result?.artifact;
-		if (!meta || meta.artifactUuid !== record.identity.artifactUuid || meta.conversationUuid !== record.identity.conversationUuid || !Number.isSafeInteger(meta.sizeBytes) || meta.sizeBytes < 0) throw new Error("附件信息不完整，暂时无法预览。");
+		const matches = identity.resource ? meta?.source === 'resource' : meta?.artifactUuid === identity.artifactUuid;
+		const missing = identity.resource && meta?.missing;
+		if (!meta || !matches || meta.conversationUuid !== identity.conversationUuid || !missing && (!Number.isSafeInteger(meta.sizeBytes) || meta.sizeBytes < 0)) throw new Error("附件信息不完整，暂时无法预览。");
 		if (record.metadata?.sha256 !== meta.sha256) record.summary = null;
 		record.metadata = meta; record.checkedAt = Date.now(); return meta;
 	}).catch(error => { record.checkedAt = 0; record.metadata = null; record.summary = null; record.metadataError = artifactErrorMessage(error); throw error; }).finally(() => { record.busy = false; record.metadataRequest = null; });
@@ -184,15 +207,16 @@ export function decodeArtifactText(bytes) {
 	if (/\x00/.test(text) || (text.match(/[\x01-\x08\x0b\x0e-\x1f]/g)?.length || 0) > Math.max(2, text.length / 100)) throw new Error("文件内容不像可读文本，请下载原文件查看。");
 	return text;
 }
-async function readTextResponse(response) {
-	if (Number(response.headers.get("content-length")) > TEXT_PREVIEW_LIMIT) { await response.body?.cancel(); throw new Error("文件超过 2 MB 的文本预览上限，请下载查看。"); }
+async function readTextResponse(response, limit = TEXT_PREVIEW_LIMIT) {
+	const tooLarge = `文件超过 ${limit / 1024 / 1024} MB 的文本预览上限，请下载查看。`;
+	if (Number(response.headers.get("content-length")) > limit) { await response.body?.cancel(); throw new Error(tooLarge); }
 	const reader = response.body.getReader();
 	const chunks = []; let total = 0;
 	try {
 		while (true) {
 			const {done, value} = await reader.read(); if (done) break;
 			total += value.byteLength;
-			if (total > TEXT_PREVIEW_LIMIT) { await reader.cancel(); throw new Error("文件超过 2 MB 的文本预览上限，请下载查看。"); }
+			if (total > limit) { await reader.cancel(); throw new Error(tooLarge); }
 			chunks.push(value);
 		}
 	} finally { reader.releaseLock(); }
@@ -205,7 +229,15 @@ export async function loadArtifactText(record) {
 	assertCurrentRecord(record);
 	const format = artifactFormat(meta);
 	if (!["markdown", "html", "text", "code"].includes(format.kind)) throw new Error("此格式暂不支持文本预览，请下载原文件。");
-	if (meta.sizeBytes > TEXT_PREVIEW_LIMIT) throw new Error("文件超过 2 MB 的文本预览上限，请下载查看。");
+	if (meta.sizeBytes > TEXT_PREVIEW_LIMIT) {
+		if (!record.identity.toolFile && desktopHtml(meta)) {
+			const page = await request(record.identity.contentUrl, response => readTextResponse(response, DESKTOP_HTML_LIMIT));
+			assertCurrentRecord(record);
+			return page.text;
+		}
+		throw new Error("文件超过 2 MB 的文本预览上限，请下载查看。");
+	}
+	if (record.identity.resource && !meta.sha256) return (await request(record.identity.contentUrl, readTextResponse, true)).text;
 	const key = `${record.identity.key}:${meta.sha256 || ""}`;
 	if (texts.has(key)) { const cached = texts.get(key); texts.delete(key); texts.set(key, cached); return cached.text; }
 	if (record.textRequest) return record.textRequest;
@@ -229,6 +261,29 @@ export async function loadArtifactCard(record) {
 	return meta;
 }
 
-export function openArtifactPreview(identity, label = "", opener = null) {
-	window.dispatchEvent(new CustomEvent("openbear:preview-artifact", {detail: {href: identity.contentUrl, label, opener}}));
+export function desktopHtml(meta) {
+	return native().supports('preview.reserveHtml') && meta && artifactFormat(meta).kind === 'html' && meta.sizeBytes <= DESKTOP_HTML_LIMIT;
+}
+async function openDesktopHtml(record) {
+	// Reserve during the click: reading a large file can outlive transient activation.
+	const open = native().preview.reserveHtml?.();
+	if (!open) return false;
+	const meta = await loadArtifactMetadata(record);
+	if (!desktopHtml(meta)) return false;
+	const source = await loadArtifactText(record);
+	assertCurrentRecord(record);
+	return open({title: meta.fileName, html: source});
+}
+export function openArtifactPreview(identity, label = "", opener = null, resource = null, source = false) {
+	const show = () => window.dispatchEvent(new CustomEvent("openbear:preview-artifact", {detail: {href: identity.contentUrl, label, opener, ...(source ? {source} : {}), ...(identity.resource ? {snapshot: identity.snapshot, resource} : {})}}));
+	// Only conversation artifacts open directly. Live files still need their change history and source view.
+	if (!source && !identity.toolFile && !identity.download && native().supports('preview.reserveHtml')) {
+		const record = artifactRecord(identity);
+		if (!record.metadata || desktopHtml(record.metadata)) {
+			return openDesktopHtml(record).catch(() => false).then(opened => {
+				if (!opened && record.cacheGeneration === cacheGeneration && opener?.isConnected !== false) show();
+			});
+		}
+	}
+	show();
 }

@@ -22,6 +22,8 @@ type ExecParams struct {
 	Shell   string `json:"shell"`
 	// Bypass: run past a transparent proxy, as the node's own checks do (bypassedCommand).
 	Bypass bool `json:"bypass"`
+	// Env: credentials for the command's environment, masked in its output.
+	Env map[string]string `json:"env"`
 }
 
 type ExecResult struct {
@@ -37,6 +39,7 @@ type ExecResult struct {
 // capped is a command's stdout or stderr: the start as written, then the
 // rest in a ring buffer that keeps the end.
 type capped struct {
+	mask  *secretMask
 	head  []byte
 	tail  []byte
 	start int // the oldest byte of tail once it has wrapped
@@ -45,7 +48,21 @@ type capped struct {
 
 func (c *capped) Write(p []byte) (int, error) {
 	n := len(p)
-	c.total += int64(n)
+	if c.mask != nil {
+		p = c.mask.feed(p)
+	}
+	c.store(p)
+	return n, nil
+}
+
+func (c *capped) finish() {
+	if c.mask != nil {
+		c.store(c.mask.drain())
+	}
+}
+
+func (c *capped) store(p []byte) {
+	c.total += int64(len(p))
 	if room := execOutputHead - len(c.head); room > 0 {
 		k := min(room, len(p))
 		c.head = append(c.head, p[:k]...)
@@ -55,7 +72,7 @@ func (c *capped) Write(p []byte) (int, error) {
 	if len(p) >= size {
 		c.tail = append(c.tail[:0], p[len(p)-size:]...)
 		c.start = 0
-		return n, nil
+		return
 	}
 	if room := size - len(c.tail); room > 0 {
 		k := min(room, len(p))
@@ -67,7 +84,6 @@ func (c *capped) Write(p []byte) (int, error) {
 		c.start = (c.start + k) % size
 		p = p[k:]
 	}
-	return n, nil
 }
 
 func (c *capped) truncated() bool { return c.total > execOutputLimit }

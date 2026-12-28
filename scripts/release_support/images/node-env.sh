@@ -14,6 +14,8 @@ npm ci --include=dev
 cp -a --no-preserve=ownership node_modules /out/node_modules
 mkdir -p /out/toolchain/bin /out/toolchain/lib/node_modules
 cp /usr/local/bin/node /out/toolchain/bin/node
+# The front relay test invokes the system SSH client with a fixed PATH.
+cp /usr/bin/ssh /out/toolchain/ssh
 cp -a --no-preserve=ownership /usr/local/lib/node_modules/npm /out/toolchain/lib/node_modules/npm
 ln -s ../lib/node_modules/npm/bin/npm-cli.js /out/toolchain/bin/npm
 cp package.json package-lock.json /out/

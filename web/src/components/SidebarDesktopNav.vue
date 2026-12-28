@@ -1,85 +1,76 @@
 <script setup>
-import { computed, ref } from 'vue';
-import FloatingPanel from '../references/FloatingPanel.vue';
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
+import draggable from 'vuedraggable';
+import RailIcon from './RailIcon.vue';
+import { moveInSidebar, sidebarOrder } from './sidebarOrder.js';
 
-// Up to six destinations fit in one row; beyond that the owner keeps five
-// pinned and the rest wait under "More".
-const PINNED_STORAGE = 'openbear.sidebar.pinned';
-const LIMIT = 5;
-const DEFAULT_PINNED = ['memory', 'secrets', 'docs', 'notes', 'servers'];
-
-const props = defineProps({items: {type: Array, default: () => []}, active: {type: String, default: ''}});
-const emit = defineEmits(['select', 'shelf-enter', 'shelf-leave', 'shelf-key']);
-const saved = ref(readPinned());
-const open = ref(false), moreButton = ref(null);
-
-function readPinned() {
-  try {
-    const value = JSON.parse(localStorage.getItem(PINNED_STORAGE) || 'null');
-    return Array.isArray(value) ? value.filter(key => typeof key === 'string') : null;
-  } catch { return null; }
-}
-const overflow = computed(() => props.items.length > LIMIT + 1);
-const pinnedKeys = computed(() => {
-  const keys = props.items.map(item => item.key);
-  const chosen = (saved.value || DEFAULT_PINNED).filter(key => keys.includes(key)).slice(0, LIMIT);
-  return chosen.length ? chosen : keys.slice(0, LIMIT);
+const props = defineProps({
+  items: {type: Array, required: true}, allKeys: {type: Array, required: true}, active: {type: String, default: ''},
 });
-// Pinned entries keep the navigation order, whatever order they were pinned in.
-const shown = computed(() => overflow.value ? props.items.filter(item => pinnedKeys.value.includes(item.key)) : props.items);
-const rest = computed(() => overflow.value ? props.items.filter(item => !pinnedKeys.value.includes(item.key)) : []);
-const moreActive = computed(() => rest.value.some(item => item.key === props.active));
-const full = computed(() => pinnedKeys.value.length >= LIMIT);
+const emit = defineEmits(['select', 'shelf-enter', 'shelf-leave', 'shelf-key', 'reorder-start']);
+const order = ref(sidebarOrder(props.allKeys));
+const shown = computed(() => [...props.items].sort((a, b) => order.value.indexOf(a.key) - order.value.indexOf(b.key)));
+const animation = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 150;
+let dragging = false, cancelled = false, suppressClick = false;
 
-function store(keys) {
-  saved.value = keys;
-  try { localStorage.setItem(PINNED_STORAGE, JSON.stringify(keys)); } catch { /* private mode keeps it for this page only */ }
+function move(from, to) {
+  order.value = moveInSidebar(order.value, shown.value.map(item => item.key), from, to);
 }
-function pin(key) { if (!full.value) store([...pinnedKeys.value, key]); }
-function unpin(key) { if (pinnedKeys.value.length > 1) store(pinnedKeys.value.filter(k => k !== key)); }
-function go(key) { open.value = false; emit('select', key); }
-const pinnedItems = computed(() => props.items.filter(item => pinnedKeys.value.includes(item.key)));
-const groups = computed(() => [['未固定', rest.value], [full.value ? `已固定 ${LIMIT}/${LIMIT} · 已满，先取消一个` : `已固定 ${pinnedKeys.value.length}/${LIMIT}`, pinnedItems.value]]);
+function cancelDrag(event) {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  cancelled = true;
+}
+function beginDrag() {
+  dragging = suppressClick = true;
+  cancelled = false;
+  emit('reorder-start');
+  window.addEventListener('keydown', cancelDrag, true);
+}
+function stopDrag() {
+  dragging = false;
+  window.removeEventListener('keydown', cancelDrag, true);
+}
+onBeforeUnmount(stopDrag);
+function endDrag({oldIndex, newIndex, item, originalEvent}) {
+  stopDrag();
+  if (cancelled || originalEvent?.type === 'touchcancel' || shown.value[oldIndex]?.key !== item.dataset.page) return;
+  move(oldIndex, newIndex);
+}
+function press() {
+  suppressClick = false;
+  emit('reorder-start');
+}
+function select(event, key) {
+  if (!suppressClick || !event.detail) emit('select', key);
+}
+function actionKey(event, index) {
+  if (dragging) return;
+  if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+    event.preventDefault();
+    emit('reorder-start');
+    const button = event.currentTarget;
+    move(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+    nextTick(() => button.focus({preventScroll: false}));
+  } else emit('shelf-key', event, shown.value[index].key);
+}
 </script>
 <template>
-  <nav class="sidebar-desktop-nav sidebar-resource-grid text-sm" :style="{'--sidebar-resource-columns': shown.length + (overflow ? 1 : 0)}" aria-label="资源与设置">
-    <button
-      v-for="n in shown"
-      :key="n.key"
-      type="button"
-      :aria-current="active === n.key ? 'page' : undefined"
-      @click="emit('select', n.key)"
-      @pointerenter="emit('shelf-enter', $event, n.key)"
-      @pointerleave="emit('shelf-leave')"
-      @keydown="emit('shelf-key', $event, n.key)"
-      class="sidebar-resource-tile"
-    >
-      <el-icon class="sidebar-resource-icon" :size="16" aria-hidden="true"><component :is="n.icon" /></el-icon>
-      <span class="sidebar-resource-label">{{ n.shortLabel || n.label }}</span>
-    </button>
-    <button v-if="overflow" ref="moreButton" type="button" class="sidebar-resource-tile" :aria-current="moreActive ? 'page' : undefined"
-      aria-haspopup="dialog" :aria-expanded="open" aria-label="更多入口" @click="open = !open">
-      <el-icon class="sidebar-resource-icon" :size="16" aria-hidden="true"><MoreFilled /></el-icon>
-      <span class="sidebar-resource-label">更多</span>
-    </button>
-  </nav>
-  <FloatingPanel :open="open" :anchor="moreButton" placement="bottom-end" :width="232" label="更多入口" @close="open = false">
-    <div class="sidebar-more">
-      <template v-for="[title, list] in groups" :key="title">
-        <p v-if="list.length" class="sidebar-more-caption">{{ title }}</p>
-        <div v-for="n in list" :key="n.key" class="sidebar-more-row" :class="{'is-active': active === n.key}">
-          <button type="button" class="sidebar-more-go" :aria-current="active === n.key ? 'page' : undefined" @click="go(n.key)">
-            <el-icon :size="15" aria-hidden="true"><component :is="n.icon" /></el-icon><span>{{ n.label }}</span>
-          </button>
-          <button type="button" class="sidebar-more-pin" :aria-pressed="pinnedKeys.includes(n.key)"
-            :disabled="pinnedKeys.includes(n.key) ? pinnedKeys.length <= 1 : full"
-            :aria-label="`${pinnedKeys.includes(n.key) ? '取消固定' : '固定'} ${n.label}`"
-            :title="pinnedKeys.includes(n.key) ? (pinnedKeys.length <= 1 ? '至少保留一个常用入口' : '从侧边栏取消固定') : full ? '常用最多 5 个，先取消一个' : '固定到侧边栏'"
-            @click="pinnedKeys.includes(n.key) ? unpin(n.key) : pin(n.key)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5" /><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" /></svg>
-          </button>
-        </div>
-      </template>
-    </div>
-  </FloatingPanel>
+  <draggable tag="nav" class="sidebar-desktop-nav sidebar-resource-grid text-sm" aria-label="功能导航"
+    :model-value="shown" item-key="key" direction="vertical" :animation="animation" :force-fallback="true"
+    :fallback-tolerance="5" :delay="280" :delay-on-touch-only="true" :touch-start-threshold="6"
+    :fallback-on-body="true" ghost-class="rail-placeholder" fallback-class="rail-dragging"
+    @start="beginDrag" @end="endDrag">
+    <template #item="{element: n, index}">
+      <button type="button" class="sidebar-resource-tile" :class="{'rail-conversations': n.key === 'console'}"
+        :title="n.title || n.label" :aria-current="active === n.key ? 'page' : undefined" :data-page="n.key"
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" @pointerdown="press" @click="select($event, n.key)"
+        @contextmenu.prevent @pointerenter="!dragging && !$event.buttons && emit('shelf-enter', $event, n.key)"
+        @pointerleave="emit('shelf-leave')" @keydown="actionKey($event, index)">
+        <RailIcon :item="n.key" />
+        <span class="sidebar-resource-label">{{ n.shortLabel || n.label }}</span>
+      </button>
+    </template>
+  </draggable>
 </template>

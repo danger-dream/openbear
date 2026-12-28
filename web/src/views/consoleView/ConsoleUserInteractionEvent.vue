@@ -1,6 +1,9 @@
 <script setup>
 import {computed, ref, watch} from "vue";
-import {ArrowRight, CircleCheck, EditPen, Finished, Tickets} from "@element-plus/icons-vue";
+import {
+  ChevronRight as ArrowRight, CircleCheck, SquarePen as EditPen, ListChecks as Finished,
+  ClipboardList as Tickets,
+} from "@lucide/vue";
 import {Api, apiError} from "../../api.js";
 import {detailIsAtLeast, useToolDetailCache} from "./toolDetailCache.js";
 import {buildUserInteractionView, userInteractionEventInput} from "./userInteractionPresentation.js";
@@ -192,7 +195,7 @@ watch(() => [props.open, operationId.value, operationRevision.value, operationLi
 .interaction-icon { display: grid; width: .92rem; height: .92rem; flex: 0 0 auto; place-items: center; color: var(--ob-blue); }
 .interaction-icon svg, .readonly-title-icon svg { width: 100%; height: 100%; }
 .interaction-heading { display: flex; min-width: 0; flex: 0 1 auto; align-items: baseline; gap: .38rem; }
-.interaction-name { flex: 0 0 auto; font-size: .72rem; font-weight: 750; color: var(--ob-blue); }
+.interaction-name { flex: 0 0 auto; font-size: .72rem; font-weight: 700; color: var(--ob-blue); }
 .interaction-heading strong { min-width: 0; overflow: hidden; font-size: .78rem; color: var(--ob-text); text-overflow: ellipsis; white-space: nowrap; }
 .interaction-intro { min-width: 0; flex: 1 1 auto; overflow: hidden; font-size: .72rem; color: var(--ob-text-subtle); text-overflow: ellipsis; white-space: nowrap; }
 .status-chip, .source-chip { display: inline-flex; height: 1.15rem; max-height: 1.15rem; flex: 0 0 auto; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--ob-border); border-radius: 999px; padding: 0 .38rem; background: var(--ob-surface); font-size: .64rem; font-weight: 700; line-height: 1; color: var(--ob-text-subtle); white-space: nowrap; }
@@ -245,7 +248,7 @@ details[open] > summary .disclosure-icon svg { transform: rotate(90deg); }
 .option-copy { display: grid; min-width: 0; gap: .14rem; font-size: .77rem; line-height: 1.4; color: var(--ob-text); }
 .option-copy small { font-size: .69rem; font-weight: 400; color: var(--ob-text-subtle); }
 .option-label { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
-.readonly-text-answer { display: grid; gap: .3rem; margin-top: .65rem; font-size: .7rem; font-weight: 650; color: var(--ob-text); }
+.readonly-text-answer { display: grid; gap: .3rem; margin-top: .65rem; font-size: .7rem; font-weight: 600; color: var(--ob-text); }
 .readonly-text-answer > div { min-height: 2.4rem; border: 1px solid var(--ob-border); border-radius: .68rem; background: var(--ob-surface); padding: .58rem .62rem; font-size: .77rem; font-weight: 400; line-height: 1.5; color: var(--ob-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .questionnaire-card > .readonly-content { max-height: min(14vh, 8rem); max-height: min(14dvh, 8rem); }
 .questionnaire-questions { display: grid; gap: .7rem; margin-top: .75rem; }
@@ -253,7 +256,7 @@ details[open] > summary .disclosure-icon svg { transform: rotate(90deg); }
 .questionnaire-question { min-width: 0; border: 1px solid var(--ob-border); border-radius: .85rem; background: rgb(var(--ob-surface-rgb) / 0.9); padding: .72rem; }
 .questionnaire-question > header { display: flex; align-items: center; gap: .42rem; font-size: .81rem; line-height: 1.45; color: var(--ob-text); }
 .question-number { display: inline-grid; width: 1.35rem; height: 1.35rem; flex: 0 0 auto; place-items: center; border-radius: 50%; background: var(--ob-blue-soft); font-size: .7rem; color: var(--ob-text); }
-.required-mark, .optional-mark, .recommendation-badge { flex: 0 0 auto; border-radius: 999px; padding: .1rem .38rem; font-size: .63rem; font-weight: 750; }
+.required-mark, .optional-mark, .recommendation-badge { flex: 0 0 auto; border-radius: 999px; padding: .1rem .38rem; font-size: .63rem; font-weight: 700; }
 .required-mark { background: var(--ob-danger-soft); color: var(--ob-danger); }
 .optional-mark { background: var(--ob-surface-soft); color: var(--ob-text-subtle); }
 .question-description { max-height: min(12vh, 7rem); max-height: min(12dvh, 7rem); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: .28rem 0 0; font-size: .72rem; line-height: 1.5; color: var(--ob-text-subtle); white-space: normal; }

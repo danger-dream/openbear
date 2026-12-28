@@ -95,7 +95,7 @@ const approveLabel = computed(() => {
 .proposal-reason { display: grid; gap: .25rem; border-left: 2px solid var(--ob-interaction-border-strong); padding-left: .6rem; font-size: .75rem; color: var(--ob-interaction-muted); }
 .proposal-reason > span { font-size: .68rem; font-weight: 700; color: var(--ob-interaction-accent-strong); }
 .proposal-scope { font-size: .7rem; color: var(--ob-interaction-muted); }
-.proposal-comment { display: grid; min-width: 0; gap: .28rem; font-size: .7rem; font-weight: 650; color: var(--ob-text); }
+.proposal-comment { display: grid; min-width: 0; gap: .28rem; font-size: .7rem; font-weight: 600; color: var(--ob-text); }
 .proposal-comment > span em { margin-left: .35rem; font-style: normal; font-weight: 400; color: var(--ob-interaction-muted); }
 .proposal-comment textarea { box-sizing: border-box; width: 100%; resize: vertical; border: 1px solid var(--ob-border); border-radius: .68rem; background: var(--ob-interaction-surface-strong); padding: .55rem .62rem; font: inherit; font-size: .78rem; font-weight: 400; line-height: 1.5; color: var(--ob-interaction-ink); outline: none; }
 .proposal-comment textarea:focus { border-color: var(--ob-interaction-border-strong); box-shadow: 0 0 0 3px var(--ob-interaction-focus); }

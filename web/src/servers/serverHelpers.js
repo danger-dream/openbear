@@ -104,7 +104,17 @@ const ERRORS = {
   invalid_node_url: '接入地址格式不正确，应为 https://域名 这样的地址。',
   node_url_requires_https: '公网地址必须使用 https；只有内网或本机地址可以用 http。',
   node_binary_missing: '没有可用的节点程序：本地没有构建，也没能从 GitHub 获取。请在「设置」里检查节点程序。',
-  node_download_failed: '没能从 GitHub 下载这台服务器所需的节点程序，请稍后重试。',
+  node_download_failed: '主控没有校验通过的节点程序。请在「服务器设置 → 接入 → 管理离线包」中重新下载或导入。',
+  node_backup_too_old: '主控只有较旧的备用包，未替换当前节点。请下载或导入较新的版本。',
+  node_package_changed: '节点或安装包在准备期间发生变化，请刷新后重试。',
+  node_manifest_invalid: '清单无效或与当前主控不兼容，请使用对应节点版本的 manifest.json。',
+  node_manifest_unavailable: '这个版本已撤回或不在允许的版本范围内。',
+  node_manifest_conflict: '同版本清单与主控记录不一致，未覆盖。请核对清单来源。',
+  node_manifest_untrusted: '主控还没有这版清单，请填写从可信来源取得的清单 SHA-256。',
+  node_manifest_mismatch: '清单与填写的 SHA-256 不一致，未导入。',
+  node_package_wrong_file: '清单中没有这个文件，请选择对应版本的节点程序。',
+  node_package_mismatch: '节点程序的大小或校验值与清单不一致，未导入。',
+  node_cache_write_failed: '主控写入离线包失败，请检查磁盘空间和目录权限。',
   node_install_running: '正在安装，请等待完成。',
   install_command_failed: '安装命令执行失败，请查看下方的安装输出。',
   install_timeout: '安装超时（5 分钟），请检查服务器能否访问节点接入地址。',
@@ -129,6 +139,9 @@ const ERRORS = {
   node_connection_lost: '和节点的连接中断了，操作结果未知，请刷新后确认。',
   node_busy: '节点正在执行太多任务，请稍后再试。',
   job_stop_unconfirmed: '尚未确认后台任务已停止。',
+  node_registration_changed: '节点登记已更换，请刷新后再操作。',
+  node_removal_active: '节点正在移除，无法更改。',
+  node_uninstall_not_pending: '没有待卸载的任务，请刷新后再操作。',
   server_work_stop_failed: '任务或评测未能全部停止，已保留服务器和节点信息。',
   node_upgrade_required: '节点版本过旧，升级节点后可用。',
   invalid_probe: '测试参数不正确。',
@@ -253,6 +266,18 @@ const ERRORS = {
   unsupported_platform: '节点在这个系统上不支持这个操作。',
   executable_unknown: '节点找不到自己的程序文件，无法在线更新，请在服务器上重新运行安装命令。',
   node_update_required: '这台服务器的节点版本太旧，不支持这个操作，请先更新节点。',
+  desktop_package_unavailable: '暂时没有可用的原生桌面版本，请稍后重试。',
+  desktop_node_unavailable: '暂时没有找到支持原生桌面的节点版本，请稍后重试。',
+  desktop_source_unreachable: '主控无法下载桌面组件，请检查主控的网络后重试。被控机无需访问外网。',
+  desktop_manifest_invalid: '桌面组件清单不完整或版本不符，未安装。',
+  desktop_cache_unavailable: '主控无法保存桌面组件，请检查磁盘空间和数据目录权限。',
+  desktop_checksum_mismatch: '桌面组件校验不通过，未安装。请重试。',
+  desktop_platform_unsupported: '当前系统或处理器架构不支持原生桌面。',
+  desktop_downgrade: '主控提供的组件比已安装的版本旧，未替换。',
+  desktop_enable_required: '尚未启用原生桌面，请重新检测并选择安装。',
+  desktop_status_unknown: '无法确认桌面组件状态，请重新检测。',
+  desktop_uninstall_failed: '未确认桌面组件已清理，已保留节点。请检查服务状态后重试。',
+  desktop_busy: '这台设备的桌面组件正在安装或卸载，请稍候。',
   unlock_check_disabled: '解锁检测已在服务器设置中关闭。',
   route_check_disabled: '三网回程已在服务器设置中关闭。',
   route_no_ipv4: '这台服务器没有 IPv4 地址，三网回程只测 IPv4。',
@@ -275,7 +300,10 @@ const ERRORS = {
   invalid_httpbl_key: 'http:BL 密钥格式不正确，请填写 12 位小写字母的密钥；留空可清除。',
   secret_save_failed: 'IP 情报凭据没能保存到凭据库，请检查凭据库是否可用后重试。',
   no_public_ipv4: '这台服务器没有可用的公网 IPv4 地址，请确认节点已上报公网 IPv4 后再扫描端口。',
+  no_public_ipv6: '这台服务器没有可用的公网 IPv6 地址。',
+  no_public_ip: '这台服务器没有可用的公网 IPv4 或 IPv6 地址。',
   invalid_ipcheck_days: 'IP 质量检测间隔不正确，请选择 1、7、15 或 30 天。',
+  invalid_stun_servers: 'STUN 服务器地址格式不正确，请填写 主机 或 主机:端口，最多 4 个。',
   invalid_unit: '流量统计单位不正确，请选择按小时、按日或按月。',
   node_update_running: '节点正在更新，请等本次更新结束后再试。',
   command_required: '还没有填写要运行的命令，请填写后再启动任务。',
@@ -315,6 +343,7 @@ const ERRORS = {
   bench_exec_disabled: '这台服务器的节点关闭了命令执行，不能运行评测。',
   platform_unsupported: '评测目前只支持 Linux（amd64、arm64）节点。',
   bench_run_not_found: '这条评测记录不存在，可能已被删除。',
+  ip_quality_no_response: '节点没有返回检测结果，请检查连接后重试。',
   bench_run_active: '评测还没结束，先停止再删除。',
   bench_no_report: '脚本运行结束了，但没有产生报告，可以看看运行日志。',
   bench_script_failed: '评测脚本未正常完成，请查看退出码和运行日志；已有输出仍保留。',
@@ -324,13 +353,16 @@ const ERRORS = {
   bench_internal: '评测出错了，可以看看运行日志。',
   package_missing: '主控缺少这个评测包，可能需要更新主控。',
   package_invalid: '主控上的评测包文件和清单对不上，没有使用。',
-  download_failed: '主控没能下载评测用到的程序，请检查主控能否访问下载地址。',
-  checksum_mismatch: '下载的评测程序校验不通过，已丢弃。',
 };
 // linux, darwin or windows: what the node reports, else what SSH found.
 export const platformOf = item => item?.node?.info?.platform || item?.ssh?.platform || 'linux';
-export const hasDesktop = item => { const p = platformOf(item); return p === 'darwin' || p === 'windows'; };
-export const canDesktop = item => hasDesktop(item) && Boolean(item?.node && item?.live && item.node.caps?.exec !== false);
+export const hasLegacyDesktop = item => ['windows', 'darwin'].includes(platformOf(item));
+export const hasDesktop = item => hasLegacyDesktop(item) || (platformOf(item) === 'linux' && !item?.node?.info?.openwrt
+  && !(item?.live?.features?.includes('desktop.builtin') && item.live.desktopStatus?.state === 'no_display')
+  && (item?.live?.desktopCapable === true || item?.live?.desktopReady === true || item?.live?.desktopStatus?.installed === true
+    || ['installing', 'updating', 'uninstalling'].includes(item?.live?.desktopStatus?.state)));
+export const canDesktop = item => hasDesktop(item) && Boolean(item?.node && item?.live && item.live.online !== false
+  && !item.live.incompatible && item.live.caps?.exec !== false && item.node.caps?.exec !== false);
 
 // Per address family the node has: its ASN, operator and country, when the controller looked up
 // this very address, and the country Google serves it as (CN: sent to google.cn) by the unlock check.
@@ -349,7 +381,8 @@ export function addressNetworks(node, region = '') {
 
 const UNLOCK_STATES = {ok: '可用', limited: '部分可用', blocked: '不可用', error: '检测失败'};
 const UNLOCK_NOTES = {originals: '仅自制剧', api: '网页被 Cloudflare 拦下，按 API 判断', datacenter: '拒绝机房 IP', challenge: '被 Cloudflare 人机验证拦下',
-  timeout: '请求超时', failed: '连接失败', http: '返回异常', empty: '返回为空', unclear: '无法判断'};
+  waf: '被 WAF 人机验证拦下', timeout: '请求超时', failed: '连接失败', http: '返回异常', empty: '返回为空', unclear: '无法判断'};
+const UNLOCK_MODES = {native: '原生直连', dns: 'DNS 解锁'};
 
 // A corner mark when a service serves the address as another country than it is in; CN, in red,
 // also where the address's own country is unknown.
@@ -362,8 +395,9 @@ function unlockMark(verdict, home) {
 function verdictText(verdict, home) {
   const note = UNLOCK_NOTES[verdict.note] ? `（${UNLOCK_NOTES[verdict.note]}）` : '';
   const where = verdict.state !== 'error' && verdict.region ? ` · 解锁地区 ${regionName(verdict.region)}（${verdict.region}）` : '';
+  const mode = verdict.state !== 'error' && UNLOCK_MODES[verdict.mode] ? ` · ${UNLOCK_MODES[verdict.mode]}` : '';
   const differs = unlockMark(verdict, home) && home ? `，与 IP 所在地${regionName(home)}不同` : '';
-  return `${UNLOCK_STATES[verdict.state] || '未知'}${note}${where}${differs}`;
+  return `${UNLOCK_STATES[verdict.state] || '未知'}${note}${where}${mode}${differs}`;
 }
 
 export const ROUTE_CITIES = [['bj', '北京'], ['sh', '上海'], ['gd', '广东']];
@@ -378,9 +412,10 @@ export function routeView(node) {
   if (!checked?.results) return null;
   const carriers = ROUTE_CARRIERS.map(([id, name]) => {
     const cities = ROUTE_CITIES.map(([city, cityName]) => {
-      const r = checked.results[`${city}-${id}`] || {};
+      const checkedCell = checked.results[`${city}-${id}`], r = checkedCell || {};
       return {key: `${city}-${id}`, city: cityName, carrier: name, line: r.line || '', tier: r.tier || '', rttMs: r.rttMs ?? null,
-        reached: Boolean(r.reached), error: r.error ? ROUTE_ERRORS[r.error] || r.error : '', hops: r.hops || []};
+        // The listing leaves the hops out; null until the server's own record brings them.
+        reached: Boolean(r.reached), error: r.error ? ROUTE_ERRORS[r.error] || r.error : '', hops: Array.isArray(r.hops) ? r.hops : checkedCell ? null : []};
     });
     const known = cities.filter(c => c.line);
     const worst = known.reduce((low, c) => !low || (ROUTE_RANK[c.tier] || 0) < (ROUTE_RANK[low.tier] || 0) ? c : low, null);
@@ -425,6 +460,7 @@ export function unlockServices(node, region = '') {
     const lines = families.filter(f => checked[f][icon.id] && (f === family || checked[f][icon.id].state !== 'error'))
       .map(f => `IPv${f.slice(1)}：${verdictText(checked[f][icon.id], home(f))}`);
     return {...icon, state: verdict.state, region: verdict.state !== 'error' ? verdict.region : '', mark: unlockMark(verdict, home(family)),
+      mode: verdict.state !== 'error' ? verdict.mode || '' : '',
       limit: verdict.state === 'limited' ? UNLOCK_NOTES[verdict.note] || '' : '', label: [icon.name, ...lines].join('\n')};
   });
   return {at: checked.at, family, items};

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
@@ -274,7 +274,7 @@ async def test_main_polls_while_optional_menu_is_blocked(monkeypatch):
     async def poll(*_, **__):
         await asyncio.wait_for(entered.wait(), 1)
 
-    bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()), delete_webhook=AsyncMock())
+    bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock(), middleware=Mock()), delete_webhook=AsyncMock())
     service = SimpleNamespace(startup=AsyncMock(), shutdown=AsyncMock())
     monkeypatch.setattr(main, "get_config", lambda: config)
     monkeypatch.setattr(main, "setup_logging", lambda _: None)
@@ -287,5 +287,7 @@ async def test_main_polls_while_optional_menu_is_blocked(monkeypatch):
     monkeypatch.setattr(main, "setup_menu", menu)
     monkeypatch.setattr(main, "_drain_startup_backlog", AsyncMock())
     await asyncio.wait_for(main.run(), 2)
+    bot.session.middleware.register.assert_called_once()
+    assert isinstance(bot.session.middleware.register.call_args.args[0], main.PollingRecovery)
     service.shutdown.assert_awaited_once()
     bot.session.close.assert_awaited_once()

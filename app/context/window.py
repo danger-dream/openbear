@@ -35,6 +35,8 @@ _IMAGE_TYPES = frozenset({"image", "image_url", "input_image"})
 # User-visible inputs whose text survives as dialogue after their round leaves
 # the execution window. Tool images and runtime snapshots are not dialogue.
 _DIALOGUE_INPUT_KINDS = frozenset({"human", "task", "cron", "webhook", "control", "decision", "summary", "legacy_handoff"})
+# The owner's own words: kept ahead of assistant text, outside dialogue_tokens.
+_OWNER_INPUT_KINDS = frozenset({"human", "task", "control", "decision"})
 # Must equal app.references.BUNDLE_FIELD; importing it here would be circular.
 _REFERENCE_BUNDLE = "openbear_reference_bundle"
 # Enough base64 to reach the size header of PNG/GIF/WebP and of most JPEGs.
@@ -559,6 +561,13 @@ def _dialogue_items(group: list[Message]) -> list[Message]:
     return [_projection(shell, "dialogue"), *(m for m in group[1:] if str(m.get("tool_call_id")) in ids)]
 
 
+def _owner_input(items: list[Message]) -> bool:
+    first = items[0]
+    if first.get("role") == "user":
+        return source_of(first).get("kind") in _OWNER_INPUT_KINDS
+    return any(message.get("tool_calls") for message in items)
+
+
 def select_window(
     messages: list[Message], *, estimate: Callable[[list[Message]], InputEstimate],
     target: int, input_ceiling: int = 0, latest_batches: int = 2, dialogue_target: int = 0,
@@ -655,17 +664,30 @@ def select_window(
 
     dialogue: dict[int, list[Message]] = {}
     if dialogue_target:
-        limit = execution.tokens + dialogue_target
-        if input_ceiling:
-            limit = min(limit, input_ceiling)
-        rough = execution.tokens
+        candidates = []
         for index in reversed(range(len(bounds))):
             if index in kept:
                 continue
             items = _dialogue_items(clean[bounds[index][0]:bounds[index][1]])
-            if not items:
+            if items:
+                candidates.append((index, items, max(0, estimate(items).tokens - base), _owner_input(items)))
+        # The user's own messages and confirmation answers first, bounded by the
+        # execution budget; a single oversized one does not evict older ones.
+        # Assistant text then fills dialogue_target newest first.
+        rough = execution.tokens
+        limit = rough + target if target else 0
+        if input_ceiling:
+            limit = min(limit, input_ceiling) if limit else input_ceiling
+        for index, items, size, owner in candidates:
+            if owner and (not limit or rough + size <= limit):
+                dialogue[index] = items
+                rough += size
+        limit = rough + dialogue_target
+        if input_ceiling:
+            limit = min(limit, input_ceiling)
+        for index, items, size, owner in candidates:
+            if owner:
                 continue
-            size = max(0, estimate(items).tokens - base)
             if rough + size > limit:
                 break
             dialogue[index] = items

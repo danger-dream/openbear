@@ -79,7 +79,9 @@ test('browser controls compile with version, update action and compatibility mes
   assert.doesNotMatch(detail, /节点更新时一起更新/);
   assert.match(detail, /<BrowserUpdate/);
   assert.match(detail, /stopWorkConfirmation\(Boolean\(item.live\)\)/);
-  assert.match(detail, /stopWorkConfirmation\(state === 'online'\)/);
+  assert.match(detail, /stopWorkConfirmation\(true\)/);
+  assert.match(detail, /原节点上线后将自动卸载节点，保留历史监控数据/);
+  assert.doesNotMatch(detail, /同时从服务器上卸载节点程序/);
 });
 
 test('destructive confirmations and result warnings name stopped work and offline limits', () => {

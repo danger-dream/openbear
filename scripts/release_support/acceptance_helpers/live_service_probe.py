@@ -9,6 +9,7 @@ import json
 import pathlib
 import sqlite3
 import zipfile
+from contextlib import closing
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
@@ -22,11 +23,6 @@ parser.add_argument("--version", required=True)
 parser.add_argument("--archive", type=pathlib.Path, required=True)
 parser.add_argument("--fixture", default="http://127.0.0.1:19580")
 parser.add_argument("--session-output", type=pathlib.Path)
-args = parser.parse_args()
-root = args.root.resolve()
-archive_path = args.archive.resolve()
-base = f"http://127.0.0.1:{args.port}"
-archive = zipfile.ZipFile(archive_path)
 
 
 class EntryParser(HTMLParser):
@@ -87,10 +83,37 @@ async def static_bytes(session: aiohttp.ClientSession, html: bytes) -> list[dict
     return rows
 
 
+async def start_login(session, base: str, root: pathlib.Path, *, before_upgrade: bool) -> dict:
+    # Only B's freshly installed previous release can require the old login
+    # protocol. Upgraded DBs can still contain the retired key: never use it
+    # to skip testing the new confirmation code on the candidate.
+    body = {}
+    if before_upgrade:
+        uri = (root / "data/openbear.db").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            row = db.execute("SELECT value FROM app_state WHERE key='web_secret_key'").fetchone()
+        if row:
+            assert row[0], "Empty legacy fixture login key"
+            body = {"secret": row[0]}
+    url = base + "/api/auth/login/start"
+    response = await session.post(url, json=body, allow_redirects=False)
+    # B's refresh-only path can make four real logins from one IP. Respect the
+    # rolling minute across restarts; never replay a legacy secret or retry twice.
+    if not body and response.status == 429:
+        delay = response.headers.get("Retry-After", "")
+        response.release()
+        if not (len(delay) <= 2 and delay.isascii() and delay.isdecimal() and 1 <= int(delay) <= 60):
+            raise AssertionError("Login start returned HTTP 429 without a valid Retry-After")
+        await asyncio.sleep(int(delay))
+        response = await session.post(url, json=body, allow_redirects=False)
+    assert response.status == 200, f"Login start returned HTTP {response.status}"
+    login = await response.json()
+    if not body:
+        assert len(login["confirmCode"]) == 4
+    return login
+
+
 async def main() -> None:
-    connection = sqlite3.connect(f"file:{root}/data/openbear.db?mode=ro", uri=True)
-    secret = connection.execute("SELECT value FROM app_state WHERE key='web_secret_key'").fetchone()[0]
-    connection.close()
     report: dict = {
         "transport": "real-systemd-http-tg-loopback-websocket",
         "root": str(root),
@@ -113,9 +136,8 @@ async def main() -> None:
         report["health"] = health
         report["entrySha256"] = hashlib.sha256(html).hexdigest()
 
-        response = await session.post(base + "/api/auth/login/start", json={"secret": secret})
-        assert response.status == 200, await response.text()
-        login = await response.json()
+        # Only the pre-upgrade probe saves a session for old_session_probe.py.
+        login = await start_login(session, base, root, before_upgrade=args.session_output is not None)
         pending = await (await session.get(base + login["statusUrl"])).json()
         assert pending["status"] == "pending", pending
         response = await session.post(args.fixture + "/approve-login", json={"requestUuid": login["requestUuid"]})
@@ -196,4 +218,10 @@ async def main() -> None:
     print(json.dumps(report, ensure_ascii=False))
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    args = parser.parse_args()
+    root = args.root.resolve()
+    archive_path = args.archive.resolve()
+    base = f"http://127.0.0.1:{args.port}"
+    with zipfile.ZipFile(archive_path) as archive:
+        asyncio.run(main())

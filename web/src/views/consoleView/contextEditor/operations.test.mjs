@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {clone, callImpact, deleteCall, deleteEntries, deleteReasoning, diffDocument, exportPackage, importPackage, localIssues, nativeConflicts, reasoningImpact, reconcileMessage, relations, syncNative} from './operations.js';
+import {clone, callImpact, deleteCall, deleteEntries, deleteReasoning, diffDocument, entryDeletionPreview, exportPackage, importPackage, localIssues, nativeConflicts, rangeBefore, rangeFrom, reasoningImpact, reconcileMessage, relations, shiftSelectionRange, syncNative, turnRange} from './operations.js';
 const make = () => ({format:'openbear-context-edit/1', revision:1, origin:{protocol:'responses'}, runtime:{frozen:true}, system:'system', tools:[{name:'Read',description:'read',parameters:{type:'object'},vendor:'keep'}], entries:[
  {entryId:'a',message:{role:'assistant',content:'visible',signature:'signed',reasoning:'reason',tool_calls:[{id:'x',name:'Read',arguments:'{}'},{id:'y',name:'Search',arguments:'{}'}],native_output_items:[{type:'reasoning',encrypted_content:'opaque',extra:3},{type:'message',content:[{type:'output_text',text:'visible',annotations:[{type:'keep'}]}, {type:'vendor',data:{id:1}}],unknown:'keep'},{type:'function_call',call_id:'x',name:'Read',arguments:'{}',vendor:'unchanged'},{type:'function_call',call_id:'y',name:'Search',arguments:'{}'}],unknown:{a:1}}},
  {entryId:'rx',message:{role:'tool',tool_call_id:'x',content:'x'}}, {entryId:'ry',message:{role:'tool',tool_call_id:'y',content:'y'}},
@@ -61,4 +61,21 @@ test('complete package proof normalization, full diff and immutable baseline', (
  const p=importPackage(exportPackage(d,d,'raw','model-1'));assert.equal(p.baseline.format,'openbear-context-edit/1');assert.equal(p.working.entries[0].message.content.length,120_000);assert.equal(p.mode,'raw');assert.equal(p.targetModel,'model-1');
  const w=clone(p.working);w.entries[0].message.unknown={new:4};w.entries.reverse();assert.ok(diffDocument(p.baseline,w).some(x=>x.id==='order'));assert.equal(d.entries[0].message.unknown.a,1);
  assert.throws(()=>importPackage({working:d}),/完整上下文包/);
+});
+test('quick range helpers, shift selection, and deletion preview count linked tool results accurately', () => {
+ const d=make();
+ assert.deepEqual(rangeFrom(d,'u'),['u','b']);
+ assert.deepEqual(rangeBefore(d,'u'),['a','rx','ry']);
+ assert.deepEqual(rangeBefore(d,'a'),[]);
+ assert.deepEqual(turnRange(d,'rx'),['a','rx','ry']);
+ assert.deepEqual(turnRange(d,'u'),['u','b']);
+ assert.deepEqual(turnRange(d,'b'),['u','b']);
+ assert.deepEqual(shiftSelectionRange(['a','rx','ry','u','b'],'rx','u'),['rx','ry','u']);
+ assert.deepEqual(shiftSelectionRange(['a','rx','ry','u','b'],'u','rx'),['rx','ry','u']);
+ const preview=entryDeletionPreview(d,['a']);
+ assert.deepEqual(preview.selectedIds,['a']);
+ assert.deepEqual(preview.removedIds,['a','rx','ry']);
+ assert.equal(preview.linkedResultCount,2);
+ const toolOnly=entryDeletionPreview(d,['rx']);
+ assert.deepEqual(toolOnly.orphanedCalls,['a.tool_calls[x]']);
 });

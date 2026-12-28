@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Validate the bundled Python browser worker; no Node, network, or Chrome startup.
+"""Check runtime dependencies at install time, including the bundled browser worker.
 
-The historical filename is kept for existing installers/updaters.
+Older updaters always invoke this filename, even when the browser is disabled.
 """
 
 import argparse
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -32,16 +35,26 @@ def validate(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--root", type=Path)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--if-enabled", action="store_true")
     args = parser.parse_args()
-    config = args.config or args.root / "openbear.json"
-    if args.if_enabled:
-        data = json.loads(config.read_text()) if config.exists() else {}
-        if not data.get("browser", {}).get("enabled", False):
-            return
-    validate(args.root)
+    root = args.root or Path(__file__).resolve().parent.parent
+    config = args.config or root / "openbear.json"
+    if not args.if_enabled:
+        validate(root)
+        return
+    data = json.loads(config.read_text()) if config.exists() else {}
+    if data.get("browser", {}).get("enabled", False):
+        validate(root)
+    # install.sh passes --config after refreshing apt. The 0.17.0 web updater
+    # calls this hook without it; newer updaters prepare media before stopping.
+    if args.root and os.environ.get("OPENBEAR_BROWSER_CHECK_ONLY") != "1":
+        installer = Path(__file__).with_name("install_ffmpeg.py")
+        try:
+            subprocess.run([sys.executable, str(installer), *(["--index-ready"] if args.config else [])], check=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"FFmpeg 安装失败，继续安装 OpenBear：{exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

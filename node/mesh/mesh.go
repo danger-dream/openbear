@@ -103,6 +103,7 @@ func Run(ctx context.Context, dir string) error {
 		}
 		r.reload(e)
 		e.filter.expire()
+		e.saveFlows(false)
 		if n%5 == 0 {
 			for _, fixed := range e.host.heal() {
 				events.add("firewall.restored", fixed)

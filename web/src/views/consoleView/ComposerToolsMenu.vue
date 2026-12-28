@@ -1,4 +1,5 @@
 <script setup>
+import {X} from "@lucide/vue";
 import {computed, ref, watch} from "vue";
 
 // The phone composer's single tools entry. Its bottom sheet lists the actions the
@@ -61,7 +62,7 @@ function sheetClosed() { sheetClosing.value = false; sheetOffset.value = 0; }
 			<header class="tools-head" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="dragCancel">
 				<div class="tools-grip" aria-hidden="true"></div>
 				<span class="tools-title">功能</span>
-				<button type="button" class="tools-close" aria-label="关闭功能" @click="open = false">×</button>
+				<button type="button" class="tools-close" aria-label="关闭功能" @click="open = false"><X class="ob-action-icon" aria-hidden="true"/></button>
 			</header>
 			<ul class="tools-list" role="menu" aria-label="功能">
 				<li v-for="item in items" :key="item.key" role="menuitem" class="tools-row"

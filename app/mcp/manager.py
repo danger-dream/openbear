@@ -773,10 +773,15 @@ class MCPManager:
                 # Transport owns the deadline; this is only a stuck-client watchdog.
                 timeout=timeout_s + 1,
             )
-            rendered = format_mcp_result(raw_result, meta, self.mcp_config)
+            blocks: list[dict[str, Any]] = []
+            if any(isinstance(item, dict) and item.get("type") in ("image", "audio") for item in raw_result.content):
+                rendered = await asyncio.to_thread(format_mcp_result, raw_result, meta, self.mcp_config, media=blocks)
+            else:
+                rendered = format_mcp_result(raw_result, meta, self.mcp_config)
             await record_audit(self.db, "mcp.tool.called", actor=_actor(context), chat_id=context.chat_id, detail={"server": meta.server_key, "tool": meta.original_tool_name, "risk": meta.risk, "resultChars": len(rendered)})
             if persist_trust:
                 await self._persist_server_trust(meta, context)
+            context.tool_images.extend(blocks)
             return rendered
         except MCPAgentAccessRevoked as exc:
             return _json({"status": "needs_openbear_control", "error": str(exc), "reason": str(exc), "tool": meta.public_name})

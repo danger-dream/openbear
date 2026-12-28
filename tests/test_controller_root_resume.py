@@ -27,6 +27,8 @@ async def no_metadata_subscription(web_env):
 
 async def evicted_root(env, monkeypatch):
     backend = await configure_web(env, monkeypatch)
+    # Root A's inputs must leave the window entirely; the dialogue layer would keep them.
+    env.server.config.context_management.dialogue_tokens = 0
     row = await env.server._create_web_conversation(123)
     chat, conv = row["internal_chat_id"], row["conversation_uuid"]
     dao = MessageDAO(env.db)

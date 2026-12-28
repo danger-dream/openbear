@@ -67,13 +67,16 @@ test('all CSS color-mix and dvh sites retain modern values and add ordered, lega
         assert.ok(guarded.some(x => x.selector === selector && x.prop === prop && x.guard === 'not (height: 100dvh)'), `${filename}: ${selector} ${prop} viewport fallback`);
       }
     }
+    if (filename.endsWith('TransferProgress.vue')) {
+      assert.match(result.css, /\.is-compact \.transfer-track\s*\{\s*background:\s*var\(--ob-border-strong\);\s*\}/);
+    }
     if (filename.endsWith('dark-theme.css')) {
       assert.match(result.css, /--el-color-primary-light-3:\s*rgb\(var\(--ob-blue-rgb\) \/ 0\.7\)/);
       assert.match(result.css, /--el-mask-color:\s*rgb\(var\(--ob-bg-rgb\) \/ 0\.82\)/);
     }
   }
-  assert.equal(occurrences, 109, 'all 109 stylesheet color mixes are accounted for, two of them the server detail page\'s contents bar and map caption (the 110th is the heatmap inline style)');
-  assert.equal(mixes, 106, `covered ${mixes} source CSS color-mix declarations, the server detail page\'s two among them`);
+  assert.equal(occurrences, 82, 'all source stylesheet color mixes, excluding the inline heatmap');
+  assert.equal(mixes, occurrences, 'each source mix must be checked for a legacy fallback');
   assert.ok(heights >= 55, `covered ${heights} source CSS dvh declarations`);
 });
 
@@ -130,7 +133,8 @@ test('actual PostCSS plugin chain compiles scoped CSS and keeps guards in emitte
   assert.match(theme.css, /@supports not \(color: color-mix\(in srgb, red, blue\)\)/);
   for (const name of ['views/StatisticsView.vue', `${VIEWS}ConsoleComposer.vue`]) {
     const descriptor = parse(read(name)).descriptor;
-    const style = descriptor.styles[0];
+    const style = descriptor.styles.find(block => block.scoped && /color-mix\(|dvh/.test(block.content));
+    assert.ok(style, `${name}: expected a scoped style with compatibility guards`);
     const result = await compileStyleAsync({source:style.content,filename:name,id:'data-v-compat',scoped:style.scoped,postcssPlugins:config.plugins});
     assert.deepEqual(result.errors, [], name);
     assert.match(result.code, /@supports not \((?:color: color-mix\(in srgb, red, blue\)|height: 100dvh)\)/);
@@ -138,14 +142,26 @@ test('actual PostCSS plugin chain compiles scoped CSS and keeps guards in emitte
 });
 
 test('teleported drawer inline sizes use inherited visualViewport pixels and vh when unset; heatmap remains themed', async () => {
-  const menu = descriptor('MobileConversationTools').template.content;
+  const menu = descriptor('MobileConversationTools');
+  const sheet = descriptor('ConversationSheet');
   const hidden = descriptor('HiddenMessagesDrawer').template.content;
-  assert.match(menu, /size="min\(calc\(var\(--mobile-viewport-height, 100vh\) \* \.6\), 30rem\)"/);
+  assert.match(menu.template.content, /<ConversationSheet [^>]*panel-class="mobile-turn-navigation"/);
+  assert.match(sheet.template.content, /<el-drawer [^>]*size="auto" append-to-body/);
+  for (const [component, selector] of [[menu, '.mobile-turn-list'], [sheet, '.conversation-sheet.el-drawer.btt']]) {
+    const css = component.styles.map(style => style.content).join('\n');
+    const {root} = await postcss([mobileCompat()]).process(css, {from:undefined});
+    const sizes = [];
+    root.walkRules(selector, rule => rule.walkDecls('max-height', d => sizes.push(d.value)));
+    assert.ok(sizes.some(value => value.includes('var(--mobile-viewport-height, 100vh)') && !value.includes('dvh')), selector);
+    assert.ok(sizes.some(value => value.includes('var(--mobile-viewport-height, 100dvh)')), selector);
+  }
   assert.match(hidden, /phone \? 'min\(calc\(var\(--mobile-viewport-height, 100vh\) \* \.78\), 44rem\)' : '420px'/);
   const stat = parse(read('views/StatisticsView.vue')).descriptor;
   assert.match(stat.scriptSetup.content, /'--heat-opacity': percent \/ 100, background: `color-mix\(/);
-  assert.match(stat.styles[0].content, /\.heat-cell\{[^}]*background:linear-gradient\(rgb\(var\(--ob-blue-rgb\) \/ var\(--heat-opacity\)\)/);
-  assert.match(stat.styles[0].content, /--stat-cyan:#0e98a7/);
-  const css = await postcss([mobileCompat()]).process(stat.styles[0].content, {from:undefined});
+  const heatmap = stat.styles.find(style => style.content.includes('.heat-cell')).content;
+  assert.match(heatmap, /\.heat-cell\{[^}]*background:linear-gradient\(rgb\(var\(--ob-blue-rgb\) \/ var\(--heat-opacity\)\)/);
+  assert.match(heatmap, /--stat-cyan:#0e98a7/);
+  // The tint is no longer painted on the summary, but remains a supported chart fallback.
+  const css = await postcss([mobileCompat()]).process('.series{background:color-mix(in srgb,var(--stat-cyan) 13%,transparent)}', {from:undefined});
   assert.match(css.css, /rgb\(14 152 167 \/ 0\.13\)/);
 });

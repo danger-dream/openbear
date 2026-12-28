@@ -89,7 +89,9 @@ export function statsFromState(state: any): SessionStats {
     usage: normalizeLedgerUsageBaseline(state?.usage || {}),
     contextUsage: resolveContextUsage(state?.contextUsage, Number(state?.usage?.last_input_tokens || 0)),
     timelineTotalDurationMs: Math.max(0, Number(state?.timelineTotalDurationMs || 0)),
-    modelCallsMs: modelCalls.reduce((sum: number, row: any) => sum + Number(row?.total_time_ms || 0), 0),
+    modelCallsMs: state?.modelCallsMs != null && Number.isFinite(Number(state.modelCallsMs))
+      ? Number(state.modelCallsMs)
+      : modelCalls.reduce((sum: number, row: any) => sum + Number(row?.total_time_ms || 0), 0),
     liveMs: 0,
     statsDurations: {},
     rolloverTriggerTokens: rollover,

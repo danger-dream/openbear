@@ -1327,6 +1327,20 @@ const LinkMark = Mark.create({
   renderHTML({ HTMLAttributes }) {
     const { href, ...rest } = HTMLAttributes;
     const safe = safeLinkHref(href);
+    const isKbAsset = Boolean(safe && safe.startsWith('/api/kb-notes/assets/'));
+    if (isKbAsset) {
+      return [
+        'a',
+        mergeAttributes(rest, {
+          href: safe,
+          class: 'sy-link sy-attachment-link',
+          'data-kb-asset': 'true',
+          download: '',
+          rel: 'noopener noreferrer',
+        }),
+        0,
+      ];
+    }
     return [
       'a',
       mergeAttributes(rest, safe ? { href: safe } : {}, {
@@ -1811,6 +1825,45 @@ const TextStyleMark = Mark.create({
   },
 });
 
+const trailingParagraphPluginKey = new PluginKey('syTrailingParagraph');
+
+export function ensureTrailingEmptyParagraphDoc(docJson) {
+  if (!docJson || docJson.type !== 'doc') return docJson;
+  const content = Array.isArray(docJson.content) ? [...docJson.content] : [];
+  const last = content[content.length - 1];
+  const lastIsEmptyParagraph =
+    last && last.type === 'paragraph' && (!Array.isArray(last.content) || last.content.length === 0);
+  if (!lastIsEmptyParagraph) {
+    content.push({ type: 'paragraph' });
+  }
+  return { ...docJson, content };
+}
+
+const TrailingParagraphExtension = Extension.create({
+  name: 'syTrailingParagraph',
+  addProseMirrorPlugins() {
+    const editorInstance = this.editor;
+    return [
+      new Plugin({
+        key: trailingParagraphPluginKey,
+        appendTransaction(_transactions, _oldState, newState) {
+          if (!editorInstance?.isEditable) return null;
+          const paragraphType = newState.schema.nodes.paragraph;
+          if (!paragraphType) return null;
+          const { lastChild } = newState.doc;
+          if (lastChild && lastChild.type === paragraphType && lastChild.content.size === 0) {
+            return null;
+          }
+          const tr = newState.tr.insert(newState.doc.content.size, paragraphType.create());
+          tr.setMeta('addToHistory', false);
+          tr.setMeta('syTrailingParagraph', true);
+          return tr;
+        },
+      }),
+    ];
+  },
+});
+
 export function createNoteEditorExtensions({ onImagePreview, onTriggerMemoShortcut } = {}) {
   return [
     DocumentNode,
@@ -1867,5 +1920,6 @@ export function createNoteEditorExtensions({ onImagePreview, onTriggerMemoShortc
     TextStyleMark,
     LinkMark,
     QuickTableInputExtension,
+    TrailingParagraphExtension,
   ];
 }

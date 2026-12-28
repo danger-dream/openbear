@@ -1,8 +1,9 @@
 import MarkdownIt from 'markdown-it';
+import {appSelectionFromUrl, appSelectionParams, normalizeAppSelection} from './appSelection.js';
 
 export const REFERENCE_MIME = 'application/x-openbear-reference+json';
-export const REFERENCE_KINDS = ['mem', 'doc', 'note', 'secret', 'chat', 'turn', 'message', 'server'];
-export const KIND_LABELS = {mem: '记忆', doc: '文档', note: '笔记', secret: '凭证', chat: '会话', turn: '本轮问答', message: '消息', server: '服务器'};
+export const REFERENCE_KINDS = ['mem', 'doc', 'note', 'secret', 'chat', 'turn', 'message', 'server', 'app_selection'];
+export const KIND_LABELS = {mem: '记忆', doc: '文档', note: '笔记', secret: '凭证', chat: '会话', turn: '本轮问答', message: '消息', server: '服务器', app_selection: '内应用引用'};
 // Same allow-list as app/reference_servers.py SERVER_ID ('local' or a registry UUID).
 export const SERVER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const NOTE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -13,6 +14,7 @@ const referenceMarkdown = new MarkdownIt('default', {html:false,linkify:false});
 export function normalizeReference(input) {
   if (!input || !REFERENCE_KINDS.includes(input.kind)) return null;
   if (input.mode != null && !['', 'content', 'mention'].includes(input.mode)) return null;
+  if (input.kind === 'app_selection') return normalizeAppSelection(input);
   const id = String(input.id || input.conversationUuid || '');
   if (!id || id.length > 160 || /[\r\n\0]/.test(id)) return null;
   if (['mem','doc','secret'].includes(input.kind) && (!/^[1-9]\d*$/.test(id) || BigInt(id) > 9223372036854775807n)) return null;
@@ -39,12 +41,14 @@ export function normalizeReference(input) {
 export function referenceKey(ref) { return [ref.kind,ref.id,ref.itemId || '',ref.scope || 'full',ref.turns || ''].join(':') + (ref.mode === 'mention' ? ':mention' : ''); }
 export function boundReference(ref,binding) {
   if (!binding || referenceKey({...binding,mode:''})!==referenceKey({...ref,mode:''})) return ref;
+  if (ref.kind === 'app_selection') return {...ref, label:binding.sourceLabel || ref.label};
   return normalizeReference({...ref,mode:binding.mode==='mention'?'mention':'',modeReason:binding.modeReason||'',bodyChars:binding.bodyChars,contentLimit:binding.contentLimit});
 }
 export function catalogKey(ref) { return ['turn','message'].includes(ref.kind) ? `${ref.kind}:${ref.id}:${ref.itemId}` : `${ref.kind}:${ref.id}`; }
 export function referenceUrl(input) {
   const ref = normalizeReference(input); if (!ref) return '';
   const path = [ref.kind,ref.id,...(ref.itemId ? [ref.itemId] : [])].map(encodeURIComponent).join('/');
+  if (ref.kind === 'app_selection') return `openbear://ref/${path}?${appSelectionParams(ref)}`;
   const params = new URLSearchParams();
   if (ref.scope === 'recent') { params.set('scope', 'recent'); params.set('turns', ref.turns); }
   if (ref.mode === 'mention') params.set('mode', 'mention');
@@ -56,7 +60,8 @@ export function referenceFromUrl(href, label = '') {
     const url = new URL(href);
     if (url.protocol !== 'openbear:' || url.host !== 'ref' || url.username || url.password) return null;
     const parts = url.pathname.slice(1).split('/').map(decodeURIComponent);
-    if (parts.length !== (['turn','message'].includes(parts[0]) ? 3 : 2)) return null;
+    if (parts.length !== (['turn','message','app_selection'].includes(parts[0]) ? 3 : 2)) return null;
+    if (parts[0] === 'app_selection') return appSelectionFromUrl(url, parts, label);
     const modes=url.searchParams.getAll('mode');
     if(modes.length>1 || (modes.length===1&&!['content','mention'].includes(modes[0])))return null;
     const scope=url.searchParams.get('scope') || 'full',turns=url.searchParams.get('turns');
@@ -153,5 +158,5 @@ export function documentToText(doc) {
 }
 export function referenceErrorText(error) {
   const code = typeof error === 'string' ? error : error?.code || error?.error || '';
-  return ({invalid_reference_mode:'引用模式无效，请重新选择引用内容或仅提及',reference_unavailable:'引用对象已删除、停用或无法访问，请检查胶囊',history_output_limit:'引用内容超过 History 单次输出上限，请缩小会话范围',reference_budget_exceeded:'引用材料超出当前模型输入预算，请缩小范围或移除部分引用',too_many_references:'单条消息最多引用 30 个不同对象',protected_storage_unavailable:'凭证保护存储不可用，请先检查服务端配置',servers_feature_disabled:'主机功能已关闭，不能引用服务器；请在系统设置中开启或移除服务器胶囊',servers_unavailable:'服务器列表暂时无法读取，请稍后重试'})[code] || code || '引用内容暂时无法读取';
+  return ({selection_expired:'内应用或当时的数据已不可用，请移除引用后重新选择',invalid_selection:'内应用选区无效或包含不支持的数据，请移除引用后重新选择',invalid_reference_mode:'引用模式无效，请重新选择引用内容或仅提及',reference_unavailable:'引用对象已删除、停用或无法访问，请检查胶囊',history_output_limit:'引用内容超过 History 单次输出上限，请缩小会话范围',reference_budget_exceeded:'引用材料超出当前模型输入预算，请缩小范围或移除部分引用',too_many_references:'单条消息最多引用 30 个不同对象',protected_storage_unavailable:'凭证保护存储不可用，请先检查服务端配置',servers_feature_disabled:'主机功能已关闭，不能引用服务器；请在系统设置中开启或移除服务器胶囊',servers_unavailable:'服务器列表暂时无法读取，请稍后重试'})[code] || code || '引用内容暂时无法读取';
 }

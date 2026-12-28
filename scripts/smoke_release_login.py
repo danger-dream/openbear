@@ -81,7 +81,6 @@ async def verify(args):
             port = server._site._server.sockets[0].getsockname()[1]
             base = f"http://127.0.0.1:{port}"
             client = ClientSession(base_url=base, cookie_jar=CookieJar(unsafe=True))
-            secret = await server.get_secret_key()
             report["serviceLifecycle"] = {"fullStartup": True, "ready": True}
             health = await client.get("/health")
             assert health.status == 200
@@ -122,9 +121,10 @@ async def verify(args):
             async def start_login():
                 client.cookie_jar.clear()
                 before = len(bot.requests)
-                response = await client.post("/api/auth/login/start", json={"secret": secret})
+                response = await client.post("/api/auth/login/start", json={}, headers={"X-Real-IP": f"192.0.2.{before + 1}"})
                 assert response.status == 200
                 data = await response.json()
+                assert len(data["confirmCode"]) == 4
                 assert len(bot.requests) == before + 1 and bot.requests[-1] == data["requestUuid"]
                 assert response.cookies[auth_module._LOGIN_NONCE_COOKIE]["httponly"]
                 return data, response.cookies[auth_module._LOGIN_NONCE_COOKIE].value
@@ -188,7 +188,7 @@ async def verify(args):
             redirect = await client.get("/login", allow_redirects=False)
             assert redirect.status == 302 and redirect.headers["Location"] == "https://configured.invalid/login"
             before = len(bot.requests)
-            rejected = await client.post("/api/auth/login/start", json={"secret": secret})
+            rejected = await client.post("/api/auth/login/start", json={})
             assert rejected.status == 400 and (await rejected.json())["error"] == "https_required"
             assert len(bot.requests) == before and not rejected.cookies
             report["httpsEntry"] = {"redirectedToConfiguredOrigin": True, "unsafePostRejectedBeforeNotification": True}

@@ -1,6 +1,6 @@
 <script setup>
 import {computed, onBeforeUnmount, ref, watch} from 'vue';
-import {Message, ArrowRight, CopyDocument, Check} from '@element-plus/icons-vue';
+import {Mail as Message, ChevronRight as ArrowRight, Copy as CopyDocument, Check} from "@lucide/vue";
 import {ElMessage} from 'element-plus';
 import {Api} from '../../api.js';
 import {copyTextToClipboard} from '../../utils/clipboard.js';

@@ -32,7 +32,7 @@ test('MCP tool selection fits phone and desktop', {skip:!chromium,timeout:180000
       });
       await page.goto(server.base+'/__test');
       await waitForBrowserReady(page,page.locator('.mcp-card'),errors);
-      await page.getByRole('button',{name:'查看详情 →',exact:true}).click();
+      await page.getByRole('button',{name:'查看详情',exact:true}).click();
       const section=page.getByRole('region',{name:'工具启停'});
       await section.locator('.mcp-selection-row').nth(169).waitFor({state:'attached'});
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

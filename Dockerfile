@@ -6,19 +6,19 @@ COPY pyproject.toml ./
 COPY app/__init__.py ./app/__init__.py
 COPY web/ ./web/
 RUN if [ -f web/package.json ] && [ -d web/src ]; then \
-      cd web && npm ci && npm run build; \
-    else test -s web/dist/index.html; fi
+      cd web && npm ci && npm run build -- --outDir /frontend-dist; \
+    else test -s web/dist/index.html && mv web/dist /frontend-dist; fi
 
 FROM python:3.12-slim-bookworm
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/openbear
 WORKDIR /opt/openbear
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git openssh-client tini && rm -rf /var/lib/apt/lists/*
+      bash ca-certificates curl ffmpeg git openssh-client tini && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock README.md ./
 COPY app/ ./app/
 COPY prompts/ ./prompts/
 COPY benchmark-package/ ./benchmark-package/
-COPY --from=frontend /source/web/dist/ ./web/dist/
+COPY --from=frontend /frontend-dist/ ./web/dist/
 COPY scripts/container-entrypoint.sh /usr/local/bin/openbear-entrypoint
 # The repository is a virtual uv project: run its source via PYTHONPATH and
 # install only the production packages/versions/hashes from the existing lock.

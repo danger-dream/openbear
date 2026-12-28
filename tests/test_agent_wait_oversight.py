@@ -7,8 +7,7 @@ import time
 from types import SimpleNamespace
 
 from app.agents.supervision import (
-    RUNNING_STATUSES, OversightSettings, digest_has_progress, external_effects, progress_digest, review_due_at_ms,
-    scan_alerts, task_brief,
+    OversightSettings, digest_has_progress, edit_in_scope, external_effects, progress_digest, scan_alerts, task_brief,
 )
 from app.db.engine import now_ts
 from app.llm.events import StreamEvent, ToolCall
@@ -184,13 +183,23 @@ def test_external_effect_rules_are_conservative():
     assert not any(hits[command] for command in list(hits)[8:]), hits
 
 
-def test_review_deadline_first_then_interval_and_long_single_step():
-    settings = OversightSettings()
-    task = SimpleNamespace(status="running", started_at=1000)
-    assert review_due_at_ms(task, {}, settings, in_long_step=False) == 1_300_000
-    assert review_due_at_ms(task, {"reviewedAtMs": 2_000_000}, settings, in_long_step=False) == 2_900_000
-    assert review_due_at_ms(task, {"reviewedAtMs": 2_000_000}, settings, in_long_step=True) is None
-    assert review_due_at_ms(SimpleNamespace(status="completed", started_at=1000), {}, settings, in_long_step=False) is None
+def test_deleting_scratch_or_owned_folders_is_no_external_effect():
+    scratch = ("rm -rf /tmp/xw-verify", "rm -rf /tmp/a /var/tmp/b && go test ./...",
+               "tmp=$(mktemp -d); trap 'rm -rf \"$tmp\"' EXIT; go build -o \"$tmp/x\" .", "rm -f a.txt; rm -rf /tmp/zz-demo")
+    assert not any(external_effects(command) for command in scratch), [external_effects(c) for c in scratch]
+    assert not external_effects("rm -rf app/parser/build", owned=["app/parser"])
+    for command in ("rm -rf /tmp/a /etc/nginx", "rm -rf \"$HOME/data\"", "rm -rf app/other", "rm -rf /tmp/../etc",
+                    "find / -name '*.log' | xargs rm -rf", "rm -rf /tmp/a; rm -rf /"):
+        assert [key for key, _ in external_effects(command, owned=["app/parser"])] == ["recursive_delete"], command
+
+
+def test_edits_in_scope_cover_scratch_files_globs_and_tests_beside_owned_files():
+    owned = ["/repo/src/transform/cc_mimicry.py", "/repo/src/tests/test_cc_*", "/repo/app/parser"]
+    for path in ("/tmp/check.py", "/repo/src/tests/test_cc_v2_upgrade.py", "/repo/src/transform/test_cc_mimicry_extra.py",
+                 "/repo/app/parser/core.py", "app/parser/x.py"):
+        assert edit_in_scope(path, owned, "/repo"), path
+    for path in ("/repo/src/other/test_other.py", "/repo/src/transform/cc_other.py", "/etc/hosts"):
+        assert not edit_in_scope(path, owned, "/repo"), path
 
 
 async def test_progress_digest_and_alerts_are_derived_from_task_events_once_per_situation(env):
@@ -220,22 +229,44 @@ async def test_progress_digest_and_alerts_are_derived_from_task_events_once_per_
 
     settings = OversightSettings()
     alerts = await scan_alerts(dao.db, task, {}, settings, workspace="/srv/work")
-    kinds = {item["kind"] for item in alerts}
-    assert kinds == {"repeated_failure", "out_of_scope", "external_effect", "context_compaction"}, alerts
+    # The failures were followed by a fix, and the Agent's own compaction is no alert.
+    assert {item["kind"]: item["urgent"] for item in alerts} == {"out_of_scope": False, "external_effect": True}, alerts
     assert next(item for item in alerts if item["kind"] == "out_of_scope")["path"] == "/etc/hosts"
     assert "git push origin main" in next(item for item in alerts if item["kind"] == "external_effect")["command"]
     state = {"raisedAlerts": [item["key"] for item in alerts]}
     assert await scan_alerts(dao.db, task, state, settings, workspace="/srv/work") == []
+    # Failing again after a change, then without one: the run counts from the change.
+    for _ in range(3):
+        await _tool(dao, tid, "Bash", {"command": "pytest tests/test_parser.py"}, "status: failed\nexit_code: 1")
+    failing = await scan_alerts(dao.db, task, state, settings, workspace="/srv/work")
+    assert [(item["kind"], item["count"], item["urgent"]) for item in failing] == [("repeated_failure", 3, True)]
+    state["raisedAlerts"] += [item["key"] for item in failing]
     # The same failure run growing is not a new situation; the repetition now is.
     await _tool(dao, tid, "Bash", {"command": "pytest tests/test_parser.py"}, "status: failed\nexit_code: 1")
     again = await scan_alerts(dao.db, task, state, settings, workspace="/srv/work")
     assert [(item["kind"], item["count"]) for item in again] == [("loop", 4)]
     state["raisedAlerts"] += [item["key"] for item in again]
+    # Edit, rerun, edit, rerun: working, not running in place.
+    for n in range(4):
+        await _tool(dao, tid, "Edit", {"path": "app/parser/core.py", "old_string": f"x{n}", "new_string": f"y{n}"})
+        await _tool(dao, tid, "Bash", {"command": "pytest tests/test_parser.py"}, "status: failed\nexit_code: 1")
+    assert await scan_alerts(dao.db, task, state, settings, workspace="/srv/work") == []
     await _tool(dao, tid, "Bash", {"command": "pytest tests/test_parser.py"})
     for _ in range(3):  # a new failure run after a success
         await _tool(dao, tid, "Bash", {"command": "ruff check ."}, "status: failed\nexit_code: 1")
     fresh = await scan_alerts(dao.db, task, state, settings, workspace="/srv/work")
     assert [(item["kind"], item["count"]) for item in fresh] == [("repeated_failure", 3)]
+    state["raisedAlerts"] += [item["key"] for item in fresh]
+
+    # Nearing a budget comes with the next wake; going over it wakes the controller.
+    def spent(cost):
+        return SimpleNamespace(task_uuid=tid, title="worker", status="running", input={}, work_tool_call_count=0,
+                               model_call_count=0, started_at=0, cost_usd=cost)
+    near = await scan_alerts(dao.db, spent(4.2), state, settings, workspace="/srv/work")
+    assert [(item["budget"], item["urgent"]) for item in near if item["kind"] == "budget" and item["budget"] == "cost"] == [("cost", False)]
+    state["raisedAlerts"] += [item["key"] for item in near]
+    over = await scan_alerts(dao.db, spent(5.3), state, settings, workspace="/srv/work")
+    assert [(item["budget"], item["urgent"]) for item in over if item["kind"] == "budget" and item["budget"] == "cost"] == [("cost", True)]
 
 
 async def test_a_call_running_across_a_review_reports_how_it_ended_in_the_next_digest(env):
@@ -262,56 +293,67 @@ async def test_a_call_running_across_a_review_reports_how_it_ended_in_the_next_d
     assert digest_has_progress(third) and not digest_has_progress(await progress_digest(dao.db, task, after_seq=second_review + 10, through_seq=second_review + 20))
 
 
-async def test_agent_wait_caps_review_wakes_on_alert_and_requires_assessments(web_env, monkeypatch):
+async def test_agent_wait_wakes_only_for_urgent_alerts_and_brings_the_rest_along(web_env, monkeypatch):
     import app.web_console.chat_runtime as chat_runtime
 
     server, dao = web_env.server, web_env.server.agent_dao
     root = "root-oversight"
     task_ref = {}
-    base = time.time()
-
-    def due(task, state, settings, *, in_long_step):
-        if task.status not in RUNNING_STATUSES:
-            return None
-        reviewed = int(state.get("reviewedAtMs") or 0)
-        return reviewed + 150 if reviewed else int((base + 0.2) * 1000)
-
-    monkeypatch.setattr(chat_runtime, "review_due_at_ms", due)
     monkeypatch.setattr(chat_runtime, "POLL_SECONDS", 0.05)
 
+    async def push_later():
+        await asyncio.sleep(0.4)
+        await _tool(dao, task_ref["task"], "Bash", {"command": "git push origin main"})
+
     async def before_wait(index):
-        if index == 4:
+        if index == 1:
+            task_ref["push"] = asyncio.create_task(push_later())
+        if index == 3:
             await dao.update_task(task_ref["task"], status="completed", current_status="任务完成",
                                   output={"summary": "done"}, finish=True, expected_statuses=("running",))
+        if index == 4:
+            # Not urgent, and then the Agent ends: the note must still reach the controller.
+            await _tool(dao, task_ref["idle"], "Write", {"path": "/etc/motd", "content": "x"})
+            await dao.update_task(task_ref["idle"], status="completed", current_status="任务完成",
+                                  output={"summary": "idle done"}, finish=True, expected_statuses=("running",))
 
     row, _calls = await _setup(web_env, monkeypatch, before_wait)
     chat_id, conv = int(row["internal_chat_id"]), row["conversation_uuid"]
     task_ref["task"] = tid = await dao.create_task(chat_id=chat_id, parent_session_uuid=conv, workflow_uuid="wf",
-                                                   title="pusher", status="running", turn_uuid=root,
-                                                   run_root_turn_uuid=root)
-    await _tool(dao, tid, "Bash", {"command": "git push origin main"})
+                                                   title="pusher", status="running", turn_uuid=root, run_root_turn_uuid=root,
+                                                   input_data={"originalPrompt": "Fix the parser.", "ownedPaths": ["app/parser"]})
+    task_ref["idle"] = idle = await dao.create_task(chat_id=chat_id, parent_session_uuid=conv, workflow_uuid="wf",
+                                                    title="idle", status="running", turn_uuid=root, run_root_turn_uuid=root,
+                                                    input_data={"ownedPaths": ["app/idle"]})
+    # Not urgent: it must not end the wait by itself.
+    await _tool(dao, tid, "Write", {"path": "/etc/hosts", "content": "x"})
     assessment = json.dumps({"mode": "event_only", "assessments": [
         {"agent": tid, "verdict": "continue", "basis": "push was part of the brief"}]})
-    ids = [("w1", '{"mode":"review_after","reviewAfterSeconds":3600}'), ("w2", '{"mode":"event_only"}'),
-           ("w3", assessment), ("w4", '{"mode":"event_only"}')]
+    ids = [("w1", '{"mode":"event_only"}'), ("w2", '{"mode":"event_only"}'), ("w3", assessment), ("w4", '{"mode":"event_only"}')]
     backend = FakeStreamBackend(_wait_calls(ids))
     await _run_turn(server, row, backend, root=root)
-    first, missing, capped, _last = _tool_results(backend, [call_id for call_id, _ in ids])
+    first, missing, finished, last = _tool_results(backend, [call_id for call_id, _ in ids])
 
-    assert first["wakeReason"] == "supervision_alert"
-    assert first["alerts"][0]["kind"] == "external_effect" and "git push" in first["alerts"][0]["command"]
-    assert first["reviewSchedule"]["capped"] and first["reviewSchedule"]["requestedSeconds"] == 3600
+    # The push woke it, and the scope alert held since came along.
+    assert first["wakeReason"] == "supervision_alert" and "reviewSchedule" not in first
+    assert {item["kind"]: item["urgent"] for item in first["alerts"]} == {"external_effect": True, "out_of_scope": False}
     assert [item["taskUuid"] for item in first["assessmentsRequired"]["agents"]] == [tid]
     agent = next(item for item in first["agents"] if item["taskUuid"] == tid)
-    assert agent["progress"]["toolCalls"] == {"Bash": 1} and "objective" in agent["progress"]["brief"]
+    assert agent["progress"]["toolCalls"] == {"Write": 1, "Bash": 1} and "objective" in agent["progress"]["brief"]
 
     assert missing["ok"] is False and missing["error"] == "assessments_required"
     assert [item["taskUuid"] for item in missing["missing"]] == [tid]
 
-    assert capped["wakeReason"] == "review_cap" and capped["reviewSchedule"]["capped"]
-    assert capped["reviewSchedule"]["requestedSeconds"] is None
-    assert "alerts" not in capped and "assessmentsRequired" not in capped
-    assert capped["assessmentsRecorded"] == 1
+    # No forced review: the next wake is the Agent finishing. Its report comes once.
+    assert finished["wakeReason"] == "task_notification" and finished["assessmentsRecorded"] == 1
+    assert "alerts" not in finished and "assessmentsRequired" not in finished
+    note = next(item for item in finished["notifications"] if item["taskUuid"] == tid)
+    assert note["result"]["summary"] == "done" and "output" not in note.get("task", {})
+    # The idle Agent has nothing new: counted, not repeated.
+    assert idle not in [item["taskUuid"] for item in finished["agents"]] and finished["unchangedAgents"]["count"] >= 1
+    assert last["wakeReason"] == "task_notification"
+    assert [(item["kind"], item["taskUuid"], item["path"]) for item in last["alerts"]] == [("out_of_scope", idle, "/etc/motd")]
+    await task_ref["push"]
 
     cur = await web_env.db.conn.execute(
         "SELECT payload_json FROM web_operations WHERE conversation_uuid=? AND op_type='agent_supervision'", (conv,))

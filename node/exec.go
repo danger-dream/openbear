@@ -22,7 +22,7 @@ import (
 // asks for plain /bin/sh, for the controller's own machine-read commands.
 func Exec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
 	var p ExecParams
-	if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Command) == "" {
+	if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Command) == "" || !validEnv(p.Env) {
 		return ExecResult{}, errors.New("invalid_params")
 	}
 	timeout := p.Timeout
@@ -37,6 +37,7 @@ func Exec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
 		shell = execShell()
 	}
 	cmd := shellCommand(shell, p.Command)
+	cmd.Env = withEnv(cmd.Env, p.Env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if p.Bypass && bypass.Active() {
 		bypassedCommand(cmd)
@@ -45,11 +46,11 @@ func Exec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
 	cmd.Stdin = strings.NewReader(p.Stdin)
 	// The stdin copy is the only I/O Wait itself waits for.
 	cmd.WaitDelay = execGrace
-	stdout, err := newOutputPipe()
+	stdout, err := newOutputPipe(p.Env)
 	if err != nil {
 		return ExecResult{}, errors.New("start_failed")
 	}
-	stderr, err := newOutputPipe()
+	stderr, err := newOutputPipe(p.Env)
 	if err != nil {
 		stdout.abandon()
 		return ExecResult{}, errors.New("start_failed")
@@ -101,12 +102,12 @@ type outputPipe struct {
 	shut bool
 }
 
-func newOutputPipe() (*outputPipe, error) {
+func newOutputPipe(env map[string]string) (*outputPipe, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	o := &outputPipe{r: r, w: w, done: make(chan struct{})}
+	o := &outputPipe{out: capped{mask: newSecretMask(env)}, r: r, w: w, done: make(chan struct{})}
 	go func() {
 		defer close(o.done)
 		defer r.Close()
@@ -139,5 +140,6 @@ func (o *outputPipe) finish(grace <-chan struct{}) (string, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.shut = true
+	o.out.finish()
 	return o.out.String(), o.out.truncated()
 }

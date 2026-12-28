@@ -34,7 +34,7 @@ const HardBreak=Node.create({name:'hardBreak',group:'inline',inline:true,selecta
 const Reference=Node.create({
  name:'reference',group:'inline',inline:true,atom:true,selectable:true,draggable:false,
  addStorage(){return {invalid:shallowReactive(new Set())};},
- addAttributes(){return Object.fromEntries(['kind','id','label','scope','turns','itemId','mode','modeReason','bodyChars','contentLimit'].map(key=>[key,{default:key==='scope'?'full':''}]));},
+ addAttributes(){return Object.fromEntries(['kind','id','label','scope','turns','itemId','mode','modeReason','bodyChars','contentLimit','version','snapshot','indices','values'].map(key=>[key,{default:key==='scope'?'full':''}]));},
  parseHTML(){return [{tag:'span[data-reference]',getAttrs:element=>referenceFromUrl(element.getAttribute('data-reference'),element.getAttribute('data-reference-label')||element.textContent)}];},
  renderHTML({node}){return ['span',{'data-reference':referenceUrl(node.attrs),class:'reference-inline-node'},node.attrs.label];},
  addNodeView(){return VueNodeViewRenderer(ReferenceNodeView);},
@@ -115,7 +115,7 @@ async function preview(){
   validation.value=result;acceptReferenceSizes(result.bindings||result.items,result.conversationContentLimit);instance?.storage.reference.invalid.clear();
   if(snapshot&&instance){const tr=applyPreviewBindings(instance.state,snapshot,result.bindings||[]);if(tr)instance.view.dispatch(tr);}
  }}
- catch(error){if(generation===previewGeneration){validation.value=error?.response?.data||{ok:false,error:'引用目录暂时不可用'};const detail=validation.value.referenceError;if(['reference_unavailable','servers_feature_disabled'].includes(detail?.code)&&detail.key)editor.value?.storage.reference.invalid.add(detail.key);}}
+ catch(error){if(generation===previewGeneration){validation.value=error?.response?.data||{ok:false,error:'引用目录暂时不可用'};const detail=validation.value.referenceError;if(['reference_unavailable','servers_feature_disabled','invalid_selection','selection_expired'].includes(detail?.code)&&detail.key)editor.value?.storage.reference.invalid.add(detail.key);}}
  finally{if(generation===previewGeneration)checking.value=false;}
 }
 watch(publicPreviewKey,()=>{clearTimeout(previewTimer);previewTimer=setTimeout(preview,250);});
@@ -147,12 +147,12 @@ defineExpose({focus,adjustHeight,insertText,insertReference,editor,getReferenceO
 </template>
 <style>
 .reference-editor{position:relative;min-width:0;width:100%;color:inherit;border-radius:0;background:transparent}
-.reference-editor-content{box-sizing:border-box;min-height:3.4rem;max-height:13.5rem;overflow-y:auto;outline:none!important;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.65;font-family:inherit;font-size:14px;padding:0.45rem 0.75rem;border:0;background:transparent;color:var(--ob-text-strong);scrollbar-width:thin}
+.reference-editor-content{box-sizing:border-box;min-height:3.4rem;max-height:13.5rem;overflow-y:auto;outline:none!important;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.65;font-family:inherit;font-size:var(--ob-size-body);padding:0.45rem 0.75rem;border:0;background:transparent;color:var(--ob-text-strong);scrollbar-width:thin}
 .reference-editor-content p{margin:0!important;line-height:inherit;min-height:1.6em}
-.reference-editor-placeholder{position:absolute;inset:0;padding:0.45rem 0.75rem;pointer-events:none;color:var(--ob-text-muted);font-size:14px;line-height:1.65}
+.reference-editor-placeholder{position:absolute;inset:0;padding:0.45rem 0.75rem;pointer-events:none;color:var(--ob-placeholder);font-size:var(--ob-size-body);line-height:1.65}
 .reference-editor.is-drag-over{outline:1px dashed rgb(var(--ob-blue-rgb) / .65);outline-offset:5px}
 .reference-inline-node{display:inline;vertical-align:baseline;white-space:normal}
-.reference-editor-size-warning{color:var(--ob-warning);font-size:10px;line-height:1.4;padding-top:3px}
-.reference-editor-error{color:var(--ob-danger);font-size:10px;line-height:1.4;padding-top:3px}
+.reference-editor-size-warning{color:var(--ob-warning);font-size:var(--ob-size-caption);line-height:1.4;padding-top:3px}
+.reference-editor-error{color:var(--ob-danger);font-size:var(--ob-size-caption);line-height:1.4;padding-top:3px}
 
 </style>

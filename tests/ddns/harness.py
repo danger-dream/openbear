@@ -88,8 +88,7 @@ async def env(base_env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(e.servers.hub, 'call', e.nodes.call)
     e.app = TestClient(TestServer(e.server.make_app()))
     await e.app.start_server()
-    key = await e.server.get_secret_key()
-    start = await e.app.post('/api/auth/login/start', json={'secret': key})
+    start = await e.app.post('/api/auth/login/start', json={})
     request_uuid = (await start.json())['requestUuid']
     await e.server.decide_login_request(request_uuid, approved=True, decided_by=OWNER)
     consumed = await e.app.post(f'/api/auth/login/consume/{request_uuid}')

@@ -4,6 +4,9 @@ import {toolDisplayLabel} from './toolCallPresentation.js';
 import {serversEditDiff, toolArgumentsSummary, toolArgumentsRawPayload} from './toolArgumentsPresentation.js';
 
 const cases = [
+  ['Wait',{seconds:5,reason:'重新检查进度'},'5 秒 · 重新检查进度'],
+  ['Wait',{seconds:300,reason:'查看压测结果'},'5 分钟 · 查看压测结果'],
+  ['Wait',{seconds:3600,reason:'查看同步状态'},'1 小时 · 查看同步状态'],
   ['History',{action:'read',scope:'current',from:'end',lastTurns:6},'读取当前对话最近 6 轮内容'],
   ['History',{action:'read',scope:'current',from:'start',turns:2,offset:3},'读取当前对话最早 2 轮内容 · 跳过 3 轮'],
   ['History',{action:'read',conversationUuid:'other',turns:2},'读取指定对话最近 2 轮内容'],

@@ -1,6 +1,6 @@
 <script setup>
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue';
-import {Hide, View, RefreshLeft} from '@element-plus/icons-vue';
+import {EyeOff as Hide, Eye as View, RotateCcw as RefreshLeft} from "@lucide/vue";
 import {ElMessage, ElMessageBox} from 'element-plus';
 import {Api, apiError} from '../../api.js';
 import { contextResourceUrl } from '../../sessionBoundary.js';

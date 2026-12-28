@@ -57,12 +57,23 @@ export function createUserNotesStore(conversationUuidRef, { enabledRef } = {}) {
     const conv = usableConversationUuid.value;
     if (!force && state.loadedConversationUuid === conv && state.globalSheets.length) return;
     const seq = ++requestSeq;
+    const before = state.sessionNotes;
     state.loading = true;
     state.error = '';
     try {
       const data = await Api.notes(conv);
-      if (seq !== requestSeq) return;
-      state.sessionNotes = Array.isArray(data?.sessionNotes) ? data.sessionNotes : [];
+      if (seq !== requestSeq || conv !== usableConversationUuid.value) return;
+      const fetched = conv && Array.isArray(data?.sessionNotes)
+        ? data.sessionNotes.filter(note => !note.conversationUuid || note.conversationUuid === conv)
+        : [];
+      // A create can complete during this read, including after switching away and back.
+      if (before !== state.sessionNotes) {
+        const known = new Set([...before, ...fetched].map(note => note.noteUuid));
+        const additions = state.sessionNotes.filter(note => !known.has(note.noteUuid));
+        state.sessionNotes = [...additions, ...fetched];
+      } else {
+        state.sessionNotes = fetched;
+      }
       state.globalSheets = Array.isArray(data?.globalSheets) ? data.globalSheets : [];
       state.loadedConversationUuid = conv;
       syncActiveSheet(state.globalSheets);
@@ -79,19 +90,23 @@ export function createUserNotesStore(conversationUuidRef, { enabledRef } = {}) {
   watch(
     () => [usableConversationUuid.value, enabledRef ? enabledRef.value : true],
     ([conv, enabled], [prevConv] = []) => {
+      // Local chats and disabled notes do not start a replacement read to retire the old one.
+      if (!enabled || conv !== prevConv) {
+        ++requestSeq;
+        state.loading = false;
+        state.error = '';
+        state.loadedConversationUuid = null;
+        draftQuote.value = null;
+        state.sessionNotes = [];
+      }
       if (!enabled) {
         desktopOpen.value = false;
         mobileOpen.value = false;
-        draftQuote.value = null;
         return;
       }
-      if (conv !== prevConv) {
-        draftQuote.value = null;
-        state.sessionNotes = [];
-        if (!conv) state.activeScope = 'global';
-        else if (!prevConv && state.activeScope === 'global' && !desktopPinned.value) {
-          state.activeScope = 'session';
-        }
+      if (!conv) state.activeScope = 'global';
+      else if (!prevConv && state.activeScope === 'global' && !desktopPinned.value) {
+        state.activeScope = 'session';
       }
       if (conv) void refresh(true);
     },
@@ -107,13 +122,15 @@ export function createUserNotesStore(conversationUuidRef, { enabledRef } = {}) {
     quote = '',
     content = '',
   } = {}) {
-    const resolvedScope = scope === 'session' && !usableConversationUuid.value ? 'global' : scope;
+    const conv = usableConversationUuid.value;
+    const resolvedScope = scope === 'session' && !conv ? 'global' : scope;
+    const previousSheet = state.activeSheetUuid;
     const targetSheetUuid = resolvedScope === 'global' ? (sheetUuid || activeSheet.value?.sheetUuid || '') : '';
     state.saving = true;
     try {
       const data = await Api.createNote({
         scope: resolvedScope,
-        conversationUuid: usableConversationUuid.value,
+        conversationUuid: conv,
         sheetUuid: targetSheetUuid,
         opId,
         turnUuid,
@@ -124,7 +141,10 @@ export function createUserNotesStore(conversationUuidRef, { enabledRef } = {}) {
       const created = data?.note;
       if (created) {
         if (created.scope === 'session') {
-          state.sessionNotes = [created, ...state.sessionNotes.filter((n) => n.noteUuid !== created.noteUuid)];
+          // Older responses may omit conversationUuid. Bind the write to the request, not the current tab.
+          if (conv && conv === usableConversationUuid.value && (!created.conversationUuid || created.conversationUuid === conv)) {
+            state.sessionNotes = [created, ...state.sessionNotes.filter((n) => n.noteUuid !== created.noteUuid)];
+          }
         } else {
           if (!state.globalSheets.length) {
             await refresh(true);
@@ -132,7 +152,9 @@ export function createUserNotesStore(conversationUuidRef, { enabledRef } = {}) {
             const sheet = state.globalSheets.find((s) => s.sheetUuid === created.sheetUuid) || state.globalSheets[0];
             if (sheet) {
               sheet.notes = [created, ...(sheet.notes || []).filter((n) => n.noteUuid !== created.noteUuid)];
-              state.activeSheetUuid = sheet.sheetUuid;
+              if (conv === usableConversationUuid.value && state.activeSheetUuid === previousSheet) {
+                state.activeSheetUuid = sheet.sheetUuid;
+              }
             }
           }
         }

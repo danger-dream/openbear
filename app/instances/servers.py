@@ -590,7 +590,7 @@ def _local_env():
     return {**sanitized_env(), 'PATH': os.environ.get('PATH', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')}
 
 
-async def _process(args, *, stdin=b'', timeout=120, env=None):
+async def _process(args, *, stdin=b'', timeout=120, env=None, mask_env=None):
     try:
         process = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                        stderr=asyncio.subprocess.PIPE, env=env, start_new_session=True)
@@ -598,12 +598,22 @@ async def _process(args, *, stdin=b'', timeout=120, env=None):
         raise InstanceError('command_unavailable', 503) from None
 
     async def read(stream):
+        from app.tools.secret_refs import OutputMask
+        mask = OutputMask(mask_env or {})
         output, truncated = bytearray(), False
-        while chunk := await stream.read(65536):
-            if len(output) < 131072:
-                output.extend(chunk[:131072 - len(output)])
-            else:
+
+        def collect(data):
+            nonlocal truncated
+            room = 131072 - len(output)
+            if len(data) > room:
                 truncated = True
+            output.extend(data[:room])
+
+        while chunk := await stream.read(65536):
+            if not truncated:
+                collect(mask.feed(chunk) if mask else chunk)
+        if mask and not truncated:
+            collect(mask.flush())
         return output.decode('utf-8', errors='replace'), truncated
 
     async def feed():
@@ -731,10 +741,12 @@ def _scrubbed(result, known, secrets_seen):
     return result
 
 
-async def _ssh(db, target, command, *, stdin=b'', timeout=120, tunnel=None):
+async def _ssh(db, target, command, *, stdin=b'', timeout=120, tunnel=None, mask_env=None):
     async with _login(db, target, tunnel) as (options, env, known, secrets_seen):
         args = ['ssh', *options, '-T', '-p', str(target['port']), '--', target['host'], command]
-        return _scrubbed(await _process(args, stdin=stdin, timeout=timeout, env=env), known, secrets_seen)
+        mask_options = {"mask_env": mask_env} if mask_env else {}
+        result = await _process(args, stdin=stdin, timeout=timeout, env=env, **mask_options)
+        return _scrubbed(result, known, secrets_seen)
 
 
 async def _scp(db, target, local, remote, *, timeout=600, tunnel=None):

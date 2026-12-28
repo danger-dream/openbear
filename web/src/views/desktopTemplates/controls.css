@@ -1,0 +1,105 @@
+/* Shared by the desktop library and document desk only. Do not style the
+   controls Monaco mounts inside the document. */
+.ob-templates {
+  --tpl-gutter: clamp(14px, 1.8vw, 30px);
+  container: templates / inline-size;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ob-bg);
+  color: var(--ob-text);
+  font: var(--ob-size-control)/var(--ob-line-control) var(--ob-font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.ob-templates .tpl-heading, .ob-templates .tpl-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  min-width: 0;
+}
+.ob-templates .tpl-heading {
+  justify-content: space-between;
+  padding: 8px var(--tpl-gutter);
+  min-height: 52px;
+  border-bottom: 1px solid var(--ob-border);
+}
+.ob-templates .tpl-heading h2 {
+  font-size: var(--ob-size-section);
+  font-weight: var(--ob-weight-title);
+  line-height: var(--ob-line-body);
+  color: var(--ob-text-strong);
+  white-space: nowrap;
+}
+.ob-templates .tpl-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 16px; gap: 8px; }
+.ob-templates .tpl-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 10px;
+  min-height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--ob-border-strong);
+  background: var(--ob-surface);
+  color: var(--ob-text);
+  font: inherit;
+  line-height: var(--ob-line-control);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--ob-feedback), border-color var(--ob-feedback);
+}
+.ob-templates .tpl-btn:enabled:hover, .ob-templates .tpl-btn[aria-expanded="true"] { background: var(--ob-surface-soft); }
+.ob-templates .tpl-btn.quiet { border-color: transparent; background: none; color: var(--ob-text-subtle); padding-inline: 6px; }
+.ob-templates .tpl-btn.quiet:enabled:hover, .ob-templates .tpl-btn.quiet[aria-expanded="true"] { background: var(--ob-hover); color: var(--ob-text-strong); }
+.ob-templates .tpl-btn.icon { width: 30px; padding-inline: 0; }
+.ob-templates .tpl-btn.primary { border-color: transparent; background: var(--ob-chat-button); color: var(--ob-chat-button-text); padding-inline: 12px; }
+.ob-templates .tpl-btn.primary:enabled:hover { background: color-mix(in srgb, var(--ob-chat-button) 87%, var(--ob-chat-panel)); }
+.ob-templates .tpl-btn:disabled { color: var(--ob-text-disabled); cursor: default; }
+.ob-templates .tpl-btn.primary:disabled { color: var(--ob-text-muted); background: var(--ob-surface-soft); }
+.ob-templates :is(.tpl-btn, .tpl-select, .tpl-input) > svg.lucide { flex: none; width: var(--ob-icon-inline); height: var(--ob-icon-inline); stroke-width: var(--ob-icon-stroke); }
+.ob-templates .tpl-btn.icon > svg.lucide { width: var(--ob-icon-toolbar); height: var(--ob-icon-toolbar); }
+.ob-templates :is(.tpl-btn, .tpl-entry, .tpl-source, .tpl-snippet, .tpl-select select, .tpl-switch):focus-visible { outline: 2px solid var(--ob-blue); outline-offset: -2px; }
+.ob-templates .tpl-input, .ob-templates .tpl-select select, .ob-templates .tpl-json {
+  display: flex;
+  min-width: 0;
+  min-height: 30px;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--ob-border-strong);
+  border-radius: 6px;
+  background: var(--ob-surface);
+  color: var(--ob-text-subtle);
+  padding: 0 9px;
+  font-size: inherit;
+}
+.ob-templates .tpl-input input { flex: 1 1 0; width: 0; min-width: 0; height: 100%; padding: 0; color: var(--ob-text); background: transparent; outline: none; border: 0; }
+.ob-templates .tpl-input:focus-within, .ob-templates .tpl-json:focus { border-color: var(--ob-blue); outline: none; box-shadow: 0 0 0 2px var(--ob-focus); }
+.ob-templates .tpl-select { position: relative; flex: none; }
+.ob-templates .tpl-select select { appearance: none; cursor: pointer; color: var(--ob-text); width: 100%; padding-right: 24px; }
+.ob-templates .tpl-select select:hover { background: var(--ob-surface-soft); }
+.ob-templates .tpl-select > svg { position: absolute; inset: 50% 7px auto auto; transform: translateY(-50%); pointer-events: none; color: var(--ob-text-subtle); }
+.ob-templates .tpl-issue {
+  flex: none;
+  padding: 9px 12px;
+  color: var(--ob-danger);
+  background: var(--ob-danger-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ob-templates .tpl-issue .tpl-btn { font-size: var(--ob-size-caption); margin-left: 5px; }
+.ob-templates .tpl-dirty { flex: none; color: var(--ob-warning); font-size: var(--ob-size-caption); line-height: var(--ob-line-caption); white-space: nowrap; }
+@media (min-width: 705px) and (max-width: 900px) { .ob-templates { --tpl-gutter: 16px; } }
+@media (max-width: 350px) { .ob-templates { --tpl-gutter: 11px; } }
+@container templates (max-width: 527px) {
+  .ob-templates .tpl-heading { min-height: 46px; padding-block: 5px; }
+  .ob-templates .tpl-btn { min-height: 34px; }
+  .ob-templates .tpl-btn.icon { width: 34px; }
+}

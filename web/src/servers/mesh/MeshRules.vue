@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount } from 'vue';
+import { Plus, X } from '@lucide/vue';
 import draggable from 'vuedraggable';
 import { dragEdgeScroll } from '../dragEdgeScroll.js';
 import { folds, mesh, ruleHover, save } from './meshStore.js';
@@ -51,14 +52,14 @@ onBeforeUnmount(() => { stopEdgeScroll(); ruleHover.id = ''; });
             <small v-if="r.note" class="instance-muted">{{ r.note }}</small>
             <span v-if="problems(i)" class="pb-tag" data-tone="bad">需修改</span>
           </button>
-          <button type="button" class="ix-icon-button mesh-drop" :aria-label="`删除第 ${i + 1} 条规则`" title="删除" @click="remove(i)">✕</button>
+          <button type="button" class="ix-icon-button mesh-drop" :aria-label="`删除第 ${i + 1} 条规则`" title="删除" @click="remove(i)"><X class="ob-action-icon" aria-hidden="true" /></button>
         </li>
       </template>
     </draggable>
     <p v-else class="instance-muted mesh-rules-empty">{{ autoCount ? '还没有规则：除了下面的自动放行，成员之间互相不能访问。' : '还没有规则：成员之间互相不能访问。' }}</p>
     <button v-if="hiddenCount || (folds.rules && rules.length > SHOWN)" type="button" class="ix-text-button mesh-fold-toggle mesh-rules-more" :aria-expanded="folds.rules" @click="folds.rules = !folds.rules">{{ folds.rules ? '收起' : `展开其余 ${hiddenCount} 条` }}</button>
     <div class="mesh-rule-add">
-      <button type="button" class="ix-text-button" @click="add(blank())">＋ 添加规则</button>
+      <button type="button" class="ix-text-button" @click="add(blank())"><Plus class="ob-action-icon ix-add-icon" aria-hidden="true" />添加规则</button>
       <button type="button" class="ix-text-button" :disabled="pingAll" @click="add({...blank(), src: {...blank().src, all: true}, dst: {...blank().dst, all: true}, proto: 'icmp', note: '所有成员互相 ping'})">允许所有成员互相 ping</button>
     </div>
     <div v-if="autoCount" class="mesh-fold mesh-auto">

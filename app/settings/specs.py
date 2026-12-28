@@ -474,24 +474,14 @@ SPECS: dict[str, SettingSpec] = {
         min_value=1,
         max_value=100,
     ),
-    "rath.supervisionFirstReviewS": _s(
-        "rath.supervisionFirstReviewS", "首次复查时限",
-        "Agent 启动后主控最迟多久复查一次进展；等待 Agent（wait）的时间超过它会被压到这个时限。",
-        "int", "rath_supervision", "下一轮生效", min_value=30, max_value=3600, unit="秒",
-    ),
-    "rath.supervisionMaxReviewIntervalS": _s(
-        "rath.supervisionMaxReviewIntervalS", "最长复查间隔",
-        "两次复查之间最多间隔多久；Agent 正处在复查前就开始的单个长工具调用里时可以更长。",
-        "int", "rath_supervision", "下一轮生效", min_value=60, max_value=7200, unit="秒",
-    ),
     "rath.supervisionRepeatFailures": _s(
         "rath.supervisionRepeatFailures", "连续失败唤醒次数",
-        "同一工具连续失败达到这个次数时唤醒主控。",
+        "同一工具连续失败达到这个次数时唤醒主控；中间改过文件就重新计数。",
         "int", "rath_supervision", "下一轮生效", min_value=2, max_value=20, unit="次",
     ),
     "rath.supervisionLoopRepeats": _s(
         "rath.supervisionLoopRepeats", "原地打转唤醒次数",
-        "最近 40 次工具调用里同一条命令或同一处编辑重复达到这个次数时唤醒主控。",
+        "最近 40 次工具调用里同一条命令或同一处编辑重复达到这个次数时唤醒主控；中间改过文件的命令重新计数。",
         "int", "rath_supervision", "下一轮生效", min_value=2, max_value=20, unit="次",
     ),
     "rath.supervisionStallMinutes": _s(
@@ -501,7 +491,7 @@ SPECS: dict[str, SettingSpec] = {
     ),
     "rath.supervisionBudgetAlertPercent": _s(
         "rath.supervisionBudgetAlertPercent", "预算提醒比例",
-        "工具调用数、模型调用数、运行时长或费用达到各自上限的这个比例时唤醒主控。",
+        "工具调用数、模型调用数、运行时长或费用达到各自上限的这个比例时，随主控下一次被唤醒一并提醒；超过上限才立即唤醒主控。",
         "int", "rath_supervision", "下一轮生效", min_value=10, max_value=100, unit="%",
     ),
     "rath.supervisionDurationBudgetMinutes": _s(
@@ -882,7 +872,7 @@ SPECS: dict[str, SettingSpec] = {
     "web.loginRequestTtlSeconds": _s(
         "web.loginRequestTtlSeconds",
         "登录确认有效期",
-        "Web 输入 Secret Key 后，等待管理通道二次确认的有效时间。",
+        "从网页发起登录到在 Telegram 中确认并返回网页完成登录的有效时间。",
         "int",
         "web",
         "需要重启",
@@ -893,7 +883,7 @@ SPECS: dict[str, SettingSpec] = {
     "web.failedLoginCooldownMinutes": _s(
         "web.failedLoginCooldownMinutes",
         "失败登录冷却",
-        "同一 IP 连续输错 Secret Key 后进入冷却的时间。",
+        "托管实例连续输错账号或密码后需要等待的时间。",
         "int",
         "web",
         "需要重启",
@@ -1106,8 +1096,6 @@ GROUPS: dict[str, tuple[str, list[str]]] = {
     "rath_supervision": (
         "Agent 监督",
         [
-        "rath.supervisionFirstReviewS",
-        "rath.supervisionMaxReviewIntervalS",
         "rath.supervisionRepeatFailures",
         "rath.supervisionLoopRepeats",
         "rath.supervisionStallMinutes",

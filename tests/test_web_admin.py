@@ -187,7 +187,6 @@ async def web_env(tmp_path, monkeypatch):
     # restore the class default explicitly; all others drain immediately.
     server._WEB_TASK_NOTIFICATION_IDLE_POLL_S = 0.005
     server._WEB_TASK_NOTIFICATION_DEBOUNCE_S = 0.001
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
@@ -265,8 +264,7 @@ async def test_web_admin_public_exports_and_route_baseline(web_env):
 
 
 async def _login_cookie(web_env) -> dict[str, str]:
-    key = await web_env.server.get_secret_key()
-    start = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    start = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid = (await start.json())["requestUuid"]
     await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=123)
     approved = await web_env.client.post(f"/api/auth/login/consume/{req_uuid}")
@@ -2234,13 +2232,19 @@ async def test_durable_rath_task_stats_merge_exact_usage_once(web_env):
     assert result.expert_tasks == 1
 
 
-async def test_secret_key_login_requires_telegram_confirmation(web_env):
-    key = await web_env.server.get_secret_key()
-    resp = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+async def test_keyless_login_requires_telegram_confirmation(web_env):
+    resp = await web_env.client.post("/api/auth/login/start", json={})
     assert resp.status == 200
     assert web_env.bot.sent
     start_data = await resp.json()
     req_uuid = start_data["requestUuid"]
+
+    code = start_data["confirmCode"]
+    assert len(code) == 4 and set(code) <= set("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
+    assert f"确认码：{code}" in web_env.bot.sent[-1].text
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=999) == "pending"
+    assert not await (await web_env.db.conn.execute("SELECT 1 FROM app_state WHERE key='web_secret_key'")).fetchone()
 
     wait = await web_env.client.get(f"/api/auth/login/status/{req_uuid}")
     assert (await wait.json())["status"] == "pending"
@@ -2261,8 +2265,7 @@ async def test_secret_key_login_requires_telegram_confirmation(web_env):
 
 
 async def test_auth_api_uses_documented_paths_and_no_legacy_session_alias(web_env):
-    key = await web_env.server.get_secret_key()
-    start = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    start = await web_env.client.post("/api/auth/login/start", json={})
     assert start.status == 200
     start_data = await start.json()
     req_uuid = start_data["requestUuid"]
@@ -2278,50 +2281,59 @@ async def test_auth_api_uses_documented_paths_and_no_legacy_session_alias(web_en
     assert (await web_env.client.get("/api/me", cookies={"openbear_web_session": cookie})).status == 404
 
 
-async def test_reset_secret_revokes_existing_sessions(web_env):
-    key = await web_env.server.get_secret_key()
-    resp = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+async def test_revoke_all_revokes_existing_sessions(web_env):
+    resp = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid = (await resp.json())["requestUuid"]
     await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=123)
     approved = await web_env.client.post(f"/api/auth/login/consume/{req_uuid}")
     session_cookie = approved.cookies["openbear_web_session"].value
     assert (await web_env.client.get("/api/auth/session", cookies={"openbear_web_session": session_cookie})).status == 200
 
-    old_key = key
-    new_key = await web_env.server.reset_secret_key(actor="test", chat_id=123)
-    assert new_key != old_key
+    assert await web_env.server.revoke_all_sessions(actor="telegram") == 1
     assert (await web_env.client.get("/api/auth/session", cookies={"openbear_web_session": session_cookie})).status == 401
 
 
-async def test_bad_secret_rate_limit_and_success_clears_failures(web_env):
-    key = await web_env.server.get_secret_key()
+async def test_telegram_approval_limits_are_atomic_and_expire(web_env, monkeypatch):
+    from app.web_console import auth_api
+    clock = [now_ts()]
+    monkeypatch.setattr(auth_api, "now_ts", lambda: clock[0])
 
-    bad = await web_env.client.post("/api/auth/login/start", json={"secret": "bad-1"})
-    assert bad.status == 403
-    ok = await web_env.client.post("/api/auth/login/start", json={"secret": key})
-    assert ok.status == 200
-    cur = await web_env.db.conn.execute("SELECT COUNT(*) AS n FROM web_login_failures")
-    row = await cur.fetchone()
-    assert row["n"] == 0
+    async def start(ip):
+        return await web_env.client.post("/api/auth/login/start", json={}, headers={"X-Forwarded-For": f"192.0.2.1, {ip}"})
 
-    for i in range(4):
-        resp = await web_env.client.post("/api/auth/login/start", json={"secret": f"bad-{i}"})
-        assert resp.status == 403
-    limited = await web_env.client.post("/api/auth/login/start", json={"secret": "bad-final"})
-    assert limited.status == 429
-    assert int(limited.headers["Retry-After"]) > 0
-    assert (await limited.json())["error"] == "rate_limited"
+    burst = await asyncio.gather(*(start("192.0.2.2") for _ in range(6)))
+    assert sorted(r.status for r in burst) == [200] * 3 + [429] * 3
+    assert len(web_env.bot.sent) == 3
+    clock[0] += 15
+    limited = await start("192.0.2.2")
+    assert limited.status == 429 and limited.headers["Retry-After"] == "45"
+    assert (await limited.json())["retryAfter"] == 45
+    burst = await asyncio.gather(*(start(f"192.0.2.{i}") for i in range(3, 12)))
+    assert sorted(r.status for r in burst) == [200] * 7 + [429] * 2
+    assert len(web_env.bot.sent) == 10
+    clock[0] += 45
+    assert (await start("192.0.2.2")).status == 200
 
-    still_limited = await web_env.client.post("/api/auth/login/start", json={"secret": key})
-    assert still_limited.status == 429
 
-    audit = await web_env.server._login_rate_limit_status("127.0.0.1")
-    assert audit["blocked"] is True
+async def test_login_unavailable_and_cross_origin_do_not_issue_nonce(web_env, monkeypatch):
+    start = "/api/auth/login/start"
+    assert (await web_env.client.post(start, json={}, headers={"Origin": "https://other.invalid"})).status == 403
+    assert (await web_env.client.post(start, data="{}")).status == 400
+    assert not web_env.bot.sent
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("not delivered")
+
+    monkeypatch.setattr(web_env.bot, "send_message", fail)
+    failed = await web_env.client.post(start, json={})
+    assert failed.status == 503 and not failed.cookies
+    assert (await failed.json())["error"] == "telegram_unavailable"
+    row = await (await web_env.db.conn.execute("SELECT status FROM web_login_requests")).fetchone()
+    assert row[0] == "expired"
 
 
 async def test_pending_login_reject_and_expired_status(web_env):
-    key = await web_env.server.get_secret_key()
-    resp = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    resp = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid = (await resp.json())["requestUuid"]
 
     status = await web_env.server.decide_login_request(req_uuid, approved=False, decided_by=123)
@@ -2332,7 +2344,7 @@ async def test_pending_login_reject_and_expired_status(web_env):
     assert rejected.status == 403
     assert (await rejected.json())["status"] == "rejected"
 
-    resp2 = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    resp2 = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid2 = (await resp2.json())["requestUuid"]
     await web_env.db.conn.execute(
         "UPDATE web_login_requests SET expires_at=? WHERE request_uuid=?",
@@ -2360,8 +2372,7 @@ async def test_logout_revokes_current_web_session(web_env):
 
 
 async def _login_cookie(web_env) -> str:
-    key = await web_env.server.get_secret_key()
-    resp = await web_env.client.post("/api/auth/login/start", json={"secret": key})
+    resp = await web_env.client.post("/api/auth/login/start", json={})
     req_uuid = (await resp.json())["requestUuid"]
     await web_env.server.decide_login_request(req_uuid, approved=True, decided_by=123)
     approved = await web_env.client.post(f"/api/auth/login/consume/{req_uuid}")
@@ -5243,6 +5254,111 @@ async def test_encrypted_reasoning_sse_reaches_websocket_before_answer_and_reloa
         await client._http.aclose()
 
 
+async def test_trailing_encrypted_reasoning_after_answer_keeps_final_answer_without_segment_boundary(web_env):
+    import httpx
+
+    from app.agent.loop import Agent
+    from app.llm.openai_responses import OpenAIResponsesBackend
+    from app.web_console.live_stream import _WebDBPersister
+    from tests.conftest import make_client
+
+    def sse(name, **payload):
+        return f"event: {name}\ndata: {json.dumps({'type': name, **payload})}\n\n".encode()
+
+    call_no = 0
+
+    def handler(_request):
+        nonlocal call_no
+        call_no += 1
+        if call_no == 1:
+            chunks = [
+                sse("response.output_text.delta", output_index=0, item_id="msg_1", delta="我先查一下。"),
+                sse("response.output_item.done", output_index=0, item={
+                    "type": "message", "id": "msg_1",
+                    "content": [{"type": "output_text", "text": "我先查一下。"}],
+                }),
+                sse("response.output_item.done", output_index=1, item={
+                    "type": "function_call", "id": "fc_1", "call_id": "call_1",
+                    "name": "ping", "arguments": "{}",
+                }),
+                sse("response.output_item.done", output_index=2, item={
+                    "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "opaque-round-1",
+                }),
+                sse("response.completed", response={"status": "completed"}),
+            ]
+        else:
+            chunks = [
+                sse("response.output_text.delta", output_index=0, item_id="msg_2", delta="最终结论正文"),
+                sse("response.output_item.done", output_index=0, item={
+                    "type": "message", "id": "msg_2",
+                    "content": [{"type": "output_text", "text": "最终结论正文"}],
+                }),
+                sse("response.output_item.done", output_index=1, item={
+                    "type": "reasoning", "id": "rs_2", "summary": [], "encrypted_content": "opaque-round-2",
+                }),
+                sse("response.completed", response={"status": "completed"}),
+            ]
+        return httpx.Response(200, content=b"".join(chunks), headers={"content-type": "text/event-stream"})
+
+    from app.tools.base import Tool
+
+    async def _ping(_args, _ctx=None):
+        return "pong"
+
+    registry = ToolRegistry()
+    registry.register(Tool(
+        name="ping", description="ping",
+        parameters={"type": "object", "properties": {}},
+        handler=_ping, visibility="main",
+    ))
+    client = make_client(handler)
+    backend = OpenAIResponsesBackend(client, "https://x/v1", "k")
+    row = await web_env.server._create_web_conversation(123, title="trailing encrypted reasoning")
+    live = web_env.server._live_for(row)
+    renderer = _WebStreamRenderer(live)
+    await live.publish({"type": "accepted", "turnUuid": "trailing-reasoning"})
+    persister = _WebDBPersister(MessageDAO(web_env.db), int(row["internal_chat_id"]))
+    try:
+        result = await asyncio.wait_for(
+            Agent(backend, registry).run(
+                [{"role": "user", "content": "查一下"}], renderer, model="deepseek-test",
+                show_thinking=True, persister=persister,
+            ),
+            timeout=3,
+        )
+        assert result.text == "最终结论正文"
+        ops = await web_env.server._web_operations(row["conversation_uuid"])
+        answers = [op for op in ops if op["opType"] == "assistant_message"]
+        reasonings = [op for op in ops if op["opType"] == "reasoning"]
+        assert [op["payload"]["text"] for op in answers] == ["我先查一下。", "最终结论正文"]
+        assert answers[0]["payload"].get("segmentBoundary") is True
+        assert not answers[1]["payload"].get("segmentBoundary")
+        assert answers[1]["payload"].get("complete") is True
+        assert reasonings[-1]["payload"]["text"] == "加密思考（不可读）\nopaque-round-2"
+        assert reasonings[-1]["lifecycle"] == "terminal"
+    finally:
+        await client._http.aclose()
+
+
+async def test_finalize_merges_truncation_suffix_into_soft_closed_answer_when_trailing_reasoning_present(web_env):
+    row = await web_env.server._create_web_conversation(123, title="trailing reasoning truncation")
+    live = web_env.server._live_for(row)
+    renderer = _WebStreamRenderer(live)
+    await live.publish({"type": "accepted", "turnUuid": "trailing-trunc"})
+    await renderer.on_model_start(retry=False)
+    await renderer.on_delta("半截正文", "")
+    await renderer.on_delta("半截正文", "加密思考（不可读）\nopaque-tail")
+    await renderer.finalize("半截正文\n\n⚠️ 回复达到长度上限被截断。", "加密思考（不可读）\nopaque-tail")
+    ops = await web_env.server._web_operations(row["conversation_uuid"])
+    answers = [op for op in ops if op["opType"] == "assistant_message"]
+    assert len(answers) == 1
+    assert answers[0]["payload"]["text"] == "半截正文\n\n⚠️ 回复达到长度上限被截断。"
+    assert not answers[0]["payload"].get("segmentBoundary")
+    reasonings = [op for op in ops if op["opType"] == "reasoning"]
+    assert len(reasonings) == 1
+    assert reasonings[0]["payload"]["complete"] is True
+
+
 async def test_reasoning_ui_cadence_reaches_real_websocket_without_waiting_for_text_persistence(web_env, monkeypatch):
     from app.web_console import live_stream as stream_module
 
@@ -6271,18 +6387,15 @@ async def test_agent_wait_user_interruption_returns_stable_instruction_id(web_en
     assert payload["userInstructionIds"] == [item["id"]]
 
 
-async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notification_is_durable(
+async def test_agent_wait_event_only_wakes_for_each_durable_sibling_completion(
     web_env,
     monkeypatch,
 ):
     cfg = _cfg()
     backend = FakeStreamBackend([
-        [
-            StreamEvent(kind="tool_call", tool_calls=[
-                ToolCall(id="wait-two-results", name="AgentWait", arguments='{"mode":"event_only"}'),
-            ]),
-            StreamEvent(kind="finish", finish_reason="tool_calls"),
-        ],
+        *[[StreamEvent(kind="tool_call", tool_calls=[
+            ToolCall(id=call_id, name="AgentWait", arguments='{"mode":"event_only"}'),
+        ]), StreamEvent(kind="finish", finish_reason="tool_calls")] for call_id in ("wait-first", "wait-second")],
         [StreamEvent(kind="content", text="两个 Agent 结果已统一汇总。"), StreamEvent(kind="finish", finish_reason="stop")],
     ])
     web_env.server.config = cfg
@@ -6306,7 +6419,7 @@ async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notificati
     # same-root controller bridge directly and keeps the fallback worker inert.
     monkeypatch.setattr(web_env.server, "_ensure_web_task_notification_worker", lambda *_a, **_k: None)
 
-    row = await web_env.server._create_web_conversation(123, title="last sibling wakes event-only", model="openai/gpt")
+    row = await web_env.server._create_web_conversation(123, title="each sibling wakes event-only", model="openai/gpt")
     chat_id = int(row["internal_chat_id"])
     conversation_uuid = str(row["conversation_uuid"])
     root_turn_uuid = "turn-last-sibling-wake"
@@ -6338,40 +6451,27 @@ async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notificati
         root_turn_uuid=root_turn_uuid,
     ))
     try:
-        for _ in range(300):
-            operations = await web_env.server._web_operations(conversation_uuid)
-            if any(
-                operation["opType"] == "agent_supervision" and operation["lifecycle"] == "active"
-                for operation in operations
-            ):
-                break
-            await asyncio.sleep(0.01)
-        else:
-            raise AssertionError("AgentWait did not enter event_only supervision")
+        for index, task_uuid in enumerate(task_uuids):
+            async with asyncio.timeout(5):
+                while not run.done():
+                    operations = await web_env.server._web_operations(conversation_uuid)
+                    cycles = [op for op in operations if op["opType"] == "agent_supervision"]
+                    if len(cycles) == index + 1 and any(op["lifecycle"] == "active" for op in cycles):
+                        break
+                    await asyncio.sleep(0.01)
+                else:
+                    raise AssertionError(f"AgentWait ended before sibling {index + 1} completed")
 
-        await web_env.server.agent_dao.update_task(
-            task_uuids[0],
-            status="completed",
-            current_status="任务完成",
-            output={"summary": "first result"},
-            finish=True,
-            expected_statuses=("running",),
-        )
-        # Simulate the strongest fallback: only the SQLite terminal trigger has
-        # persisted the result; the richer Python completion callback is absent.
-        await web_env.server._recover_web_task_notifications(conversation_uuid)
-        await asyncio.sleep(0.05)
-        assert run.done() is False
-
-        await web_env.server.agent_dao.update_task(
-            task_uuids[1],
-            status="completed",
-            current_status="任务完成",
-            output={"summary": "second result"},
-            finish=True,
-            expected_statuses=("running",),
-        )
-        await web_env.server._recover_web_task_notifications(conversation_uuid)
+            await web_env.server.agent_dao.update_task(
+                task_uuid,
+                status="completed",
+                current_status="任务完成",
+                output={"summary": ("first result", "second result")[index]},
+                finish=True,
+                expected_statuses=("running",),
+            )
+            # Only the SQLite terminal trigger has persisted the result; no Python completion callback.
+            await web_env.server._recover_web_task_notifications(conversation_uuid)
 
         assert await asyncio.wait_for(run, timeout=3) is True
     finally:
@@ -6379,19 +6479,20 @@ async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notificati
             run.cancel()
             await asyncio.gather(run, return_exceptions=True)
 
-    wait_result = next(
-        message
-        for message in backend.seen_convos[1]
-        if message.get("role") == "tool" and message.get("tool_call_id") == "wait-two-results"
-    )
-    payload = json.loads(str(wait_result["content"]))
-    assert payload["wakeReason"] == "task_notification"
-    assert payload["summary"] == {"running": 0, "waitingControl": 0, "terminal": 2, "total": 2}
-    assert not payload["reviewPending"]
-    assert all(not item["eventPage"]["hasMore"] for item in payload["agents"])
-    assert all(item["currentExecution"]["phase"] == "completed" for item in payload["agents"])
-    assert all(item["deliveryEvidence"]["known"] is False for item in payload["agents"])
-    assert {item["taskUuid"] for item in payload["notifications"]} == set(task_uuids)
+    for index, call_id in enumerate(("wait-first", "wait-second")):
+        wait_result = next(
+            message for message in backend.seen_convos[index + 1]
+            if message.get("role") == "tool" and message.get("tool_call_id") == call_id
+        )
+        payload = json.loads(str(wait_result["content"]))
+        assert payload["wakeReason"] == "task_notification"
+        assert payload["summary"] == {"running": 1 - index, "waitingControl": 0, "terminal": index + 1, "total": 2}
+        assert not payload["reviewPending"]
+        assert all(not item["eventPage"]["hasMore"] for item in payload["agents"])
+        finished = next(item for item in payload["agents"] if item["taskUuid"] == task_uuids[index])
+        assert finished["currentExecution"]["phase"] == "completed"
+        assert finished["deliveryEvidence"]["known"] is False
+        assert [item["taskUuid"] for item in payload["notifications"]] == [task_uuids[index]]
     assert web_env.server._web_task_notification_pending.get(conversation_uuid) in (None, [])
 
     cur = await web_env.db.conn.execute(
@@ -6401,7 +6502,7 @@ async def test_agent_wait_event_only_wakes_when_last_sibling_terminal_notificati
     notification_states = [str(item["state"] or "") for item in await cur.fetchall()]
     assert len(notification_states) >= 2
     assert set(notification_states) == {"delivered"}
-    assert backend.calls == 2
+    assert backend.calls == 3
 
 
 async def test_same_root_agent_notification_model_failure_pauses_durable_worker(web_env, monkeypatch):
@@ -8540,7 +8641,6 @@ async def test_vue_static_entry_requires_auth_but_login_assets_are_public(tmp_pa
     (dist / "index.html").write_text("<div id='app'>OpenBear Vue Shell</div>", encoding="utf-8")
     (dist / "assets" / "app.js").write_text("window.__openbear=1", encoding="utf-8")
     server._web_dist_dir = lambda: dist  # type: ignore[method-assign]
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
@@ -8578,7 +8678,6 @@ async def test_only_content_hashed_assets_are_cached_for_good(tmp_path):
                  "manifest-dark.webmanifest", "monaco-language.js", "app.js"):
         (dist / "assets" / name).write_text("x", encoding="utf-8")
     server._web_dist_dir = lambda: dist  # type: ignore[method-assign]
-    await server.ensure_secret_key()
     client = TestClient(TestServer(server.make_app()))
     await client.start_server()
     try:
@@ -8613,67 +8712,53 @@ async def test_memory_writes_rejected_while_memory_candidates_apply_running(web_
 
 
 
-async def test_conversation_defaults_seed_partial_patch_and_failed_request(web_env):
+async def test_previous_client_draft_does_not_write_system_defaults(web_env):
+    path = '/api/conversations/defaults'
+    session = {'openbear_web_session': await _login_cookie(web_env)}
+    for body in [{'mainModel': 'openai/cheap'}, {'mainThinkingLevel': 'low'}]:
+        response = await web_env.client.patch(path, cookies=session, json=body)
+        assert response.status == 200, await response.text()
+        assert (await response.json())['defaults']['mainModel'] == 'openai/cheap'
+    again = await web_env.client.get(path, cookies=session)
+    assert (await again.json())['defaults']['mainModel'] == 'openai/gpt'
+
+
+async def test_conversation_defaults_start_from_the_primary_model(web_env):
     cookie = {"openbear_web_session": await _login_cookie(web_env)}
-    archived = await web_env.server._create_web_conversation(123, title="archive", model="openai/gpt")
-    await MessageDAO(web_env.db).set_thinking_level(int(archived["internal_chat_id"]), "high")
-    await web_env.db.conn.execute(
-        "UPDATE web_conversations SET archived_at=1, updated_at=999 WHERE conversation_uuid=?",
-        (archived["conversation_uuid"],),
-    )
     recent = await web_env.server._create_web_conversation(123, title="recent", model="openai/cheap")
-    recent_chat_id = int(recent["internal_chat_id"])
-    await MessageDAO(web_env.db).set_thinking_level(recent_chat_id, "low")
+    await MessageDAO(web_env.db).set_thinking_level(int(recent["internal_chat_id"]), "low")
     await web_env.db.conn.execute(
-        "UPDATE web_conversations SET agent_model='', agent_think_level='medium', agent_fast_mode=0, updated_at=1000 WHERE conversation_uuid=?",
+        "UPDATE web_conversations SET agent_model='openai/cheap', agent_think_level='medium', agent_fast_mode=0, updated_at=1000 WHERE conversation_uuid=?",
         (recent["conversation_uuid"],),
+    )
+    # A last-used preference remembered by an earlier version no longer applies.
+    await web_env.db.conn.execute(
+        """
+        INSERT INTO web_conversation_defaults (
+          owner_chat_id, main_model, main_thinking_level, main_fast_mode,
+          agent_model, agent_think_level, agent_fast_mode, revision, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?)
+        """,
+        (123, "openai/cheap", "medium", 0, "openai/cheap", "low", 0, 7, 10),
     )
     await web_env.db.conn.commit()
 
-    seeded_resp = await web_env.client.get("/api/conversations/defaults", cookies=cookie)
-    assert seeded_resp.status == 200
-    seeded = (await seeded_resp.json())["defaults"]
-    assert seeded == {
-        "mainModel": "openai/cheap",
-        "mainThinkingLevel": "low",
+    response = await web_env.client.get("/api/conversations/defaults", cookies=cookie)
+    assert response.status == 200
+    defaults = (await response.json())["defaults"]
+    assert {key: defaults[key] for key in (
+        "mainModel", "mainThinkingLevel", "mainFastMode", "agentModel", "agentThinkLevel", "agentFastMode",
+    )} == {
+        "mainModel": "openai/gpt",
+        "mainThinkingLevel": "medium",
         "mainFastMode": False,
         "agentModel": "",
-        "agentThinkLevel": "medium",
-        "agentFastMode": False,
-        "revision": 1,
-        "contextStrategy": "sliding_window",
-        "imageOneTurn": {"enabled": False, "includeUser": True, "agents": True},
-        "promptTemplate": "",
-        "updatedAt": seeded["updatedAt"],
+        "agentThinkLevel": "",
+        "agentFastMode": None,
     }
 
-    patched_resp = await web_env.client.patch(
-        "/api/conversations/defaults",
-        json={"mainModel": "openai/gpt"},
-        cookies=cookie,
-    )
-    assert patched_resp.status == 200
-    patched = (await patched_resp.json())["defaults"]
-    assert patched["mainModel"] == "openai/gpt"
-    assert patched["mainThinkingLevel"] == "low"
-    assert patched["agentModel"] == ""
-    assert patched["agentThinkLevel"] == "medium"
-    assert patched["agentFastMode"] is False
-    assert patched["revision"] == 2
 
-    failed = await web_env.client.patch(
-        "/api/conversations/defaults",
-        json={"mainFastMode": "yes"},
-        cookies=cookie,
-    )
-    assert failed.status == 400
-    after_failed = (await (await web_env.client.get("/api/conversations/defaults", cookies=cookie)).json())["defaults"]
-    assert after_failed == patched
-
-
-async def test_conversation_defaults_failed_first_patch_does_not_seed(web_env):
-    # A direct session for another owner verifies both owner isolation and that
-    # validation happens before the first persistent preference write.
+async def test_creating_with_a_full_run_config_leaves_later_defaults_unchanged(web_env):
     from app.web_console.auth_api import _sha256 as auth_sha256
 
     token = "owner-456-token"
@@ -8684,17 +8769,6 @@ async def test_conversation_defaults_failed_first_patch_does_not_seed(web_env):
     )
     await web_env.db.conn.commit()
     cookie = {"openbear_web_session": token}
-    failed = await web_env.client.patch(
-        "/api/conversations/defaults",
-        json={"mainModel": "missing/model"},
-        cookies=cookie,
-    )
-    assert failed.status == 404
-    cur = await web_env.db.conn.execute(
-        "SELECT COUNT(*) AS n FROM web_conversation_defaults WHERE owner_chat_id=456"
-    )
-    assert int((await cur.fetchone())["n"]) == 0
-
     created = await web_env.client.post(
         "/api/conversations",
         json={
@@ -8726,57 +8800,12 @@ async def test_conversation_defaults_failed_first_patch_does_not_seed(web_env):
     )
     session_row = await cur.fetchone()
     assert (session_row["thinking_level"], int(session_row["fast_mode"])) == ("high", 1)
-    cur = await web_env.db.conn.execute(
-        "SELECT owner_chat_id, main_model, agent_model FROM web_conversation_defaults ORDER BY owner_chat_id"
-    )
-    rows = [dict(row) for row in await cur.fetchall()]
-    assert any(row == {"owner_chat_id": 456, "main_model": "openai/gpt", "agent_model": "openai/cheap"} for row in rows)
-    assert all(row["owner_chat_id"] != 123 for row in rows)
+    later = (await (await web_env.client.get("/api/conversations/defaults", cookies=cookie)).json())["defaults"]
+    assert (later["mainModel"], later["mainThinkingLevel"], later["mainFastMode"]) == ("openai/gpt", "medium", False)
+    assert (later["agentModel"], later["agentThinkLevel"], later["agentFastMode"]) == ("", "", None)
 
 
-async def test_conversation_defaults_normalize_stale_models_and_capabilities(web_env):
-    cookie = {"openbear_web_session": await _login_cookie(web_env)}
-    await web_env.db.conn.execute(
-        """
-        INSERT INTO web_conversation_defaults (
-          owner_chat_id, main_model, main_thinking_level, main_fast_mode,
-          agent_model, agent_think_level, agent_fast_mode, revision, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?)
-        """,
-        (123, "missing/main", "max", 1, "missing/agent", "high", 1, 7, 10),
-    )
-    await web_env.db.conn.commit()
-    response = await web_env.client.get("/api/conversations/defaults", cookies=cookie)
-    assert response.status == 200
-    defaults = (await response.json())["defaults"]
-    assert defaults == {
-        "mainModel": "openai/gpt",
-        "mainThinkingLevel": "medium",
-        "mainFastMode": True,
-        "agentModel": "",
-        "agentThinkLevel": "high",
-        "agentFastMode": True,
-        "revision": 7,
-        "contextStrategy": "sliding_window",
-        "imageOneTurn": {"enabled": False, "includeUser": True, "agents": True},
-        "promptTemplate": "",
-        "updatedAt": 10,
-    }
-
-    await web_env.db.conn.execute(
-        "UPDATE web_conversation_defaults SET main_model='openai/cheap', main_fast_mode=1, agent_model='openai/cheap', agent_fast_mode=1 WHERE owner_chat_id=123"
-    )
-    await web_env.db.conn.commit()
-    response = await web_env.client.get("/api/conversations/defaults", cookies=cookie)
-    defaults = (await response.json())["defaults"]
-    assert defaults["mainModel"] == "openai/cheap"
-    assert defaults["mainFastMode"] is False
-    assert defaults["agentModel"] == "openai/cheap"
-    assert defaults["agentThinkLevel"] == ""
-    assert defaults["agentFastMode"] is None
-
-
-async def test_real_conversation_main_config_success_syncs_defaults(web_env):
+async def test_real_conversation_main_config_switches_without_changing_defaults(web_env):
     cookie = {"openbear_web_session": await _login_cookie(web_env)}
     row = await web_env.server._create_web_conversation(123, title="sync-defaults", model="openai/gpt")
     uuid = row["conversation_uuid"]
@@ -8865,9 +8894,7 @@ async def test_real_conversation_main_config_success_syncs_defaults(web_env):
     assert int((await cur.fetchone())["n"]) == 0
 
     defaults = (await (await web_env.client.get("/api/conversations/defaults", cookies=cookie)).json())["defaults"]
-    assert defaults["mainModel"] == "openai/cheap"
-    assert defaults["mainThinkingLevel"] == "low"
-    assert defaults["mainFastMode"] is False
+    assert (defaults["mainModel"], defaults["mainThinkingLevel"], defaults["mainFastMode"]) == ("openai/gpt", "medium", False)
     state = await (await web_env.client.get(f"/api/conversations/{uuid}/state", cookies=cookie)).json()
     assert state["model"] == "openai/cheap"
     assert state["thinkingLevel"] == "low"
@@ -8879,6 +8906,17 @@ async def test_real_conversation_main_config_success_syncs_defaults(web_env):
         "windowTriggerRatio",
     ):
         assert model_config[key] == state[key]
+
+    agent = await web_env.client.post(f"/api/conversations/{uuid}/agent-run-config", json={"thinkLevel": "medium"}, cookies=cookie)
+    assert agent.status == 200
+    back = await (await web_env.client.post(
+        f"/api/conversations/{uuid}/model", json={"model": "openai/gpt"}, cookies=cookie,
+    )).json()
+    # gpt also offers low, but a switch starts at the new model's default; the
+    # Agent follows the main model, so it follows the main level again.
+    assert back["runConfig"]["thinkingLevel"] == "medium"
+    assert back["runConfig"]["agentRunConfig"]["thinkLevel"] == ""
+    assert back["runConfig"]["agentRunConfig"]["effective"]["thinkLevel"] == "medium"
 
 
 async def test_conversation_agent_run_config_api_and_state(web_env):
@@ -8916,10 +8954,8 @@ async def test_conversation_agent_run_config_api_and_state(web_env):
     assert body["runConfig"]["agentRunConfig"] == body["agentRunConfig"]
     assert body["runConfig"]["agentRunConfig"]["effective"]["fastSupported"] is False
     defaults_resp = await web_env.client.get("/api/conversations/defaults", cookies=cookie)
-    synced_defaults = (await defaults_resp.json())["defaults"]
-    assert synced_defaults["agentModel"] == "openai/cheap"
-    assert synced_defaults["agentThinkLevel"] == "medium"
-    assert synced_defaults["agentFastMode"] is False
+    defaults = (await defaults_resp.json())["defaults"]
+    assert (defaults["agentModel"], defaults["agentThinkLevel"], defaults["agentFastMode"]) == ("", "", None)
 
     state_resp = await web_env.client.get(f"/api/conversations/{uuid}/state", cookies=cookie)
     assert state_resp.status == 200
@@ -8962,7 +8998,7 @@ async def test_conversation_agent_run_config_api_and_state(web_env):
     followed_state = await (await web_env.client.get(f"/api/conversations/{uuid}/state", cookies=cookie)).json()
     assert followed_state["agentRunConfig"] == cleared["agentRunConfig"]
 
-    # The cheap Agent model cannot follow high; fall back to its own low default.
+    # A newly chosen Agent model starts at its own default level.
     fallback_resp = await web_env.client.post(
         f"/api/conversations/{uuid}/agent-run-config",
         json={"model": "openai/cheap"},
@@ -8971,10 +9007,10 @@ async def test_conversation_agent_run_config_api_and_state(web_env):
     assert fallback_resp.status == 200
     fallback = await fallback_resp.json()
     assert fallback["runConfig"]["effectiveThinkingLevel"] == "high"
-    assert fallback["agentRunConfig"]["thinkLevel"] == ""
+    assert fallback["agentRunConfig"]["thinkLevel"] == "low"
     assert fallback["agentRunConfig"]["effective"]["thinkLevel"] == "low"
     assert fallback["agentRunConfig"]["effective"]["source"] == {
-        "model": "conversation", "thinkLevel": "model_default", "fastMode": "main",
+        "model": "conversation", "thinkLevel": "conversation", "fastMode": "main",
     }
     fallback_state = await (await web_env.client.get(f"/api/conversations/{uuid}/state", cookies=cookie)).json()
     assert fallback_state["agentRunConfig"] == fallback["agentRunConfig"]
@@ -9648,3 +9684,24 @@ async def test_interaction_sensitive_pending_does_not_enter_debug_logs(web_env, 
     assert logs
     assert all(secret not in path.read_text() for path in logs)
     assert secret in json.dumps(record)  # Redaction does not mutate Web delivery.
+
+
+async def test_long_conversation_with_interleaved_missing_stats(web_env):
+    operations = [{'turnId': str(i), 'createdAtMs': 10_000 * (i + 1), 'opType': 'user' if i % 2 == 0 else 'stats'}
+                  for i in range(2401)]
+    assert await web_env.server._turn_fallback_calls(123, 'session', operations) == ([], [])
+
+
+async def test_static_asset_respects_rejection_of_gzip(web_env, tmp_path):
+    import gzip
+    assets = tmp_path / 'assets'
+    assets.mkdir()
+    raw = b'console.log(1);' * 200
+    (assets / 'app.js').write_bytes(raw)
+    (assets / 'app.js.gz').write_bytes(gzip.compress(raw))
+    web_env.server._web_dist_dir = lambda: tmp_path
+    for encoding, expected in [('gzip;q=0, *;q=1', False), ('gzip', True), ('identity', False)]:
+        res = await web_env.client.get('/assets/app.js', headers={'Accept-Encoding': encoding}, auto_decompress=False)
+        assert (res.headers.get('Content-Encoding') == 'gzip') is expected
+        body = await res.read()
+        assert (gzip.decompress(body) if expected else body) == raw

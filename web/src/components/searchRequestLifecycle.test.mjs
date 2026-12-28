@@ -49,8 +49,9 @@ for (const [file,name,method,start,end] of [
 ]) {
   function harness() {
     const pending=[],successes=[],selected=ref([]);let rebuilds=0;
-    const c=vm.createContext({alive:true,loadGeneration:0,loading:ref(false),loadError:ref(''),apiError:e=>e.message,showArchived:ref(false),activeCat:ref('memory'),[name]:ref([]),rebuildGroups(){rebuilds++;},clearSelection(){selected.value=[];},loadCategories:async()=>{},loadRefData:async()=>{},ElMessage:{success:s=>successes.push(s)},Api:{[method](...args){const d=deferred();pending.push({args,...d});return d.promise;}}});
+    const c=vm.createContext({alive:true,loadGeneration:0,loading:ref(false),loadError:ref(''),apiError:e=>e.message,showArchived:ref(false),activeCat:ref('memory'),[name]:ref([]),loadCategories:async()=>{},loadRefData:async()=>{},ElMessage:{success:s=>successes.push(s)},Api:{[method](...args){const d=deferred();pending.push({args,...d});return d.promise;}}});
     const source=read('../views/'+file);
+    watch(c[name], items => {rebuilds++; if (!items.length) selected.value=[];}, {flush:'sync'});
     vm.runInContext(between(source,start,end),c);
     vm.runInContext(between(source,'async function refresh()','onMounted('),c);
     return {c,pending,selected,successes,load:()=>method==='entries'?c.loadEntries():c.load(),get rebuilds(){return rebuilds;}};
@@ -67,7 +68,8 @@ for (const [file,name,method,start,end] of [
     assert.equal(await work,false);assert.equal(h.c[name].value.length,0);assert.equal(h.selected.value.length,0);assert.equal(h.c.loading.value,false);assert.equal(h.c.loadError.value,'latest failed');
     work=h.load();assert.equal(h.c.loadError.value,'');h.pending[2].resolve({items:[{id:'new-scope'}]});assert.equal(await work,true);
     assert.deepEqual(Array.from(h.c[name].value,x=>x.id),['new-scope']);assert.equal(h.c.loadError.value,'');
-    const source=read('../views/'+file);assert.match(source,/v-if="loadError" role="alert"/);assert.match(source,new RegExp(`:disabled="loading" @click="${name==='entries'?'loadEntries':'load'}">重试`));
+    const source=read('./AssetLibrary.vue');assert.match(source,/v-if="loadError" role="alert"/);assert.match(source,/:disabled="loading" @click="reload\(\)">重试/);
+    assert.ok(read('../views/'+file).includes(`:reload="${name==='entries'?'loadEntries':'load'}"`));
   });
   test(`${file}: stale failure cannot erase a newer successful result or its error state`,async()=>{
     const h=harness();const old=h.load(),current=h.load();h.pending[1].resolve({items:[{id:'current'}]});await current;

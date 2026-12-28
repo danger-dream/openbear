@@ -11,11 +11,11 @@ export const RDP_SCANCODES = {
   KeyV: 0x2F, KeyB: 0x30, KeyN: 0x31, KeyM: 0x32, Comma: 0x33, Period: 0x34, Slash: 0x35,
   ShiftRight: 0x36, NumpadMultiply: 0x37, AltLeft: 0x38, Space: 0x39, CapsLock: 0x3A,
   F1: 0x3B, F2: 0x3C, F3: 0x3D, F4: 0x3E, F5: 0x3F, F6: 0x40, F7: 0x41, F8: 0x42,
-  F9: 0x43, F10: 0x44, NumLock: 0x45, ScrollLock: 0x46,
+  F9: 0x43, F10: 0x44, NumLock: 0xE045, ScrollLock: 0x46,
   Numpad7: 0x47, Numpad8: 0x48, Numpad9: 0x49, NumpadSubtract: 0x4A,
   Numpad4: 0x4B, Numpad5: 0x4C, Numpad6: 0x4D, NumpadAdd: 0x4E,
   Numpad1: 0x4F, Numpad2: 0x50, Numpad3: 0x51, Numpad0: 0x52, NumpadDecimal: 0x53,
-  F11: 0x57, F12: 0x58,
+  F11: 0x57, F12: 0x58, NumpadEqual: 0x59, NumpadComma: 0x7E,
   NumpadEnter: 0xE01C, ControlRight: 0xE01D, NumpadDivide: 0xE035, PrintScreen: 0xE037,
   AltRight: 0xE038, Home: 0xE047, ArrowUp: 0xE048, PageUp: 0xE049, ArrowLeft: 0xE04B,
   ArrowRight: 0xE04D, End: 0xE04F, ArrowDown: 0xE050, PageDown: 0xE051, Insert: 0xE052,
@@ -99,6 +99,62 @@ export function charToKeyCode(ch) {
   if (upper >= 'A' && upper <= 'Z') return `Key${upper}`;
   if (upper >= '0' && upper <= '9') return `Digit${upper}`;
   return null;
+}
+
+export const LOCK_KEY_CODES = new Set(['NumLock', 'CapsLock', 'ScrollLock', 'KanaMode']);
+const NUMPAD_LOCK_KEYS = new Set([
+  'Numpad0', 'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4',
+  'Numpad5', 'Numpad6', 'Numpad7', 'Numpad8', 'Numpad9', 'NumpadDecimal',
+]);
+const NUMPAD_NAV_KEYS = new Set([
+  'Home', 'End', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown',
+  'ArrowLeft', 'ArrowRight', 'Insert', 'Delete', 'Clear',
+]);
+
+export function readLockKeyState(event) {
+  if (!event) return null;
+  const hasState = typeof event.getModifierState === 'function';
+  const isNumpad = NUMPAD_LOCK_KEYS.has(event.code);
+  if (!hasState && !isNumpad) return null;
+  let scrollLock = hasState ? Boolean(event.getModifierState('ScrollLock')) : false;
+  let numLock = hasState ? Boolean(event.getModifierState('NumLock')) : false;
+  let capsLock = hasState ? Boolean(event.getModifierState('CapsLock')) : false;
+  let kanaLock = hasState ? Boolean(event.getModifierState('KanaMode')) : false;
+  if (isNumpad && typeof event.key === 'string') {
+    if (/^[0-9.,]$/.test(event.key)) numLock = true;
+    else if (!event.shiftKey && NUMPAD_NAV_KEYS.has(event.key)) numLock = false;
+  }
+  return {scrollLock, numLock, capsLock, kanaLock};
+}
+
+export function lockKeysEqual(a, b) {
+  if (!a || !b) return false;
+  return a.scrollLock === b.scrollLock
+    && a.numLock === b.numLock
+    && a.capsLock === b.capsLock
+    && a.kanaLock === b.kanaLock;
+}
+
+export function isPasteShortcut(event, macClient = false) {
+  if (!event || event.code !== 'KeyV' || event.altKey) return false;
+  if (macClient) return Boolean((event.ctrlKey || event.metaKey) && !(event.ctrlKey && event.metaKey));
+  return Boolean(event.ctrlKey && !event.metaKey);
+}
+
+function hashBytes(bytes) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16);
+}
+
+export function clipboardSignature({text = '', pngBytes = null} = {}) {
+  const parts = [];
+  if (text) parts.push(`t:${text.length}:${text}`);
+  if (pngBytes && pngBytes.length) parts.push(`p:${pngBytes.length}:${hashBytes(pngBytes)}`);
+  return parts.join('\0');
 }
 
 export function formatIronError(err) {

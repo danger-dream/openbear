@@ -1,4 +1,5 @@
 <script setup>
+import { CircleHelp, Download, Play, Plus, Settings, Trash2, User } from "@lucide/vue";
 import {computed, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import {ElMessage, ElMessageBox} from "element-plus";
 import {encode} from "gpt-tokenizer";
@@ -7,6 +8,7 @@ import hljs from "highlight.js";
 import "highlight.js/styles/github.css";
 import {Api, apiError} from "../api";
 import {mobileSelectOptions} from "../mobileSelect.js";
+import {defineLazyView} from "../lazyView.js";
 import PromptTemplateEditor from "../components/PromptTemplateEditor.vue";
 import MobileAdminSummary from "../components/MobileAdminSummary.vue";
 import LocalPersonaSync from "../components/LocalPersonaSync.vue";
@@ -14,6 +16,8 @@ import {usePageSubject} from "../assistant/pageRegistry.js";
 import {useResourceChanges} from "../assistant/resourceChanges.js";
 import {openRequest, takeOpenRequest} from "../assistant/openScope.js";
 
+const props = defineProps({desktopSettings: {type: Boolean, default: false}});
+const DesktopTemplates = props.desktopSettings ? defineLazyView(() => import("./desktopTemplates/DesktopTemplates.vue"), "模板库") : null;
 const templates = ref([]);
 const activeId = ref(null);
 const editing = ref(null);
@@ -88,9 +92,9 @@ function sampleParamsNeedRuntimeRefresh() {
 }
 
 const dirty = () => editing.value && JSON.stringify(editing.value) !== original.value;
-usePageSubject(() => editing.value ? {kind: "template", id: editing.value.id, label: editing.value.name, main: true, role: "正在编辑",
+usePageSubject(() => !props.desktopSettings && editing.value ? {kind: "template", id: editing.value.id, label: editing.value.name, main: true, role: "正在编辑",
   details: {roles: templateRoles(editing.value), unsaved: Boolean(dirty()), chars: String(editing.value.content || "").length}} : null);
-useResourceChanges(["template"], async (detail) => {
+if (!props.desktopSettings) useResourceChanges(["template"], async (detail) => {
   if (String(detail.id) === String(activeId.value) && dirty()) ElMessage.warning("助手刚修改了这份模板；编辑器里是修改前的内容，保存会覆盖它");
   await load(activeId.value, {preserveDirty: true});
 }, {keys: (detail) => [`template:${detail.id}`]});
@@ -127,7 +131,8 @@ markdown.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
 	token.attrSet("rel", "noreferrer");
 	return self.renderToken(tokens, idx, options);
 };
-const renderedPreview = computed(() => markdown.render(previewResult.value || ""));
+const renderMarkdown = text => markdown.render(text || "");
+const renderedPreview = computed(() => renderMarkdown(previewResult.value));
 const activeTemplateName = computed(() => templates.value.find((t) => t.is_active)?.name || "未设置");
 const agentActiveTemplateName = computed(() => templates.value.find((t) => t.is_agent_active)?.name || "未设置");
 const assistantActiveTemplateName = computed(() => templates.value.find((t) => t.is_assistant_active)?.name || "未设置");
@@ -201,10 +206,11 @@ async function selectById(id) {
 }
 
 onMounted(async () => {
-	await load();
+	if (!props.desktopSettings) await load();
 });
 // The page assistant takes the user back to the template a task was about.
 watch([openRequest, templates], () => {
+	if (props.desktopSettings) return;
 	const id = openRequest.value?.kind === "template" ? Number(openRequest.value.id) : 0;
 	if (!id || !templates.value.some((t) => t.id === id) || !takeOpenRequest("template")) return;
 	if (editing.value?.id !== id) { activeId.value = id; void selectById(id); }
@@ -380,7 +386,8 @@ const SAMPLE = `You are OpenBear, a capable AI assistant operating inside a priv
 </script>
 
 <template>
-	<div class="admin-page template-page settings-ui h-full flex flex-col">
+	<DesktopTemplates v-if="desktopSettings" class="settings-ui" :starter="SAMPLE" :token-count="tokenCount" :render-markdown="renderMarkdown" :template-roles="templateRoles" />
+	<div v-else class="admin-page template-page settings-ui h-full flex flex-col">
 		<header
 			class="settings-page-header h-14 shrink-0 flex items-center justify-between px-6 border-b border-macborder bg-ob-surface/70 backdrop-blur">
 			<div class="admin-heading flex items-center gap-2 min-w-0">
@@ -388,16 +395,16 @@ const SAMPLE = `You are OpenBear, a capable AI assistant operating inside a priv
 				<span class="text-xs text-macsub truncate">选择模板 · 编辑 · 自动补全 · 实时预览</span>
 			</div>
 			<div class="admin-desktop-only template-actions flex gap-2 shrink-0">
-				<el-button :icon="'QuestionFilled'" @click="showHelp = true" round title="语法说明" aria-label="语法说明">语法说明</el-button>
-				<el-button :icon="'User'" @click="showPersonaSync = true" round title="同步本地人设" aria-label="同步本地人设">同步本地人设</el-button>
-				<el-button :icon="'Download'" @click="openBuiltinImport" round title="导入随版本模板" aria-label="导入随版本模板">导入随版本模板</el-button>
-				<el-button :icon="'Plus'" @click="newTpl" round :disabled="saving || changingTemplate" title="新建模板" aria-label="新建模板">新建</el-button>
+				<el-button :icon="CircleHelp" @click="showHelp = true" round title="语法说明" aria-label="语法说明">语法说明</el-button>
+				<el-button :icon="User" @click="showPersonaSync = true" round title="同步本地人设" aria-label="同步本地人设">同步本地人设</el-button>
+				<el-button :icon="Download" @click="openBuiltinImport" round title="导入随版本模板" aria-label="导入随版本模板">导入随版本模板</el-button>
+				<el-button :icon="Plus" @click="newTpl" round :disabled="saving || changingTemplate" title="新建模板" aria-label="新建模板">新建</el-button>
 			</div>
 			<div class="admin-mobile-only template-mobile-actions">
 				<button type="button" :disabled="saving || changingTemplate" @click="newTpl">新建</button>
 				<button type="button" class="is-primary" :disabled="saving || changingTemplate || !dirty()" @click="save">保存</button>
 				<details class="template-more" @keydown.esc="$event.currentTarget.open = false">
-					<summary>更多 <span aria-hidden="true">⌄</span></summary>
+					<summary>更多 <svg class="ob-action-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg></summary>
 					<div class="template-more-menu" @click="$event.currentTarget.closest('details').open = false">
 						<button type="button" :disabled="saving || changingTemplate || !editing || editing.is_active" @click="activate">设为主提示词</button>
 						<button type="button" :disabled="saving || changingTemplate || !editing || editing.is_agent_active" @click="activateAgent">设为 Agent 提示词</button>
@@ -463,7 +470,7 @@ const SAMPLE = `You are OpenBear, a capable AI assistant operating inside a priv
 				<span v-if="dirty()" class="template-dirty">未保存</span>
 				<el-button type="primary" @click="save" :disabled="saving || changingTemplate || !dirty()">保存</el-button>
 				<el-tooltip content="删除模板" placement="bottom" :show-after="260">
-					<el-button type="danger" :icon="'Delete'" circle aria-label="删除模板" :disabled="saving || changingTemplate" @click="removeCurrent"/>
+					<el-button type="danger" :icon="Trash2" circle aria-label="删除模板" :disabled="saving || changingTemplate" @click="removeCurrent"/>
 				</el-tooltip>
 			</div>
 		</div>
@@ -495,24 +502,24 @@ const SAMPLE = `You are OpenBear, a capable AI assistant operating inside a priv
 								<el-radio-button label="html">渲染</el-radio-button>
 							</el-radio-group>
 							<el-switch v-model="autoPreview" size="small" active-text="自动" class="template-preview-auto"/>
-							<el-button size="small" :icon="'Setting'" @click="showParams = true" round class="template-preview-params" title="预览参数" aria-label="预览参数">参数</el-button>
-							<el-button size="small" type="primary" :icon="'VideoPlay'" @click="runPreview()"
+							<el-button size="small" :icon="Settings" @click="showParams = true" round class="template-preview-params" title="预览参数" aria-label="预览参数">参数</el-button>
+							<el-button size="small" type="primary" :icon="Play" @click="runPreview()"
 							           :loading="previewLoading" round>渲染
 							</el-button>
 						</div>
 					</div>
 					
-					<div class="admin-desktop-only grid grid-cols-3 gap-2 p-3 shrink-0 border-b border-macborder bg-ob-surface/55">
+					<div class="template-metrics admin-desktop-only grid grid-cols-3 gap-2 p-3 shrink-0">
 						<div class="mac-panel px-3 py-2">
-							<div class="text-[10px] text-macsub">输出 tokens</div>
+							<div class="text-xs text-macsub">输出 tokens</div>
 							<div class="text-base font-semibold">{{ formatNum(outputTokens) }}</div>
 						</div>
 						<div class="mac-panel px-3 py-2">
-							<div class="text-[10px] text-macsub">膨胀比</div>
+							<div class="text-xs text-macsub">膨胀比</div>
 							<div class="text-base font-semibold">{{ previewRatio }}</div>
 						</div>
 						<div class="mac-panel px-3 py-2">
-							<div class="text-[10px] text-macsub">渲染</div>
+							<div class="text-xs text-macsub">渲染</div>
 							<div class="text-base font-semibold">{{ previewMs || '—' }}ms</div>
 						</div>
 					</div>
@@ -522,7 +529,7 @@ const SAMPLE = `You are OpenBear, a capable AI assistant operating inside a priv
 						{{ previewError }}
 					</div>
 					
-					<div class="px-4 py-2 shrink-0 flex flex-wrap items-center justify-between gap-x-3 text-[11px] text-macsub">
+					<div class="px-4 py-2 shrink-0 flex flex-wrap items-center justify-between gap-x-3 text-xs text-macsub">
 						<span>{{ previewAt ? `最后渲染 ${previewAt}` : '等待首次渲染' }} · 含未保存的修改</span>
 						<span>{{ formatNum(outputChars) }} chars / {{ formatNum(outputTokens) }} tokens</span>
 					</div>
@@ -645,15 +652,15 @@ memory.docNames         文档名称索引</pre>
 .template-switch-popper .el-select-dropdown { min-width: 300px; }
 .template-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-width: 0; }
 .template-option-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.template-option-roles { flex: none; font-size: 11.5px; color: var(--ob-text-muted); }
-.template-roles-trigger { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 10px; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--ob-surface); font-size: 12px; color: var(--ob-text); cursor: pointer; }
+.template-option-roles { flex: none; font-size: var(--ob-size-caption); color: var(--ob-text-muted); }
+.template-roles-trigger { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 10px; border: 1px solid var(--el-border-color); border-radius: 9px; background: var(--ob-surface); font-size: 13px; color: var(--ob-text); cursor: pointer; }
 .template-roles-trigger:hover { border-color: var(--el-border-color-hover); }
 .template-roles-key { color: var(--ob-text-muted); }
 .template-roles-value { font-weight: 500; white-space: nowrap; }
 .template-roles-value.is-empty { font-weight: 400; color: var(--ob-text-muted); }
 .template-roles-trigger svg { width: 14px; height: 14px; fill: none; stroke: var(--ob-text-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .template-bar-end { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; }
-.template-size { padding: 0 8px; border-radius: 5px; background: var(--ob-hover); font-size: 11.5px; line-height: 24px; color: var(--ob-text-subtle); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.template-size { padding: 0 8px; border-radius: 5px; background: var(--ob-hover); font-size: var(--ob-size-caption); line-height: 24px; color: var(--ob-text-subtle); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .template-dirty { font-size: 12px; color: var(--ob-orange); white-space: nowrap; }
 .template-dirty::before { content: "●"; margin-right: 4px; font-size: 9px; vertical-align: 1px; }
 .template-roles-popper.el-popover.el-popper { padding: 6px; }
@@ -664,10 +671,15 @@ memory.docNames         文档名称索引</pre>
 .template-role-dot.is-on { background: var(--ob-success); }
 .template-role-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .template-role-text > span { font-size: 13px; color: var(--ob-text); }
-.template-role-text > small { overflow: hidden; font-size: 11.5px; line-height: 1.45; color: var(--ob-text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.template-role-text > small { overflow: hidden; font-size: var(--ob-size-caption); line-height: 1.45; color: var(--ob-text-muted); text-overflow: ellipsis; white-space: nowrap; }
 .template-role-state { flex: none; font-size: 12px; color: var(--ob-success); }
 .template-roles-popper .template-role .el-button:not(.is-link) { height: 26px; min-height: 26px; padding: 0 12px; border-color: var(--el-border-color); background: var(--ob-surface); color: var(--ob-text); }
 .template-preview-pane { container: template-preview / inline-size; }
+.template-preview-pane .template-metrics .mac-panel { min-width: 0; padding: 8px 10px; border-radius: 10px; overflow-wrap: anywhere; }
+.template-preview-pane .template-metrics .text-base { font-size: 14px; font-variant-numeric: tabular-nums; }
+.template-preview-pane > pre, .template-preview-pane > .pm-md-preview { overflow-wrap: anywhere; }
+.template-dialog pre { overflow-x: auto; }
+.template-page .template-preview-toolbar { flex-wrap: wrap; height: auto; min-height: 48px; padding-block: 6px; }
 .template-preview-mode, .template-preview-auto { flex: none; white-space: nowrap; }
 @container template-page (max-width: 620px) {
 	.template-actions .el-button > span { display: none; }
@@ -708,7 +720,7 @@ memory.docNames         文档名称索引</pre>
 
 .template-param-input .el-textarea__inner {
 	height: 420px !important;
-	font-family: "SF Mono", Menlo, Consolas, monospace;
+	font-family: var(--ob-font-mono);
 	font-size: 12px;
 	line-height: 1.55;
 }
@@ -729,13 +741,13 @@ memory.docNames         文档名称索引</pre>
 
 .pm-md-preview h3 {
 	font-size: 1rem;
-	font-weight: 650;
+	font-weight: var(--ob-weight-title);
 	margin: .85rem 0 .35rem;
 }
 
 .pm-md-preview h4 {
 	font-size: .92rem;
-	font-weight: 650;
+	font-weight: var(--ob-weight-title);
 	margin: .7rem 0 .3rem;
 }
 
@@ -753,7 +765,7 @@ memory.docNames         文档名称索引</pre>
 }
 
 .pm-md-preview code {
-	font-family: "SF Mono", Menlo, Consolas, monospace;
+	font-family: var(--ob-font-mono);
 	font-size: .88em;
 	background: rgb(var(--ob-border-rgb) / .055);
 	border-radius: 5px;
@@ -794,7 +806,7 @@ memory.docNames         文档名称索引</pre>
 
 .pm-md-preview th {
 	background: var(--ob-surface-soft);
-	font-weight: 650;
+	font-weight: var(--ob-weight-title);
 }
 
 .pm-md-preview tr:nth-child(even) td {

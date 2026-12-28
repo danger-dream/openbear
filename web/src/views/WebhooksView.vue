@@ -1,5 +1,6 @@
 <script setup>
 import {computed, onBeforeUnmount, ref, watch} from 'vue';
+import {RefreshCw} from '@lucide/vue';
 import {Api} from '../api.js';
 import {ElMessageBox} from 'element-plus';
 import WebhookStatistics from '../components/webhooks/WebhookStatistics.vue';
@@ -68,14 +69,22 @@ const fmt = value => value == null ? '—' : value.toLocaleString();
 </script>
 <template>
   <div class="wh-overview">
-    <header class="statistics-header"><div class="statistics-title"><h1>触发器总览</h1><p>查看入口、积压与当前等待；配置仍在目录／会话属性中</p></div><div class="statistics-filters"><el-input v-model="search" clearable placeholder="搜索入口或所属对象" aria-label="搜索触发器" @keyup.enter="filter" @clear="filter" /><el-select v-model="state" clearable placeholder="全部有效状态" aria-label="有效状态筛选"><el-option v-for="value in ENDPOINT_STATES" :key="value" :value="value" :label="statusLabel(value)" /></el-select><el-button :loading="loading" @click="filter">刷新</el-button></div></header>
+    <header class="statistics-header"><div class="statistics-title"><h1>触发器总览</h1><p>查看入口、积压与当前等待；配置仍在目录／会话属性中</p></div>
+      <div class="statistics-filters">
+        <el-input v-model="search" clearable placeholder="搜索入口或所属对象" aria-label="搜索触发器" @keyup.enter="filter" @clear="filter" />
+        <el-select v-model="state" clearable placeholder="全部有效状态" aria-label="有效状态筛选"><el-option v-for="value in ENDPOINT_STATES" :key="value" :value="value" :label="statusLabel(value)" /></el-select>
+        <el-select class="scope-filter" :model-value="scopeId" clearable filterable placeholder="全部目录与会话" aria-label="所属目录或会话筛选" @update:model-value="selectScope"><el-option v-for="item in scopeTargets" :key="`${item.type}:${item.id}`" :value="item.id" :label="`${item.type === 'folder' ? '目录' : '会话'} · ${item.path || item.title || item.name}`" /></el-select>
+        <el-button :icon="RefreshCw" :loading="loading" @click="filter">刷新</el-button>
+      </div>
+    </header>
     <div class="statistics-scroll">
-      <div class="wh-editor-toolbar"><el-select :model-value="scopeId" clearable filterable placeholder="全部目录与会话" aria-label="所属目录或会话筛选" @update:model-value="selectScope"><el-option v-for="item in scopeTargets" :key="`${item.type}:${item.id}`" :value="item.id" :label="`${item.type === 'folder' ? '目录' : '会话'} · ${item.path || item.title || item.name}`" /></el-select><span v-if="scopeId" class="wh-muted">按入口所属对象筛选，不按处理目标混算。</span></div><p v-if="targetsError" class="wh-error-text" role="alert">{{ targetsError }} <el-button link @click="loadTargets">重载筛选对象</el-button></p>
+      <span v-if="scopeId" class="wh-muted scope-note">按入口所属对象筛选，不按处理目标混算。</span>
+      <p v-if="targetsError" class="wh-error-text" role="alert">{{ targetsError }} <el-button link @click="loadTargets">重载筛选对象</el-button></p>
       <div v-if="error" class="wh-alert" role="alert">{{ error }}<el-button @click="load()">重新加载</el-button></div>
       <el-skeleton v-if="loading && !summary" :rows="7" animated />
       <template v-else>
-        <section class="kpi-grid" aria-label="外部触发关键指标"><article v-for="[label,value,note] in [['有效入口',summary?.activeEndpoints,'按当前控制状态'],['待处理事件',summary?.pendingEvents,'持久积压，不静默丢弃'],['需要关注',summary?.needsReview,'失败、未知与协议不完整']]" :key="label" class="kpi-card"><div class="kpi-top"><span>{{ label }}</span><span class="kpi-icon" aria-hidden="true">◇</span></div><div class="kpi-value">{{ fmt(value) }}</div><div class="kpi-foot">{{ note }}</div></article></section>
-        <section class="panel"><div class="panel-head"><div class="panel-title"><h2>入口列表</h2><p>所属对象与处理目标分开显示；查看属性直接编辑同一份配置</p></div><el-select v-model="scopeType" clearable aria-label="所属对象类型" placeholder="目录与会话"><el-option value="folder" label="目录入口" /><el-option value="conversation" label="会话入口" /></el-select></div><div class="table-scroll"><table><thead><tr><th>入口／所属对象</th><th>处理位置</th><th>实际状态</th><th>规则</th><th>积压</th><th>管理</th></tr></thead><tbody><tr v-for="item in items" :key="item.id"><td><strong>{{ item.name }}</strong><small>{{ item.scope.path || `${item.scope.type} · ${item.scope.id}` }}</small></td><td>{{ item.target.mode === 'newConversation' ? '新建会话' : item.target.path || item.target.conversationId }}</td><td><span class="status-pill">{{ statusLabel(item.effectiveStatus) }}</span><small>{{ item.pauseReasons?.map(statusLabel).join('；') }}</small></td><td>v{{ item.revision }}</td><td>{{ fmt(item.pendingEvents) }}</td><td><el-button link @click="emit('open-webhook-properties',item)">查看属性</el-button><el-button link @click="endpointId = item.id">统计</el-button></td></tr></tbody></table></div><p v-if="!items.length" class="wh-empty">暂无符合条件的入口。请从目录或会话属性创建；不会自动启用子节点。</p><div class="wh-pagination"><el-button :disabled="!previous.length" @click="previousPage">上一页</el-button><el-button :disabled="!cursor" @click="nextPage">下一页</el-button></div></section>
+        <section class="kpi-grid" aria-label="外部触发关键指标"><article v-for="[label,value,note] in [['有效入口',summary?.activeEndpoints,'按当前控制状态'],['待处理事件',summary?.pendingEvents,'持久积压，不静默丢弃'],['需要关注',summary?.needsReview,'失败、未知与协议不完整']]" :key="label" class="kpi-card"><div class="kpi-top">{{ label }}</div><div class="kpi-value">{{ fmt(value) }}</div><div class="kpi-foot">{{ note }}</div></article></section>
+        <section class="panel"><div class="panel-head"><div class="panel-title"><h2>入口列表</h2><p>所属对象与处理目标分开显示；查看属性直接编辑同一份配置</p></div><el-select v-model="scopeType" clearable aria-label="所属对象类型" placeholder="目录与会话"><el-option value="folder" label="目录入口" /><el-option value="conversation" label="会话入口" /></el-select></div><div class="table-scroll"><table><thead><tr><th>入口／所属对象</th><th>处理位置</th><th>实际状态</th><th>规则</th><th>积压</th><th>管理</th></tr></thead><tbody><tr v-for="item in items" :key="item.id"><td><strong>{{ item.name }}</strong><small>{{ item.scope.path || `${item.scope.type} · ${item.scope.id}` }}</small></td><td><span class="cell-label">处理位置</span>{{ item.target.mode === 'newConversation' ? '新建会话' : item.target.path || item.target.conversationId }}</td><td><span class="status-pill" :data-status="item.effectiveStatus">{{ statusLabel(item.effectiveStatus) }}</span><small>{{ item.pauseReasons?.map(statusLabel).join('；') }}</small></td><td><span class="cell-label">规则</span>v{{ item.revision }}</td><td><span class="cell-label">积压</span>{{ fmt(item.pendingEvents) }}</td><td><div class="endpoint-actions"><el-button link @click="emit('open-webhook-properties',item)">查看属性</el-button><el-button link @click="endpointId = item.id">统计</el-button></div></td></tr></tbody></table></div><p v-if="!items.length" class="wh-empty">暂无符合条件的入口。请从目录或会话属性创建；不会自动启用子节点。</p><div class="wh-pagination"><el-button :disabled="!previous.length" @click="previousPage">上一页</el-button><el-button :disabled="!cursor" @click="nextPage">下一页</el-button></div></section>
         <section class="panel"><div class="panel-head"><div class="panel-title"><h2>当前等待与阻塞</h2><p>认领与交付不同，等待不会占模型执行槽，也不会开放第二个普通主控</p></div></div><div v-for="wait in waits" :key="wait.waitId" class="waiting-row"><div><strong>{{ wait.waitId }}</strong><small>{{ wait.endpointId }} · {{ wait.deadline ? `截止 ${new Date(wait.deadline).toLocaleString()}` : '无超时' }}</small></div><span class="status-pill">{{ statusLabel(wait.state) }}</span><span>认领 {{ Array.isArray(wait.claimed) ? wait.claimed.length : wait.claimed ?? '—' }} / 交付 {{ Array.isArray(wait.delivered) ? wait.delivered.length : wait.delivered ?? '—' }}</span><el-button link @click="inspectWait(wait)">详情</el-button></div><p v-if="waitsError" class="wh-error-text" role="alert">{{ waitsError }}<el-button @click="loadWaits(waitsCurrent)">重读等待</el-button></p><p v-if="!waits.length && !waitsLoading" class="wh-empty">没有符合筛选条件的活动等待。</p><div class="wh-pagination" aria-label="当前等待分页"><el-button :disabled="!waitsPrevious.length || waitsLoading" @click="previousWaitsPage">上一页等待</el-button><el-button :disabled="!waitsCursor || waitsLoading" @click="nextWaitsPage">下一页等待</el-button></div></section>
         <section class="panel"><div class="panel-head"><div class="panel-title"><h2>事件、阶段与业务统计</h2><p>{{ endpointId ? `入口 ${endpointId}` : '全部入口' }} · 原始事实与业务声明分别查看</p></div><el-button v-if="endpointId" link @click="endpointId = ''">全部入口</el-button></div><WebhookStatistics :endpoint-id="endpointId || undefined" :scope-type="scopeType || undefined" :scope-id="scopeId || undefined" :global="!endpointId" /></section>
       </template>
@@ -83,13 +92,76 @@ const fmt = value => value == null ? '—' : value.toLocaleString();
     <el-dialog v-model="waitOpen" title="外部等待详情" width="min(760px, calc(100vw - 24px))" append-to-body class="mobile-viewport-dialog wh-event-dialog" :close-on-click-modal="!waitBusy" :close-on-press-escape="!waitBusy" :show-close="!waitBusy"><div v-if="selectedWait" class="wh-event-content"><h3>{{ selectedWait.waitId }} · {{ statusLabel(selectedWait.state) }}</h3><p>入口 {{ selectedWait.endpointId }} · 原轮 {{ selectedWait.assignmentId }}</p><p>{{ selectedWait.deadline ? `截止 ${new Date(selectedWait.deadline).toLocaleString()}` : '无超时' }}。认领和交付不等于业务已完成，等待不会开放第二个普通主控。</p><h3>匹配条件</h3><pre>{{ JSON.stringify(selectedWait.match,null,2) }}</pre><h3>已认领事件</h3><p v-if="!selectedWait.claimed?.length">尚未认领任何事件。</p><div class="wh-actions"><el-button v-for="id in selectedWait.claimed || []" :key="id" link @click="inspect(id)">{{ id }}</el-button></div><h3>已交付事件</h3><pre>{{ JSON.stringify(selectedWait.delivered || [],null,2) }}</pre><p v-if="selectedWait.pauseReasons?.length" class="wh-warning">{{ selectedWait.pauseReasons.map(statusLabel).join('；') }}</p><p v-if="waitError" class="wh-error-text" role="alert">{{ waitError }}</p></div><template #footer><el-button v-if="selectedWait?.canCancel" type="danger" plain :loading="waitBusy" @click="cancelSelectedWait">取消此等待…</el-button><el-button :disabled="waitBusy" @click="waitOpen=false">关闭</el-button></template></el-dialog>
   </div>
 </template>
+<style scoped src="./managementDashboard.css"></style>
 <style scoped>
-.wh-overview{min-width:0;min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--ob-bg);color:var(--ob-text)}
-.statistics-header{z-index:5;display:flex;min-height:72px;flex:none;align-items:center;justify-content:space-between;gap:20px;padding:12px 24px;border-bottom:1px solid var(--ob-border);background:color-mix(in srgb,var(--ob-surface) 76%,transparent);backdrop-filter:blur(18px)}
-.statistics-title h1{margin:0;color:var(--ob-text-strong);font-size:18px;line-height:1.25;letter-spacing:-.02em}.statistics-title p{margin:4px 0 0;color:var(--ob-text-subtle);font-size:12.5px}
-.statistics-filters{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px}.statistics-filters .el-input{width:190px}.statistics-filters .el-select{width:150px}
-.statistics-scroll{min-height:0;flex:1;overflow:auto;padding:18px 24px 30px}.kpi-grid{display:grid;grid-template-columns:repeat(3,minmax(142px,1fr));gap:10px;margin-bottom:10px}.kpi-card{position:relative;min-height:116px;overflow:hidden;padding:14px 14px 11px;border:1px solid var(--ob-border);border-radius:13px;background:var(--ob-surface);box-shadow:var(--ob-shadow-panel)}.kpi-top{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--ob-text-subtle);font-size:12.5px}.kpi-icon{display:grid;width:24px;height:24px;place-items:center;border-radius:7px;background:var(--ob-blue-soft);color:var(--ob-blue)}.kpi-value{margin-top:8px;color:var(--ob-text-strong);font-size:23px;font-weight:680;line-height:1;letter-spacing:-.035em;font-variant-numeric:tabular-nums}.kpi-foot{margin-top:9px;color:var(--ob-text-subtle);font-size:12px}
-.panel{min-width:0;margin-top:10px;border:1px solid var(--ob-border);border-radius:14px;background:var(--ob-surface);box-shadow:var(--ob-shadow-panel)}.panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:15px 16px 10px}.panel-title h2{margin:0;color:var(--ob-text-strong);font-size:15px;font-weight:650;line-height:1.25}.panel-title p{margin:4px 0 0;color:var(--ob-text-subtle);font-size:12.5px;line-height:1.45}.panel-head .el-select{width:150px;flex:none}
-.table-scroll{overflow-x:auto;width:100%}table{width:100%;border-collapse:collapse;text-align:left;font-size:12px;white-space:nowrap}th{padding:10px 16px;font-weight:500;color:var(--ob-text-subtle);background:var(--ob-surface-soft)}td{padding:13px 16px;border-top:1px solid var(--ob-border-soft)}td small,.waiting-row small{display:block;color:var(--ob-text-subtle);font-size:11px;max-width:280px;white-space:normal;overflow-wrap:anywhere;margin-top:3px}.status-pill{display:inline-flex;padding:3px 6px;border-radius:5px;background:var(--ob-hover);font-size:11px;color:var(--ob-text-subtle)}.waiting-row{display:flex;gap:16px;align-items:center;padding:12px 16px;border-top:1px solid var(--ob-border-soft);font-size:12px;overflow-wrap:anywhere}.waiting-row>div{flex:1;min-width:0}.panel :deep(.wh-statistics){padding:6px 16px 16px;overflow:visible}.wh-pagination{padding:12px 16px}
-@media(max-width:760px){.statistics-header{flex-wrap:wrap;padding:14px;gap:12px}.statistics-title h1{font-size:17px}.statistics-filters{justify-content:flex-start;width:100%}.statistics-filters .el-input{flex:1;min-width:120px}.statistics-filters .el-select{width:120px}.statistics-scroll{padding:12px}.kpi-grid{display:flex;overflow-x:auto}.kpi-card{flex:0 0 155px}.waiting-row{flex-wrap:wrap;gap:8px}.panel-head{flex-wrap:wrap}.panel :deep(.wh-statistics){padding:6px 12px 12px}}
+.wh-overview { min-width:0; min-height:0; flex:1; display:flex; flex-direction:column; overflow:hidden; background:var(--ob-bg); color:var(--ob-text); }
+.statistics-filters .el-input { width:210px; }
+.statistics-filters .el-select { width:150px; }
+.statistics-filters .el-button { min-width:72px; padding-inline:10px; border:0; height:34px; background:var(--ob-surface-soft); color:var(--ob-text-strong); }
+.statistics-filters .el-button:hover { background:var(--ob-chat-selected); }
+.statistics-filters .scope-filter { width:222px; }
+.scope-note { display:block; margin-bottom:10px; }
+.kpi-grid { --columns:3; }
+.panel { margin-top:24px; }
+.panel + .panel { padding-top:20px; border-top:1px solid var(--ob-border); }
+.panel-head { padding:0 0 14px; align-items:center; }
+.panel-head .el-select { width:150px; flex:none; }
+.panel :deep(.wh-statistics) { padding:0; overflow:visible; }
+.table-scroll { overflow-x:auto; width:100%; border-radius:10px 10px 0 0; }
+table { width:100%; border-collapse:collapse; text-align:left; font-size:var(--ob-size-control); font-variant-numeric:tabular-nums; }
+th { padding:10px 12px; font-size:var(--ob-size-caption); font-weight:var(--ob-weight-medium); color:var(--ob-text-subtle); background:var(--ob-sidebar); white-space:nowrap; }
+td { padding:13px 12px; border-bottom:1px solid var(--ob-border); }
+td:nth-child(-n+3) { max-width:300px; overflow-wrap:anywhere; }
+td:nth-child(4),td:nth-child(5) { white-space:nowrap; }
+tbody tr:hover,.waiting-row:hover { background:var(--ob-hover); }
+td small,.waiting-row small { display:block; color:var(--ob-text-subtle); font-size:var(--ob-size-caption); overflow-wrap:anywhere; margin-top:3px; }
+td strong,.waiting-row strong { font-size:var(--ob-size-body); font-weight:var(--ob-weight-title); }
+.cell-label { display:none; }
+.status-pill { display:inline-flex; align-items:center; gap:6px; font-size:var(--ob-size-caption); white-space:nowrap; color:var(--ob-text-subtle); }
+.status-pill::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--ob-text-muted); }
+.status-pill[data-status="receiving"]::before { background:var(--ob-success); }
+.status-pill[data-status="needs_review"]::before { background:var(--ob-danger); }
+.status-pill[data-status="paused"]::before { background:var(--ob-warning); }
+.endpoint-actions { display:flex; gap:6px; }
+.waiting-row { display:flex; gap:16px; align-items:center; padding:12px; border-block:1px solid var(--ob-border); font-size:var(--ob-size-control); overflow-wrap:anywhere; }
+.waiting-row + .waiting-row { border-top:0; }
+.waiting-row>div { flex:1; min-width:0; }
+.wh-pagination { padding:12px 0 0; }
+@media(max-width:1070px) {
+  .statistics-header { flex-wrap:wrap; }
+  .statistics-filters { width:100%; }
+  .statistics-filters .el-input,.statistics-filters .scope-filter { min-width:0; flex:1; }
+}
+@media(max-width:760px) {
+  .statistics-filters { display:grid; grid-template-columns:minmax(0,1fr) 90px 68px; }
+  .statistics-filters .el-input { grid-area:1/1/2/3; width:100%; }
+  .statistics-filters .el-select { grid-area:2/2/3/4; width:100%; }
+  .statistics-filters .scope-filter { grid-area:2/1/3/2; width:100%; }
+  .statistics-filters .el-button { grid-area:1/3/2/4; }
+  .statistics-filters .el-button { min-width:0; height:40px; padding:0 6px; }
+  .kpi-grid { overflow-x:auto; grid-template-columns:repeat(3,minmax(90px,1fr)); scroll-snap-type:x proximity; }
+  .kpi-card { padding-inline:8px; scroll-snap-align:start; }
+  .kpi-foot { text-wrap:balance; }
+  .panel-head { padding-bottom:10px; }
+  .panel,.panel + .panel { margin-top:16px; }
+  .panel-head .el-select { width:100%; }
+  .waiting-row { flex-wrap:wrap; gap:6px 12px; padding:10px 0; }
+  .waiting-row>div { flex:0 0 100%; }
+  .waiting-row .el-button { margin-left:auto; }
+  .table-scroll { border-radius:0; }
+  table,tbody { display:block; }
+  thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  tbody tr { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:4px 14px; align-items:center; padding:12px 0 5px; border-bottom:1px solid var(--ob-border); }
+  td,td:nth-child(-n+3) { padding:0; border:0; max-width:none; }
+  td:nth-child(1),td:nth-child(2) { grid-column:1/3; }
+  td:nth-child(3) { grid-area:1/3/3/4; text-align:right; align-self:start; max-width:105px; }
+  td:nth-child(4) { justify-self:start; }
+  td:nth-child(6) { justify-self:end; }
+  .cell-label { display:inline; margin-right:6px; color:var(--ob-text-subtle); font-size:var(--ob-size-caption); }
+  .endpoint-actions { justify-content:flex-end; gap:6px; }
+}
+@media(max-width:360px) {
+  .statistics-filters { grid-template-columns:minmax(0,1fr) 80px 68px; }
+  tbody tr { column-gap:8px; }
+}
 </style>

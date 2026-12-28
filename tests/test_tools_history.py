@@ -274,6 +274,12 @@ async def test_execution_search_across_one_owners_conversations(web_env):
     assert full["events"][0]["conversationTitle"] == "调研地图方案"
     # read_events without scope keeps reading the current conversation only.
     assert not (await _dispatch(reg, {"source": "execution", "action": "read_events", "eventIds": [f"message:{started}"]}, ctx))["ok"]
+    # Actions only the execution records have need no source.
+    implied = await _dispatch(reg, {"action": "read_events", "scope": "all", "eventIds": [f"message:{started}"]}, ctx)
+    assert implied["ok"] and "start-map-test" in implied["events"][0]["text"]
+    single = await _dispatch(reg, {"action": "read_event", "scope": "all", "eventId": f"message:{started}"}, ctx)
+    assert single["ok"] and "start-map-test" in json.dumps(single, ensure_ascii=False)
+    assert (await _dispatch(reg, {"action": "index"}, ctx))["ok"]
     agent_ctx = ToolRuntimeContext(chat_id=chat, conversation_uuid=current["conversation_uuid"], session_uuid=session,
                                    source="agent:test", task_uuid="task-1")
     assert (await _dispatch(reg, {"source": "execution", "action": "search", "query": "jobzz9"}, agent_ctx))["error"] == "use_own_AgentHistory"

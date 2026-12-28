@@ -1,0 +1,61 @@
+@import url('../.generated/theme.css');
+html { height:100%; background:transparent; contain:paint; color-scheme:light }
+html.dark { color-scheme:dark }
+* { box-sizing:border-box }
+body {
+  margin:0; overflow:hidden; height:100vh; position:relative; color:var(--ob-text);
+  font:var(--ob-size-body)/var(--ob-line-body) var(--ob-font-ui); user-select:none;
+}
+button,input { font:inherit; color:inherit; border:0; background:transparent; -webkit-app-region:no-drag }
+button { cursor:pointer; border-radius:8px; padding:0 }
+button:hover { background:var(--ob-hover) }
+button:focus-visible { outline:2px solid var(--ob-blue); outline-offset:2px }
+button:disabled { cursor:wait }
+.login {
+  -webkit-app-region:drag; border-radius:16px; text-align:center;
+  background:linear-gradient(180deg,var(--ob-apricot-wash),transparent 34%),var(--ob-bg);
+  box-shadow:inset 0 0 0 1px var(--ob-border-strong);
+}
+.controls { position:absolute; right:12px; top:10px; display:flex; gap:8px; z-index:1 }
+.controls button { width:26px; height:26px; display:grid; place-items:center; border-radius:50%; background:var(--ob-border) }
+.controls button:hover { background:var(--ob-border-strong) }
+.controls svg { width:16px; height:16px; stroke:currentColor; stroke-width:1.4 }
+.obd-win .controls { top:0; right:0; gap:0 }
+.obd-win .controls button { width:46px; height:32px; border-radius:0; background:transparent; cursor:default }
+.obd-win .controls svg { stroke-width:1 }
+.obd-win .controls button:hover { background:var(--ob-border) }
+.obd-win .controls button:last-child:hover { background:#c42b1c; color:white }
+.obd-win .controls button:active { opacity:.8 }
+.login header { height:211px; padding-top:58px }
+.range { width:100%; position:absolute; inset:0 0 auto; color:var(--ob-apricot-text); pointer-events:none }
+.portrait { width:84px; height:84px; margin:auto; border-radius:50%; overflow:hidden; position:relative; background:linear-gradient(var(--ob-apricot-edge),var(--ob-apricot-tint)) }
+.portrait img { display:block; width:80px; margin:5px 0 0 2px }
+h1 { margin:10px 0 0; font:var(--ob-weight-bold) 24px/30px var(--ob-font-ui); letter-spacing:-.8px; color:var(--ob-text-strong) }
+form { width:min(326px,86%); margin:auto; text-align:left; position:relative }
+label,h2 { display:block; margin:0 0 8px; font-weight:var(--ob-weight-medium) }
+h2 { font-size:var(--ob-size-nav); font-weight:var(--ob-weight-title) }
+input,.main { display:flex; align-items:center; justify-content:center; gap:9px; border-radius:10px; width:100%; height:44px }
+input { padding:0 13px; border:1px solid var(--ob-border-strong); background:var(--ob-surface-raised); user-select:text; outline:none }
+input::placeholder { color:var(--ob-placeholder) }
+input:focus { border-color:var(--ob-apricot-text); box-shadow:0 0 0 3px rgb(var(--ob-apricot-rgb)/.19) }
+input[aria-invalid=true] { border-color:var(--ob-danger); box-shadow:0 0 0 3px var(--ob-danger-soft) }
+input:disabled { opacity:1; color:var(--ob-text-subtle) }
+p,#status { font-size:var(--ob-size-control); line-height:var(--ob-line-control); color:var(--ob-text-subtle); margin:9px 0 0 }
+.main { margin-top:10px; font-weight:var(--ob-weight-title); background:var(--ob-chat-button); color:var(--ob-chat-button-text) }
+.main:hover:not(:disabled) { background:color-mix(in srgb,var(--ob-chat-button) 89%,var(--ob-bg)) }
+.main:active:not(:disabled) { opacity:.8 }
+.main:disabled svg { display:none }
+.main:disabled::before { content:''; width:13px; height:13px; border:2px solid; border-right-color:transparent; border-radius:50%; animation:spin .75s linear infinite }
+#status { color:var(--ob-danger); overflow-wrap:anywhere }
+#status:empty,#setup:has(#status:not(:empty)) #hint { display:none }
+#hint,#status { min-height:40px }
+#pending { text-align:center }
+#code {
+  display:block; margin:14px auto; padding-left:.32em; letter-spacing:.32em;
+  font:var(--ob-weight-title) 34px/50px var(--ob-font-mono); color:var(--ob-apricot-text);
+}
+#cancel { font-size:var(--ob-size-control); font-weight:var(--ob-weight-medium); margin:13px auto 0; padding:6px 14px }
+@keyframes spin { to { transform:rotate(1turn) } }
+@media (prefers-reduced-motion:reduce) { .main:disabled::before { display:none } }
+.obd-mac .controls { display:none }
+.obd-mac .login { border-radius:0; box-shadow:none }

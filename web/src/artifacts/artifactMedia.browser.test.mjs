@@ -41,12 +41,13 @@ function videos() {
 function mediaPlugin(files, ranges) {
   const entry = `
 import {createApp,h,ref} from 'vue';
+import {ElDrawer,ElDialog} from 'element-plus';
 import 'element-plus/dist/index.css';
 import '/src/style.css'; import '/src/dark-theme.css'; import '/src/mobile-overlays.css';
 import ConsoleMarkdown from '/src/views/consoleView/ConsoleMarkdown.vue';
 import ArtifactPreview from '/src/artifacts/ArtifactPreview.vue';
 const text = ref(window.__initialText);
-createApp({render:()=>h('main',{style:'max-width:760px;margin:0 auto;padding:12px'},[h(ConsoleMarkdown,{text:text.value}),h(ArtifactPreview)])}).mount('#app');
+createApp({render:()=>h('main',{style:'max-width:760px;margin:0 auto;padding:12px','data-media-draft':'test'},[h(ConsoleMarkdown,{text:text.value}),h(ArtifactPreview)])}).component('ElDialog',ElDialog).component('ElDrawer',ElDrawer).mount('#app');
 window.__setText=value=>{text.value=value;};
 `;
   return {
@@ -57,7 +58,7 @@ window.__setText=value=>{text.value=value;};
       server.middlewares.use((req, res, next) => {
         const url = new URL(req.url, 'http://fixture');
         if (url.pathname === '/fixture') {
-          res.setHeader('content-type', 'text/html');
+          res.setHeader('content-type', 'text/html; charset=utf-8');
           res.end(`<html class="${url.searchParams.get('theme') === 'dark' ? 'dark' : ''}"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="app"></div><script>window.__initialText=${JSON.stringify(url.searchParams.get('text') || '')};</script><script type="module" src="/@id/__x00__virtual:artifact-media"></script></body></html>`);
           return;
         }
@@ -128,6 +129,10 @@ test('an audio card plays in place, seeks by range, keeps playing while the repl
   assert.equal(await audio.evaluate(el => el.playbackRate), 1.25);
   assert.ok(ranges.length > 0, 'the browser requested byte ranges');
 
+  await player.locator('.audio-player-seek').click({button:'right'});
+  assert.equal(await page.locator('.media-actions a[download]').getAttribute('href'),contentPath(ids.audio)+'?download=1');
+  assert.equal(await page.locator('.media-actions').getByText('复制工作区路径').count(),0);
+  await page.keyboard.press('Escape');
   await page.locator('.artifact-card--audio .artifact-card-open').click();
   const dialog = page.locator('.artifact-preview-dialog');
   const previewAudio = dialog.locator('.artifact-preview-audio-stage audio');
@@ -169,6 +174,7 @@ test('video cards play inline with native controls, upgrade image-syntax videos,
     assert.ok(await firstInline.evaluate(el => el.currentTime) >= 1.4);
 
     // Opening the preview pauses the inline card video and plays full-width in the preview
+    if (!phone) await firstInline.hover();
     await page.locator('.artifact-card--video .artifact-card-open').first().click();
     const dialog = page.locator('.artifact-preview-dialog');
     const video = dialog.locator('.artifact-preview-video-stage video');
@@ -205,6 +211,29 @@ test('mobile image lightbox supports pinch-to-zoom, double-tap zoom, swipe navig
   await page.goto(`${fixture.base}/fixture?theme=dark&text=${encodeURIComponent(reply)}`);
   const firstImg = page.locator('.bear-md img').first();
   await firstImg.waitFor({state: 'visible'});
+  const cdp = await context.newCDPSession(page);
+  const rect = await firstImg.boundingBox();
+  await cdp.send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[{x:rect.x+rect.width/2,y:rect.y+rect.height/2}]});
+  const menu = page.locator('.media-action-sheet .media-actions');
+  await menu.waitFor();
+  await cdp.send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
+  await page.waitForTimeout(360);
+  assert.ok(await menu.isVisible(), 'a long press must not click through to the backdrop');
+  assert.equal(await page.locator('.image-lightbox').count(),0);
+  await page.evaluate(() => {
+    window.filesAdded = [];
+    document.querySelector('[data-media-draft]').addEventListener('attach-media',event => {
+      window.filesAdded.push(event.detail.file);
+      event.detail.error = '';
+    });
+  });
+  await menu.getByRole('menuitem',{name:'添加到聊天'}).tap();
+  await menu.waitFor({state:'hidden'});
+  await page.waitForFunction(() => window.filesAdded.length === 1);
+  assert.deepEqual(await page.evaluate(async () => {
+    const [file] = window.filesAdded;
+    return [file.name,file.type,Array.from(new Uint8Array(await file.arrayBuffer()))];
+  }),['first.png','image/png',[...png]]);
   await firstImg.click();
 
   const lightbox = page.locator('.image-lightbox');
@@ -271,4 +300,62 @@ test('mobile image lightbox supports pinch-to-zoom, double-tap zoom, swipe navig
   });
   await lightbox.waitFor({state: 'hidden'});
   await context.close();
+});
+
+test('adjacent image links and embeds share an uncropped gallery, split at prose and retain original files', {skip: !chromium, timeout: 90000}, async t => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADklEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const files = {}, ids = Array.from({length: 6}, (_, i) => `66666666-7777-8888-9999-00000000001${i}`);
+  for (const [i, id] of ids.entries()) files[id] = {name: `photo-${i}.png`, mime: 'image/png', body: png};
+  const {fixture, browser} = await launch(t, files);
+  const page = await browser.newPage({viewport: {width: 960, height: 860}, hasTouch: true});
+  const link = i => `[图 ${i}](${contentPath(ids[i])})`;
+  const reply = `${link(0)} · ${link(1)}\n\n单独说明\n\n!${link(2)}`;
+  await page.goto(`${fixture.base}/fixture?text=${encodeURIComponent(reply)}`);
+  await page.waitForFunction(() => [...document.querySelectorAll('.bear-md img')].filter(el => el.naturalWidth).length === 3);
+  const groups = page.locator('.chat-gallery');
+  assert.equal(await groups.count(), 2);
+  assert.equal(await groups.first().locator('img').count(), 2);
+  assert.doesNotMatch(await page.locator('.bear-md').innerText(), /·/);
+  assert.equal(await page.getByText('单独说明', {exact: true}).count(), 1);
+  assert.equal(await groups.locator('figcaption,.artifact-image-actions').count(),0);
+  const first = groups.first().locator('img').first();
+  await first.click({button:'right'});
+  const popup = page.locator('.media-actions.is-popup');
+  assert.equal(await popup.locator('a[download]').getAttribute('href'),contentPath(ids[0])+'?download=1');
+  assert.equal(await page.locator('.image-lightbox').count(),0);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await popup.locator('a[download]').evaluate(el=>document.activeElement===el),true);
+  await page.keyboard.press('Escape');
+  await popup.waitFor({state:'hidden'});
+  await first.evaluate(el => {window.firstPhoto = el;});
+  await page.evaluate(text => window.__setText(text), `${reply}\n\n下文`);
+  await page.getByText('下文').waitFor();
+  assert.equal(await first.evaluate(el => window.firstPhoto === el), true);
+  await groups.first().locator('img').last().click();
+  const box = page.locator('.image-lightbox');
+  await box.waitFor();
+  assert.equal((await box.locator('.el-image-viewer__progress').textContent()).trim(), '2 / 3');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await box.locator('.image-lightbox-download').getAttribute('href'), contentPath(ids[2]) + '?download=1');
+  await page.keyboard.press('Escape');
+  await page.evaluate(text => window.__setText(text), ids.map((_, i) => (i % 2 ? '!' : '') + link(i)).join('\n\n'));
+  await page.getByRole('button', {name: /展开其余 2 张/}).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.chat-gallery img')].filter(el => el.naturalWidth).length === 6);
+  assert.equal(await groups.locator('img:visible').count(), 6);
+  await page.getByRole('button', {name: '收起'}).click();
+  assert.equal(await groups.locator('img:visible').count(), 4);
+  await page.setViewportSize({width: 390, height: 844});
+  await groups.getByRole('button', {name: '下一张'}).click();
+  await groups.locator('img').first().waitFor({state:'visible'});
+  assert.equal(await groups.locator('img:visible').count(), 1);
+  await groups.locator('.media-more').first().click();
+  const menu = page.locator('.media-action-sheet .media-actions');
+  await menu.waitFor();
+  assert.equal(await menu.locator('a[download]').getAttribute('href'), contentPath(ids[1]) + '?download=1');
+  assert.equal(await menu.locator('.media-info strong').textContent(), '图 1');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({state:'hidden'});
+  await groups.locator('img:visible').click();
+  await box.waitFor();
+  assert.equal((await box.locator('.el-image-viewer__progress').textContent()).trim(), '2 / 6');
 });

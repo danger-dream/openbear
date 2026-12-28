@@ -63,8 +63,8 @@ function touchOpen(event) {
 .context-usage-trigger.is-danger, .context-usage-content .is-danger { color: var(--ob-danger); }
 .context-usage-content { padding: 14px; color: var(--work-text); font-size: 12px; line-height: 1.6; }
 .context-usage-content header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; }
-.context-usage-content strong { font-size: 13px; font-weight: 550; }
-.context-usage-content header > span { color: var(--work-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.context-usage-content strong { font-size: 13px; font-weight: 600; }
+.context-usage-content header > span { color: var(--work-muted); font-size: var(--ob-size-caption); font-variant-numeric: tabular-nums; }
 .context-usage-content small { font-size: inherit; }
 .context-capacity-track { height: 5px; overflow: hidden; margin: 12px 0 14px; border-radius: 4px; background: var(--work-hover); }
 .context-capacity-track > span { display: block; height: 100%; border-radius: inherit; background: var(--ob-chat-subtle); transition: width 250ms ease; }
@@ -72,9 +72,11 @@ function touchOpen(event) {
 .context-usage-content dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
 .context-usage-content dt { color: var(--work-muted); }
 .context-usage-content dd { margin: 0; font-variant-numeric: tabular-nums; }
-.context-usage-content p { margin: 12px 0 0; border-top: 1px solid var(--work-rule); padding-top: 10px; color: var(--work-faint); font-size: 11px; }
+.context-usage-content p { margin: 12px 0 0; border-top: 1px solid var(--work-rule); padding-top: 10px; color: var(--work-faint); font-size: var(--ob-size-caption); }
 @media (max-width: 760px) {
-	.context-usage-trigger { width: max-content; max-width: 100%; height: 32px; font-size: 9px; gap: 6px; }
+	.context-usage-trigger { width: auto; max-width: 100%; height: 32px; font-size: var(--ob-size-caption); gap: 4px; }
+	.context-inline-value { display: none; }
+	.context-usage-trigger svg { width: 14px; height: 14px; }
 }
 @media (prefers-reduced-motion: reduce) { .context-usage-trigger, .context-ring-fill, .context-capacity-track > span { transition: none; } }
 </style>

@@ -3,7 +3,7 @@
 /* Stays reachable while the proposal card scrolls internally. */
 .group-tabs { position: sticky; top: -.85rem; z-index: 2; display: flex; gap: 3px; min-width: 0; overflow-x: auto; border: 1px solid var(--ob-border); border-radius: 11px; background: var(--ob-interaction-surface); box-shadow: inset 0 0 0 100vmax rgb(var(--ob-surface-soft-rgb) / 0.5); padding: 3px; scrollbar-width: none; }
 .group-tabs::-webkit-scrollbar { display: none; }
-.group-tabs button { position: relative; display: inline-flex; flex: 0 0 auto; max-width: 11rem; align-items: center; gap: 5px; overflow: hidden; border: 0; border-radius: 8px; background: transparent; padding: 6px 11px; color: var(--ob-text-subtle); font-size: 12px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: background .15s ease, color .15s ease, box-shadow .15s ease; }
+.group-tabs button { position: relative; display: inline-flex; flex: 0 0 auto; max-width: 11rem; align-items: center; gap: 5px; overflow: hidden; border: 0; border-radius: 8px; background: transparent; padding: 6px 11px; color: var(--ob-text-subtle); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: background .15s ease, color .15s ease, box-shadow .15s ease; }
 .group-tabs button:hover { color: var(--ob-text); }
 .group-tabs button.active { background: rgb(var(--ob-surface-rgb) / 0.96); color: var(--ob-text-strong); box-shadow: var(--ob-shadow-panel); }
 .group-tabs button.has-error { color: var(--ob-danger); }
@@ -12,7 +12,7 @@
 .tab-dot.error { background: var(--ob-danger); }
 .group-tab-panel { display: grid; min-width: 0; gap: .55rem; }
 .member-config { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: .5rem; align-items: start; }
-.proposal-field { display: grid; min-width: 0; gap: .28rem; font-size: .7rem; font-weight: 650; color: var(--ob-text); }
+.proposal-field { display: grid; min-width: 0; gap: .28rem; font-size: .7rem; font-weight: 600; color: var(--ob-text); }
 .proposal-field > span em { margin-left: .35rem; font-style: normal; font-weight: 400; color: var(--ob-interaction-muted); }
 .proposal-field input, .proposal-field textarea { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--ob-border); border-radius: .6rem; background: var(--ob-interaction-surface-strong); padding: .45rem .55rem; font: inherit; font-size: .78rem; font-weight: 400; line-height: 1.5; color: var(--ob-interaction-ink); outline: none; }
 .proposal-field textarea { max-height: 14rem; overflow-y: auto; resize: none; }

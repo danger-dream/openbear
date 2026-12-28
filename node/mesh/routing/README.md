@@ -89,16 +89,30 @@ waits for on every relay) reads next hops to members.
 Advertised cost is the link's measured cost directly (no per-link hold timer).
 Routes take the larger of what a link's two ends advertise.
 
-Sending:
-- Periodic refresh every 5 s.
+Sending, at one of two cadences (`cadence` in advert.go):
 - State change (`up` / `down` / `suppressed`) or next-hop change: coalesced for
-  100 ms and sent immediately so failover and loop-free convergence stay fast.
-- Pure cost change (no state or route change): advertised when
-  `|measured - lastAdvertised| >= max(2% * lastAdvertised, 2 ms)` and at least
-  2 s have elapsed since the previous pure-cost advertisement from this node.
+  100 ms and sent immediately so failover and loop-free convergence stay fast,
+  at either cadence.
+- Legacy: a refresh every 5 s; a pure cost change (no state or route change)
+  when `|measured - lastAdvertised| >= max(2% of the larger, 2 ms)`, at most
+  every 2 s.
+- Quiet (`routing.quiet`, `Config.Quiet`): a refresh every 15 s, carrying the
+  costs as measured however little they moved; a pure cost change by
+  `max(10% of the larger, 5 ms)` at most every 15 s, one that also moved by
+  `max(50% of the smaller, 20 ms)` (a rise by half, a fall by a third) at most
+  every 2 s; a link's state change goes out twice more, 1 s and 3 s later, as a
+  lost one would otherwise wait for the next refresh. Every advertisement is
+  flooded over every relay link, so the cadence is what each link carries for
+  each relay: on the 48-hour replay below (`TestQuietCadenceReplay`,
+  `OBLAB_CADENCE=1 OBLAB_REPLAY_MINS=2899`) quiet sends 69-72% fewer, with
+  routes as close to the best and failover as fast.
+- Every relay holds another's advertisement for 60 s without a newer one
+  (`advertHold`), whatever its own cadence. The controller turns the mesh
+  quiet only once every node in routing declares `mesh.routing.quiet`: a node
+  from before holds them 30 s.
 - Two wire forms (**JSON** `advert` and **Compact** `ac`, version byte 2) remain
   unchanged for rolling-upgrade compatibility (`TestRollingUpgrade`).
-- `seq` is `max(last+1, unix µs)`. Entries not refreshed for 30 s expire.
+- `seq` is `max(last+1, unix µs)`. Entries not refreshed for 60 s expire.
 - Limits: one 1024-byte control message per advertisement; per origin 20 new
   ones/s (burst 40); per neighbor 50 invalid ones/s (burst 100), those that
   do not decode or verify, past which its messages are dropped unread until

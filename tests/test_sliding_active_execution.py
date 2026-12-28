@@ -285,17 +285,18 @@ async def test_summary_policy_unchanged_and_switches_do_not_reload_history(strat
     assert "OLD HANDOFF" in str(summary)
     calls = len(env.calls)
     env.selected["strategy"] = "sliding_window"
-    env.manager.policy = WindowPolicy(128000, trigger_tokens=8000, retain_tokens=1200, dialogue_tokens=200)
+    env.manager.policy = WindowPolicy(128000, trigger_tokens=8000, retain_tokens=1200, dialogue_tokens=60)
     sliding = await env.manager.prepare(summary + tool(110, root="active") + tool(111, root="active"), system=env.manager.system, tools=[], force=True)
-    assert "OLD USER 0" not in str(sliding) and "OLD ANSWER 0" not in str(sliding)
+    # The user's own old inputs stay as dialogue; older assistant text and handoffs are evicted.
+    assert "OLD USER 0" in str(sliding) and "OLD ANSWER 0" not in str(sliding)
     assert "OLD HANDOFF" not in str(sliding)
     assert current in sliding and plan in sliding and feedback in sliding
     assert len(env.calls) == calls
     env.selected["strategy"] = "model_summary"
     again = await env.manager.prepare(sliding + tool(112, root="active") + tool(113, root="active"), system=env.manager.system, tools=[], force=True)
     assert len(env.calls) == calls + 1
-    assert "OLD USER 0" not in str(again)  # switching back cannot reload evicted history
-    assert (await env.store.index(query="OLD USER 0"))["events"]
+    assert "OLD ANSWER 0" not in str(again)  # switching back cannot reload evicted history
+    assert (await env.store.index(query="OLD ANSWER 0"))["events"]
 
 
 def test_frozen_previous_window_policy_remains_exact_in_request_view():
@@ -333,17 +334,44 @@ def test_dialogue_layer_keeps_visible_text_newest_first_without_tool_records():
     selected = select_window(history, estimate=cost, target=90, input_ceiling=1000, dialogue_target=60,
                              active_run_root_turn_uuid="active")
     messages, text = selected.messages, str(selected.messages)
-    # Newest first: the current round's earlier text, the proposal before it, then older rounds.
+    # User inputs and confirmation exchanges first, within the execution budget (90).
+    assert "OLD USER 17" in text and "OLD USER 16" not in text
+    # Assistant text newest first within dialogue_target: the current round, the proposal, then older rounds.
     assert followup in messages and plan in messages
-    assert "OLD ANSWER 19" in text and "OLD USER 19" in text and "OLD ANSWER 18" not in text
+    assert "OLD ANSWER 16" in text and "OLD ANSWER 15" not in text
     # An earlier tool batch is an execution record; a confirmation exchange is dialogue.
     assert not any(m.get("tool_call_id") == "t80" for m in messages)
-    assert any(m.get("tool_call_id") == "t19" for m in messages)
-    assert len(selected.dialogue_groups) == 5 and set(selected.dialogue_groups) <= set(selected.removed_groups)
+    assert any(m.get("tool_call_id") == "t17" for m in messages)
+    assert len(selected.dialogue_groups) == 12 and set(selected.dialogue_groups) <= set(selected.removed_groups)
     order = [messages.index(m) for m in (plan, current, followup, feedback)]
     assert order == sorted(order)
     assert validate_model_context(messages)
     assert history == original
+
+
+def test_dialogue_layer_keeps_user_words_when_assistant_text_fills_its_budget():
+    answer = batch(1, name="UserInteraction", text='{"text":"build and test on my Mac, then clean up"}')
+    for message in answer:
+        mark_source(message, run_root_turn_uuid="early")
+    history = [msg("user", "servers are yours to use, clean up after testing", root="early"), *answer,
+               msg("user", "PASTED LOG " + "x" * 4000, root="paste")]
+    history += [msg("assistant", f"progress {i}", root="middle") for i in range(30)]
+    history += [msg("user", "current request", root="active"), *tool(2, root="active"), *tool(3, root="active")]
+
+    def sized(items):
+        return InputEstimate(10 + sum(1000 if "PASTED LOG" in str(m.get("content")) else 10 for m in items))
+
+    selected = select_window(history, estimate=sized, target=90, input_ceiling=5000, dialogue_target=60,
+                             active_run_root_turn_uuid="active")
+    text = str(selected.messages)
+    assert "servers are yours to use" in text and "build and test on my Mac" in text
+    # An input larger than the remaining allowance is skipped without evicting older ones.
+    assert "PASTED LOG" not in text
+    assert "progress 29" in text and "progress 20" in text and "progress 19" not in text
+    assert validate_model_context(selected.messages)
+    off = select_window(history, estimate=sized, target=90, input_ceiling=5000, dialogue_target=0,
+                        active_run_root_turn_uuid="active")
+    assert "servers are yours to use" not in str(off.messages)
 
 
 def test_dialogue_projection_keeps_assistant_text_without_calls_and_is_stable():

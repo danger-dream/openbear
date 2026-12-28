@@ -8,12 +8,12 @@ import {parse, compileScript, compileTemplate, compileStyle} from '@vue/compiler
 import {baseParse} from '@vue/compiler-dom';
 import postcss from 'postcss';
 import {ElButton, ElCheckbox, ElSwitch} from 'element-plus';
-import {Plus, Refresh, InfoFilled} from '@element-plus/icons-vue';
+import {Info, RefreshCw} from '@lucide/vue';
 
 const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 const header = parse(read('./AdminPageHeader.vue')).descriptor;
 const app = parse(read('../App.vue')).descriptor;
-const names = ['Memory', 'Secrets', 'Docs', 'Skills', 'Mcp'];
+const names = ['Skills', 'Mcp'];
 const pages = Object.fromEntries(names.map(n => [n, parse(read(`../views/${n}View.vue`)).descriptor]));
 const walk = nodes => (nodes || []).flatMap(n => [n, ...walk(Array.isArray(n.children) ? n.children : []), ...walk(n.component?.subTree ? [n.component.subTree] : [])]);
 const ast = sfc => walk(baseParse(sfc.template.content).children);
@@ -47,24 +47,24 @@ async function render(markup, scope, components = {}) {
   const instance = Vue.createSSRApp({render() { tree = compiled.call(this, scope, []); return tree; }});
   // The filters' selects need Element Plus's id and z-index providers under SSR; their markup is not under test here.
   const ElSelect = {render() { return Vue.h('select', this.$slots.default?.()); }}, ElOption = {render() { return Vue.h('option'); }};
-  for (const [name, component] of Object.entries({ElButton, ElCheckbox, ElOption, ElSelect, ElSwitch, Plus, Refresh, InfoFilled, ...components})) instance.component(name, component);
+  for (const [name, component] of Object.entries({ElButton, ElCheckbox, ElOption, ElSelect, ElSwitch, Info, RefreshCw, ...components})) instance.component(name, component);
   instance.config.warnHandler = message => assert.fail(message);
   const html = await renderToString(instance);
   return {html, tree, nodes: walk([tree])};
 }
 
-test('shared header compiles and keeps one bounded 66px/60px header with neutral tokens', () => {
+test('shared header compiles and keeps one bounded 56px/52px header with neutral tokens', () => {
   const script = compileScript(header, {id:'admin-header'});
   assert.deepEqual(compileTemplate({source:header.template.content, filename:'AdminPageHeader.vue', id:'admin-header', compilerOptions:{bindingMetadata:script.bindings}}).errors, []);
   for (const style of header.styles) assert.deepEqual(compileStyle({source:style.content, filename:'AdminPageHeader.vue', id:'admin-header', scoped:true}).errors, []);
   for (const width of [320, 360, 390, 430, 760, 761, 1024, 1440]) {
     const phone = width <= 760;
-    assert.equal(css(header, '.admin-page-header', width).height, phone ? 'calc(60px + env(safe-area-inset-top, 0px))' : '66px');
+    assert.equal(css(header, '.admin-page-header', width).height, phone ? 'calc(52px + env(safe-area-inset-top, 0px))' : '56px');
     assert.equal(css(header, '.admin-page-header', width).background, 'var(--ob-chat-bg)');
     assert.equal(css(header, '.admin-page-header', width).flex, 'none');
-    assert.equal(css(header, '.admin-header-title', width)['font-size'], '13px');
-    assert.equal(css(header, '.admin-header-title', width)['font-weight'], '500');
-    assert.equal(css(header, '.admin-header-navigation', width).display, phone ? 'flex' : 'none');
+    assert.equal(css(header, '.admin-header-title', width)['font-size'], 'var(--ob-size-nav)');
+    assert.equal(css(header, '.admin-header-title', width)['font-weight'], 'var(--ob-weight-title)');
+    assert.equal(css(header, '.admin-header-navigation', width).display, 'flex');
     assert.equal(css(header, '.admin-header-more', width).display, phone ? 'grid' : 'none');
     if (phone) {
       assert.equal(css(header, '.admin-header-actions', width).position, 'absolute');
@@ -116,12 +116,23 @@ test('inline actions remain visible on phones without a redundant more menu', as
   assert.equal((view.html.match(/>全部已读</g) || []).length, 1);
 });
 
-test('all five pages forward navigation/readiness and retain existing primary, refresh and toggle handlers', async () => {
+test('asset pages share a header with navigation, refresh, create and archive actions, never a global reveal', () => {
+  const library = parse(read('./AssetLibrary.vue')).descriptor;
+  const header = ast(library).find(n => n.tag === 'AdminPageHeader');
+  for(const part of ['#mobile-navigation', 'mobile-header-ready', 'refresh()', 'edit(null)', 'update:archived']) assert.ok(header.loc.source.includes(part),part);
+  for(const name of ['Memory','Secrets','Docs']) {
+    const view = read(`../views/${name}View.vue`);
+    for (const part of ['<AssetLibrary', '#mobile-navigation', '@mobile-header-ready', ':start-edit="openEdit"', ':refresh="refresh"', 'v-model:archived']) assert.ok(view.includes(part), name+part);
+    assert.doesNotMatch(view,/showSecretValues/);
+  }
+});
+
+test('skill and MCP pages forward navigation/readiness and retain primary, refresh and toggle handlers', async () => {
   const HeaderSlots = {props:['title','subtitle','description'], emits:['mobile-header-ready'], render() {return Vue.h('header', [this.title, this.subtitle, ...Object.values(this.$slots).flatMap(slot => slot())]);}};
   for (const name of names) {
     const node = ast(pages[name]).find(n => n.tag === 'AdminPageHeader'); assert.ok(node, name);
     const called = [], scope = Vue.reactive({
-      isAdminPhone:false, showArchived:false, showSecretValues:false, tagFilter:[], tagNames:['生产'], usageFilter:'', STALE_DAYS:90, mobileSelectOptions:() => ({}), archivedCount:7, enabledCount:12, expandedEntries:[{},{}], expandedTokens:107, totalTokens:4096,
+      Info:Vue.markRaw(Info), RefreshCw:Vue.markRaw(RefreshCw),
       summary:{enabled:true}, mcpToggling:false, settingsEntryAvailable:true, settingsHref:'/settings?section=system-settings&setting=mcp.installDir', mcpSettingPaths:['mcp.installDir'], loading:false, reloading:false, installOpen:false,
       emit:(...args) => called.push(args), openEdit:row => called.push(['edit', row]), refresh:() => called.push(['refresh']), load:() => called.push(['load']), clearSelection:() => called.push(['clear']), reloadSkills:() => called.push(['reloadSkills']), reloadMcp:() => called.push(['reloadMcp']), setMcpEnabled:value => called.push(['setMcpEnabled', value]),
       $slots:{'mobile-navigation':() => [Vue.h('button', {'aria-label':'打开导航'}, '导航')]},
@@ -130,13 +141,6 @@ test('all five pages forward navigation/readiness and retain existing primary, r
     assert.match(view.html, /aria-label="打开导航"/);
     view.tree.props.onMobileHeaderReady(true); assert.deepEqual(called.shift(), ['mobile-header-ready', true]);
     for (const button of view.nodes.filter(n => n.type === ElButton)) button.props.onClick();
-    if (['Memory','Secrets','Docs'].includes(name)) {
-      assert.deepEqual(called, [['refresh'],['edit',null]]);
-      const checkbox = view.nodes.find(n => n.type === ElCheckbox);
-      checkbox.props['onUpdate:modelValue'](true); assert.equal(scope.showArchived,true);
-      if (checkbox.props.onChange) {checkbox.props.onChange(); assert.deepEqual(called.slice(-2), [['load'],['clear']]);}
-    }
-    if (name === 'Secrets') {view.nodes.find(n => n.type === ElSwitch).props['onUpdate:modelValue'](true); assert.equal(scope.showSecretValues,true);}
     if (name === 'Skills') {assert.equal(scope.installOpen,true); assert.deepEqual(called,[['reloadSkills']]);}
     if (name === 'Mcp') {
       assert.deepEqual(called,[['load'],['reloadMcp']]);
@@ -145,7 +149,6 @@ test('all five pages forward navigation/readiness and retain existing primary, r
       assert.doesNotMatch(node.loc.source, /MCP 是 OpenBear 接入/);
       assert.match(pages.Mcp.template.content, /<details class="mcp-help admin-inline-help">/);
     }
-    if (name === 'Memory') for (const text of ['启用 12 条','展开 2 条','107 tk','4,096 tk']) assert.ok(view.html.includes(text),text);
   }
 });
 
