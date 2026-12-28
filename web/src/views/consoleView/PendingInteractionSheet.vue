@@ -22,7 +22,6 @@ import {
 	TextCursorInput,
 	X,
 } from "@lucide/vue";
-import InteractionArt from "./InteractionArt.vue";
 import RestartImpact from "./RestartImpact.vue";
 import {interactionHeading, remainingTime} from "./interactionHeading.js";
 import InteractionMarkdown from "./InteractionMarkdown.vue";
@@ -867,10 +866,8 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 				        @pointermove="isPhoneSheet ? onPhoneDragMove($event) : undefined"
 				        @pointerup="isPhoneSheet ? onPhoneDragEnd($event) : undefined"
 				        @pointercancel="isPhoneSheet ? onPhoneDragCancel() : undefined">
-					<span class="pi-kind">
-						<component :is="kindIcon" :size="17" aria-hidden="true"/>
-						{{ kindLabelOf(activeItem) }}
-					</span>
+					<span class="pi-badge" aria-hidden="true"><component :is="kindIcon" :size="21"/></span>
+					<span class="pi-kind">{{ kindLabelOf(activeItem) }}</span>
 					<span v-if="expiryText(activeItem)" class="pi-timer" :class="{'is-expired': isExpired(activeItem)}"
 					      :title="expiryText(activeItem)" :aria-label="expiryText(activeItem)">
 						<Clock3 :size="14" aria-hidden="true"/>
@@ -890,13 +887,8 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 							<ChevronDown :size="16" aria-hidden="true"/>
 						</button>
 					</div>
-					<div class="pi-heading">
-						<div class="pi-copy">
-							<h3 class="pi-title" :title="humanTitle">{{ humanTitle }}</h3>
-							<p v-if="heading.subtitle" class="pi-subtitle">{{ heading.subtitle }}</p>
-						</div>
-						<InteractionArt v-if="action !== 'group_proposal'" class="pi-art" :restart="!!heading.restart"/>
-					</div>
+					<h3 class="pi-title" :title="humanTitle">{{ humanTitle }}</h3>
+					<p v-if="heading.subtitle" class="pi-subtitle">{{ heading.subtitle }}</p>
 				</header>
 
 				<div v-if="isExpired(activeItem)" class="pi-expired-bar" role="status">
@@ -913,6 +905,9 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 						<Layers :size="16" aria-hidden="true"/>
 						{{ overview ? '逐题' : '总览' }}
 					</button>
+					<span v-if="singleQuestion && questions.length > 1" class="pi-steps" aria-hidden="true">
+						<i v-for="(question, qIdx) in questions" :key="questionId(question) || qIdx" :class="{'is-on': qIdx <= ui.questionIndex}"></i>
+					</span>
 					<div v-if="!ui.proposalOpen && !overview && questions.length > 1" class="pi-pages">
 						<button type="button" aria-label="上一题" :disabled="!ui.questionIndex" @click="showQuestion(ui.questionIndex - 1)">
 							<ChevronLeft :size="16" aria-hidden="true"/>
@@ -1233,7 +1228,7 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 .pi-sheet.is-desktop {
 	position: relative;
 	border: 1px solid var(--pi-line);
-	border-radius: 19px;
+	border-radius: 18px;
 	box-shadow: var(--ob-shadow-popover);
 	max-height: min(62dvh, 520px);
 }
@@ -1263,7 +1258,7 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	align-items: center;
 	justify-content: center;
 	height: 14px;
-	background: var(--pi-banner);
+	background: var(--pi-wash);
 	cursor: ns-resize;
 	touch-action: none;
 	user-select: none;
@@ -1333,49 +1328,50 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 .pi-head {
 	flex: none;
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto auto;
+	grid-template-columns: auto minmax(0, 1fr) auto auto;
+	grid-auto-rows: max-content;
 	align-items: center;
 	column-gap: 6px;
-	padding: 0 14px 16px 22px;
+	padding: 2px 14px 13px 20px;
 	border-bottom: 1px solid var(--pi-line);
 	color: var(--pi-accent);
-	background: var(--pi-banner);
+	background: var(--pi-wash);
 	touch-action: none;
 }
 .pi-kind, .pi-head-right, .pi-queue-nav, .pi-pages, .pi-timer {
 	display: flex;
 	align-items: center;
 }
-.pi-kind { gap: 7px; font-size: 12px; font-weight: 600; }
-.pi-kind svg { flex: none; }
-.pi-head-right { grid-column: 3; gap: 4px; color: var(--ob-text-subtle); }
-.pi-heading {
-	grid-column: 1 / -1;
-	display: flex;
-	position: relative;
-	align-items: center;
-	margin-top: 4px;
-	min-height: 52px;
+.pi-badge {
+	grid-row: 1 / span 3;
+	display: grid;
+	place-items: center;
+	width: 42px;
+	height: 42px;
+	margin-right: 7px;
+	border: 1px solid var(--pi-line);
+	border-radius: 12px;
+	background: var(--ob-surface);
+	box-shadow: var(--ob-shadow-panel);
 }
-.pi-copy { flex: 1; min-width: 0; padding-right: 9px; }
-.pi-art {
-	width: 152px;
-	margin: -24px 45px -16px 0;
-	pointer-events: none;
-}
+.pi-kind { font-size: 12px; font-weight: 600; line-height: 18px; }
+/* The controls are taller than the kind label; keep them from pushing the title down. */
+.pi-timer, .pi-head-right { position: relative; margin-block: -8px; }
+.pi-head-right { gap: 4px; color: var(--ob-text-subtle); }
 .pi-title {
-	margin: 0;
+	grid-column: 2 / -1;
+	margin: 1px 0 0;
 	max-height: 4.3em;
 	overflow-y: auto;
 	overflow-wrap: anywhere;
 	text-wrap: balance;
-	font-size: 21px;
+	font-size: var(--ob-size-title);
 	font-weight: 600;
-	letter-spacing: -.024em;
+	letter-spacing: -.01em;
 	line-height: 1.4;
 	color: var(--ob-text-strong);
 }
-.pi-subtitle { margin: 5px 0 0; font-size: 13px; line-height: 1.55; color: var(--ob-text); text-wrap: pretty; }
+.pi-subtitle { grid-column: 2 / -1; margin: 1px 0 0; font-size: 13px; line-height: 1.5; color: var(--ob-text-subtle); text-wrap: pretty; }
 .pi-timer, .pi-progress, .pi-queue-idx, .pi-pages {
 	font-size: 12px;
 	font-variant-numeric: tabular-nums;
@@ -1415,7 +1411,7 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 4px;
-	padding: 10px 15px 0;
+	padding: 10px 13px 0;
 	color: var(--ob-text-subtle);
 }
 .pi-step-bar button,
@@ -1435,12 +1431,27 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 .pi-progress {
 	padding-right: 7px;
 }
+.pi-steps {
+	display: flex;
+	gap: 4px;
+	width: 120px;
+	justify-content: flex-end;
+	margin-left: auto;
+}
+.pi-steps + .pi-pages { margin-left: 4px; }
+.pi-steps i {
+	flex: 0 1 20px;
+	height: 4px;
+	border-radius: 4px;
+	background: var(--ob-border-strong);
+}
+.pi-steps .is-on { background: var(--pi-accent); }
 
 /* ---------- Reading and answers ---------- */
 .pi-body {
 	flex: 1 1 auto;
 	min-height: 64px;
-	padding: 16px 22px 14px;
+	padding: 16px 20px 14px;
 	overflow: auto;
 	overscroll-behavior: contain;
 	scroll-padding: 12px;
@@ -1463,8 +1474,6 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	scroll-padding-block: 5px;
 }
 .pi-body:is(.is-step, .is-form) :is(.pi-note-editor, .pi-micro, .pi-submit-error, .pi-inline-error) { flex: none; }
-.pi-sheet.is-desktop[data-kind="questionnaire"]:not(.is-compact) .pi-head { padding-bottom: 9px; }
-.pi-sheet.is-desktop[data-kind="questionnaire"]:not(.is-compact) .pi-art { width: 119px; margin-block: -15px -8px; }
 .pi-sheet.is-desktop .pi-body.is-step { padding-block: 8px 11px; }
 .pi-sheet.is-desktop .pi-q-block .pi-opt { padding-block: 7px; min-height: 36px; }
 .pi-sheet.is-desktop .pi-q-block .pi-opt + .pi-opt { margin-top: 5px; }
@@ -1635,7 +1644,7 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 }
 .pi-note-editor textarea[rows="3"] { min-height: 76px; }
 .pi-note-editor ::placeholder, .pi-overall-box ::placeholder { color: var(--ob-placeholder); font-size: 14px; }
-.pi-overall-box { flex: none; margin: 0 22px 12px; }
+.pi-overall-box { flex: none; margin: 0 20px 12px; }
 .pi-sheet .pi-feedback {
 	flex: none;
 	color: var(--pi-accent);
@@ -1680,49 +1689,42 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 }
 .pi-foot {
 	flex: none;
-	padding: 12px 22px 14px;
+	padding: 11px 20px 13px;
 	border-top: 1px solid var(--ob-border);
-	background: var(--pi-footer);
 }
 .pi-foot-right {
 	margin-left: auto;
 	justify-content: flex-end;
 	gap: 7px;
 }
-.pi-btn { min-height: 36px; font-weight: 600; }
+.pi-btn { min-height: 36px; border-radius: 10px; font-weight: 600; }
 .pi-btn.is-ghost { padding-inline: 2px; font-weight: 400; }
 .pi-btn.is-secondary {
 	background: var(--ob-surface);
-	border-radius: 22px;
-	padding-inline: 13px;
+	padding-inline: 16px;
 	color: var(--ob-text-strong);
 	box-shadow: inset 0 0 0 1px var(--ob-border-strong);
 }
 .pi-btn.is-primary,
 .pi-btn.is-danger {
-	border-radius: 22px;
-	padding-inline: 17px;
-	background: var(--pi-button);
-	color: var(--pi-button-ink);
-	font-weight: 600;
+	padding-inline: 16px;
+	background: var(--ob-chat-button);
+	color: var(--ob-chat-button-text);
 }
 .pi-btn.is-danger {
 	background: var(--ob-danger);
 	color: var(--ob-text-inverse);
 }
 
-.pi-sheet[data-kind="confirm"] .pi-foot-right .is-secondary { min-width: 107px; }
-.pi-sheet[data-kind="confirm"] .pi-foot-right .pi-btn:last-child { min-width: 158px; }
-.pi-sheet.is-compact .pi-art { display: none; }
+.pi-sheet.is-compact .pi-badge { width: 34px; height: 34px; border-radius: 10px; }
 .pi-sheet.is-compact .pi-title { font-size: 16px; }
-.pi-sheet.is-compact .pi-heading { min-height: 0; }
 .pi-sheet.is-compact .pi-head { padding-bottom: 10px; }
 
 /* A short, manually resized panel still needs a readable action and reply. */
-.pi-sheet.is-low .pi-art { display: none; }
+.pi-sheet.is-low .pi-badge { width: 28px; height: 28px; border-radius: 8px; }
+.pi-sheet.is-low .pi-badge svg { width: 16px; height: 16px; }
 .pi-sheet.is-low { --pi-stat-gap: 6px; --pi-stat-pad: 6px; }
 .pi-sheet.is-low .pi-head { padding-block: 0 6px; }
-.pi-sheet.is-low .pi-heading { min-height: 0; margin-top: 0; }
 .pi-sheet.is-low .pi-title { font-size: 16px; max-height: 2.8em; }
 .pi-sheet.is-low .pi-subtitle { margin-top: 1px; }
 .pi-sheet.is-low .pi-body { padding-block: 7px; }
@@ -1731,27 +1733,27 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 .pi-sheet.is-low textarea { min-height: 32px; max-height: 54px; }
 .pi-sheet.is-low .pi-overall-box { margin-bottom: 6px; }
 @container pi-sheet (min-width: 540px) {
-	.pi-sheet.is-low .pi-head { grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 12px; }
-	.pi-sheet.is-low .pi-heading, .pi-sheet.is-low .pi-copy { display: contents; }
-	.pi-sheet.is-low .pi-title { grid-area: 1 / 2; }
-	.pi-sheet.is-low .pi-subtitle { grid-column: 1 / -1; }
-	.pi-sheet.is-low .pi-timer { grid-column: 3; }
-	.pi-sheet.is-low .pi-head-right { grid-column: 4; }
+	.pi-sheet.is-low .pi-head { grid-template-columns: auto auto minmax(0, 1fr) auto auto; }
+	.pi-sheet.is-low .pi-title { grid-area: 1 / 3; margin: 0 6px; }
+	.pi-sheet.is-low .pi-timer { grid-column: 4; }
+	.pi-sheet.is-low .pi-head-right { grid-column: 5; }
 }
 
 /* ---------- Phone and narrow desktop panels ---------- */
 @container pi-sheet (max-width: 540px) {
-	.pi-head { padding: 0 7px 14px 15px; column-gap: 4px; }
-	.pi-title { font-size: 17.5px; }
-	.pi-heading { margin-top: 3px; }
-	.pi-subtitle { font-size: var(--ob-size-control); }
-	.pi-art { width: 92px; margin: -5px 0 -8px; }
+	.pi-head { padding: 0 7px 12px 14px; column-gap: 4px; }
+	.pi-badge { width: 38px; height: 38px; border-radius: 11px; }
+	.pi-title { font-size: 17px; }
+	.pi-title, .pi-subtitle { padding-right: 7px; }
 	.pi-timer { font-size: var(--ob-size-caption); padding: 2px 6px; }
 	.pi-head.has-queue .pi-timer svg { display: none; }
 	.pi-step-bar {
 		padding: 5px 7px 2px;
 		gap: 1px;
 	}
+	.pi-steps { order: -1; width: 100%; padding: 5px 7px 3px; }
+	.pi-steps i { flex: 1; height: 3px; }
+	.pi-steps + .pi-pages { margin-left: auto; }
 	.pi-mode-btn,
 	.pi-proposal-btn {
 		padding-inline: 6px;
@@ -1793,13 +1795,11 @@ defineExpose({focusInteraction, collapsePanel, expandPanel});
 	}
 }
 @container pi-sheet (max-width: 355px) {
-	.pi-mode-btn svg, .pi-proposal-btn svg, .pi-sheet .pi-feedback svg, .pi-art { display: none; }
+	.pi-mode-btn svg, .pi-proposal-btn svg, .pi-sheet .pi-feedback svg { display: none; }
 	.pi-sheet[data-kind="confirm"] .pi-foot-right .is-secondary { min-width: 90px; }
 	.pi-sheet[data-kind="confirm"] .pi-foot-right .pi-btn:last-child { min-width: 120px; }
 	.pi-foot-right .pi-btn { padding-inline: 7px; font-size: 12px; }
-	.pi-head.has-queue .pi-kind { font-size: var(--ob-size-caption); gap: 4px; }
 	.pi-foot { padding-inline: 10px; }
-	.pi-heading { min-height: 0; }
 }
 @media (max-width: 760px), (hover: none) and (pointer: coarse) {
 	.pi-note-editor textarea,
@@ -1831,11 +1831,10 @@ html[data-openbear-keyboard] .pi-sheet.is-phone {
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-foot {
 	padding-bottom: 8px;
 }
-html[data-openbear-keyboard] .pi-sheet.is-phone .pi-art { display: none; }
-html[data-openbear-keyboard] .pi-sheet.is-phone .pi-subtitle { margin-top: 2px; font-size: 12px; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-badge { width: 32px; height: 32px; border-radius: 9px; }
+html[data-openbear-keyboard] .pi-sheet.is-phone .pi-subtitle { font-size: 12px; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-body:is(.is-form, .is-step) { padding-block: 8px; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-note-editor textarea { max-height: 82px; }
-html[data-openbear-keyboard] .pi-sheet.is-phone .pi-heading { min-height: 0; margin-top: 0; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-title { font-size: 15px; max-height: 2.8em; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-head { padding-bottom: 8px; }
 html[data-openbear-keyboard] .pi-sheet.is-phone .pi-overall-box textarea { max-height: 58px; }

@@ -48,7 +48,6 @@
   --ob-success-rgb: 28 115 51;
   --ob-warning-rgb: 137 87 18;
   --ob-apricot-rgb: 255 190 82;
-  --ob-apricot-ink: #452805;
   --ob-apricot-text: #96541a;
   --ob-apricot-tint: #fff3d9;
   --ob-apricot-wash: #fff7e8;
@@ -102,7 +101,6 @@ html.dark {
   --ob-success-rgb: 110 231 162;
   --ob-warning-rgb: 246 196 83;
   --ob-apricot-rgb: 255 190 82;
-  --ob-apricot-ink: #452805;
   --ob-apricot-text: #ffc366;
   --ob-apricot-tint: #413322;
   --ob-apricot-wash: #332a20;
