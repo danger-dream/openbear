@@ -94,7 +94,8 @@ async function visit(item) {
     <i v-else-if="pending" aria-hidden="true"></i>
   </button>
   <component :is="phone ? ElDrawer : ElDialog" v-model="open" title="通知中心" append-to-body destroy-on-close
-    :with-header="false" :show-close="false" direction="btt" size="auto" width="560px" class="notice-inbox mobile-viewport-sheet"
+    :with-header="false" :show-close="false" direction="btt" width="560px" class="notice-inbox mobile-viewport-sheet"
+    :size="phone ? 'min(720px, calc(var(--mobile-viewport-height, 100dvh) - max(32px, env(safe-area-inset-top, 0px))))' : 'auto'"
     modal-class="notice-overlay" :style="sheetStyle" :class="{'is-dragging':sheetDragging}" @closed="sheetClosed">
     <header class="notice-head" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="dragCancel">
       <h2>通知中心</h2>
@@ -180,7 +181,8 @@ async function visit(item) {
 .notice-overlay.el-drawer-fade-leave-active .el-drawer { pointer-events:none; }
 @media (max-width:760px) {
   .notice-overlay { top:var(--mobile-viewport-top,0px); bottom:auto; height:var(--mobile-viewport-height,100%); }
-  .notice-inbox.el-drawer > .el-drawer__body { height:min(720px, calc(var(--mobile-viewport-height,100dvh) - max(32px,env(safe-area-inset-top,0px)))); }
+  /* The drawer bounds the flex column; only the list should scroll. */
+  .notice-inbox.el-drawer > .el-drawer__body { height:auto; min-height:0; overflow:hidden; }
   .sidebar-rail .inbox-entry { width:44px; height:44px; }
   .notice-inbox button { min-width:40px; min-height:40px; }
   .notice-head { padding:14px 8px 4px; touch-action:none; }
