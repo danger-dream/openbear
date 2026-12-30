@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 )
 
@@ -126,13 +127,7 @@ func typeUnicodeText(text string, send func([]nativeInput) int) error {
 }
 
 func sendTextBatches(text string, send func([]nativeInput) int) error {
-	var runes []rune
-	for _, r := range text {
-		if r == '\r' {
-			continue
-		}
-		runes = append(runes, r)
-	}
+	runes := []rune(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text))
 	for len(runes) > 0 {
 		if runes[0] == '\n' {
 			if err := tapChord([]string{"Enter"}, send); err != nil {

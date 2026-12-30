@@ -46,12 +46,15 @@ async function start() {
     if (pageSession.blocked) { showBoundary('此页面或通知不属于当前登录，请从登录页重新进入。'); return; }
     const desktop = window.location.pathname === '/servers' && new URLSearchParams(window.location.search).has('desktop');
     const host = native();
+    const innerApp = host.supports('window.onInnerTarget') && window.location.pathname === '/' &&
+      new URLSearchParams(window.location.search).get('page') === 'inner-app';
     const preferences = host.role === 'panel' && host.supports('panel.onRoute') && host.supports('panel.rendered');
     if (preferences) {
       document.documentElement.classList.add('obd', 'obd-preferences', host.platform === 'mac' ? 'obd-mac' : host.platform === 'windows' ? 'obd-win' : 'obd-linux');
     }
     loadingApp = true;
-    const {default: App} = preferences ? await import('./views/DesktopSettings.vue')
+    const {default: App} = innerApp ? await import('./innerApps/shell/AppWindow.vue')
+      : preferences ? await import('./views/DesktopSettings.vue')
       : desktop && !isInstalledMobile(window) ? await import('./servers/DesktopPage.vue') : await import('./App.vue');
     if (pageSession.blocked) return;
     loadingApp = false;

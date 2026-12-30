@@ -660,17 +660,21 @@ class WebAdminChatStateMixin:
             snapshot = task.input.get("agentSnapshot") if isinstance(task.input, dict) else {}
             short_id = str(task.task_uuid or "")[:8]
             base_name = str((snapshot or {}).get("name") or (getattr(session, "title", "") if session else "") or task.current_agent_key or "Agent").strip() or "Agent"
+            queue = self.agents.queue_state(task.task_uuid)
             background_tasks.append({
                 "taskUuid": task.task_uuid,
                 "taskShortId": short_id,
                 "displayName": f"{base_name}-{short_id}" if short_id else base_name,
                 "title": task.title,
-                "status": task.status,
-                "currentStatus": agent_live_state.current_status(task),
+                "status": "queued" if queue else task.status,
+                "currentStatus": self.agents.queue_label(queue) if queue else agent_live_state.current_status(task),
                 "agentSessionUuid": task.agent_session_uuid,
                 "startedAtMs": int((task.started_at or task.updated_at or 0) * 1000),
                 "updatedAtMs": int((task.updated_at or 0) * 1000),
             })
+        queued = sum(item["status"] == "queued" for item in background_tasks)
+        if queued:
+            background_status = f"Agent：{len(background_tasks) - queued} 个运行中，{queued} 个排队中"
         operation_facts["activeRathTaskCount"] = len(background_tasks)
         operation_facts["activeRathTaskUuids"] = [str(task.get("taskUuid") or "") for task in background_tasks if task.get("taskUuid")]
         pending_steering = steering.public_pending_items(chat_id)

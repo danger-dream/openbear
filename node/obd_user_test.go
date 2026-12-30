@@ -24,13 +24,13 @@ func TestObdUserCapabilityAndRequestGate(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{`{}`, `{"command":"test"}`, `{"session":"pinned","command":"test","timeout":3601}`, `{"session":"pinned","command":"test","timeout":10,"env":{"bad key":"v"}}`} {
-		if _, err := desktopUserCall(context.Background(), "desktop.userExec", json.RawMessage(raw)); !errors.Is(err, obdBadRequest) {
+		if _, err := (&Agent{}).desktopUserCall(context.Background(), "desktop.userExec", json.RawMessage(raw)); !errors.Is(err, obdBadRequest) {
 			t.Fatalf("accepted invalid command: %v", err)
 		}
 	}
 	for _, raw := range []string{`{"op":"screenshot"}`, `{"session":"x","op":"click","x":0.3}`, `{"session":"x","op":"click","x":0,"y":2}`, `{"session":"x","op":"record"}`,
 		`{"session":"x","op":"open_app","app":""}`, `{"session":"x","op":"key","key":"KeyA+KeyB"}`, `{"session":"x","op":"key","key":"Enter","text":"hi"}`, `{"session":"x","op":"clipboard_write"}`, `{"session":"x","op":"screenshot","command":"test"}`} {
-		if _, err := desktopUserCall(context.Background(), "desktop.interact", json.RawMessage(raw)); !errors.Is(err, obdBadRequest) {
+		if _, err := (&Agent{}).desktopUserCall(context.Background(), "desktop.interact", json.RawMessage(raw)); !errors.Is(err, obdBadRequest) {
 			t.Fatalf("accepted invalid interaction: %v", err)
 		}
 	}
@@ -38,7 +38,7 @@ func TestObdUserCapabilityAndRequestGate(t *testing.T) {
 
 func TestFileAccessGuideIsFixedAndPinned(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"session":""}`, `{"session":"x","path":"/tmp"}`, `{"session":"x","command":"test"}`, `{"session":"x","op":"click"}`} {
-		if _, err := desktopUserCall(t.Context(), "fs.accessGuide", json.RawMessage(raw)); !errors.Is(err, obdBadRequest) {
+		if _, err := (&Agent{}).desktopUserCall(t.Context(), "fs.accessGuide", json.RawMessage(raw)); !errors.Is(err, obdBadRequest) {
 			t.Fatalf("accepted guide arguments: %s", raw)
 		}
 	}
@@ -269,8 +269,86 @@ func TestClipboardVersionAndAbandonedTransfer(t *testing.T) {
 	}
 	for _, session := range []string{"other", "session"} {
 		payload := json.RawMessage(`{"op":"clipboard_abort","session":"` + session + `","chunkId":"abandoned"}`)
-		if _, err := desktopUserCall(t.Context(), "desktop.interact", payload); err != nil || pending() != (session == "other") {
+		if _, err := (&Agent{}).desktopUserCall(t.Context(), "desktop.interact", payload); err != nil || pending() != (session == "other") {
 			t.Fatalf("incorrect abort for %q: %v", session, err)
 		}
+	}
+}
+
+func TestObdClipboardVersionPrecedesOffset(t *testing.T) {
+	full := strings.Repeat("a", 45000)
+	req := obdRequest{Session: "s", obdOperation: obdOperation{Op: "clipboard_read", MaxBytes: 22528}}
+	first := obdReply{Text: full}
+	if err := first.pageClipboard(req); err != nil || first.NextOffset != req.MaxBytes {
+		t.Fatal(err)
+	}
+	req.Offset, req.ClipboardVersion = first.NextOffset, first.ClipboardVersion
+	for _, changed := range []string{"short", strings.Repeat("界", 20000), strings.Repeat("b", 45000)} {
+		result := obdReply{Text: changed}
+		if err := result.pageClipboard(req); err == nil || err.Error() != "desktop_clipboard_changed" {
+			t.Fatalf("changed size %d: %v", len(changed), err)
+		}
+	}
+	rest := obdReply{Text: full}
+	if err := rest.pageClipboard(req); err != nil || first.Text+rest.Text != full {
+		t.Fatal("paging unchanged clipboard", err)
+	}
+	req.Offset = len(full) + 1
+	rest.Text = full
+	if err := rest.pageClipboard(req); err == nil || err.Error() != "invalid_offset" {
+		t.Fatal("bad offset", err)
+	}
+}
+
+func TestObdSASUsesOnlyExistingCallback(t *testing.T) {
+	for key, want := range map[string]bool{"ControlLeft+AltRight+Delete": true, "AltLeft+ControlRight+Delete": true, "AltLeft+Delete": false, "ControlLeft+AltLeft+ShiftLeft+Delete": false, "ControlLeft+AltLeft+NumpadDecimal": false} {
+		op := obdOperation{Op: "key", Key: key}
+		if op.isSAS() != want {
+			t.Errorf("%q SAS classification", key)
+		}
+	}
+	manager := new(desktopManager)
+	allow := func() error { return nil }
+	if _, err := manager.dispatchSAS(t.Context(), allow); !errors.Is(err, obdNoSAS) {
+		t.Fatal("no handler", err)
+	}
+	calls := 0
+	manager.options.OnSAS = func(context.Context) error { calls++; return nil }
+	deny := errors.New("desktop_sas_policy_denied")
+	if _, err := manager.dispatchSAS(t.Context(), func() error { return deny }); err != deny || calls != 0 {
+		t.Fatal("policy", err, calls)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := manager.dispatchSAS(ctx, allow); err == nil || calls != 0 {
+		t.Fatal("cancelled", err, calls)
+	}
+	reply, err := manager.dispatchSAS(t.Context(), allow)
+	if err != nil || !reply.Done || !reply.SAS || calls != 1 {
+		t.Fatal("system callback", reply, err, calls)
+	}
+	manager.options.OnSAS = func(context.Context) error { calls++; return errors.New("missing system capability") }
+	if reply, err := manager.dispatchSAS(t.Context(), allow); err != obdNoSAS || reply.Done || calls != 2 {
+		t.Fatal("failed callback", err, calls)
+	}
+}
+
+func TestObdInputWorkerCommit(t *testing.T) {
+	for _, tc := range []struct{ typing, committed, canceled bool }{{false, false, true}, {true, false, true}, {false, true, false}, {true, true, true}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		turn := &obdInputTurn{typing: tc.typing, cancel: cancel}
+		job := obdJob{Method: "desktop.interact", turn: turn}
+		var pipe bytes.Buffer
+		if tc.committed && writeOBDJob(&pipe, job) != nil {
+			t.Fatal("dispatch")
+		}
+		turn.interrupt()
+		if !tc.committed && (writeOBDJob(&pipe, job) != obdInputBusy || pipe.Len() != 0) {
+			t.Fatal("late input sent", tc)
+		}
+		if (ctx.Err() != nil) != tc.canceled {
+			t.Fatal("wrong worker cancellation", tc)
+		}
+		cancel()
 	}
 }

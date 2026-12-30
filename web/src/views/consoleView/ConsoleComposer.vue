@@ -12,6 +12,8 @@ import RunStatusLine from "./RunStatusLine.vue";
 import ContextCompactionIcon from "./legacy/ContextCompactionIcon.vue";
 import ModelFeatureIcon from "./ModelFeatureIcon.vue";
 import ContextUsageMeter from './ContextUsageMeter.vue';
+import DesktopUsageBar from './DesktopUsageBar.vue';
+import {MOBILE_VIEWPORT_QUERY} from '../../mobileViewport.js';
 import ExtensionsMenu from './ExtensionsMenu.vue';
 import ImageOneTurnMenu from './ImageOneTurnMenu.vue';
 import PersonaMenu from './PersonaMenu.vue';
@@ -91,6 +93,8 @@ const props = defineProps({
 	cachePercentText: {type: String, default: "—"},
 	durationText: {type: String, default: "—"},
 	costText: {type: String, default: "$0.0000"},
+	durationMs: Number,
+	costUsd: Number,
 });
 const emit = defineEmits([
 	"open-usage",
@@ -343,6 +347,10 @@ function onAnswerConfirmation(item, payload) {
 const phone = ref(false);
 let phoneMedia = null;
 function updatePhone() { phone.value = Boolean(phoneMedia?.matches); }
+// A narrow PC window is still a desktop; a landscape phone keeps the existing sheet.
+const mobileUsageMedia = desktopClient ? null : globalThis.matchMedia?.(MOBILE_VIEWPORT_QUERY);
+const desktopUsage = ref(!mobileUsageMedia?.matches);
+function updateUsageLayout() { desktopUsage.value = !mobileUsageMedia?.matches; }
 const imageMenu = ref(null), extensionsMenu = ref(null), personaMenu = ref(null);
 const composerStatus = ref(null), composerDevice = ref(null);
 
@@ -526,6 +534,7 @@ onMounted(() => {
 	phoneMedia = window.matchMedia?.("(max-width: 760px)") || null;
 	updatePhone();
 	phoneMedia?.addEventListener?.("change", updatePhone);
+	mobileUsageMedia?.addEventListener?.('change', updateUsageLayout);
 	const el = composerShell.value;
 	if (!el) return;
 	let lastHeight = 0;
@@ -548,6 +557,7 @@ onBeforeUnmount(() => {
 	appAskGeneration++;
 	window.removeEventListener('openbear:app-ask', onAppAsk);
 	phoneMedia?.removeEventListener?.("change", updatePhone);
+	mobileUsageMedia?.removeEventListener?.('change', updateUsageLayout);
 	composerResizeObserver?.disconnect();
 	composerResizeObserver = null;
 });
@@ -636,7 +646,10 @@ function focusInteraction(interactionId) {
 }
 
 function getReferenceOrder() { return composerTextarea.value?.getReferenceOrder?.() || []; }
-defineExpose({focus, adjustHeight, openFilePicker, focusInteraction, getReferenceOrder});
+defineExpose({focus, adjustHeight, openFilePicker, focusInteraction, getReferenceOrder,
+	interactionBlockReason: () => interactionSheet.value?.interactionBlockReason(),
+	releaseParkedInteraction: id => interactionSheet.value?.releaseParked(id),
+});
 </script>
 
 <template>
@@ -655,6 +668,7 @@ defineExpose({focus, adjustHeight, openFilePicker, focusInteraction, getReferenc
 
 			<PendingInteractionSheet
 				ref="interactionSheet"
+				:conversation-uuid="props.conversationUuid"
 				:items="props.pendingConfirmations"
 				:submitting="props.confirmationSubmitting"
 				:errors="props.confirmationErrors"
@@ -933,7 +947,11 @@ defineExpose({focus, adjustHeight, openFilePicker, focusInteraction, getReferenc
 			</div>
 			<div class="composer-usage-summary" aria-label="上下文与会话累计统计">
 				<ContextUsageMeter v-if="phone" :usage="props.contextUsage" :context-window="props.contextWindowTokens" :threshold="props.contextThresholdTokens" :strategy="props.contextStrategy" :conversation-uuid="props.conversationUuid"/>
-				<button type="button" class="composer-totals" aria-haspopup="dialog" :aria-label="`查看会话累计用量：总 Tokens ${props.tokensText}；缓存命中率 ${props.cachePercentText}；总耗时 ${props.durationText}；总花费 ${props.costText}`" @click="emit('open-usage')">
+				<DesktopUsageBar v-if="desktopUsage && !props.compact" :conversation-uuid="props.conversationUuid"
+				                 :parts="props.tokenParts" :tokens="props.tokensText" :tokens-detail="props.tokensDetail" :empty="emptyUsage"
+				                 :compactions="props.contextUsage?.compactionCount || 0" :cache="props.cachePercentText"
+				                 :duration="props.durationText" :duration-ms="props.durationMs" :cost="props.costText" :cost-usd="props.costUsd"/>
+				<button v-else type="button" class="composer-totals" aria-haspopup="dialog" :aria-label="`查看会话累计用量：总 Tokens ${props.tokensText}；缓存命中率 ${props.cachePercentText}；总耗时 ${props.durationText}；总花费 ${props.costText}`" @click="emit('open-usage')">
 					<span v-if="emptyUsage">暂无用量统计</span>
 					<template v-else>
 					<span class="composer-total" :title="props.tokensDetail">用量 <b>{{ props.tokensText }}<span class="usage-unit"> Tokens</span></b></span>

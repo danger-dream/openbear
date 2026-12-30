@@ -1,3 +1,4 @@
+import {createConversationLayout} from '../conversationLayout.js';
 import * as promptPolicy from './promptPolicy.js';
 import * as conversationActivity from '../conversationActivity.js';
 import test from 'node:test';
@@ -13,7 +14,7 @@ const source = fs.readFileSync(new URL('./ConversationTree.vue', import.meta.url
 const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import[\s\S]*?;\n/gm, '');
 function harness() {
   const context = vm.createContext({...conversationGroupsTree,...promptPolicy,...conversationActivity,
-    useRecentConversationRows, computed, nextTick, reactive, ref, rowId, treeItemParent, compareTreeItems, resolveTreeDrop,
+    useConversationLayout:createConversationLayout, useRecentConversationRows, computed, nextTick, reactive, ref, rowId, treeItemParent, compareTreeItems, resolveTreeDrop,
     Api: {}, apiError: String, referenceCatalog: {connected: false, ready: false},
     defineLazyView: () => ({}), defineProps: () => ({activeConversationUuid: '', draftConversation: null}),
     defineEmits: () => () => {}, defineExpose() {}, watch() {}, onMounted() {}, onBeforeUnmount() {},

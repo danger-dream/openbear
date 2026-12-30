@@ -48,6 +48,7 @@ function template(rows,{state,actions,values,keys},common=[]){
       const name=row.command;
       if(!commands.has(name)||typeof actions[name]!=='function')return [];
       if(name==='pair'&&state.canPair===false){item.enabled=false;item.label='电脑已关联其他主控'}
+      if(name==='logout'&&state.workspace)item.label+=' · '+state.workspace;
       const handler=actions[name];
       if(name==='notices'||name==='start'){
         item.type='checkbox';item.checked=!!state[name];item.click=entry=>handler(entry.checked===true);

@@ -42,11 +42,16 @@ async def enabled(conn, owner, target_id):
     return not row or bool(row['enabled'] and not row['local_off'])
 
 
+async def _route(conn, owner, kind, override=''):
+    """The device selection and an opt-in to new TG summaries are independent."""
+    row = await one(conn, '''SELECT targets_json,inherit_tg FROM notification_rules WHERE owner=? AND rule_key IN (?,?)
+                             ORDER BY rule_key=? DESC LIMIT 1''', (owner, kind, override, override))
+    return (json.loads(row['targets_json']), not row['inherit_tg']) if row else (None, False)
+
+
 async def rule(conn, owner, kind, override=''):
     """None means N-1; an explicit empty selection means no external delivery."""
-    row = await one(conn, '''SELECT targets_json FROM notification_rules WHERE owner=? AND rule_key IN (?,?)
-                             ORDER BY rule_key=? DESC LIMIT 1''', (owner, kind, override, override))
-    return json.loads(row['targets_json']) if row else None
+    return (await _route(conn, owner, kind, override))[0]
 
 
 async def telegram_allowed(conn, owner, kind, override=''):
@@ -64,7 +69,9 @@ def default_route(host, kind, targets, mode='inherit'):
         if target['kind'] == 'browser':
             include = mode not in ('telegram', 'unavailable') and kind not in SERVICE_BODY
         elif target['kind'] == 'desktop':
-            include = mode != 'telegram'
+            # N-1 Cron's fixed Push channel was Web Push, not every newly
+            # registered desktop. Only inherited routing opts desktops in.
+            include = mode not in ('telegram', 'push', 'both')
         elif mode != 'inherit':
             include = mode in ('both', 'telegram')
         elif kind == 'waiting':
@@ -171,9 +178,15 @@ async def publish(conn, host, owner, conversation, key, kind, payload, subscript
     if old:
         return bool(await one(conn, "SELECT 1 FROM notification_deliveries WHERE event_id=? AND status IN ('pending','sent')", (old['id'],)))
     now = now_ms()
-    conv = await one(conn, '''SELECT title,activity_version,activity_read_version FROM web_conversations
+    conv = await one(conn, '''SELECT title,activity_version,activity_read_version,activity_result_json FROM web_conversations
         WHERE conversation_uuid=? AND owner_chat_id=?''', (conversation, owner)) if conversation else None
     version = int(conv['activity_version'] or 0) if conv and kind != 'waiting' else 0
+    if version and kind == 'agent':
+        # A legacy task notification without an operation has no conversation
+        # watermark. Never give it the read receipt of an unrelated result.
+        from app.web_console.activity import activity_fields
+        if activity_fields(conv)['activityResult'].get('opId') != key:
+            version = 0
     read = bool(version and version <= conv['activity_read_version'] and kind in ('completed', 'failed', 'agent'))
     interaction = key.removeprefix('interaction:') if kind == 'waiting' else ''
     label = '测试通知' if kind == 'test' else TYPES[kind][0]
@@ -184,9 +197,16 @@ async def publish(conn, host, owner, conversation, key, kind, payload, subscript
                  path=path, created_ms=now, read_ms=now if read else 0)
     await insert(conn, 'notification_events', **event)
     targets = await active_targets(conn, host, owner, subscriptions)
-    selected = [only] if only else await rule(conn, owner, kind, override)
-    explicit = selected is not None
-    if not explicit:
+    # Fixed N-1 Cron channels are not an inheritance request, even if a newer
+    # global rule or an old per-job override is present.
+    selected, explicit = (await _route(conn, owner, kind, override)
+                          if mode not in ('push', 'telegram', 'both') else (None, False))
+    if only:
+        selected, explicit = [only], True
+    # A saved rule can select a desktop explicitly while retaining the old TG
+    # threshold. Freeze that decision before applying automatic defaults.
+    explicit_target = selected is not None
+    if selected is None:
         selected = default_route(host, kind, targets, mode)
     if path:
         payload['path'] = path
@@ -200,7 +220,8 @@ async def publish(conn, host, owner, conversation, key, kind, payload, subscript
     async def record(tid, name, channel, transport_id, state, reason):
         await insert(conn, 'notification_deliveries', id=uid(), owner=owner, event_id=event['id'],
                      target_id=tid, target_name=name, transport=channel, transport_id=transport_id,
-                     status=state, reason=reason, created_ms=now)
+                     status=state, reason=reason, created_ms=now,
+                     explicit_target=int(channel == 'desktop' and explicit_target))
 
     if merged:
         await record('digest', '异常汇总', '', None, 'merged', f'已合并 {merged} 项异常')

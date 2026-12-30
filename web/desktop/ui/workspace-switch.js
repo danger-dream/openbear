@@ -70,7 +70,7 @@
   const menu=section('obd-workspace-menu');
   menu.el.popover='manual';menu.el.setAttribute('role','group');menu.el.setAttribute('aria-label','切换主控');
   document.body.append(menu.el);
-  let state,previous,anchor,brand;
+  let state,previous,anchor;
   function position(){
     const rect=anchor.getBoundingClientRect();
     const top=Math.min(rect.bottom+6,Math.max(8,innerHeight-220));
@@ -86,15 +86,14 @@
   menu.el.addEventListener('toggle',()=>{
     const visible=menu.el.matches(':popover-open');
     heading.root.querySelector('button')?.setAttribute('aria-expanded',String(visible));
-    brand?.setAttribute('aria-expanded',String(visible));
   });
   document.addEventListener('pointerdown',e=>{
     if(!e.isTrusted||!menu.el.matches(':popover-open'))return;
     const path=e.composedPath();
-    if(!path.includes(menu.el)&&!path.includes(heading.el)&&!path.includes(brand))menu.el.hidePopover();
+    if(!path.includes(menu.el)&&!path.includes(heading.el))menu.el.hidePopover();
   },true);
   document.addEventListener('focusin',e=>{
-    if(menu.el.matches(':popover-open')&&![menu.el,heading.el,brand].includes(e.target))menu.el.hidePopover();
+    if(menu.el.matches(':popover-open')&&![menu.el,heading.el].includes(e.target))menu.el.hidePopover();
   });
   menu.root.addEventListener('keydown',e=>{
     if(!e.isTrusted||e.isComposing)return;
@@ -148,13 +147,6 @@
     }
     if(head&&state.items.length>1&&pane.el.previousElementSibling!==head)head.after(pane.el);
     if(controls&&rail.el.parentNode!==controls)controls.prepend(rail.el);
-    const logo=document.querySelector('.app-sidebar .sidebar-brand-logo');
-    if(logo&&brand!==logo){
-      brand=logo;logo.style.webkitAppRegion='no-drag';logo.style.cursor='pointer';logo.tabIndex=0;
-      logo.setAttribute('role','button');logo.setAttribute('aria-label','切换主控');logo.title='切换主控';
-      logo.addEventListener('click',e=>{if(e.isTrusted)toggle(logo)});
-      logo.addEventListener('keydown',e=>{if(e.isTrusted&&['Enter',' '].includes(e.key)){e.preventDefault();toggle(logo)}});
-    }
   }
   function render(data){
     const key=JSON.stringify(data);if(key===previous)return;

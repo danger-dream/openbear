@@ -26,12 +26,14 @@ function room(id,items,chatId=17){
       if(url.pathname==='/api/notifications/settings')return {targets:r.target?[r.target]:[]};
       if(url.pathname==='/api/notifications/read'){
         r.reads.push(body);
-        for(const row of r.items)if(row.id===body.id||body.all&&!row.pending)row.read=true;
+        const rows=body.all?r.items.slice(r.items.findIndex(i=>i.id===body.through)):r.items.filter(i=>i.id===body.id);
+        for(const row of rows)if(!row.pending)row.read=true;
         return {ok:true};
       }
       if(url.pathname!=='/api/notifications')throw Error('unexpected route');
       const on=r.target?.enabled&&url.searchParams.get('targetId')===r.target.id;
-      return {items:r.items.map(row=>({...row,notify:on&&row.notify&&!row.read&&!row.resolved})),unread:r.items.filter(row=>!row.read).length};
+      return {items:r.items.map(row=>({...row,notify:on&&row.notify&&!row.read&&!row.resolved})),unread:r.items.filter(row=>!row.read).length,
+        readThrough:r.noBoundary?undefined:r.items[0]?.id||''};
     }};
   return r;
 }
@@ -100,18 +102,65 @@ async function replay(){
   legacy.center.attach(other);legacy.center.activity(other.origin,old);await tick();
   legacy.center.activity(other.origin,old);legacy.center.activity(other.origin,{...old,kind:'waiting',interactionId:'ask'});
   assert.equal(legacy.alerts.queue.length,2);assert.equal(other.registrations.length,0);
+  const waiting=legacy.alerts.queue.at(-1);
+  legacy.prefs.state.completed=false;
+  legacy.center.activity(other.origin,{...old,version:10,explicitTarget:true});
+  assert.equal(legacy.alerts.queue.length,1);assert.equal(legacy.alerts.queue[0],waiting);
+  legacy.prefs.state.completed=true;
   other.status={items:[],activityItems:[]};legacy.center.refresh();await tick();
   assert.equal(legacy.alerts.queue.length,0);assert.equal(legacy.center.unread(other.origin),0);
   other.legacy=false;other.items.push(item('upgraded'));legacy.center.refresh();await tick();
   assert.equal(other.registrations.length,1);assert.equal(legacy.alerts.queue.length,1);
   legacy.center.close();
+
+  const local=fixture(),device=room('local',[]);
+  Object.assign(local.prefs.state,{completed:false,failed:false,waiting:false});
+  local.center.attach(device);await tick();
+  for(const type of ['completed','failed','waiting','cron_completed','webhook_completed','agent','cron_failed','webhook_failed']){
+    device.items.unshift(item(type,{type}));local.center.refresh();await tick();
+    assert.equal(local.alerts.queue.length,0,type);
+  }
+  local.prefs.state.completed=true;local.center.refresh();await tick();
+  assert.equal(local.alerts.queue.length,0,'unmuting does not replay suppressed receipts');
+  device.items.unshift(item('new-failure',{type:'cron_failed'}),item('success',{type:'webhook_completed'}),
+    item('failed-agent',{type:'agent',taskCategory:'failed'}));
+  local.center.refresh();await tick();
+  assert.deepEqual(local.alerts.queue.map(r=>r.replace.id),['success']);
+  local.prefs.state.completed=false;local.prefs.state.failed=true;
+  device.items.unshift(item('failed-now',{type:'webhook_failed'}),item('agent-now',{type:'agent'}),
+    item('agent-failure-now',{type:'agent',taskCategory:'failed'}));
+  local.center.refresh();await tick();
+  assert.deepEqual(local.alerts.queue.map(r=>r.replace.id),['agent-failure-now','failed-now']);
+  local.prefs.state.failed=false;device.items.unshift(item('unchanged',{type:'server'}));
+  local.center.refresh();await tick();
+  assert.deepEqual(local.alerts.queue.map(r=>r.replace.id),['unchanged']);
+  local.center.close();
+
+  const explicit=fixture(),chosen=room('chosen',[]);
+  Object.assign(explicit.prefs.state,{completed:false,failed:false,waiting:false});
+  explicit.center.attach(chosen);await tick();
+  for(const type of ['completed','failed','waiting','cron_completed','webhook_completed','agent','cron_failed','webhook_failed']){
+    chosen.items.unshift(item(type,{type,explicitTarget:true}));explicit.center.refresh();await tick();
+    assert.deepEqual(explicit.alerts.queue.map(e=>e.replace.id),[type]);
+    explicit.alerts.queue[0].win.destroy();
+  }
+  chosen.items.unshift(item('not-chosen',{explicitTarget:true,notify:false}),item('no-flag',{explicitTarget:'true'}));
+  explicit.center.refresh();await tick();assert.equal(explicit.alerts.queue.length,0);
+  chosen.main={isVisible:()=>true,isFocused:()=>true,webContents:{getURL:()=>chosen.origin+'/chat?id=private-conversation'}};
+  chosen.items.unshift(item('foreground',{explicitTarget:true}));explicit.center.refresh();await tick();
+  chosen.main=null;explicit.center.refresh();await tick();assert.equal(explicit.alerts.queue.length,0);
+  chosen.target.enabled=false;chosen.items.unshift(item('disabled',{explicitTarget:true}));
+  explicit.center.refresh();await tick();assert.equal(explicit.alerts.queue.length,0);
+  explicit.prefs.state.notices=false;chosen.target.enabled=true;chosen.items.unshift(item('off',{explicitTarget:true}));
+  explicit.center.refresh();await tick();assert.equal(explicit.alerts.queue.length,0);
+  explicit.center.close();
   console.log('通知中心：多主控、多账号、重连、回收、免扰、同源定位、停用与旧版回退通过');
 }
 
 async function ui(electron,dir){
   const {BrowserWindow}=electron;
   let win;
-  const {center,alerts,visited}=fixture({electron,windowFor:(options,preload,extra,child)=>{
+  const {center,alerts,visited,prefs}=fixture({electron,windowFor:(options,preload,extra,child)=>{
     assert.equal(child,true);
     return win=new BrowserWindow({frame:false,show:false,transparent:true,autoHideMenuBar:true,...options,
       webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true,preload:path.join(core,'src',preload),...extra}});
@@ -187,7 +236,7 @@ async function ui(electron,dir){
   assert.ok(await js(`getComputedStyle(document.activeElement.closest('li')).backgroundColor!=='rgba(0, 0, 0, 0)'`));
   fs.writeFileSync(path.join(dir,'row-keyboard.png'),(await win.webContents.capturePage()).toPNG());
   await click('[data-scope=here]');await rows(2);await click('[data-action=readAll]');await rows(2);
-  assert.deepEqual(b.reads,[{all:true}]);assert.deepEqual(a.reads,[]);assert.equal(center.unread(b.origin),1);
+  assert.deepEqual(b.reads,[{all:true,through:'same'}]);assert.deepEqual(a.reads,[]);assert.equal(center.unread(b.origin),1);
   await click('[data-filter=pending]');await rows(1);await click('li [data-action=open]');
   assert.equal(visited.at(-1).origin,b.origin);assert.equal(visited.at(-1).row.interactionId,'ask');
   await until(()=>!win.isVisible());center.show(b.origin);await rows(4);
@@ -209,7 +258,33 @@ async function ui(electron,dir){
   assert.equal(visited.at(-1).origin,a.origin);assert.equal(visited.at(-1).row.path,'/settings?section=notification-management');
   a.items.unshift(item('left-unread'));center.refresh();await rows(3);
   await click('[data-action=close]');await until(()=>win.isDestroyed());
-  assert.equal(center.unread(a.origin),1);assert.equal(a.reads.length,1);center.close();
+  assert.equal(center.unread(a.origin),1);assert.equal(a.reads.length,1);
+
+  // Existing sources pin the opening range. Take the first successful snapshot
+  // for a source still loading; one attached after opening waits for a reopen.
+  const c=room('older',[item('old'),item('prompt',{pending:true,type:'waiting'})]);
+  c.noBoundary=true;c.error=503;center.attach(c);await tick();center.show(a.origin);
+  await until(()=>win.isVisible()&&win.isFocused());await rows(3);
+  c.error=null;center.refresh();await rows(5);
+  const d=room('added',[item('other')]);center.attach(d);await rows(6);
+  prefs.state.completed=false;
+  a.items.unshift(item('new',{type:'cron_completed',explicitTarget:true}));c.items.unshift(item('late'));
+  center.refresh();await rows(8);
+  assert.ok(alerts.queue.some(r=>r.replace.id==='new'));
+  assert.ok(!alerts.queue.some(r=>r.replace.id==='late'));
+  await click('[data-action=readAll]');
+  assert.deepEqual(a.reads.at(-1),{all:true,through:'left-unread'});
+  assert.deepEqual(c.reads,[{id:'old'}]);assert.deepEqual(d.reads,[]);
+  assert.deepEqual([a,c,d].map(r=>center.unread(r.origin)),[1,2,1]);
+  assert.ok(await js(`document.querySelector('[data-action=readAll]').disabled`));
+  assert.ok(alerts.queue.some(r=>r.replace.id==='new'),'newer desktop alert must not be retracted');
+  await click('[data-action=close]');await until(()=>win.isDestroyed());
+  center.show(a.origin);await until(()=>win.isVisible()&&win.isFocused());await rows(8);
+  await click('[data-action=readAll]');
+  assert.deepEqual(a.reads.at(-1),{all:true,through:'new'});
+  assert.deepEqual(c.reads,[{id:'old'},{id:'late'}]);assert.deepEqual(d.reads,[{all:true,through:'other'}]);
+  assert.deepEqual([a,c,d].map(r=>center.unread(r.origin)),[0,1,0]);
+  center.close();
   console.log('隔离 Electron：本机通知中心深浅色、三档宽度、可信点击、过滤、同步、已读及退出通过');
 }
 if(process.versions.electron){

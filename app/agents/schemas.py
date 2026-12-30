@@ -41,6 +41,22 @@ TERMINAL_TASK_STATUSES: tuple[str, ...] = (
 )
 
 
+def agent_notification_status(payload: dict[str, Any]) -> str:
+    # The envelope can settle a previously paused snapshot. Older notifications
+    # sometimes carry the status only in the task or the durable result.
+    result = payload.get('result')
+    for source in (payload, payload.get('task'), result, result.get('task') if isinstance(result, dict) else None):
+        if isinstance(source, dict):
+            status = str(source.get('status') or source.get('taskStatus') or '').strip()
+            if status:
+                return status
+    return ''
+
+
+def pending_agent_count(summary: dict[str, Any]) -> int:
+    return sum(int(summary.get(key) or 0) for key in ("running", "queued", "waitingControl"))
+
+
 @dataclass(slots=True)
 class AgentProfile:
     workflow_uuid: str

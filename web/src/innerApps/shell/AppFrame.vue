@@ -1,6 +1,6 @@
 <script setup>
 import {computed, defineAsyncComponent, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, ref, shallowRef, watch} from 'vue';
-import {ArrowUpRight, ChevronDown, Ellipsis, Maximize, Pencil, Share2, Star, X} from '@lucide/vue';
+import {ArrowUpRight, ChevronDown, Ellipsis, Maximize, PanelTop, Pencil, Share2, Star, X} from '@lucide/vue';
 import {request} from '../api.js';
 import AppMenu from './AppMenu.vue';
 import {usePullDown} from './usePullDown.js';
@@ -8,7 +8,7 @@ import {useAppDocument} from './useAppDocument.js';
 import {useAppOperations} from './useAppOperations.js';
 
 const AppContent = defineAsyncComponent(() => import('../render/AppContent.vue'));
-const props = defineProps({app: Object, host: Object, mode: String, persistent: Boolean, pinned: Boolean, canSplit: Boolean});
+const props = defineProps({app: Object, host: Object, mode: String, persistent: Boolean, pinned: Boolean, canSplit: Boolean, separate: Boolean});
 const emit = defineEmits(['close', 'expand', 'center', 'mark', 'ask', 'remove']);
 const {app} = props;
 const {current, stages, doc, attempted, loading, error, select, state, ready, fail, writable, retry, discard} = useAppDocument(app, () => emit('remove'));
@@ -24,7 +24,9 @@ function downloadDraft(version, draft) {
 }
 const {style, mask, grip, dismiss, reset} = usePullDown(() => emit('close'));
 const inline = computed(() => props.mode === 'inline');
-const full = computed(() => props.mode === 'full');
+const standalone = computed(() => props.mode === 'window');
+const full = computed(() => props.mode === 'full' || standalone.value);
+watch(() => doc.value?.title, title => { if (standalone.value && title) document.title = title; }, {immediate: true});
 const inlinePage = computed(() => inline.value && doc.value?.view === 'html');
 const old = computed(() => doc.value && doc.value.version < app.latest);
 const source = computed(() => doc.value || attempted.value || app.inline?.display);
@@ -78,7 +80,7 @@ function measure() {
   measureFrame = requestAnimationFrame(() => {
     measureFrame = 0;
     // The extra 16px on either side belong to the page, not the toolbar.
-    if (picture.value?.clientWidth) roomy.value = picture.value.clientWidth > (inlinePage.value ? 592 : 560);
+    if (picture.value?.clientWidth) roomy.value = picture.value.clientWidth > (standalone.value ? 740 : inlinePage.value ? 592 : 560);
     if (!picture.value || !inline.value || folded.value || !current.value) return;
     // Expanding a row or focusing the filter may change both content and
     // keyboard height. Never replace an active table with its launcher.
@@ -168,9 +170,9 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport :to="mount">
-    <div v-if="full" class="ia-mask" :style="mask"></div>
-    <article class="ia-frame" :class="[mode, {folded, compact: compact && inline, sheet, fill, 'viewport-page': viewportPage, choosing: choice}]" :style="full ? style : undefined">
-      <header class="ia-bar" v-on="full ? grip : {}">
+    <div v-if="full && !standalone" class="ia-mask" :style="mask"></div>
+    <article class="ia-frame" :class="[mode, {folded, compact: compact && inline, sheet, fill, 'viewport-page': viewportPage, choosing: choice}]" :style="full && !standalone ? style : undefined">
+      <header class="ia-bar" v-on="full && !standalone ? grip : {}">
         <div class="ia-id">
           <strong :title="app.title">{{ doc?.title || app.title || '内应用' }}</strong>
           <button v-if="doc && (doc.version > 1 || old)" type="button" class="ia-meta" aria-label="历史版本" @click="menu = 'history'">
@@ -183,9 +185,10 @@ onBeforeUnmount(() => {
           <button type="button" class="ia-text" title="设置分享范围" @click="emit('center', 'share')"><Share2 :size="15"/>分享</button>
           <button type="button" class="ia-text" :aria-pressed="app.starred" :disabled="app.busy" @click="emit('mark', false)"><Star :size="15" :fill="app.starred ? 'currentColor' : 'none'"/>{{ app.starred ? '已收藏' : '收藏' }}</button>
         </template>
-        <button v-if="!full" type="button" data-maximize aria-label="最大化" title="全屏" @click="expand(true)"><Maximize :size="16"/><span v-if="roomy && !folded">全屏</span></button>
+        <button v-if="inline && separate" type="button" data-maximize aria-label="独立打开" title="在独立窗口打开" @click="expand(true)"><PanelTop :size="16"/><span v-if="roomy && !folded">独立打开</span></button>
+        <button v-else-if="!full" type="button" data-maximize aria-label="最大化" title="全屏" @click="expand(true)"><Maximize :size="16"/><span v-if="roomy && !folded">全屏</span></button>
         <button ref="more" type="button" aria-label="更多操作" title="更多操作" aria-haspopup="dialog" :aria-expanded="!!menu" @click="menu = 'menu'"><Ellipsis :size="18"/></button>
-        <button v-if="!inline" type="button" class="ia-close" :aria-label="full ? '关闭全屏' : '关闭右栏'" title="返回聊天，保留应用" @click="dismiss">
+        <button v-if="!inline && !standalone" type="button" class="ia-close" :aria-label="full ? '关闭全屏' : '关闭右栏'" title="返回聊天，保留应用" @click="dismiss">
           <X :size="17"/>关闭
         </button>
       </header>
@@ -222,7 +225,7 @@ onBeforeUnmount(() => {
                 @state="(...args) => state(stage, ...args)" @call="call(stage, $event)" @task="task(stage, $event)"/>
             </div>
           </div>
-          <button v-if="compact && inline && current" type="button" class="ia-expand" @click="expand(true)"><span>全屏打开操作<Maximize :size="15"/></span></button>
+          <button v-if="compact && inline && current" type="button" class="ia-expand" @click="expand(true)"><span>{{ separate ? '独立打开' : '全屏打开操作' }}<ArrowUpRight v-if="separate" :size="15"/><Maximize v-else :size="15"/></span></button>
         </div>
       </div>
       <div v-if="current?.warning || conflicts.length" class="ia-drafts" role="alert">
@@ -255,7 +258,7 @@ onBeforeUnmount(() => {
 .ia-frame { position: relative; container: ia / inline-size; min-width: 0; background: var(--ob-chat-panel); color: var(--ob-chat-text); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .ia-frame.inline { display: block; border-radius: 14px; border: 1px solid var(--ob-chat-line); overflow: clip; }
 .ia-frame:not(.inline), .ia-mask { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; }
-.ia-frame.full { --ia-page-size: 24; --ia-sheet-height: calc(100dvh - 160px - var(--ia-choice-height, 0px)); }
+.ia-frame.window, .ia-frame.full { --ia-page-size: 24; --ia-sheet-height: calc(100dvh - 160px - var(--ia-choice-height, 0px)); }
 .ia-frame.split { --ia-sheet-height: calc(100dvh - 290px); border-left: 1px solid var(--ob-chat-border); }
 .ia-frame.choosing { --ia-choice-height: 52px; }
 .ia-mask { background: var(--ob-mask); }
@@ -332,8 +335,8 @@ onBeforeUnmount(() => {
   .ia-frame.full { padding-top: env(safe-area-inset-top); --ia-sheet-height: calc(100dvh - 292px - var(--ia-choice-height, 0px)); }
   .ia-frame:not(.inline) .ia-main { padding: 14px 12px 20px; }
   .ia-frame.sheet:not(.inline) .ia-main { padding: 0; }
-  .full .ia-bar { position: relative; padding-top: 13px; touch-action: none; }
-  .full .ia-bar::before { content: ''; position: absolute; height: 3px; width: 36px; top: 6px; left: calc(50% - 18px); border-radius: 2px; background: var(--ob-chat-border); }
+  .ia-frame.full .ia-bar { position: relative; padding-top: 13px; touch-action: none; }
+  .ia-frame.full .ia-bar::before { content: ''; position: absolute; height: 3px; width: 36px; top: 6px; left: calc(50% - 18px); border-radius: 2px; background: var(--ob-chat-border); }
   .ia-frame button { min-width: 38px; min-height: 40px; }
   .ia-frame button.ia-meta { min-height: 23px; }
   .ia-bar .ia-id strong { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.35; }
@@ -352,6 +355,6 @@ onBeforeUnmount(() => {
 .fill .ia-stage.preparing { bottom: 0; min-height: 1px; }
 .fill .ia-main > :is(.ia-status,.ia-error,.ia-summary) { flex: none; padding: 8px 16px; }
 @media (max-height: 450px) {
-  .ia-frame.full { --ia-sheet-height: none; }
+  .ia-frame.window, .ia-frame.full { --ia-sheet-height: none; }
 }
 </style>

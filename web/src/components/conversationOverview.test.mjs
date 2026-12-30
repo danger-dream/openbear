@@ -1,3 +1,4 @@
+import {createConversationLayout} from '../conversationLayout.js';
 import test from 'node:test';
 import {useRecentConversationRows} from './conversationRecentRows.js';
 import {normalizePromptPolicy, promptPolicyFlags} from './promptPolicy.js';
@@ -16,7 +17,7 @@ const treeSource=fs.readFileSync(new URL('./ConversationTree.vue',import.meta.ur
 const strip=source=>source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import[\s\S]*?;\n/gm,'');
 function hoverHarness(){
  let time=0,serial=0;const timers=new Map();
- const env={normalizePromptPolicy,promptPolicyFlags,useRecentConversationRows,referenceCatalog:{},computed,nextTick,reactive,ref,compareTreeItems,rowId,watch(){},onMounted(){},onBeforeUnmount(){},activityReadRequests,activityLabel,activityState,isActivityWaiting,pendingConversationRows,pendingFolderCounts, folderActivityCounts,groupTreeRows,leadGroupStatus,defineProps:()=>({}),defineEmits:()=>()=>{},defineExpose(){},
+ const env={normalizePromptPolicy,promptPolicyFlags,useConversationLayout:createConversationLayout, useRecentConversationRows,referenceCatalog:{},computed,nextTick,reactive,ref,compareTreeItems,rowId,watch(){},onMounted(){},onBeforeUnmount(){},activityReadRequests,activityLabel,activityState,isActivityWaiting,pendingConversationRows,pendingFolderCounts, folderActivityCounts,groupTreeRows,leadGroupStatus,defineProps:()=>({}),defineEmits:()=>()=>{},defineExpose(){},
   // UI import seam only; keep the real hover/timer handlers and assertions.
   defineLazyView:()=>({}),
   setTimeout:(fn,ms)=>{timers.set(++serial,{fn,at:time+ms});return serial;},clearTimeout:id=>timers.delete(id),

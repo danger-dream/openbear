@@ -1,6 +1,7 @@
 """Owner-scoped work devices for ordinary Web conversations and their folders."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from dataclasses import dataclass
@@ -157,47 +158,59 @@ async def conversation_workspace(conn, owner, conversation_uuid):
     return prompt_workspace(selection.selected)
 
 
-async def tree_device_changes(host, owner, candidates, before, after, destinations, *, edited_folder='', binding=...):
+async def _tree_bindings(conn, owner, ids):
+    rows = await many(conn, '''SELECT * FROM web_work_devices WHERE owner_chat_id=?
+        AND (scope='folder' OR scope_uuid IN (SELECT value FROM json_each(?)))''', (owner, json.dumps(ids)))
+    return {(r['scope'], r['scope_uuid']): r for r in rows}
+
+
+def _tree_selection(host, bindings, cid, parent, folders):
+    chain = [(bindings.get(('conversation', cid)), '')]
+    for fid in reversed(host._tree_folder_path(parent or _TEMPORARY_PROPERTIES_ID, folders)):
+        chain.append((bindings.get(('folder', fid)), folders[fid]['workspace_dir']))
+    return _resolve(chain)
+
+
+def _identity(selection):
+    row = selection.selected
+    return (row['server_id'], row['registration'], bool(row['as_system']), row['cwd']) if row else ('', '', False, '')
+
+
+async def _device_changes(host, owner, before, after):
+    changes = {}
+    nodes = None
+    for cid, old in before.items():
+        new = after[cid]
+        previous, target = _identity(old), _identity(new)
+        if previous == target:
+            continue
+        if nodes is None:
+            nodes = await _nodes(host.db.conn, getattr(host, 'servers', None), owner)
+        changes[cid] = {'before': _effective(old, nodes), 'after': _effective(new, nodes),
+                        'identities': (previous, target)}
+    return changes
+
+
+async def tree_device_changes(host, owner, candidates, before, after, destinations, *, edited_folder='', binding=...,
+                              legacy_workspace=False):
     """Project the same selection used by freeze, without writing a proposed move."""
     ids = [r['conversation_uuid'] for r in candidates if not r['assistant'] and r['origin_kind'] in ('', 'user')]
     managed = getattr(getattr(host, 'config', None), 'managed', None)
     if not ids or getattr(managed, 'enabled', False):
         return {}, {}
-    rows = await many(host.db.conn, '''SELECT * FROM web_work_devices WHERE owner_chat_id=?
-        AND (scope='folder' OR scope_uuid IN (SELECT value FROM json_each(?)))''', (owner, json.dumps(ids)))
-    bindings = {(r['scope'], r['scope_uuid']): r for r in rows}
+    bindings = await _tree_bindings(host.db.conn, owner, ids)
+    old = {cid: _tree_selection(host, bindings, cid, destinations[cid][0], before) for cid in ids}
     key = ('folder', edited_folder)
     if binding is not ...:
-        replacement = binding._asdict() if binding else None
-    else:
-        replacement = bindings.get(key)
-        if (replacement and not replacement['server_id']
-                and before[edited_folder]['workspace_dir'] != after[edited_folder]['workspace_dir']):
-            replacement = None  # Legacy workspace-only save replaces the controller binding.
-
-    def resolve(cid, parent, folders):
-        chain = [(bindings.get(('conversation', cid)), '')]
-        for fid in reversed(host._tree_folder_path(parent or _TEMPORARY_PROPERTIES_ID, folders)):
-            entry = replacement if folders is after and fid == edited_folder else bindings.get(('folder', fid))
-            chain.append((entry, folders[fid]['workspace_dir']))
-        return _resolve(chain)
-
-    def identity(selection):
-        r = selection.selected
-        return (r['server_id'], r['registration'], r['cwd'], bool(r['as_system'])) if r else ('', '', '', False)
-
-    changes, workspaces = {}, {}
-    nodes = None
-    for cid in ids:
-        old_parent, new_parent = destinations[cid]
-        old, new = resolve(cid, old_parent, before), resolve(cid, new_parent, after)
-        workspaces[cid] = (prompt_workspace(old.selected), prompt_workspace(new.selected))
-        if identity(old) == identity(new):
-            continue
-        if nodes is None:
-            nodes = await _nodes(host.db.conn, getattr(host, 'servers', None), owner)
-        changes[cid] = {'before': _effective(old, nodes), 'after': _effective(new, nodes)}
-    return changes, workspaces
+        bindings[key] = binding._asdict() if binding else None
+    elif legacy_workspace and (saved := bindings.get(key)):
+        # Match the legacy editor's DELETE even if the separate device editor
+        # left a controller binding different from the stored workspace_dir.
+        if not saved['server_id'] and saved['cwd'] != after[edited_folder]['workspace_dir']:
+            del bindings[key]
+    new = {cid: _tree_selection(host, bindings, cid, destinations[cid][1], after) for cid in ids}
+    workspaces = {cid: (prompt_workspace(old[cid].selected), prompt_workspace(new[cid].selected)) for cid in ids}
+    return await _device_changes(host, owner, old, new), workspaces
 
 
 def summarize_changes(changes):
@@ -205,10 +218,40 @@ def summarize_changes(changes):
     count = 0
     for change in changes:
         key = json.dumps([change['before'], change['after']], sort_keys=True)
-        group = groups.setdefault(key, {**change, 'count': 0})
+        group = groups.setdefault(key, {'before': change['before'], 'after': change['after'], 'count': 0})
         group['count'] += change.get('count', 1)
         count += change.get('count', 1)
+        if 'conversation' in change:
+            group.setdefault('conversations', []).append(change['conversation'])
     return {'deviceChanges': list(groups.values()), 'deviceChangedCount': count}
+
+
+def folder_device_impact(owner, folder_id, changes, rows, *, standalone=False):
+    # A cwd change alone is safe. If any running chat will change machine,
+    # registration or execution account, bind approval to the entire device
+    # preview, including idle chats, the running subset and both paths.
+    by_id = {row['conversation_uuid']: row for row in rows}
+    affected = []
+    switches = 0
+    for cid, change in changes.items():
+        previous, target = change['identities']
+        running = by_id[cid]['running_now']
+        switches += int(running and previous[:3] != target[:3])
+        affected.append((cid, running, previous, target, change['before'].get('enrolledAtMs'),
+                         change['after'].get('enrolledAtMs')))
+    if not switches:
+        return summarize_changes(changes.values())
+
+    def with_conversation(cid):
+        row = by_id[cid]
+        chat = {'conversationUuid': cid, 'title': row['title'] or '', 'running': row['running_now']}
+        return {**changes[cid], 'conversation': chat}
+
+    # Put running conversations first, even in folders with many idle chats.
+    ordered = sorted(changes, key=lambda cid: not by_id[cid]['running_now'])
+    summary = summarize_changes(with_conversation(cid) for cid in ordered)
+    version = hashlib.sha256(json.dumps([owner, folder_id, standalone, sorted(affected)]).encode()).hexdigest()
+    return {**summary, 'runningDeviceChangeCount': switches, 'deviceChangeVersion': version}
 
 
 def _enabled(host, owner):
@@ -230,14 +273,51 @@ async def folder_settings(host, owner, folder_id, parent_id):
     selection = await _selection(conn, owner, 'folder', folder_id)
     inherited = await _selection(conn, owner, 'folder', parent_id) if parent_id else Selection(None, None)
     nodes = await _nodes(conn, service, owner)
-    return {'workDevice': {**_public(host, selection, nodes), 'inherited': _effective(inherited, nodes)}}
+    return {'workDevice': {**_public(host, selection, nodes), 'inherited': _effective(inherited, nodes),
+                           'canConfirmRunningDevice': True}}
 
 
-async def _require_folder_idle(host, owner, folder_id):
-    ids = host._tree_descendants(folder_id, await host._tree_folders(owner))
-    for row in await host._tree_conversation_rows(owner, folder_ids=ids):
-        if host._web_starting_turns.get(row['conversation_uuid']) or await host._web_conversation_has_active_runtime(row):
-            raise InstanceError('work_device_busy', 409)
+async def folder_targets(host, conn, owner, folder_id):
+    """Capture real selections inside the writer. Do not load prompts or session bodies."""
+    if getattr(getattr(getattr(host, 'config', None), 'managed', None), 'enabled', False):
+        return [], {}
+    folders = {r['folder_uuid']: r for r in await many(conn, '''SELECT folder_uuid, parent_uuid, workspace_dir
+        FROM web_conversation_folders WHERE owner_chat_id=?''', (owner,))}
+    folders[_TEMPORARY_PROPERTIES_ID] = {'parent_uuid': '', 'workspace_dir': ''}
+    ids = {''} if folder_id == _TEMPORARY_PROPERTIES_ID else host._tree_descendants(folder_id, folders)
+    rows = [r for r in await host._tree_conversation_rows(owner, folder_ids=ids)
+            if not r['assistant'] and r['origin_kind'] in ('', 'user')]
+    bindings = await _tree_bindings(conn, owner, [r['conversation_uuid'] for r in rows])
+    return rows, {r['conversation_uuid']: _tree_selection(host, bindings, r['conversation_uuid'], r['folder_uuid'], folders)
+                  for r in rows}
+
+
+def require_device_confirmation(impact, confirmed):
+    if confirmed == impact.get('deviceChangeVersion'):
+        return
+    # Older clients render the error field verbatim, ahead of message.
+    missing = confirmed is None
+    message = ('运行中的会话将从下一轮切换工作设备或账号。请重新保存并确认；旧版客户端请刷新页面或等任务结束后再保存。'
+               if missing else '受影响的会话或工作设备已变化，请重新保存并确认。')
+    raise web.HTTPConflict(text=json.dumps({'ok': False, 'error': message,
+        'code': 'work_device_confirmation_required' if missing else 'work_device_impact_changed',
+        **({'impact': impact} if missing else {})}, ensure_ascii=False), content_type='application/json')
+
+
+async def check_folder_targets(host, conn, owner, folder_id, targets, confirmed, *, standalone=False):
+    # Re-resolve the actual writes, including inheritance, temporary defaults
+    # and initial device fallbacks. A mismatch rolls back the entire save.
+    rows, before = targets
+    changes = {}
+    if before:
+        _, after = await folder_targets(host, conn, owner, folder_id)
+        changes = await _device_changes(host, owner, before, after)
+        for row in rows:
+            cid = row['conversation_uuid']
+            if cid in changes:
+                row['running_now'] = bool(host._web_starting_turns.get(cid)) or await host._web_conversation_has_active_runtime(row)
+    impact = folder_device_impact(owner, folder_id, changes, rows, standalone=standalone)
+    require_device_confirmation(impact, confirmed)
 
 
 async def freeze(host, conversation, chat_id) -> TurnDevice | None:
@@ -335,7 +415,7 @@ async def _set_override(conn, owner, scope, identity, binding):
 
 
 async def folder_binding(host, owner, folder_id, override, *, conn=None):
-    """Preview without writing. Recheck ownership, enrollment and activity in the property transaction."""
+    """Preview without writing. Recheck ownership and enrollment in the property transaction."""
     try:
         if folder_id == _TEMPORARY_PROPERTIES_ID:
             raise InstanceError('invalid_work_device_scope')
@@ -347,7 +427,6 @@ async def folder_binding(host, owner, folder_id, override, *, conn=None):
         if binding and binding.server_id and not nodes[binding.server_id][0]['online']:
             raise InstanceError('node_offline', 409)
         if conn is not None:
-            await _require_folder_idle(host, owner, folder_id)
             await _save(conn, owner, 'folder', folder_id, binding)
         return binding
     except InstanceError as exc:
@@ -403,12 +482,18 @@ def install(app, host):
             service = _authorize(host, owner)
             update = request.method == 'PUT'
             data = await host._json_body(request) if update else request.query
+            confirmed = data.pop('confirmedDeviceChange', None) if update and 'folderId' in data else None
             scope, identity = _scope(data, update)
             if update:
                 async with host.db.write_transaction(label='work-device') as conn:
                     await _selection(conn, owner, scope, identity)
                     nodes = await _nodes(conn, service, owner)
-                    await _set_override(conn, owner, scope, identity, _binding(data['override'], nodes))
+                    binding = _binding(data['override'], nodes)
+                    if scope == 'folder':
+                        targets = await folder_targets(host, conn, owner, identity)
+                    await _set_override(conn, owner, scope, identity, binding)
+                    if scope == 'folder':
+                        await check_folder_targets(host, conn, owner, identity, targets, confirmed, standalone=True)
                     selection = await _selection(conn, owner, scope, identity)
                 await host.audit('web.work_device.update', actor='web', chat_id=owner, ip=request.remote or '',
                                  detail={'scope': scope, 'id': identity, 'serverId': (data['override'] or {}).get('serverId'),
@@ -416,7 +501,10 @@ def install(app, host):
             else:
                 selection = await _selection(host.db.conn, owner, scope, identity)
                 nodes = await _nodes(host.db.conn, service, owner)
-            return web.json_response({'ok': True, **_public(host, selection, nodes)}, headers=headers)
+            public = _public(host, selection, nodes)
+            if scope == 'folder':
+                public['canConfirmRunningDevice'] = True
+            return web.json_response({'ok': True, **public}, headers=headers)
         except InstanceError as exc:
             return web.json_response({'ok': False, 'error': exc.error}, status=exc.status, headers=headers)
 

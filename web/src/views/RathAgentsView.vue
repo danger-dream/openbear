@@ -326,7 +326,7 @@ async function trial(row) {
 async function runTrial(row, value) {
   return run(async () => {
     const ret = okOrThrow(await Api.trialRathAgent(row.id, String(value || "").trim()));
-    if (active.value) ElMessage.success(`试运行已启动：${ret.taskUuid}`);
+    if (active.value) ElMessage.success(ret.item?.queue ? `排队中，${ret.item.current_status}` : `试运行已提交：${ret.taskUuid}`);
     await load();
     return ret;
   }, "");

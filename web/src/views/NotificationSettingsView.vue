@@ -150,7 +150,7 @@ async function remove(target) {
         <p class="hint">关闭 Telegram 业务通知不影响登录验证和主动对话回复。接收通知不会转移审批权限。</p>
       </template>
       <template v-else-if="tab === 'rules'">
-        <p class="hint">为每类事件选择接收目标，留空则不推送。在定时任务和触发器的编辑页可以单独指定目标。</p>
+        <p class="hint">保存后只向选中的目标推送，留空则不推送。固定渠道或单独指定了目标的任务不跟随这里的规则。</p>
         <section v-for="[group,types] in typeGroups" :key="group">
           <h2 class="obd-title">{{ group }}</h2>
           <div class="obd-group">

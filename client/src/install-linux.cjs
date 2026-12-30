@@ -13,17 +13,31 @@ image() {
 `;
 const replace = appImage + String.raw`
 verify "$file"
-stage=$(mktemp "$1/.obd.XXXXXXXX")
-cleanup() { if [ -n "$stage" ]; then rm -f "$stage"; fi; }
-cat "$file" > "$stage"
-verify "$stage"
-image "$stage" "$3"
-chmod "$2" "$stage"
+stage=$(mktemp -d "$1/.obd.XXXXXXXX")
+replacement=''
+cleanup() {
+  # Only undo this transaction, never a newer installation at the same path.
+  if [ "$ok" = false ] && [ -n "$replacement" ] && [ ! -L "$target" ] &&
+      [ "$(identity "$target")" = "$replacement" ] && [ -f "$stage/previous" ]; then
+    mv -fT "$stage/previous" "$target" || return 1
+  fi
+  rm -f "$stage/next" "$stage/previous"
+  rmdir "$stage"
+}
+cat "$file" > "$stage/next"
+verify "$stage/next"
+image "$stage/next" "$3"
+chmod "$2" "$stage/next"
 unchanged
 [ "$(size "$target")" = "$4" ]
 image "$target" "$3"
-mv -fT "$stage" "$target"
-stage=''
+ln "$target" "$stage/previous" || cp -p "$target" "$stage/previous"
+replacement=$(identity "$stage/next")
+unchanged
+mv -fT "$stage/next" "$target"
+[ "$(identity "$target")" = "$replacement" ]
+[ -x "$target" ]
+verify "$target"
 `;
 async function image(arm) {
   const {APPDIR: mount, APPIMAGE: target} = process.env;
@@ -33,7 +47,7 @@ async function image(arm) {
     physical(process.execPath).isFile());
   const st = writable(target), machine = arm ? 'b700' : '3e00';
   await probe(appImage + `
-    for tool in sha256sum mktemp mv chmod cat; do command -v "$tool" >/dev/null; done
+    for tool in sha256sum mktemp mv chmod cat ln cp rm rmdir; do command -v "$tool" >/dev/null; done
     image "$1" "$2"
   `, target, machine);
   return {suffix: arm ? 'linux-arm64.AppImage' : 'linux-x86_64.AppImage', target, st, program: replace,
@@ -78,9 +92,11 @@ LC_ALL=C
 export PATH LC_ALL
 umask 077
 [ "$(id -u)" = 0 ]
-kind=$1 arch=$2 version=$3 bytes=$4 sha=$5
+kind=$1 arch=$2 version=$3 bytes=$4 sha=$5 previous=$6
 ${ownership}
 owns "$kind" "$arch" || exit 1
+# System authorization can outlive the old installation.
+[ "$(sha256sum < '${path.join(path.dirname(installed), 'resources/factory/core.asar')}')" = "$previous  -" ]
 d=$(mktemp -d /var/tmp/obd-install.XXXXXXXX)
 package="$d/openbear-desktop.$kind"
 trap 'rm -f "$package" "$d/empty.list"; rmdir "$d"' 0
@@ -111,7 +127,8 @@ const upgrade = String.raw`
 verify "$file"
 # electron-builder/FPM version mapping, including the project's beta ordering.
 pkg_version=$(printf '%s' "$version" | sed 's/-beta\./~pre.beta./;s/-/~/')
-pkexec --disable-internal-agent /bin/sh -c "$3" obd-package "$1" "$2" "$pkg_version" "$bytes" "$sha" < "$file"
+[ "$(digest "$4")" = "$previous  -" ]
+pkexec --disable-internal-agent /bin/sh -c "$3" obd-package "$1" "$2" "$pkg_version" "$bytes" "$sha" "$previous" < "$file"
 [ "$(digest "$4")" = "$factory  -" ]
 `;
 async function identify() {

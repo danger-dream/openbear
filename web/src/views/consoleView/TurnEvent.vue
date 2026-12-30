@@ -547,6 +547,10 @@ details[open] > summary > .disclosure-icon {
 	margin-right: .35rem;
 }
 
+@media (max-width: 360px) {
+	.run-waiting-agents .run-waiting-agent { min-width: 0; }
+}
+
 .run-waiting-agent + .run-waiting-sep {
 	margin-right: 0;
 }

@@ -311,7 +311,8 @@ export function ignoredText(ignored) {
 // the best one verified within grace, or null for the relay; one verified
 // later, or by the retries that follow while the session is relayed, goes to
 // the promote that upgrade registers. report gets each route's state.
-export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff, split = false, trickle = false }, { sock, signal, receive, lost, report = () => {} }) {
+export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff, split = false, trickle = false },
+  { sock, signal, receive, lost, report = () => {}, failedHandoffs = new Map() }) {
   split = !!handoff && split;
   const addresses = Array.isArray(lan) ? lan.slice(0, 4) : [];
   const dialable = {
@@ -332,6 +333,7 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
   const timers = new Map();
   const paused = new Set();
   const failures = new Map();
+  let relayReady = false;
   let relay;
   const running = new Set();
 
@@ -406,6 +408,13 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
     }
   }
 
+  // A handoff can cost the live session. Keep its per-route delay across
+  // reconnects, doubling up to five minutes until that route delivers video.
+  function handoffFailed(via) {
+    const delay = failedHandoffs.get(via);
+    failedHandoffs.set(via, delay ? Math.min(2 * delay, 300000) : 15000);
+  }
+
   // try runs one attempt of via; what it finds goes to found.
   function tryRoute(via, background, found) {
     if (running.has(via) || signal.aborted) return;
@@ -425,10 +434,14 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
       if (signal.aborted) return;
       // The device declines WebRTC once the session is on another direct route.
       const direct = e?.message === 'skip' && routes.some(r => r !== via && state[r]?.state === 'ok');
-      const count = (failures.get(via) || 0) + 1;
-      failures.set(via, count);
-      if (via !== 'rtc' && (count > LOCAL_RETRIES.length || e?.message === 'local network denied')) paused.add(via);
-      if (!turn.length && e?.rtc?.answered && e.rtc.varies && ['timeout', 'ice'].includes(e.message)) paused.add(via);
+      if (e?.message === 'local network denied') paused.add(via);
+      else if (failedHandoffs.has(via)) handoffFailed(via);
+      else {
+        const count = (failures.get(via) || 0) + 1;
+        failures.set(via, count);
+        if (via !== 'rtc' && count > LOCAL_RETRIES.length) paused.add(via);
+        if (!turn.length && e?.rtc?.answered && e.rtc.varies && ['timeout', 'ice'].includes(e.message)) paused.add(via);
+      }
       set(via, 'failed', direct ? '没有用上，已经有更快的直连' : failureText(via, e));
       found(null, via);
     });
@@ -457,8 +470,9 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
     settled = true;
     clearTimers();
     promote(channel).then(ok => {
-      if (ok) return;
+      if (ok || signal.aborted) return;
       channel.close();
+      handoffFailed(channel.via);
       set(channel.via, 'failed', '切换没有成功');
       settled = false;
       scheduleAll();
@@ -468,13 +482,15 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
   function scheduleRoute(via, immediateDelay) {
     if (settled || !promote || !handoff || signal.aborted || running.has(via) || state[via]?.state === 'ok') return;
     if (paused.has(via) || globalThis.document?.hidden) return;
+    const cooldown = failedHandoffs.get(via);
+    if (cooldown && !relayReady) return;
     if (timers.has(via)) clearTimeout(timers.get(via));
     const count = failures.get(via) || 0;
     // A fresh relay after a path loss has not sent any offer. For repeat
     // offers on this same session only, respect the node's five-second gate.
     const retry = via === 'rtc' ? RTC_RETRIES[Math.min(count, RTC_RETRIES.length - 1)] : LOCAL_RETRIES[Math.max(0, count - 1)];
     const floor = via === 'rtc' ? Math.min(5200, 5200 - (Date.now() - lastOffer)) : 0;
-    const wait = Math.max(immediateDelay ?? retry, floor);
+    const wait = Math.max(immediateDelay ?? cooldown ?? retry, floor);
     timers.set(via, setTimeout(() => {
       timers.delete(via);
       if (!settled && promote && !signal.aborted && state[via]?.state !== 'ok') tryRoute(via, true, offer);
@@ -512,13 +528,17 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
   return {
     async start(grace, skip = new Set()) {
       if (!routes.length) return null;
+      for (const via of routes) {
+        if (failedHandoffs.has(via)) set(via, 'failed', '上次切换未完成，暂时使用其他线路');
+      }
+      const blocked = via => failedHandoffs.has(via) || skip.has(via);
       if (routes.some(via => via !== 'rtc')) permission ??= await localNetworkPermission();
       if (signal.aborted) return null;
       permission?.addEventListener('change', granted);
       globalThis.addEventListener?.('online', wake);
       globalThis.document?.addEventListener?.('visibilitychange', visible);
       connection?.addEventListener?.('change', changed);
-      if (routes.every(via => skip.has(via))) return null;
+      if (routes.every(blocked)) return null;
       const found = {};
       let deadline;
       const pick = resolve => {
@@ -539,7 +559,7 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
         };
         deadline = setTimeout(finish, grace);
         for (const via of routes) {
-          if (skip.has(via)) continue;
+          if (blocked(via)) continue;
           tryRoute(via, false, (channel, failedVia) => {
             if (done) {
               offer(channel, failedVia);
@@ -547,11 +567,18 @@ export function directPaths({ lan = [], mesh, pin, rtc, stun, turn = [], handoff
             }
             if (channel) found[via] = channel;
             // A better route still trying is worth the rest of the grace.
-            const open = routes.filter(r => !skip.has(r) && (running.has(r) || found[r]));
+            const open = routes.filter(r => !blocked(r) && (running.has(r) || found[r]));
             if (!open.length || (found[open[0]] && open[0] === routes.find(r => found[r]))) finish();
           });
         }
       });
+    },
+    handoffFailed,
+    // Start the cooldown on the first relay frame, not on policy/display.
+    relayVideo() {
+      if (relayReady) return;
+      relayReady = true;
+      for (const via of routes) if (failedHandoffs.has(via)) scheduleRoute(via);
     },
     // upgrade: the relayed session can switch now, through promote.
     upgrade(next) {

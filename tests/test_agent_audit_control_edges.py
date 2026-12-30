@@ -364,7 +364,7 @@ async def test_pause_queued_task_waiting_for_slot_does_not_cancel_it(environment
     executor = AgentExecutor(dao, tid,
         agent=AgentDefinition(workflow_uuid=workflow, agent_key='general-purpose', name='General'),
         backend=Backend(), model='fake', max_tokens=128, poll_interval_s=.01)
-    async with manager.execution_slot('occupy-only-slot'):
+    async with manager.execution_slot('occupy-only-slot', chat_id=11):
         child = manager.start(tid, 11, lambda _: executor.run())
         await manager.pause(tid)
         assert (await dao.get_task(tid)).status == 'pausing'

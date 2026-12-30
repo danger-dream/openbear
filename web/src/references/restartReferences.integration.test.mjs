@@ -22,7 +22,7 @@ function harness({draft='',confirm=async()=>{},remove=async()=>({deletedRootTurn
  let operations=[{opId:'survivor',turnUuid:'safe',runRootTurnId:'safe'}, {opId:'deleted',turnUuid:'turn',runRootTurnId:'turn'}];
  const ctx=vm.createContext({componentMounted:true,activeConversationUuid:ref('current'),isLocalConversation:ref(false),deletingTurnUuid:ref(''),running:ref(false),turns:ref([turn]),draft:ref(draft),draftEditRevision:0,lastFrameSeq:ref(1),plainText:x=>x,
   ElMessageBox:{confirm},ElMessage:{warning(){},success(){},error:x=>calls.errors.push(x)},apiError:String,
-  Api:{deleteConversationTurnSuffix:async (...args)=>{calls.deleted.push(args);return remove();}},
+  Api:{previewConversationTurnSuffix: async()=>({ok:true,turnCount:200,version:'snapshot'}),deleteConversationTurnSuffix:async (...args)=>{calls.deleted.push(args);return remove();}},
   forgetSnapshot:key=>calls.forgotten.push(key),
   closeWs:()=>calls.closed++,resetOperationStore:()=>{calls.resets++;operations=[];},loadRequestGeneration:0,overviewFilesRevision:ref(0),
   orderedOperationsList:()=>operations,replaceOperationSnapshots:next=>{operations=next;},
@@ -68,4 +68,23 @@ test('switching conversations while DELETE is pending never closes or fills the 
 });
 test('switching during history refresh never refills the newly selected conversation',async()=>{
  const pending=deferred(),h=harness({load:()=>pending.promise});try{const job=h.run();await flush();h.ctx.activeConversationUuid.value='other';pending.resolve();await job;assert.equal(h.calls.saved.length,0);}finally{h.stop();}
+});
+
+test('restart never counts a partial timeline and submits the exact preview version',async()=>{
+ const prompts=[];const h=harness({confirm:async msg=>prompts.push(msg)});
+ try{
+  await h.run();assert.match(prompts[0],/共 200 轮/);assert.match(prompts[0],/未加载/);
+  assert.deepEqual(h.calls.deleted,[['current','turn','snapshot']]);
+ }finally{h.stop();}
+});
+test('only legacy 405 falls back to an explicit all-remaining warning; stale and failed previews cannot delete',async()=>{
+ for(const status of [405,404,409,503]){
+  const prompts=[];const h=harness({confirm:async msg=>prompts.push(msg)});
+  h.ctx.Api.previewConversationTurnSuffix=async()=>{throw {response:{status}};};
+  try{
+   await h.run();
+   if(status===405){assert.match(prompts[0],/全部后续.*未加载.*旧版/);assert.deepEqual(h.calls.deleted,[['current','turn',undefined]]);}
+   else{assert.equal(prompts.length,0);assert.equal(h.calls.deleted.length,0);assert.equal(h.calls.errors.length,1);}
+  }finally{h.stop();}
+ }
 });

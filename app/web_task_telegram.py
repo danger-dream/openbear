@@ -14,22 +14,23 @@ from urllib.parse import urlparse
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 
-from app import telegram_ui
+from app import notifications, telegram_ui
+from app.agents.schemas import TERMINAL_TASK_STATUSES, agent_notification_status
 from app.config import Config, WebTaskNotificationsConfig
 from app.db.engine import DB
 from app.db.maintenance import prune_rows
 from app.html_chunking import split_html_chunks
 from app.lifecycle import wait_for_startup
 from app.logging import get_logger
-from app import notifications
 from app.telegram_ui import send_rich
 from app.web_telegram_replies import bind_message, link_keyboard, reply_keyboard
+from app.webhooks.repository import one
 from app.work_items import WorkItemsDAO
 
 log = get_logger("web_task_telegram")
 
 _TERMINAL_STATUSES = {"completed", "failed", "interrupted", "short"}
-_AGENT_TERMINAL = {"completed", "failed", "cancelled", "interrupted", "needs_openbear_control", "partial"}
+_AGENT_TERMINAL = {*TERMINAL_TASK_STATUSES, 'partial'}
 # Creation/continuation starts a task; AgentMessage only reports an existing
 # task's state while delivering guidance, not a new lifecycle transition.
 _AGENT_TASK_TOOLS = {"Agent", "AgentContinue"}
@@ -58,7 +59,14 @@ def agent_event(event: dict[str, Any]) -> dict[str, Any] | None:
     task = nested.get("task") if isinstance(nested.get("task"), dict) else {}
     tool_name = str(event.get("name") or nested.get("toolName") or "")
     task_uuid = str(task.get("taskUuid") or nested.get("taskUuid") or event.get("taskUuid") or "").strip()
-    status = str(task.get("status") or nested.get("status") or event.get("status") or "").strip()
+    # A detached completion patch copies the previous snapshot. Older compact
+    # notifications only replace top-level status; task.status may still be running.
+    if kind == 'task_notification':
+        status = agent_notification_status(event) or agent_notification_status(nested)
+    elif nested.get('completedByTaskNotification'):
+        status = agent_notification_status(nested)
+    else:
+        status = str(task.get("status") or nested.get("status") or event.get("status") or "").strip()
     if (tool_name in _AGENT_TASK_TOOLS or kind == "task_notification") and task_uuid:
         payload = {
             "taskUuid": task_uuid,
@@ -71,6 +79,19 @@ def agent_event(event: dict[str, Any]) -> dict[str, Any] | None:
             payload.update(source="collab", title=_safe_text(nested.get("summary") or payload["title"], 120))
         return payload
     return None
+
+
+async def observed_agent(conn, event):
+    agent = agent_event(event)
+    if agent and event.get('type') == 'task_notification' and agent['status'] in _AGENT_TERMINAL:
+        # The notice frame precedes the detached Agent operation's durable
+        # terminal tool_progress. Wait for that frame and its read watermark.
+        # N-1 tasks without an Agent operation still get their notification.
+        if await one(conn, '''SELECT 1 FROM web_operations WHERE conversation_uuid=? AND op_id=?
+                AND op_type='agent' AND lifecycle<>'terminal' ''',
+                (event.get('conversationUuid'), 'agent:' + agent['taskUuid'])):
+            return None
+    return agent
 
 
 def _safe_text(value: Any, limit: int = 160) -> str:
@@ -265,20 +286,27 @@ class WebTaskTelegramNotifier:
             (now,),
         )
         await self.db.conn.commit()
-        cur = await self.db.conn.execute(
-            "SELECT root_turn_uuid FROM web_tg_notification_runs WHERE status='running' ORDER BY started_at"
-        )
-        stale = [str(row["root_turn_uuid"] or "") for row in await cur.fetchall()]
-        for root_turn_uuid in stale:
-            if root_turn_uuid:
-                await self.db.conn.execute(
-                    "UPDATE web_tg_notification_outbox SET state='cancelled', updated_at=? WHERE root_turn_uuid=? AND state IN ('pending','processing')",
-                    (now, root_turn_uuid),
-                )
-                await self.db.conn.commit()
-                await self.finish(root_turn_uuid, "interrupted")
+        cur = await self.db.conn.execute('''SELECT r.root_turn_uuid,o.status,
+                json_extract(o.payload_json,'$.terminalAtMs') AS terminal_ms
+            FROM web_tg_notification_runs r LEFT JOIN web_operations o
+              ON o.conversation_uuid=r.conversation_uuid AND o.op_id='run:'||r.root_turn_uuid
+              AND o.op_type='run' AND o.lifecycle='terminal'
+            WHERE r.status='running' ORDER BY r.started_at''')
+        for row in await cur.fetchall():
+            await self.recover_run(row['root_turn_uuid'], row['status'], int(row['terminal_ms'] or 0) // 1000)
         self._worker = asyncio.create_task(self._worker_loop(), name="web-tg-notification-worker")
         self._wake.set()
+
+    async def recover_run(self, root: str, status: str | None, ended: int) -> None:
+        """Settle stale TG ownership before the journal looks for a terminal delivery."""
+        if not await one(self.db.conn, "SELECT 1 FROM web_tg_notification_runs WHERE root_turn_uuid=? AND status='running'", (root,)):
+            return
+        await self.db.conn.execute(
+            "UPDATE web_tg_notification_outbox SET state='cancelled', updated_at=? WHERE root_turn_uuid=? AND state IN ('pending','processing')",
+            (_now(), root),
+        )
+        await self.db.conn.commit()
+        await self.finish(root, status if status in ('completed', 'failed') else 'interrupted', ended_at=ended)
 
     async def prune(self, *, keep_days: int = 90) -> tuple[int, int]:
         cutoff = _now() - max(7, int(keep_days)) * 86_400
@@ -478,7 +506,7 @@ class WebTaskTelegramNotifier:
                 )
             return
         if kind in {"tool_progress", "tool_result", "task_notification"}:
-            payload = agent_event(event)
+            payload = await observed_agent(self.db.conn, event)
             if payload:
                 task_uuid, status = payload['taskUuid'], payload['status']
                 if status == "running":
@@ -493,11 +521,11 @@ class WebTaskTelegramNotifier:
         elif kind == "done":
             await self.finish(root, "completed")
 
-    async def finish(self, root_turn_uuid: str, status: str) -> None:
+    async def finish(self, root_turn_uuid: str, status: str, *, ended_at: int = 0) -> None:
         run = await self._run(root_turn_uuid)
         if not run or str(run.get("status") or "") in _TERMINAL_STATUSES:
             return
-        now = _now()
+        now = ended_at or _now()
         threshold_at = int(run.get("threshold_at") or 0)
         config = self._run_config(run)
         if not config.enabled or now < threshold_at:
@@ -559,10 +587,16 @@ class WebTaskTelegramNotifier:
 
     async def _queue_selected(self, run: dict[str, Any], event_type: str, key: str, payload: dict[str, Any]) -> None:
         cfg = self._run_config(run)
-        if event_type == 'agent_finished' and not await notifications.telegram_allowed(self.db.conn, run['owner_chat_id'], 'agent'):
-            return
         if not cfg.enabled or event_type not in cfg.events:
             return
+        if event_type == 'agent_finished':
+            if not await notifications.telegram_allowed(self.db.conn, run['owner_chat_id'], 'agent'):
+                return
+            # A follow-up run can replay the same detached completion under
+            # another root. The journal owns this business key across roots.
+            if await one(self.db.conn, 'SELECT 1 FROM notification_events WHERE owner=? AND source_key=?',
+                         (run['owner_chat_id'], 'agent:' + payload['taskUuid'])):
+                return
         now = _now()
         await self._queue_event(
             str(run.get("root_turn_uuid") or ""),
@@ -621,10 +655,13 @@ class WebTaskTelegramNotifier:
         cur = await self.db.conn.execute(
             """
             SELECT outbox.id, outbox.root_turn_uuid, outbox.event_type,
-                   outbox.payload_json, outbox.created_at, runs.started_at
+                   outbox.payload_json, outbox.created_at, runs.started_at,
+                   d.event_id, d.status='skipped' OR e.read_ms>0 OR e.resolved_ms>0 AS inactive
             FROM web_tg_notification_outbox AS outbox
             JOIN web_tg_notification_runs AS runs
               ON runs.root_turn_uuid=outbox.root_turn_uuid
+            LEFT JOIN notification_deliveries d ON d.transport='tg' AND d.transport_id=outbox.id
+            LEFT JOIN notification_events e ON e.id=d.event_id
             WHERE outbox.state='pending'
               AND outbox.deliver_after<=?
               AND outbox.created_at<runs.threshold_at
@@ -636,7 +673,6 @@ class WebTaskTelegramNotifier:
         grouped: dict[str, list[dict[str, Any]]] = {}
         for row in await cur.fetchall():
             grouped.setdefault(str(row["root_turn_uuid"] or ""), []).append(dict(row))
-        changed = False
         for rows in grouped.values():
             if len(rows) < 2:
                 continue
@@ -644,24 +680,44 @@ class WebTaskTelegramNotifier:
             events = [
                 {
                     "eventType": str(row.get("event_type") or ""),
+                    "eventId": row['event_id'],  # null for original progress, e.g. retrying
                     "payload": _json_loads(row.get("payload_json"), {}),
                     "createdAt": int(row.get("created_at") or 0),
                     "elapsedSeconds": max(0, int(row.get("created_at") or 0) - int(row.get("started_at") or 0)),
                 }
-                for row in rows
+                for row in rows if not row['inactive']
             ]
-            await self.db.conn.execute(
-                "UPDATE web_tg_notification_outbox SET event_type='threshold_summary', payload_json=?, updated_at=? WHERE id=? AND state='pending'",
-                (json.dumps({"events": events}, ensure_ascii=False, separators=(",", ":")), now, int(first["id"])),
-            )
-            placeholders = ",".join("?" for _ in rest)
-            await self.db.conn.execute(
-                f"UPDATE web_tg_notification_outbox SET state='cancelled', updated_at=? WHERE id IN ({placeholders}) AND state='pending'",
-                (now, *(int(row["id"]) for row in rest)),
-            )
-            changed = True
-        if changed:
-            await self.db.conn.commit()
+            # Keep one physical outbox row, not one member's read state. Move
+            # the receipts before cancellation so ACKs and retries cover every
+            # active member. Claim and send can race a later read on any device.
+            async with self.db.write_transaction(label='notification-tg-summary') as conn:
+                updated = await conn.execute(
+                    "UPDATE web_tg_notification_outbox SET event_type='threshold_summary', payload_json=?, updated_at=? WHERE id=? AND state='pending' AND event_type<>'threshold_summary'",
+                    (json.dumps({"events": events}, ensure_ascii=False, separators=(",", ":")), now, first['id']),
+                )
+                if not updated.rowcount:
+                    continue
+                await conn.executemany("""UPDATE notification_deliveries SET transport_id=?
+                    WHERE transport='tg' AND transport_id=? AND status='pending'""",
+                    [(first['id'], row['id']) for row in rest])
+                await conn.executemany("""UPDATE web_tg_notification_outbox SET state='cancelled', updated_at=?
+                    WHERE id=? AND state='pending'""", [(now, row['id']) for row in rest])
+
+    async def _summary_live(self, delivery: Delivery, owner: int) -> bool:
+        events = delivery.payload.get('events') or []
+        if not events or not await notifications.enabled(self.db.conn, owner, 'tg'):
+            return False
+        if 'eventId' not in events[0]:  # N-1 summary, only a single linked receipt
+            return await notifications.delivery_live(self.db.conn, owner, 'tg', 'tg', delivery.id)
+        cur = await self.db.conn.execute('''SELECT d.event_id FROM notification_deliveries d
+            JOIN notification_events e ON e.id=d.event_id WHERE d.owner=? AND d.transport='tg'
+            AND d.transport_id=? AND d.status='pending' AND e.read_ms=0 AND e.resolved_ms=0''', (owner, delivery.id))
+        active = {row['event_id'] for row in await cur.fetchall()}
+        kept = [item for item in events if not item['eventId'] or item['eventId'] in active]
+        if len(kept) < len(events) and not delivery.message_ids:
+            delivery.payload.pop('_telegramPages', None)  # rebuild any unsent retry body
+        delivery.payload['events'] = kept
+        return bool(kept)
 
     async def _claim_due(self) -> Delivery | None:
         now = _now()
@@ -717,7 +773,11 @@ class WebTaskTelegramNotifier:
             await self._mark(delivery, "failed", "owner_not_whitelisted")
             return
         direct = run['direct_reply'] and delivery.event_type in ('result', 'task_completed', 'task_failed', 'task_interrupted')
-        if not direct and not await notifications.delivery_live(self.db.conn, owner, 'tg', 'tg', delivery.id):
+        if delivery.event_type == 'threshold_summary':
+            active = await self._summary_live(delivery, owner)
+        else:
+            active = direct or await notifications.delivery_live(self.db.conn, owner, 'tg', 'tg', delivery.id)
+        if not active:
             await self._mark(delivery, 'cancelled', 'notice_inactive')
             return
         try:

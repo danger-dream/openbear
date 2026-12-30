@@ -26,7 +26,7 @@ test('reading on waits at least FOLLOW_GAP, and a reply that does not move forwa
   assert.ok(FOLLOW_GAP >= 300);
   const view = fs.readFileSync(new URL('./ServerJobs.vue', import.meta.url), 'utf8');
   assert.doesNotMatch(view, /setTimeout\(follow, [^)]*\? 0 :/);
-  assert.match(view, /const delay = followDelay\(part, current\?\.next\);\n\s*if \(data\.job\.state === 'running' \|\| delay === FOLLOW_GAP\) logTimer = setTimeout\(follow, delay\);/);
+  assert.match(view, /const delay = followDelay\(part, current\?\.next\);\n\s*followPending = data\.job\.state === 'running' \|\| delay === FOLLOW_GAP;\n\s*if \(followPending\) logTimer = setTimeout\(follow, delay\);/);
   assert.equal((view.match(/keepRecent\(/g) || []).length, 2, 'both the first tail and every append are capped');
   assert.match(view, /<p v-if="log\?\.trimmed"[^>]*>输出较多，这里只保留最近约/);
 });

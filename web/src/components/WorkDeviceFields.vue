@@ -39,7 +39,12 @@ const offline = computed(() => selected.value?.online === false);
 const picker = native().files.pickDirectory;
 const usePicker = computed(() => isCurrentDevice(selected.value, local.value) && !offline.value && !!picker);
 const browseLabel = computed(() => usePicker.value ? '选择本机目录' : '选择工作目录');
-const locked = computed(() => props.running || props.busy || props.saving || nativeOpen.value || browsing.value);
+// Only a folder with a server-side confirmation check can be edited while active.
+const canConfirmRunning = computed(() => !props.draft && !!props.scope?.folderId && props.data.canConfirmRunningDevice === true);
+const runningLock = computed(() => props.running && !canConfirmRunning.value);
+const pathBusy = computed(() => props.busy || props.saving || (runningLock.value && !props.embedded));
+const pathLocked = computed(() => pathBusy.value || nativeOpen.value || browsing.value);
+const locked = computed(() => runningLock.value || pathLocked.value);
 const override = computed(() => selectedId.value === null ? null : {
   serverId: selectedId.value, cwd: cwd.value.trim(), ...(selectedId.value && asSystem.value ? {asSystem: true} : {}),
   ...(selected.value?.enrolledAtMs ? {enrolledAtMs: selected.value.enrolledAtMs} : {}),
@@ -104,21 +109,20 @@ function closeBrowser(path) {
 }
 let disposed = false;
 async function browse() {
-  if (locked.value || offline.value || !selected.value) return;
+  if (pathLocked.value || offline.value || !selected.value) return;
   expanded.value = false;
   browseError.value = '';
   if (!usePicker.value) { browsing.value = true; return; }
   nativeOpen.value = true;
   try {
     const path = await picker();
-    if (!disposed && usePicker.value && !props.running && !props.busy && path) closeBrowser(path);
+    if (!disposed && usePicker.value && !pathBusy.value && path) closeBrowser(path);
   } catch { browseError.value = '无法打开目录选择器，请直接填写工作目录'; }
   finally { nativeOpen.value = false; }
 }
 watch([browsing, nativeOpen], () => emit('picking', browsing.value || nativeOpen.value));
-watch(() => props.running || props.busy, busy => {
-  if (busy) { expanded.value = false; browsing.value = false; }
-});
+watch(locked, value => { if (value) expanded.value = false; });
+watch(pathBusy, value => { if (value) browsing.value = false; });
 onMounted(() => { ensureFlagFont(); revealSelection(); });
 onBeforeUnmount(() => { disposed = true; });
 defineExpose({revealSelection});
@@ -155,9 +159,9 @@ defineExpose({revealSelection});
         <small>已选路径</small><code v-if="cwd.trim()">{{ cwd.trim() }}</code><span v-else>使用设备默认目录</span>
       </div>
       <div v-else class="device-field">
-        <input :id="fieldId" v-model="cwd" :title="cwd" :disabled="locked || offline || !selected" :placeholder="selected ? '留空使用设备默认目录' : inheritText"
+        <input :id="fieldId" v-model="cwd" :title="cwd" :disabled="pathLocked || offline || !selected" :placeholder="selected ? '留空使用设备默认目录' : inheritText"
                autocomplete="off" spellcheck="false" @input="changed"/>
-        <button v-if="usePicker || data.canBrowseDirectories" ref="browseButton" type="button" :disabled="locked || offline || !selected" :title="browseLabel" :aria-label="browseLabel" @click="browse">
+        <button v-if="usePicker || data.canBrowseDirectories" ref="browseButton" type="button" :disabled="pathLocked || offline || !selected" :title="browseLabel" :aria-label="browseLabel" @click="browse">
           <FolderOpen class="ob-action-icon" aria-hidden="true"/>
         </button>
       </div>
@@ -171,7 +175,8 @@ defineExpose({revealSelection});
     </label>
     <WorkDirectoryBrowser v-if="browsing" class="device-detail" :scope="scope" :server-id="selectedId" :enrolled-at-ms="selected?.enrolledAtMs" :as-system="asSystem"
                           :initial-path="cwd.trim()" @choose="closeBrowser" @close="closeBrowser()"/>
-    <p v-if="running" class="device-detail" role="status">{{ scope.folderId !== undefined && !draft ? '目录中有会话运行中，暂不能切换设备。' : '会话运行中，结束后可以切换设备。' }}</p>
+    <p v-if="running && canConfirmRunning" class="device-detail" role="status">当前任务继续使用原目录、设备和账号。新设置从下一轮生效，切换设备或账号时需确认受影响的会话。</p>
+    <p v-else-if="running" class="device-detail" role="status">{{ embedded ? '工作目录从下一轮起生效。当前任务继续使用原目录，结束后可切换设备和账号。' : '会话运行中，结束后可以切换设备。' }}</p>
     <p v-else-if="selected?.registrationChanged" class="device-detail is-offline" role="status">无法确认电脑登记，请重新关联或手动选择工作设备。</p>
     <p v-else-if="offline" class="device-detail is-offline" role="status">设备已离线，请重新连接或选择其他设备。</p>
     <p v-else-if="draft" class="device-detail">应用时会创建会话，不发送草稿。</p>

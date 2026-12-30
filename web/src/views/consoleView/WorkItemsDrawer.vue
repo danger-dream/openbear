@@ -18,7 +18,7 @@ const stack = ref([]);
 const detail = ref(null), detailLoading = ref(false), detailError = ref("");
 const expanded = reactive({}), droppedOpen = reactive({});
 const filter = ref("open"), outlineOpen = ref(false);
-const addDraft = ref(null), addInput = ref(null);
+const addDraft = ref(null), addInput = ref(null), reopening = ref(false);
 const editor = reactive({open: false, number: "", revision: 0, title: "", description: "", criteria: "", saving: false});
 const dropper = reactive({open: false, number: "", title: "", reason: "", saving: false});
 let detailGeneration = 0, editGeneration = 0;
@@ -77,7 +77,7 @@ watch(() => store?.state.revision, () => {
 
 async function loadDetail() {
 	const number = currentNumber.value;
-	if (!number || !usable.value) { detail.value = null; return; }
+	if (!drawerOpen.value || !number || !usable.value) { detail.value = null; return; }
 	const current = ++detailGeneration;
 	detailLoading.value = !detail.value || detail.value.number !== number;
 	detailError.value = "";
@@ -94,16 +94,26 @@ async function loadDetail() {
 	}
 }
 
-function open(number = "") {
+function open(number = "", {action, conversationUuid, item} = {}) {
 	if (!usable.value) return;
-	drawerOpen.value = true;
-	void store?.refresh();
+	if (action && (conversationUuid !== props.conversationUuid || !store?.find(number))) return;
 	stack.value = number ? [...ancestorsOf(number), number] : [];
 	detail.value = null;
+	// The overview shares these dialogs and their revision / conversation guards.
+	// Only the inline child form needs the full drawer behind it.
+	if (action === "edit" && item?.number === number && item.revision) {
+		detail.value = item;
+		return openEditor();
+	}
+	if (action === "drop" && !closed.value) return openDropper();
+	if (action === "reopen" && closed.value) return reopen();
+	drawerOpen.value = true;
+	void store?.refresh();
 	if (number) {
 		for (const ancestor of ancestorsOf(number)) expanded[ancestor] = true;
 		void loadDetail();
-	} else detail.value = null;
+		if (action === "add" && !closed.value && number.split(".").length < 3) openAdd();
+	}
 }
 function ancestorsOf(number) {
 	const parts = String(number).split("."), out = [];
@@ -136,6 +146,7 @@ watch(() => [props.conversationUuid, currentNumber.value], () => {
 	addDraft.value = null;
 	editor.open = false; editor.saving = false;
 	dropper.open = false; dropper.saving = false;
+	reopening.value = false;
 }, {flush: 'sync'});
 defineExpose({open});
 
@@ -152,6 +163,10 @@ const closed = computed(() => node.value ? isClosed(node.value.status) || ["done
 function openAdd() {
 	addDraft.value = {conversationUuid: props.conversationUuid, number: node.value.number, title: "", saving: false};
 	void nextTick(() => addInput.value?.focus());
+}
+function focusChildForm() {
+	// Element Plus first focuses its sentinel on the next tick when opening from the overview.
+	if (addDraft.value) requestAnimationFrame(() => { if (drawerOpen.value) addInput.value?.focus(); });
 }
 async function saveAdd() {
 	const draft = addDraft.value;
@@ -206,11 +221,16 @@ async function saveDropper() {
 	finally { if (generation === editGeneration) dropper.saving = false; }
 }
 async function reopen() {
+	if (reopening.value) return;
+	const generation = editGeneration;
+	reopening.value = true;
 	try {
 		await Api.reopenWorkItem(props.conversationUuid, node.value.number, {});
+		if (generation !== editGeneration) return;
 		done("已重新打开");
 		void loadDetail();
-	} catch (error) { failure(error, "没能重新打开"); }
+	} catch (error) { if (generation === editGeneration) failure(error, "没能重新打开"); }
+	finally { if (generation === editGeneration) reopening.value = false; }
 }
 async function remove() {
 	try {
@@ -282,7 +302,7 @@ function show(value) {
 
 	<el-drawer v-model="drawerOpen" :direction="phone ? 'btt' : 'rtl'" :size="phone ? 'calc(var(--mobile-viewport-height, 100dvh) - max(56px, env(safe-area-inset-top, 0px) + 40px))' : 'min(42rem, 100vw)'"
 	           :class="['work-items-drawer', phone ? 'mobile-viewport-sheet' : 'mobile-viewport-drawer', {'is-dragging': sheetDragging}]" :style="sheetStyle"
-	           modal-class="work-items-overlay" append-to-body :with-header="false" :destroy-on-close="false" aria-labelledby="work-items-title" @closed="sheetClosed">
+	           modal-class="work-items-overlay" append-to-body :with-header="false" :destroy-on-close="false" aria-labelledby="work-items-title" @open-auto-focus="focusChildForm" @closed="sheetClosed">
 		<header class="wi-head" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="dragCancel">
 			<i v-if="phone" class="wi-grip" aria-hidden="true"></i>
 			<div><h2 id="work-items-title">任务</h2><p>本会话的任务：讨论经过、你的决定和执行情况。</p></div>
@@ -364,7 +384,7 @@ function show(value) {
 					<button v-if="!closed && node.number.split('.').length < 3" type="button" class="wi-btn" @click="openAdd"><Plus :stroke-width="1.8"/>加子项</button>
 					<button type="button" class="wi-btn" :disabled="!detail" @click="openEditor"><Pencil :stroke-width="1.8"/>编辑</button>
 					<button v-if="!closed" type="button" class="wi-btn" @click="openDropper"><Ban :stroke-width="1.8"/>标为不做</button>
-					<button v-else type="button" class="wi-btn" @click="reopen"><RotateCcw :stroke-width="1.8"/>重新打开</button>
+					<button v-else type="button" class="wi-btn" :disabled="reopening" @click="reopen"><RotateCcw :stroke-width="1.8"/>重新打开</button>
 				</div>
 				<div v-if="node.status === 'ask' && node.statusReason" class="wi-qbox"><div class="wi-qh"><WorkItemStatusIcon status="ask"/>要你定</div><p>{{ node.statusReason }}</p><small>在对话里回复就行；也可以直接把这一项标为不做。</small></div>
 				<div v-else-if="node.status === 'blocked' && node.statusReason" class="wi-qbox is-blocked"><div class="wi-qh"><WorkItemStatusIcon status="blocked"/>受阻</div><p>{{ node.statusReason }}</p></div>

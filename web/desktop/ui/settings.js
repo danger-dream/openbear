@@ -4,8 +4,8 @@ const command=name=>document.querySelector(`[data-command="${name}"]`);
 const root=document.documentElement;
 const mac=settings.platform==='darwin',windows=settings.platform==='win32';
 const scheme=matchMedia('(prefers-color-scheme: dark)');
-let state,recording,feedbackTimer,navigation,preferences,workspaceUI;
-const preferenceInputs=document.querySelectorAll('main input,main select:not(#updateOrigin)');
+let state,recording,feedbackTimer,navigation,preferences,workspaceUI,syncUI;
+const preferenceInputs=document.querySelectorAll('main input:not(#syncEnabled),main select:not(#updateOrigin,#syncWhich)');
 
 function frame(){
   root.classList.add(mac?'obd-mac':windows?'obd-win':'obd-linux');
@@ -74,17 +74,19 @@ function renderUpdate(data){
   $('auto').disabled=!data.runtime;
   $('version').textContent=`版本 ${data.version} · ${data.runtime?'基础环境 '+data.runtime:'源码运行'}`;
   const label=!data.runtime?'源码运行，不提供自动更新':data.paused?'已暂停下载':labels[data.state]||'更新状态未知';
-  const installer=data.state==='runtime'&&!data.canInstall&&!data.installerUrl?'请手动获取适用于本机的安装包。':'';
+  const full=data.state==='runtime',missing=full&&!data.canInstall&&!data.installerUrl;
   const target=data.state==='downloading'&&data.target?`版本 ${data.target}`:'';
-  const message=!data.runtime?'':data.message||target||installer||(data.state==='offline'?'连接主控后可检查更新':'');
+  let message=!data.runtime?'':data.message||target||(data.state==='offline'?'连接主控后可检查更新':'');
+  if(missing)message=(data.target?`版本 ${data.target} · `:'')+(message||'请手动获取适用于本机的安装包。');
+  if(full&&data.changesTrust)message=[message,'安装公开版后将无法开启开发通道。'].filter(Boolean).join(' ');
   const readyPackage=data.pending&&data.packageUpdate;
-  $('autoHint').textContent=readyPackage?'后台下载更新，重启后生效。':'后台下载更新，重启后生效。支持的整包在退出时安装。';
+  $('autoHint').textContent=data.packageConfirm?'此版本仅自动下载核心，安装包需单独确认。':'优先更新核心。需要完整安装包时自动下载，退出时安装。';
   // Keep byte ticks out of the live status announcement.
   if($('state').textContent!==label)$('state').textContent=label;
   if($('message').textContent!==message)$('message').textContent=message;
   $('state').classList.toggle('warning',['mismatch','withdrawn'].includes(data.state));
   $('state').classList.toggle('error',data.state==='error');
-  $('message').classList.toggle('warning',data.state==='runtime'&&!!data.message);
+  $('message').classList.toggle('warning',full&&!!message);
   renderProgress(data);
   const checking=command('check');
   checking.textContent=data.state==='downloading'&&!data.verifying?(data.paused?'继续下载':'暂停下载'):'检查更新';
@@ -94,23 +96,26 @@ function renderUpdate(data){
   command('rollback').onclick=()=>send('rollback',data.previous);
   command('rollback').disabled=busy||!data.previous||!!data.pending;
   $('dev').disabled=!data.canDev||busy;
-  $('devHint').textContent=data.canDev?'接收这台电脑信任的开发版本':'本机未配置信任的开发密钥';
+  $('devHint').textContent=data.canDev?'同时接收可信开发版和允许的公开版，优先选择较新版本。':'此安装包仅支持公开版。';
   if($('notes').textContent!==(data.notes||''))$('notes').textContent=data.notes||'';
   $('notes').parentElement.hidden=!data.notes;
   let action;
   if(data.pending)action=['restart',data.packageUpdate?'更新并重启':'重启客户端'];
   else if(data.state==='runtime'){
-    if(data.canInstall)action=['download','下载更新'];
+    if(data.canInstall)action=['download','下载完整安装包'];
     else if(data.installerUrl)action=['installer','获取安装包'];
   }else if(['available','mismatch'].includes(data.state)&&data.target)action=['download','下载更新'];
   $('next').hidden=!action;
   if(action){
     const version=data.pending||data.target;
     const prefix=data.pending&&!readyPackage?'下次启动生效 · ':'版本 ';
-    $('target').textContent=version?prefix+version:'客户端安装包';
+    const size=full&&data.packageBytes?` · ${(data.packageBytes/1048576).toFixed(1)} MB`:'';
+    $('target').textContent=version?prefix+version+size:'客户端安装包';
+    $('cancelUpdate').hidden=!data.pending||!data.canCancel;
+    $('cancelUpdate').onclick=()=>send('cancel',data.pendingId);
     $('updateAction').textContent=action[1];
     $('updateAction').disabled=busy;
-    $('updateAction').onclick=()=>send(action[0],data.pending||undefined);
+    $('updateAction').onclick=()=>send(action[0],data.pending||data.packageId||undefined);
   }
 }
 function renderKeys(){
@@ -129,7 +134,7 @@ function renderKeys(){
   $('keyWarning').hidden=!state.keyWarning;
 }
 function setupChoices(rules){
-  for(const el of document.querySelectorAll('main select:not(#display,#updateOrigin)')){
+  for(const el of document.querySelectorAll('main select:not(#display,#updateOrigin,#syncWhich)')){
     el.replaceChildren(...rules.options[el.id].map(([value,label,macLabel])=>{
       const suffix=el.id==='duration'&&value===rules.defaults.duration?'（默认）':'';
       return new Option((mac&&macLabel||label)+suffix,value);
@@ -149,13 +154,24 @@ function render(data){
     if(el.type==='checkbox')el.checked=data[el.id]??data.update[el.id];
     else el.value=data[el.id];
   }
+  const ui=data.surface;
+  const kind=ui?.builtin?'内置版':ui?.development?'开发版':'公开版';
+  $('surfaceStatus').textContent=ui?[`公共界面：${kind}`,ui.changed&&'请重开设置',
+    ui.frameChanged&&'请刷新工作区'].filter(Boolean).join(' · '):'';
   $('startHint').hidden=data.canStart&&!data.startHint;
   $('startHint').textContent=data.startHint||'安装客户端后可用';
   $('start').disabled=!data.canStart;
   $('background').disabled=!data.canStart||!data.start;
   for(const id of ['completed','failed','waiting'])$(id).disabled=!data.notices;
+  $('targetedNoticeHint').hidden=!data.targetedNotices;
   $('screen').dataset.corner=data.position;
   workspaceUI?.render(data.workspaces);
+  syncUI?.render(data.sync);
+  const sync=data.sync;
+  $('appearanceSync').hidden=!sync;
+  $('appearanceHint').textContent=!sync?'聊天和设置窗口使用同一主题。':
+    !sync.source?`外观同步由「${sync.sourceName}」管理。`:
+    sync.enabled&&sync.groups.appearance?'外观会与勾选此项的其他设备双向同步。':'外观只影响这台电脑。';
   renderUpdate(data.update);renderKeys();navigation.update(data);
 }
 async function send(name,value,onError=message=>feedback(message,true)){
@@ -198,7 +214,10 @@ settings.load().then(data=>{
   preferences=data.preferences;
   setupChoices(preferences);
   // A signed UI may arrive before the core that implements workspace actions.
-  const catalog=data.workspaces?data.catalog:{...data.catalog,local:data.catalog.local.filter(item=>!['workspaces','cache'].includes(item.id))};
+  const catalog={...data.catalog,local:data.catalog.local.filter(item=>
+    (data.workspaces||!['workspaces','cache'].includes(item.id))&&(data.sync||item.id!=='sync'))};
+  if(data.sync)syncUI=settingsSync(send);
+  $('appearanceSync').onclick=()=>navigation.open({section:'sync'});
   navigation=settingsNavigation(settings,stopRecording,()=>!!recording,catalog,(section,remote)=>workspaceUI?.select(section,remote));
   if(data.workspaces)workspaceUI=settingsWorkspaces(send,bytes,()=>navigation.open({section:catalog.updateSection}));
   settings.onChange(render);

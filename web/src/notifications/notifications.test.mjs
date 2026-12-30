@@ -16,7 +16,7 @@ test('read and pending are independent, a stale refresh cannot undo a newer read
   const api = {notifications:() => slow, readNotifications:async body => calls.push(body)};
   const feed = createInbox(api, rows => reconciled.push(rows));
   const old = feed.refresh();
-  api.notifications = async () => ({items:[pending], unread:0});
+  api.notifications = async () => ({items:[pending], unread:0, readThrough:'prompt'});
   await feed.read({id:'prompt'});
   finish({items:[{...pending,read:false}], unread:1});
   await old;
@@ -25,11 +25,81 @@ test('read and pending are independent, a stale refresh cannot undo a newer read
   assert.equal(matchesFilter(feed.items.value[0], 'read'), true);
   assert.equal(matchesFilter(feed.items.value[0], 'unread'), false);
   assert.deepEqual(reconciled, [[pending]]);
+  api.notifications = async () => ({items:[pending, {id:'previous'}], unread:1, readThrough:'prompt'});
+  await feed.refresh();
+  feed.begin();
   api.notifications = async () => ({items:[resolved], unread:0});
   await feed.read();
   assert.equal(feed.pending.value, 0);
-  assert.deepEqual(calls, [{id:'prompt'}, {all:true}]);
+  assert.deepEqual(calls, [{id:'prompt'}, {all:true, through:'prompt'}]);
   feed.dispose();
+});
+
+test('read-all stays at opening through polls, individual reads and reopen (including N-1)', async () => {
+  for (const modern of [true, false]) {
+    const writes = [], list = [{id:'old'}, {...pending,read:false}, {id:'older'}, {id:'seen',read:true}];
+    const feed = createInbox({notifications:async () => ({items:structuredClone(list),unread:list.filter(r=>!r.read).length,
+      readThrough:modern?list[0].id:undefined}), readNotifications:async data => {
+      writes.push(data);
+      const rows = data.all ? list.slice(list.findIndex(r=>r.id===data.through)) : list.filter(r=>r.id===data.id);
+      for (const row of rows) if (!row.pending) row.read = true;
+    }}, () => {});
+    await feed.refresh();
+    feed.begin();
+    list.unshift({id:'new'});
+    await feed.refresh();
+    await feed.read({id:'older'});
+    await feed.refresh(true);
+    await feed.read();
+    assert.deepEqual(writes, [{id:'older'}, modern ? {all:true,through:'old'} : {id:'old'}]);
+    assert.deepEqual(list.filter(r=>!r.read).map(r=>r.id), ['new','prompt']);
+    assert.equal(feed.canMarkAll.value, false);
+    feed.begin();
+    assert.equal(feed.canMarkAll.value, true);
+    await feed.read();
+    assert.deepEqual(writes.at(-1), modern ? {all:true,through:'new'} : {id:'new'});
+    assert.deepEqual(list.filter(r=>!r.read).map(r=>r.id), ['prompt']);
+    feed.dispose();
+  }
+});
+
+test('a bounded read still covers older unread rows below the opening page', async () => {
+  const writes = [];
+  let list = [{id:'start'}];
+  const feed = createInbox({notifications:async () => ({items:list,unread:2,readThrough:list[0].id}),
+    readNotifications:async data => writes.push(data)}, () => {});
+  await feed.refresh();
+  feed.begin();
+  list = [{id:'new'}, {id:'start',read:true}, {id:'backlog'}];
+  await feed.refresh();
+  await feed.read();
+  assert.deepEqual(writes, [{all:true,through:'start'}]);
+  feed.dispose();
+});
+
+test('opening before first successful load pins it once, even for an empty inbox', async () => {
+  for (const first of [[], [{id:'original'}]]) {
+    let list, fail = true;
+    const writes = [];
+    const feed = createInbox({notifications:async () => {
+      if (!list) throw Error('offline');
+      return {items:list,unread:list.length,readThrough:list[0]?.id||''};
+    }, readNotifications:async data => {
+      if (fail) throw Error('retry');
+      writes.push(data);
+    }}, () => {});
+    feed.begin();
+    await feed.refresh();
+    list = first;
+    await feed.refresh();
+    list = [{id:'later'}, ...list];
+    await feed.refresh();
+    if (first.length) await assert.rejects(feed.read(), /retry/);
+    fail = false;
+    await feed.read();
+    assert.deepEqual(writes, first.length ? [{all:true,through:'original'}] : []);
+    feed.dispose();
+  }
 });
 
 test('retraction uses journal IDs and the active login, not device-only notify or a shared conversation', async () => {

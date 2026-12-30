@@ -8,7 +8,7 @@ import OverviewNotes from './OverviewNotes.vue';
 import OverviewFiles from './OverviewFiles.vue';
 
 const props = defineProps({conversationUuid: String, turns: Array, running: Boolean, visible: Boolean, floating: Boolean, folded: Array});
-const emit = defineEmits(['close', 'update:folded', 'manage-memory', 'edit-memory', 'manage-notes', 'manage-files', 'locate-note', 'locate-file', 'locate-task', 'insert-text', 'reply', 'opening']);
+const emit = defineEmits(['close', 'update:folded', 'manage-memory', 'edit-memory', 'delete-memory', 'manage-notes', 'manage-files', 'locate-note', 'locate-file', 'locate-task', 'insert-text', 'reply', 'opening']);
 const groups = computed(() => ['tasks', 'memory', ...(notesSettings.enabled ? ['notes'] : []), 'files']);
 const expanded = name => !props.folded.includes(name);
 const allClosed = computed(() => !groups.value.some(expanded));
@@ -63,7 +63,7 @@ watch(() => props.floating, active => {
 			</div>
 			<div v-show="!detail || detail === 'memory'">
 				<OverviewMemory ref="memory" :expanded="expanded('memory')" :visible="visible" :conversation-uuid="conversationUuid" @toggle="toggle('memory')"
-				                @detail="showDetail('memory', $event)" @manage="emit('manage-memory')" @edit="emit('edit-memory', $event)"/>
+				                @detail="showDetail('memory', $event)" @manage="emit('manage-memory')" @edit="emit('edit-memory', $event)" @delete="emit('delete-memory', $event)"/>
 			</div>
 			<div v-if="notesSettings.enabled" v-show="!detail || detail === 'notes'">
 				<OverviewNotes ref="notes" :expanded="expanded('notes')" :visible="visible" :conversation-uuid="conversationUuid" @toggle="toggle('notes')"

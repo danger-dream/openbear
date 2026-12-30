@@ -14,6 +14,7 @@ for (const bad of ['file:///chat',origin+'.invalid/',origin+'/api/secrets','java
 assert.ok(!normalize({conversationUuid:'../',version:1,kind:'completed'}));
 assert.equal(normalize({conversationUuid:'a',version:1,kind:'completed'}).key,'a:result:1');
 async function check(){
+  await require('./preference-sync.cjs')();
   const previous=await openAccount({origin,chatId:123},{});
   assert.equal(accountPartition(previous,origin),partitionFor(origin));
   const profile=previous[partitionFor(origin)];

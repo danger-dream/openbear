@@ -205,3 +205,29 @@ func TestBuiltinDesktopDuringLegacySession(t *testing.T) {
 		t.Fatal(got, calls)
 	}
 }
+
+func TestInputReservationDoesNotBlockIdleShares(t *testing.T) {
+	m := &desktopManager{host: transport.NewHost(transport.ServeOptions{}), connections: 1}
+	for _, test := range []struct {
+		legacy      bool
+		connections int
+		checkState  bool
+	}{{false, 1, false}, {true, 1, true}, {true, 0, false}} {
+		m.legacy, m.connections = test.legacy, test.connections
+		release, check, err := m.waitInput(t.Context(), false, nil)
+		if err != nil || release == nil || check != test.checkState {
+			t.Fatal(test, check, err)
+		}
+		release()
+	}
+	tries := 0
+	err := obdWaitIdle(t.Context(), func() (bool, error) { tries++; return tries > 2, nil })
+	if err != nil || tries != 3 {
+		t.Fatal("did not wait out legacy drag", tries, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if obdWaitIdle(ctx, func() (bool, error) { return true, nil }) == nil {
+		t.Fatal("late action after cancellation")
+	}
+}

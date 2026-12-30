@@ -1,6 +1,7 @@
 # ruff: noqa: F401,F403,F405
 from __future__ import annotations
 
+from app.agents.schemas import agent_notification_status
 from app.conversation_titles import (
     DEFAULT_NAMING_PROMPT,
     clean_generated_title,
@@ -2131,7 +2132,7 @@ class WebAdminConversationsMixin:
                 stored_payload = {}
             kind = str(row["kind"] or stored_payload.get("kind") or "")
             notification_status = str(
-                row["task_status"] or stored_payload.get("status") or stored_payload.get("taskStatus") or ""
+                row["task_status"] or agent_notification_status(stored_payload)
             )
             task_uuid = str(row["task_uuid"] or stored_payload.get("taskUuid") or "")
             task_status = str(row["rath_task_status"] or "")
@@ -2236,7 +2237,9 @@ class WebAdminConversationsMixin:
         identity.
         """
         data = dict(payload or {})
-        status = str(data.get("status") or data.get("taskStatus") or "").strip()
+        status = agent_notification_status(data)
+        if status:
+            data['status'] = status
         try:
             actual_output_tokens = max(0, int(stored["task_last_output_tokens"] or 0))
         except (KeyError, TypeError, ValueError, IndexError):
@@ -2496,13 +2499,6 @@ class WebAdminConversationsMixin:
                     patch["resultText"] = json.dumps(result_data, ensure_ascii=False, indent=2, default=str)
         return patch
 
-    @staticmethod
-    def _terminal_status_from_agent_notification(payload: dict[str, Any]) -> str:
-        status = str(payload.get("status") or "").strip()
-        if status in {"completed", "failed", "cancelled", "interrupted", "needs_openbear_control"}:
-            return status
-        return status or "completed"
-
     async def _publish_agent_notification_completion(self, live: _WebLiveStream, payload: dict[str, Any]) -> None:
         task_uuids = self._agent_task_uuids_from_payload(payload)
         if not task_uuids:
@@ -2516,7 +2512,7 @@ class WebAdminConversationsMixin:
             (live.conversation_uuid,),
         )
         rows = await cur.fetchall()
-        status = self._terminal_status_from_agent_notification(payload)
+        status = self._task_notification_status(payload)
         for row in rows:
             old_payload = operation_json_loads_dict(str(row["payload_json"] or "{}"))
             if old_payload.get("merged") is True:
@@ -2566,7 +2562,7 @@ class WebAdminConversationsMixin:
 
     @staticmethod
     def _task_notification_status(payload: dict[str, Any]) -> str:
-        return str((payload or {}).get("status") or "completed").strip() or "completed"
+        return agent_notification_status(payload or {}) or "completed"
 
     @staticmethod
     def _is_waiting_control_notification(payload: dict[str, Any]) -> bool:
@@ -2620,7 +2616,7 @@ class WebAdminConversationsMixin:
         if not isinstance(payload, dict):
             return {}
         kind = str(payload.get("kind") or "task-notification")
-        status = str(payload.get("status") or "")
+        status = agent_notification_status(payload)
         item: dict[str, Any] = {
             "kind": kind,
             "status": status,
@@ -2739,7 +2735,8 @@ class WebAdminConversationsMixin:
                 task_uuids.append(task_uuid)
             status = WebAdminConversationsMixin._task_notification_status(item)
             statuses.append(status)
-            summary = str(item.get("summary") or (f"{tool_name or '后台工具'} 任务完成" if kind == "tool-notification" else "Agent task completed")).strip()
+            fallback = f"{tool_name or '后台工具'} 任务完成" if kind == "tool-notification" else f"Agent {_task_status_label(status)}"
+            summary = str(item.get("summary") or fallback).strip()
             label = f"{idx}. {summary}"
             if task_uuid:
                 label += f"（{task_uuid[:8]}）"
@@ -2919,7 +2916,9 @@ class WebAdminConversationsMixin:
                                 kind = str(batch_payload.get("kind") or "task-notification").strip()
                                 tool_name = str(batch_payload.get("toolName") or "").strip()
                                 default_summary = f"{tool_name or '后台工具'} 任务完成" if kind == "tool-notification" else "Agent task completed"
-                                status = str(batch_payload.get("status") or "").strip()
+                                status = agent_notification_status(batch_payload)
+                                if status == 'needs_openbear_control':
+                                    default_summary = 'Agent 等待 OpenBear 裁决'
                                 if str(batch_payload.get("batched") or ""):
                                     default_summary = self._batch_task_notification_summary(
                                         [self._task_notification_status(item) for item in filtered],

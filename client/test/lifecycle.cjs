@@ -21,8 +21,9 @@ globalShortcut.register=key=>{shortcuts.add(key);return true};globalShortcut.unr
 app.relaunch=()=>restarts++;
 app.on('will-quit',event=>{event.preventDefault();exits++});
 const tray=label=>menu.items.find(item=>item.label.startsWith(label)).click();
-let confirm=false,erase=false,identityCalls=0;
-dialog.showMessageBox=async(_,options)=>{
+let confirm=false,erase=false,identityCalls=0,failPage=false;
+dialog.showMessageBox=async(...args)=>{
+  const options=args.at(-1);
   dialogs.push(options);
   return {response:/退出当前登录|解除本客户端/.test(options.message)||confirm||scenario==='device-accept'?1:0,checkboxChecked:erase};
 };
@@ -36,6 +37,7 @@ const server=http.createServer((req,res)=>{
   const route=new URL(req.url,'http://localhost').pathname;
   const json=(obj,code=200)=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(obj))};
   const loginId=Number(/openbear_web_session=(\d+)/.exec(req.headers.cookie||'')?.[1]);
+  if(failPage&&route==='/')return req.socket.destroy();
   if(route==='/api/auth/mode')return json({ok:true,mode:'controller'});
   if(route==='/api/auth/session')return loginId?json({ok:true,mode:'controller',chatId:loginId}):json({ok:false},401);
   if(route==='/api/auth/logout'){logouts++;return logouts===1?json({ok:false},503):json({ok:true})} // Deliberately do not expire cookies on the server.
@@ -52,7 +54,7 @@ const server=http.createServer((req,res)=>{
   }
   if(route==='/api/servers/pc'){
     checks++;
-    if(scenario==='device-lost')return json({ok:false,error:'server_not_found'},404);
+    if(['device-lost','device-background'].includes(scenario))return json({ok:false,error:'server_not_found'},404);
     if(['device-down','device-accept'].includes(scenario)||checks===1&&scenario==='device')return json({ok:false},503);
     return json({ok:true,item:{name:device.name,node:{enrolledAtMs:23}}});
   }
@@ -124,11 +126,23 @@ async function checkLinks(main){
   await js(main,`link.onclick=null;link.focus()`);
   for(const type of ['keyDown','keyUp'])main.webContents.sendInputEvent({type,keyCode:'Enter'});
   await until(()=>opened.length===2);
+  confirm=true;
+  const http='http://example.org/help',query=plain+'?from=site';
+  await tap(http);await tap(query);confirm=false;
+  assert.deepEqual(prompts().slice(-2).map(p=>p.detail),[http,query]);
   await js(main,`history.pushState({},'', '/api/private')`);
-  await tap(plain);assert.equal(prompts().length,6);assert.deepEqual(opened,[plain,plain]);
+  await tap(plain);assert.equal(prompts().length,8);assert.deepEqual(opened,[plain,plain,http,query]);
 }
 const dirty=`window.onbeforeunload=event=>{event.preventDefault();event.returnValue=''};void 0`;
 async function checkQuit(main){
+  const updates=require('../src/updates.cjs'),snapshot=updates.snapshot;
+  updates.snapshot=()=>({...snapshot(),state:'downloading',pending:'',paused:true});
+  const count=dialogs.length;
+  app.quit();await until(()=>dialogs.length>count);
+  assert.match(dialogs.at(-1).detail,/中断更新下载/);
+  assert.equal(dialogs.at(-1).defaultId,0);assert.equal(dialogs.at(-1).cancelId,0);
+  assert.equal(exits,0);assert.equal(detachments,0);
+  updates.snapshot=snapshot;
   const target=path.join(root,'stub.txt');
   let download;
   main.webContents.session.once('will-download',(_,item)=>{
@@ -155,7 +169,6 @@ async function checkQuit(main){
   tray('退出登录');await wait(450);
   assert.match(dialogs.find(d=>d.message==='退出当前登录？').detail,/中断文件传输/);
   assert.ok(!main.isDestroyed()&&!settings.isDestroyed());assert.equal(logouts,0);assert.equal(detachments,0);
-  const updates=require('../src/updates.cjs');
   await updates.action('restart');await wait(450);
   assert.equal(restarts,0);assert.equal(exits,0);assert.equal(detachments,0);
   assert.equal(download,'started');finishDownload();await until(()=>download==='completed');
@@ -185,6 +198,42 @@ async function drafts(win,write=false){
     const attachment=await new Promise(resolve=>get.onsuccess=()=>resolve(get.result));db.close();
     return [JSON.parse(localStorage.getItem(key)),attachment?await attachment.text():null];
   })()`);
+}
+async function checkExpired(main){
+  await js(main,`const draft=document.createElement('textarea');draft.value='未提交';document.body.append(draft);
+    window.onbeforeunload=e=>e.preventDefault();
+    window.addEventListener('openbear:session-ended',()=>document.body.replaceChildren());
+    window.dispatchEvent(new Event('openbear:session-ended'))`);
+  const auth=await until(()=>windowAt('login.html'));
+  const locked=()=>js(main,`!!document.querySelector('dialog.session-boundary:modal')&&draft.isConnected`);
+  assert.ok(await locked());
+  assert.equal(await js(main,`fetch('/api/auth/session').then(r=>r.status,()=>0)`),0);
+  auth.close();await until(()=>auth.isDestroyed());
+  await press(main,'dialog.session-boundary button');
+  active=2;const other=await login();
+  await until(()=>dialogs.some(d=>d.message.includes('未保存')));
+  assert.ok(await locked(),'a different account cannot see or silently replace this editor');
+  await until(()=>js(other,`!document.querySelector('.main').disabled`));
+  active=1;await login();await until(()=>other.isDestroyed());
+  assert.equal(await locked(),false);
+  assert.equal(await js(main,`draft.value`),'未提交');
+  assert.equal(await js(main,`fetch('/api/auth/session').then(r=>r.status)`),200);
+  assert.equal(starts,2);assert.equal(logouts,0);
+}
+async function checkReload(main){
+  failPage=true;
+  await js(main,'location.reload()').catch(()=>{});
+  await until(()=>dialogs.some(d=>d.message.includes('加载失败')));
+  assert.ok(!main.isVisible());assert.equal(logouts,0);
+  failPage=false;tray('显示 OpenBear');await until(()=>main.isVisible());
+  assert.equal(await js(main,`location.href==='${origin}/'&&!!window.obd&&!!document.getElementById('app')`),true);
+  assert.equal(starts,0);
+  const work=require('electron').screen.getDisplayMatching(main.getBounds()).workArea;
+  main.setPosition(work.x+work.width-130,work.y+50);await wait(200);
+  tray('下载记录');const downloads=await until(()=>windowAt('downloads.html'));
+  const bounds=downloads.getBounds();
+  assert.ok(bounds.width>=Math.min(work.width,340)&&bounds.x>=work.x&&bounds.x+bounds.width<=work.x+work.width);
+  assert.ok(await js(downloads,`document.querySelector('#clear').getBoundingClientRect().right<=innerWidth`));
 }
 async function checkLogout(main){
   const initial=await drafts(main,true);
@@ -303,6 +352,10 @@ async function run(){
   const legacy=require('../src/policy.cjs').partitionFor(origin);
   if(scenario!=='cancel')fs.writeFileSync(file,JSON.stringify({origin,device:scenario.startsWith('device')?device:null}));
   if(scenario==='prefs')fs.mkdirSync(file+'.new');
+  if(scenario==='device-background'){
+    fs.writeFileSync(file,JSON.stringify({origin,device,start:true,background:true}));
+    process.argv.push('--obd-autostart');
+  }
   if(scenario==='device-accept')globalThis.__obdRuntime={updateOrigin:()=>prefs().updateOrigin??origin,running:{version:'1.0.0'},state:{},trust:{},get:()=>null,healthy(){},receive(){},identity(){identityCalls++}};
   if(scenario==='quit')globalThis.__obdRuntime={updateOrigin:()=>prefs().updateOrigin??origin,running:{version:'1.0.0'},state:{pending:'next'},trust:{},get:()=>({version:'2.0.0'}),healthy(){},receive(){},identity(){}};
   app.whenReady().then(async()=>{
@@ -331,6 +384,20 @@ async function run(){
     }
     fs.rmdirSync(file+'.new');await login();
   }
+  if(scenario==='device-background'){
+    await until(()=>checks);await wait(500);
+    assert.equal(dialogs.length,0);assert.ok(!windowAt('login.html'));
+    tray('显示 OpenBear');const auth=await until(()=>windowAt('login.html'));
+    assert.ok(await js(auth,`!document.querySelector('.main').disabled`));
+    assert.deepEqual(prefs().device,device);
+    tray('客户端设置');const settings=await until(()=>windowAt('/settings.html'));
+    await until(()=>settings.isFocused());
+    await js(settings,`const field=document.querySelector('#closeMode');field.value='quit';field.dispatchEvent(new Event('change'))`);
+    await until(()=>prefs().closeMode==='quit');
+    await until(()=>js(auth,`document.querySelector('.controls [data-action=close]').title==='退出客户端'`));
+    assert.equal(await js(auth,`document.querySelector('.controls [data-action=close]').getAttribute('aria-label')`),'退出客户端');
+    return;
+  }
   if(['device-lost','device-down'].includes(scenario)){
     await until(()=>dialogs.length);
     const invalid=scenario==='device-lost';
@@ -339,6 +406,8 @@ async function run(){
     assert.ok(!windowAt(origin+'/'),'no implicit fallback to a controller workspace');return;
   }
   const main=await until(()=>windowAt(origin+'/'));
+  if(scenario==='expired')await checkExpired(main);
+  if(scenario==='reload')await checkReload(main);
   if(scenario==='links')await checkLinks(main);
   if(scenario==='quit')await checkQuit(main);
   if(scenario==='clipboard')await checkClipboard(main);
@@ -362,6 +431,6 @@ function end(err){
   if(err)console.error(err);else console.log('PASS: '+scenario);
   app.exit(err?1:0);
 }
-assert.ok(['logout','quit','links','device','device-lost','device-down','device-accept','prefs','cancel','clipboard','preview','selection','extension'].includes(scenario));
+assert.ok(['expired','reload','device-background','logout','quit','links','device','device-lost','device-down','device-accept','prefs','cancel','clipboard','preview','selection','extension'].includes(scenario));
 process.on('uncaughtException',end);process.on('unhandledRejection',end);setTimeout(()=>end(Error('timeout')),40000);
 server.listen(0,'127.0.0.1',()=>run().then(()=>end(),end));

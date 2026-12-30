@@ -263,6 +263,24 @@ type desktopConsole struct {
 
 func (c desktopConsole) Wait() { c.release() }
 
+// Reserve only a bounded turn, before choosing the login: a queued action
+// must still pass the original session pin after the wait.
+func (m *desktopManager) waitInput(ctx context.Context, pointer bool, interrupt context.CancelFunc) (func(), bool, error) {
+	wait, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	release, err := m.host.WaitInput(wait, pointer, interrupt)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, false, obdInputBusy
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	m.mu.Lock()
+	standalone := m.legacy && (m.connections != 0 || m.lastStatus["busy"] == true)
+	m.mu.Unlock()
+	return release, standalone, nil
+}
+
 func (m *desktopManager) connect(ctx context.Context) (console, error) {
 	m.mu.Lock()
 	if m.checking {

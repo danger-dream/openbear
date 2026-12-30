@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
 import {startBrowserTestServer} from './browserTestServer.mjs';
 import {createToolFileBackend, uuid} from './toolFileOpenFixture.mjs';
 const {chromium} = createRequire(import.meta.url)('./testing/playwright.cjs');
@@ -46,5 +47,17 @@ test('a missed version push still prompts a visible editor without reloading its
   assert.equal(checks, before + 1, 'only a new build needs a full snapshot');
   assert.equal(documents, 1);
   assert.equal(await editor.innerText(), '还没发送的草稿');
-  assert.ok(await page.getByTestId('frontend-refresh-required').isVisible());
+  const banner = page.getByTestId('frontend-refresh-required');
+  assert.ok(await banner.isVisible());
+
+  await page.addStyleTag({path: fileURLToPath(new URL('../desktop/ui/frame.css', import.meta.url))});
+  await page.evaluate(() => document.documentElement.classList.add('obd', 'obd-pc', 'obd-win', 'obd-native'));
+  const [bar, controls] = await banner.evaluate(el => ['--obd-bar', '--obd-controls'].map(key => parseFloat(getComputedStyle(el).getPropertyValue(key))));
+  const reload = await banner.locator('button').boundingBox();
+  assert.equal((await banner.boundingBox()).height, bar);
+  assert.ok(Math.abs(reload.y + reload.height / 2 - bar / 2) <= 1);
+  assert.ok(reload.x + reload.width <= page.viewportSize().width - controls);
+  const header = page.locator('.console-header').first();
+  assert.ok((await header.boundingBox()).y >= bar);
+  assert.ok(await header.evaluate(el => parseFloat(getComputedStyle(el).paddingRight)) < controls);
 });

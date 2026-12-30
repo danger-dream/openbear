@@ -146,6 +146,7 @@ _EMOJI = r'\u00a9\u00ae\u203c\u2049\u2122\u2139\u2190-\u2bff\u3030\u303d\u3297\u
 CONTROL = re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]?'
                      r'|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200b\u200c\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\U000e0000-\U000e007f]'
                      rf'|(?<![{_EMOJI}])\u200d|\u200d(?![{_EMOJI}])')
+_PICTOGRAPH = re.compile(rf'[{_EMOJI}]')
 
 
 def _clean(value):
@@ -2016,17 +2017,28 @@ class ServersTool:
         total_bytes = result.pop('totalBytes', len(data))
         base_offset = result.pop('offset', 0)
         version = result.pop('clipboardVersion', None)
+        if 'clipboardVersion' in params and params['clipboardVersion'] != version:
+            raise InstanceError('desktop_clipboard_changed', 409)
         rel = offset - base_offset if node_paged else offset
         if rel < 0 or offset > total_bytes or rel > len(data) or (rel < len(data) and data[rel] & 0xc0 == 0x80):
             raise InstanceError('invalid_offset')
 
         if offset and offset < total_bytes and not params.get('clipboardVersion'):
             raise InstanceError('clipboard_version_required')
-        if 'clipboardVersion' in params and params['clipboardVersion'] != version:
-            raise InstanceError('desktop_clipboard_changed', 409)
 
         def render(text, size):
             end = offset + size
+            if end < total_bytes and text:
+                # Each page is cleaned on its own. Keep a possible trailing
+                # emoji sequence together so neither adjacent ZWJ loses its
+                # context. Never return an empty page for an oversized run.
+                start = len(text) - 1 - int(text.endswith('\u200d'))
+                if start > 0 and _PICTOGRAPH.fullmatch(text[start]):
+                    while start >= 2 and text[start - 1] == '\u200d' and _PICTOGRAPH.fullmatch(text[start - 2]):
+                        start -= 2
+                    if start:
+                        end -= len(text[start:].encode())
+                        text = text[:start]
             return {**result, 'text': text, 'offset': offset, 'totalBytes': total_bytes, 'eof': end == total_bytes,
                     **({'nextOffset': end, 'clipboardVersion': version} if end < total_bytes else {})}
 
@@ -3637,7 +3649,9 @@ def register_server_tools(registry, service, secret_source=None):
                 extra['message'] = exc.message
             effect = getattr(exc, 'effect_state', 'not_started')
             if effect == 'unknown':
-                extra.update(effectState='unknown', message='请求发出后连接中断，操作可能已执行；请先核实结果，不要直接重试。')
+                message = ('桌面输入可能只完成了一部分；请先核实窗口内容，不要直接重试。' if exc.error == 'desktop_input_incomplete'
+                           else '请求发出后连接中断，操作可能已执行；请先核实结果，不要直接重试。')
+                extra.update(effectState='unknown', message=message)
             payload = {'ok': False, 'error': exc.error, **extra}
             payload = _untrusted(payload, exc.untrusted) if getattr(exc, 'untrusted', None) else _clean(payload)
             return ToolOutcome(json.dumps(payload, ensure_ascii=False), 'unknown' if effect == 'unknown' else 'failed', effect)

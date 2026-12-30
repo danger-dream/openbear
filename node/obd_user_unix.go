@@ -22,7 +22,8 @@ type obdLoginSession struct {
 	display string
 }
 
-func (*obdLoginSession) close() {}
+func (*obdLoginSession) close()          {}
+func (*obdLoginSession) checkSAS() error { return obdNoSAS }
 
 func obdUnixLogin(uid, id, kind string) (*obdLoginSession, error) {
 	n, err := strconv.ParseUint(uid, 10, 32)

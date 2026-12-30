@@ -8,6 +8,7 @@ import {parse} from '@vue/compiler-sfc';
 import {baseParse} from '@vue/compiler-dom';
 import {createOutboundSendTracker, restoreOutboundDraft, waitForSocketOpen, probeSocket} from './outboundSend.js';
 import {conversationWsUrl} from '../../api.js';
+import {createOperationFrameBuffer} from './operationFrameBuffer.js';
 import {workDeviceError} from '../../workDevice.js';
 import {extensionDraft, forgetExtensionDraft} from './extensionDrafts.js';
 
@@ -42,7 +43,7 @@ function harness() {
     readingAnchor:null, pinnedActiveTurnIndex:null, agentAutoOpenBoundaryConversation:'', runConfigInteractionGeneration:0,
     uploadProgressByConversation:{value:{}}, draftKey:uuid=>uuid || props.conversationUuid,
     timelinePageInitialized:true,timelinePageConversationUuid:'A',lastFrameSeq:{value:91},
-    ws:null,wsConversationUuid:'',reconnectTimer:null,terminalStateRefreshScheduler:{invalidate:noop},
+    ws:null,wsConversationUuid:'',reconnectTimer:null,terminalStateRefreshScheduler:{invalidate:noop},createOperationFrameBuffer,
     window:{setTimeout:fn=>{context.reconnect=fn;return 1;}},handleWsMessage:noop,
     saveDraftStore:next => {context.draftByConversation.value = next;},
     activeConversationUuid:{get value(){return props.conversationUuid;}}, isLocalConversation:{get value(){return props.conversationUuid.startsWith('local:');}},

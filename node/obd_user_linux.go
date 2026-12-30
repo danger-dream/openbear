@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,7 +158,82 @@ func obdFolders(_ context.Context, u *obdUser) error {
 
 func obdKeySupported(code string) bool { return linuxdesk.HasUserKey(code) }
 
-var obdUnsupportedArgs = errors.New("desktop_app_args_unsupported")
+// gtk-launch uses desktop-file semantics, not argv. GIO converts local file
+// URIs as needed; a remote URI on a %f/%F handler can be silently discarded
+// even when gtk-launch exits successfully. Check the user's active entry.
+func obdDesktopAcceptsURI(id string) bool {
+	if filepath.Base(id) != id {
+		return false
+	}
+	if !strings.HasSuffix(id, ".desktop") {
+		id += ".desktop"
+	}
+	home := os.Getenv("XDG_DATA_HOME")
+	if home == "" {
+		home = filepath.Join(os.Getenv("HOME"), ".local", "share")
+	}
+	dirs := os.Getenv("XDG_DATA_DIRS")
+	if dirs == "" {
+		dirs = "/usr/local/share:/usr/share"
+	}
+	for _, dir := range append([]string{home}, filepath.SplitList(dirs)...) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		file, err := os.Open(filepath.Join(dir, "applications", id))
+		if err != nil {
+			continue
+		}
+		defer file.Close()
+		scan := bufio.NewScanner(file)
+		main := false
+		for scan.Scan() {
+			line := strings.TrimSpace(scan.Text())
+			if strings.HasPrefix(line, "[") {
+				main = line == "[Desktop Entry]"
+				continue
+			}
+			name, value, _ := strings.Cut(line, "=")
+			if !main || strings.TrimSpace(name) != "Exec" {
+				continue
+			}
+			value = strings.ReplaceAll(value, "%%", "")
+			return strings.Contains(value, "%u") || strings.Contains(value, "%U")
+		}
+		return false
+	}
+	return false
+}
+
+func obdDesktopArgs(id string, items []string) ([]string, error) {
+	args := []string{"--", id}
+	remote := false
+	for _, arg := range items {
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			return nil, obdUnsupportedArgs
+		}
+		if u, err := url.Parse(arg); err == nil && u.Scheme != "" {
+			remote = remote || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost")
+			args = append(args, arg)
+			continue
+		}
+		if !filepath.IsAbs(arg) && !strings.Contains(arg, "/") {
+			if _, err := os.Stat(arg); err != nil {
+				return nil, obdUnsupportedArgs
+			}
+		}
+		path, err := filepath.Abs(arg)
+		if err != nil {
+			return nil, err
+		}
+		uri := url.URL{Scheme: "file", Path: path}
+		args = append(args, uri.String())
+	}
+	if remote && !obdDesktopAcceptsURI(id) {
+		return nil, obdUnsupportedArgs
+	}
+	return args, nil
+}
 
 func obdLaunchLinux(ctx context.Context, op obdOperation) error {
 	if ctx.Err() != nil {
@@ -171,7 +247,7 @@ func obdLaunchLinux(ctx context.Context, op obdOperation) error {
 		// Starting xdg-open alone says nothing about whether it found a handler.
 		return exec.CommandContext(ctx, "/usr/bin/xdg-open", target).Run()
 	}
-	if strings.Contains(target, "://") {
+	if op.isURI() {
 		return openDocument()
 	}
 	if filepath.IsAbs(target) {
@@ -190,9 +266,11 @@ func obdLaunchLinux(ctx context.Context, op obdOperation) error {
 		}
 		return cmd.Process.Release()
 	}
-	if err := exec.CommandContext(ctx, "/usr/bin/gtk-launch", append([]string{"--", target}, op.Args...)...).Run(); err == nil {
-		return nil
-	} else if ctx.Err() != nil || len(op.Args) != 0 {
+	args, err := obdDesktopArgs(target, op.Args)
+	if err != nil {
+		return err
+	}
+	if err := exec.CommandContext(ctx, "/usr/bin/gtk-launch", args...).Run(); err == nil || ctx.Err() != nil || len(op.Args) != 0 {
 		return err
 	}
 	return openDocument()
@@ -208,6 +286,11 @@ func obdInteract(ctx context.Context, u obdUser, op obdOperation) (obdReply, err
 		return obdReply{}, errors.New("desktop_x11_permission_denied")
 	}
 	defer x.Close()
+	if op.CheckHeld && (op.Op == "key" || op.Op == "click") {
+		if err := obdWaitIdle(ctx, x.InputIdle); err != nil {
+			return obdReply{}, err
+		}
+	}
 	if op.Op == "open_app" {
 		if err := obdLaunchLinux(ctx, op); err != nil {
 			if errors.Is(err, obdUnsupportedArgs) {

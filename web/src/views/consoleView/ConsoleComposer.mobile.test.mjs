@@ -18,7 +18,7 @@ const attachmentTemplate = ast.find(node => node.type === 1 && node.props.some(p
 const editorTemplate = ast.find(node => node.type === 1 && node.tag === 'ReferenceEditor');
 const sendTemplate = ast.find(node => node.type === 1 && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'send-button'));
 async function render(template, bindings) {
-  bindings = {stopButtonShape: 'square', emptyUsage: false, desktopClient: false, fmtTokens, ...bindings};
+  bindings = {stopButtonShape: 'square', emptyUsage: false, desktopClient: false, desktopUsage: false, fmtTokens, ...bindings};
   let tree; const slotTrees = [];
   const compiled = compile(template.loc.source), app = createSSRApp({ render() { tree = compiled.call(this, bindings, []); return tree; } });
   for (const name of ['Close', 'Document', 'Promotion', 'ArrowDown']) app.component(name, { render: () => h('svg') });
@@ -56,7 +56,7 @@ test('usage strip retains the phone context meter and key totals, opens the same
   }
 });
 
-test('desktop summary presents seven labelled values, abbreviating all three token totals consistently', async () => {
+test('wide touch web retains all seven labelled values and the original token abbreviations', async () => {
   const template = ast.find(node => node.type === 1 && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'composer-usage-summary'));
   const tokenParts = {input:235052906, output:597001, cache:231052906};
   const props = {contextUsage:{compactionCount:2},tokenParts,tokensText:fmtTokens(tokenParts.input + tokenParts.output),cachePercentText:'98.3%',durationText:'3:22:44',costText:'$194.401'};

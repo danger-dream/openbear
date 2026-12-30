@@ -153,6 +153,20 @@ async function run(){
     checkFirstFrame(page,'custom page',aligned('custom',{width:624,height:477}));await close(page);
     main.focus();await pause(100);
   }
+  if(main.isFocused()&&await js(main,`typeof obd.onInnerEvent==='function'`)){
+    for(const [name,x,y,width,height] of [['alpha',63,81,763,510],['beta',264,135,584,465]]){
+      const spec={id:'inner-'+name,route:'/?page=inner-app&appId='+name+'#conversation=private',width:810,height:610};
+      assert.ok(await js(main,`obd.createWindow(${JSON.stringify(spec)})`));
+      const tool=await until(()=>find('page=inner-app&appId='+name));await pause(120);
+      if(cold)checkFirstFrame(tool,name,expected[name]);
+      else{
+        checkFirstFrame(tool,name,aligned('app',spec));
+        tool.setBounds({x,y,width,height});await pause(120);expected[name]=tool.getBounds();
+      }
+      log('inner '+name+' '+JSON.stringify(tool.getBounds()));
+      await close(tool);main.focus();await until(()=>main.isFocused());
+    }
+  }
   if(main.isFocused())assert.ok(await js(main,`obd.previewHtml('private.html','<button>试算</button>')`));
   else{
     // A locked Mac cannot focus the opener. Exercise only the isolated preview in that case.
@@ -180,7 +194,8 @@ async function run(){
   tray('下载记录');assert.equal(find('/downloads.html'),history);
   await check(history,'downloads',108,146,508,372);await close(history);
   const windowLayouts=layouts();
-  assert.deepEqual(Object.keys(windowLayouts).sort(),['login','notifications','settings','page:/servers','page:/notes','html','file','guest','downloads'].sort());
+  const apps=expected.alpha?['page:@inner-alpha','page:@inner-beta']:[];
+  assert.deepEqual(Object.keys(windowLayouts).sort(),['login','notifications','settings','page:/servers','page:/notes','html','file','guest','downloads',...apps].sort());
   assert.ok(!JSON.stringify(windowLayouts).includes('private'));
   if(!cold)fs.writeFileSync(checkpoint,JSON.stringify(expected));
   else await refreshedLayout(tray,windowLayouts);

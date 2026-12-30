@@ -119,7 +119,8 @@ test('inline actions remain visible on phones without a redundant more menu', as
 test('asset pages share a header with navigation, refresh, create and archive actions, never a global reveal', () => {
   const library = parse(read('./AssetLibrary.vue')).descriptor;
   const header = ast(library).find(n => n.tag === 'AdminPageHeader');
-  for(const part of ['#mobile-navigation', 'mobile-header-ready', 'refresh()', 'edit(null)', 'update:archived']) assert.ok(header.loc.source.includes(part),part);
+  for(const part of ['#mobile-navigation', 'mobile-header-ready', 'refresh()', 'edit(null)', 'label="排序"', 'switchArchive()']) assert.ok(header.loc.source.includes(part),part);
+  assert.ok(ast(library).some(n => n.tag === 'button' && hasClass(n,'al-archive') && n.loc.source.includes('已归档')));
   for(const name of ['Memory','Secrets','Docs']) {
     const view = read(`../views/${name}View.vue`);
     for (const part of ['<AssetLibrary', '#mobile-navigation', '@mobile-header-ready', ':start-edit="openEdit"', ':refresh="refresh"', 'v-model:archived']) assert.ok(view.includes(part), name+part);

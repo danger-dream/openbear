@@ -1441,13 +1441,16 @@ class WorkItemsRuntime:
                                               "rootTurnUuid": self.root_turn_uuid}})
         return out
 
+    async def unfinished(self) -> list[dict[str, Any]]:
+        return await self.dao.unfinished(self.conversation_uuid, self.root_turn_uuid)
+
     async def finish_check(self) -> dict[str, Any] | None:
         """None when the turn may end; otherwise the reminder to send back.
 
         After FINISH_CHECK_LIMIT reminders in one run the turn ends anyway and
         each item still open is marked in its history for the user to see.
         """
-        open_items = await self.dao.unfinished(self.conversation_uuid, self.root_turn_uuid)
+        open_items = await self.unfinished()
         if not open_items:
             return None
         if self.finish_checks >= FINISH_CHECK_LIMIT:
@@ -1503,6 +1506,7 @@ def bind_work_items_finish(ctx: Any, runtime: WorkItemsRuntime, *, on_status: An
             await on_status("任务还有没收尾的项，继续处理 …")
         return {"action": "continue", "reason": "work_items", "message": reminder["message"]}
 
+    ctx.unfinished_work_items = runtime.unfinished
     ctx.finish_policy = finish
 
 

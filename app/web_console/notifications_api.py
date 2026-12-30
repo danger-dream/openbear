@@ -44,7 +44,7 @@ async def settings(host, owner, session, request):
                 types=[dict(id=k, name=name, group=group) for k, (name, group) in notices.TYPES.items()])
 
 
-async def _save_rule(conn, owner, body, available):
+async def _save_rule(conn, owner, body, available, host):
     override = body['action'] == 'override'
     key = body.get('key' if override else 'type')
     if not isinstance(key, str) or 'targets' not in body:
@@ -67,9 +67,16 @@ async def _save_rule(conn, owner, body, available):
     ids = body['targets']
     if not isinstance(ids, list) or any(not isinstance(t, str) or t not in available for t in ids):
         raise Invalid('接收目标无效')
-    await conn.execute('''INSERT INTO notification_rules(owner,rule_key,targets_json) VALUES(?,?,?)
-        ON CONFLICT(owner,rule_key) DO UPDATE SET targets_json=excluded.targets_json''',
-        (owner, key, json.dumps(list(dict.fromkeys(ids)))))
+    inherit_tg = False
+    if not override:
+        old = await one(conn, 'SELECT targets_json,inherit_tg FROM notification_rules WHERE owner=? AND rule_key=?', (owner, key))
+        previous = json.loads(old['targets_json']) if old else notices.default_route(host, key, available)
+        # Even saving the defaults pins these devices. Keeping TG selected is
+        # independent: it doesn't opt a long-task user into short summaries.
+        inherit_tg = 'tg' in ids and 'tg' in previous and (not old or bool(old['inherit_tg']))
+    await conn.execute('''INSERT INTO notification_rules(owner,rule_key,targets_json,inherit_tg) VALUES(?,?,?,?)
+        ON CONFLICT(owner,rule_key) DO UPDATE SET targets_json=excluded.targets_json,inherit_tg=excluded.inherit_tg''',
+        (owner, key, json.dumps(list(dict.fromkeys(ids))), int(inherit_tg)))
 
 
 async def _cancel_pending(conn, owner, tid):
@@ -137,7 +144,7 @@ async def change(host, owner, session, request):
     async with host.db.write_transaction(label='notification-settings') as conn:
         available = await targets(host, owner, session, conn)
         if action in ('rule', 'override'):
-            await _save_rule(conn, owner, body, available)
+            await _save_rule(conn, owner, body, available, host)
             return {}
         if not isinstance(tid, str):
             raise Invalid()
@@ -212,28 +219,52 @@ async def feed(host, owner, session, request):
         AND session_hash=? AND device_hash IS NOT NULL AND enabled=1 AND local_off=0''', (owner, tid, session)) if tid else None
     if not device:
         tid = ''
+    # The journal window is not a delivery queue. Include a bounded batch of
+    # older outstanding deliveries, even if all recent notices went elsewhere.
+    # Keep recent desktop receipts visible as well (a lost GET can be replayed).
     rows = await many(conn, '''WITH recent AS (
-            SELECT id FROM notification_events WHERE owner=? ORDER BY created_ms DESC,rowid DESC LIMIT 100
+            SELECT id FROM notification_events WHERE owner=:owner ORDER BY created_ms DESC,rowid DESC LIMIT 100
+        ), unread AS (
+            SELECT id FROM notification_events WHERE owner=:owner AND read_ms=0 AND interaction=''
+            ORDER BY created_ms DESC,rowid DESC LIMIT 100
+        ), desktop AS (
+            SELECT event_id AS id FROM notification_deliveries WHERE owner=:owner AND target_id=:tid
+            AND transport='desktop' AND status IN ('pending','sent') ORDER BY rowid DESC LIMIT 100
+        ), backlog AS (
+            SELECT event_id AS id FROM notification_deliveries WHERE owner=:owner AND target_id=:tid
+            AND transport='desktop' AND status='pending' AND event_id NOT IN (SELECT id FROM desktop)
+            AND EXISTS(SELECT 1 FROM notification_events e WHERE e.id=event_id AND e.interaction='')
+            ORDER BY rowid LIMIT 100
         ), visible AS (
-            SELECT id FROM recent UNION SELECT id FROM notification_events
-            WHERE owner=? AND interaction<>'' AND resolved_ms=0
-        ) SELECT e.*,d.status,i.status AS interaction_status,i.expires_at_ms
+            SELECT id FROM recent UNION SELECT id FROM unread UNION SELECT id FROM desktop UNION SELECT id FROM backlog
+            UNION SELECT id FROM notification_events WHERE owner=:owner AND interaction<>'' AND resolved_ms=0
+        ) SELECT e.*,d.status,d.explicit_target,i.status AS interaction_status,i.expires_at_ms,
+            e.id IN (SELECT id FROM desktop) AS recent_device,
+            CASE WHEN e.kind='agent' THEN (SELECT o.status FROM web_operations o
+                WHERE o.conversation_uuid=e.conversation AND o.op_id=e.source_key AND o.lifecycle='terminal') END AS agent_status,
+            (SELECT COUNT(*) FROM notification_events WHERE owner=:owner AND read_ms=0 AND interaction='') AS unread_count,
+            (SELECT id FROM notification_events WHERE owner=:owner ORDER BY rowid DESC LIMIT 1) AS read_through
         FROM visible JOIN notification_events e USING(id)
-        LEFT JOIN notification_deliveries d ON d.event_id=e.id AND d.target_id=? AND d.owner=e.owner
+        LEFT JOIN notification_deliveries d ON d.event_id=e.id AND d.target_id=:tid AND d.owner=e.owner
         LEFT JOIN user_interactions i ON i.interaction_id=e.interaction AND i.owner_chat_id=e.owner
-        ORDER BY e.created_ms DESC,e.rowid DESC''', (owner, owner, tid))
+        ORDER BY e.created_ms DESC,e.rowid DESC''', dict(owner=owner, tid=tid))
     items, ack = [], []
     for row in rows:
         pending = bool(row['interaction'] and not row['resolved_ms'] and row['interaction_status'] == 'pending'
                        and row['expires_at_ms'] > now)
         resolved = bool(row['interaction'] and not pending)
         seen = bool(row['read_ms'] or resolved)
-        notify = bool(tid and not seen and row['status'] in ('pending', 'sent'))
+        notify = bool(tid and not seen and (row['status'] == 'pending' or
+                      row['status'] == 'sent' and (row['recent_device'] or pending)))
         item = dict(id=row['id'], type=row['kind'], title=row['title'], body=row['body'], createdAt=row['created_ms'],
                     read=seen, pending=pending, resolved=resolved, version=row['version'], notify=notify)
         for key, col in [('interactionId', 'interaction'), ('conversationUuid', 'conversation'), ('path', 'path')]:
             if row[col]:
                 item[key] = row[col]
+        if notify and row['explicit_target']:
+            item['explicitTarget'] = True
+        if row['agent_status'] in ('failed', 'cancelled', 'interrupted'):
+            item['taskCategory'] = 'failed'
         items.append(item)
         if notify and row['status'] == 'pending':
             ack.append(row['id'])
@@ -244,7 +275,17 @@ async def feed(host, owner, session, request):
             if ack:
                 await writer.executemany("""UPDATE notification_deliveries SET status='sent',reason='桌面已拉取'
                     WHERE event_id=? AND owner=? AND target_id=? AND status='pending'""", [(eid, owner, tid) for eid in ack])
-    return dict(items=items, unread=sum(not i['read'] for i in items))
+    # The opaque journal ID pins insertion order, even across equal timestamps
+    # or clock changes. N-1 clients have no echo field; keep their last poll
+    # per authenticated session, never a global or owner-wide high watermark.
+    through = rows[0]['read_through'] if rows else ''
+    snapshots = host.browser_push.read_snapshots
+    snapshots.pop((owner, session), None)
+    snapshots[owner, session] = through
+    if len(snapshots) > 1024:
+        snapshots.pop(next(iter(snapshots)))
+    total = rows[0]['unread_count'] if rows else 0
+    return dict(items=items, unread=total + sum(i['pending'] and not i['read'] for i in items), readThrough=through)
 
 
 async def read(host, owner, session, request):
@@ -252,7 +293,15 @@ async def read(host, owner, session, request):
     now = notices.now_ms()
     async with host.db.write_transaction(label='notification-read') as conn:
         if body.get('all') is True:
-            await conn.execute("UPDATE notification_events SET read_ms=? WHERE owner=? AND read_ms=0 AND interaction=''", (now, owner))
+            through = body.get('through', host.browser_push.read_snapshots.get((owner, session)))
+            if through == '':
+                return {}
+            anchor = await one(conn, 'SELECT rowid FROM notification_events WHERE owner=? AND id=?',
+                               (owner, through)) if isinstance(through, str) else None
+            if not anchor:
+                raise Invalid('通知列表已变化，请刷新后再试', 409)
+            await conn.execute("UPDATE notification_events SET read_ms=? WHERE owner=? AND rowid<=? AND read_ms=0 AND interaction=''",
+                               (now, owner, anchor['rowid']))
         elif isinstance(body.get('id'), str):
             cur = await conn.execute('UPDATE notification_events SET read_ms=? WHERE owner=? AND id=?', (now, owner, body['id']))
             if not cur.rowcount:

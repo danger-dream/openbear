@@ -86,6 +86,12 @@ static CGEventFlags modifier(CGKeyCode key) {
 }
 
 static BOOL number(id value) { return [value isKindOfClass:NSNumber.class] && isfinite([value doubleValue]); }
+
+static NSDictionary *clipboardReply(NSDictionary *event, NSString *text) {
+    NSNumber *clipId = event[@"clipId"];
+    if (number(clipId)) return @{@"t":@"clip", @"text":text, @"clipId":clipId};
+    return @{@"t":@"clip", @"text":text};
+}
 static int32_t wheel(double delta) { return (int32_t)lround(MAX(-10000., MIN(10000., -delta))); }
 static const CGMouseButton buttons[] = {kCGMouseButtonLeft, kCGMouseButtonCenter, kCGMouseButtonRight};
 static const CGEventType downTypes[] = {kCGEventLeftMouseDown, kCGEventOtherMouseDown, kCGEventRightMouseDown};
@@ -214,7 +220,7 @@ static const CGEventType dragTypes[] = {kCGEventLeftMouseDragged, kCGEventOtherM
         }
         if (!BDCurrent(generation) || BDSecureInput() || !BDUnlocked() || !BDControlAvailable()) return;
         if (read) {
-            BDStatus(generation, @{@"t":@"clip", @"text":text});
+            BDStatus(generation, clipboardReply(event, text));
         } else {
             [board clearContents];
             if (![board setString:text forType:NSPasteboardTypeString]) BDError(generation, @"无法写入剪贴板，请重试。");

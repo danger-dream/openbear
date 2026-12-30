@@ -49,6 +49,7 @@ func (h *Host) Busy() bool { return h.active.busy() }
 // sessions, so a newer one is the owner coming back, often over a fresh
 // connection while the old one still waits out a stall: it takes over.
 type slot struct {
+	input    inputGate
 	mu       sync.Mutex
 	released chan struct{}
 	replace  func()
@@ -301,7 +302,7 @@ func serveClient(parent context.Context, conn net.Conn, opts ServeOptions, activ
 		ctx: ctx, cancel: cancel, control: req.Control && control, ws: w, origin: req.Origin,
 		rx: Derive(ticket, nonce, "in"), tx: Derive(ticket, nonce, "out"), in: make(chan packet, 8),
 		mediaTx: Derive(ticket, nonce, "media"), disconnectAck: make(chan struct{}, 1),
-		opts: opts, end: end, replaced: replaced, stun: cleanSTUN(req.STUN), turn: req.TURN,
+		slot: active, opts: opts, end: end, replaced: replaced, stun: cleanSTUN(req.STUN), turn: req.TURN,
 	}
 	s.route.Store("")
 	hello := Envelope{"t": "hello", "nonce": nonce, "ticket": ticket, "rtc": true, "handoff": true, "split": true, "trickle": true, "goodbye": true}

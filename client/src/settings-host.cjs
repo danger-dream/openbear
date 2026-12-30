@@ -7,9 +7,9 @@ const surface=require('./surface.cjs');
 const {themes}=require('./preferences.cjs');
 const coreFiles=['core.asar','manifest.json','manifest.sig'];
 const links=new Set(['idle','connecting','online','offline','retrying','restarting','expired']);
-function target(section,setting,controllerOnly=false){
+function target(section,setting,controllerOnly=false,rules=surface.rules('settings')){
   if(typeof section!=='string')return null;
-  const {local,controller}=surface.rules('settings');
+  const {local,controller}=rules;
   const panel=controller.find(item=>item.id===section);
   if(!panel&&(controllerOnly||!local.some(item=>item.id===section)))return null;
   return {section,setting:panel?.indexed&&typeof setting==='string'?setting.slice(0,180):''};
@@ -23,6 +23,9 @@ function status(data){
 
 // The account view owns web credentials. It can never invoke the file window's settings IPC.
 function settingsHost(win,settings,{controller,external,expired,sessionChanged,logout,developmentKey}){
+  // The local settings document stays open across source/channel changes.
+  // Recreating its controller view must not import a different set of keys or routes.
+  const routes=surface.rules('settings'),keys=surface.text('settings-keys.js');
   const localContents=win.webContents;
   let view,conn,ready=false,timer,selected=null,serial=0,shown=0,hostState='idle',bounds;
   const send=(name,data)=>{if(!localContents.isDestroyed())localContents.send('obd:panel-'+name,data)};
@@ -61,7 +64,7 @@ function settingsHost(win,settings,{controller,external,expired,sessionChanged,l
     place();
   }
   function select(data){
-    selected=target(data?.section,data?.setting,true);
+    selected=target(data?.section,data?.setting,true,routes);
     serial++;push();
   }
   function create(connection){
@@ -98,7 +101,7 @@ function settingsHost(win,settings,{controller,external,expired,sessionChanged,l
     wc.on('render-process-gone',fail);
     wc.ipc.on('obd:panel-ready',e=>{
       if(!trusted(e)||ready)return;
-      void wc.executeJavaScriptInIsolatedWorld(1001,[{code:surface.text('settings-keys.js')}]).catch(()=>{});
+      void wc.executeJavaScriptInIsolatedWorld(1001,[{code:keys}]).catch(()=>{});
       clearTimeout(timer);ready=true;hostState='ready';send('state',hostState);push();
     });
     wc.ipc.on('obd:panel-rendered',(e,n)=>{
@@ -147,7 +150,7 @@ function settingsHost(win,settings,{controller,external,expired,sessionChanged,l
     wc.ipc.on('obd:panel-logout',(e,clicked)=>{
       if(trusted(e)&&selected?.section==='sessions'&&shown===serial&&panel.getVisible()&&win.isFocused()&&wc.isFocused())logout(clicked===true);
     });
-    wc.ipc.on('obd:panel-return',e=>{if(trusted(e))settings.open(surface.rules('settings').updateSection)});
+    wc.ipc.on('obd:panel-return',e=>{if(trusted(e))settings.open(routes.updateSection)});
     wc.ipc.on('obd:panel-expired',e=>{if(trusted(e))expired()});
     wc.ipc.on('obd:panel-changed',(e,kind)=>{if(trusted(e))sessionChanged(kind)});
     hostState='loading';send('state',hostState);

@@ -29,7 +29,7 @@ test("phone memory and other tools are in the header menu, not a permanent rail"
   assert.match(editorStyles, /@media\s*\(max-width:\s*760px\)\s*\{\s*\.context-editor-entry\s*\{\s*display:\s*none;/);
   const menu = readFileSync(new URL('./MobileConversationTools.vue', import.meta.url), 'utf8');
   assert.match(menu, /chooseAction\('open-context'\)/);
-  assert.match(source, /defineExpose\(\{open: openDrawer, overviewEdit\}\)/);
+  assert.match(source, /defineExpose\(\{open: openDrawer, overviewEdit, overviewDelete\}\)/);
   assert.match(source, /async function openDrawer\(\) \{\s*if \(!usableConversationUuid\.value\) return;/);
 });
 

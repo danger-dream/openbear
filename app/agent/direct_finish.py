@@ -1,9 +1,10 @@
-"""When a displayed answer may close the turn without one more model request.
+"""When a displayed answer or an authorized restart may close without another model request.
 
 ``finish`` in a Present receipt is the model's request, never an instruction. It is
 granted only when every call before that display was a successful structured read:
 changes, failures and anything still open belong in an answer the model writes itself.
-Shell commands are never judged here, so a turn that ran one gets its ordinary request.
+A restart carries its prewritten answer only in the native gate's successful outcome.
+A model-visible receipt alone never grants this shortcut.
 """
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ class DirectFinish:
         self._only_read = True  # every call before the latest one
         self._latest_read = True
         self._receipt: dict[str, Any] = {}
+        self.restart_reply = ''
 
     def observe(self, name: str, arguments: str, outcome: ToolOutcome) -> None:
         args = _object(arguments)
@@ -54,9 +56,14 @@ class DirectFinish:
         self._only_read = self._only_read and self._latest_read
         self._latest_read = succeeded and (name in _READ_TOOLS or action in _READ_ACTIONS.get(name, ()))
         self._receipt = _object(outcome.content) if succeeded and name == "Present" and action == "show" else {}
+        self.restart_reply = ''
+        if (name == 'OpenBearControl' and str(action).strip().lower() == 'restart' and succeeded
+                and outcome.business_success is True and outcome.effect_state == 'reported'):
+            reply = outcome.metadata.get('restart_reply')
+            if isinstance(reply, str):
+                self.restart_reply = reply.strip()
 
     def conclusion(self, context: Any, *, spoken: str = "") -> str:
-        """The displayed answer's own conclusion, once the host has registered that same display."""
         receipt = self._receipt
         if (not self._only_read or receipt.get("ok") is not True or receipt.get("finish") is not True
                 or receipt.get("delivery") != "queued"):

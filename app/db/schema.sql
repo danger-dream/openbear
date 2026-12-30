@@ -772,6 +772,25 @@ CREATE INDEX IF NOT EXISTS idx_web_sessions_hash
 CREATE INDEX IF NOT EXISTS idx_web_sessions_expiry
   ON web_sessions(expires_at DESC, id DESC);
 
+-- OBd preferences belong to a login owner, not a browser session or a paired node.
+CREATE TABLE IF NOT EXISTS client_preferences (
+  owner_chat_id INTEGER PRIMARY KEY,
+  revision      INTEGER NOT NULL,
+  data_json     TEXT NOT NULL
+);
+
+-- Keep revoked IDs even after the last device leaves: a delayed join must not revive them.
+CREATE TABLE IF NOT EXISTS client_preference_devices (
+  owner_chat_id   INTEGER NOT NULL,
+  device_id       TEXT NOT NULL,
+  name            TEXT NOT NULL,
+  platform        TEXT NOT NULL,
+  groups_json     TEXT, -- NULL: not reported; []: explicitly participating in no groups
+  last_sync_at_ms INTEGER NOT NULL,
+  stopped         INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(owner_chat_id, device_id)
+);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   kind         TEXT DEFAULT '',

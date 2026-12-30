@@ -5,7 +5,9 @@ import base64
 import fcntl
 import io
 import json
+import shutil
 import struct
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -16,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from scripts import release
+from scripts import build_desktop, release
 from scripts.release_support import build, candidate, node_release, versions
 from scripts.release_support import client_assets as assets
 from scripts.release_support import client_installers as native
@@ -134,6 +136,58 @@ class GitHub:
         return data
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not available")
+def test_runtime_compatibility_survives_installer_changes_and_mac_transfer(tmp_path):
+    tool = client.build_client
+    names = candidate.CLIENT_FILES | {"app/update/client_key.py", "web/src/components/BearLogo.vue",
+                                      "web/src/theme-tokens.css", "web/desktopFiles.cjs"}
+    frozen = {name: build.sha256(ROOT / name) for name in names}
+    source, worker = tmp_path / "input", tmp_path / "worker"
+    copied = native.copy_inputs(ROOT, {"files": frozen}, source, mac=True)
+    stream = io.BytesIO()
+    adapter.pack(source, sorted(copied), stream)
+    stream.seek(0)
+    assert "client/package-lock.json" in adapter.unpack(stream, worker)
+    legacy = "2a7abb3955b66d6fc7c8ddf5842a1f5e44ad19c5929cb44644f0db963a55c866"
+    assert tool.runtime_hash(worker) == tool.runtime_hash(ROOT) == legacy
+    assert sha(tool.json_bytes(tool.runtime_inputs(worker)).strip()) == "6436afafa64d31c79a146358d7da94fc6cd33597bc86a47007432d321d74e430"
+    before = {"runtime": legacy, "installers": tool.materials(worker), "core": {}, "web": {}}
+    for path, targets in (("pair/install.ps1", ["windows-amd64"]), ("pair/install.sh", list(tool.TARGETS)[1:]),
+                          ("scripts/mac-sign.cjs", [native.MAC]), ("extension/selection.js", list(tool.TARGETS)),
+                          ("scripts/package.cjs", list(tool.TARGETS)), ("scripts/runtime.cjs", []), ("src/main.cjs", [])):
+        file = worker / "client" / path
+        raw = file.read_bytes()
+        file.write_bytes(raw + (b"\n# comment\n" if path.startswith("pair/") else b"\n// comment\n"))
+        assert tool.runtime_hash(worker) == legacy
+        plan = build_desktop.changes(before, {**before, "installers": tool.materials(worker)})
+        assert plan == ({"installers": {target: ["client/" + path] for target in targets}} if targets else {})
+        file.write_bytes(raw)
+    for name in ("client/runtime/verify.cjs", "client/runtime/store.cjs", "client/runtime/launch.cjs", "client/RUNTIME_VERSION",
+                 "app/update/client_key.py", "client/package.json", "client/package-lock.json"):
+        file = worker / name
+        raw = file.read_bytes()
+        if name.endswith(".json"):
+            data = json.loads(raw)
+            if name.endswith("-lock.json"):
+                data["packages"]["node_modules/electron"]["version"] = "new"
+            else:
+                data["version"] = "9.0.0"
+                data["devDependencies"]["electron-builder"] = "new"
+                atomic_json(file, data)
+                assert tool.runtime_hash(worker) == legacy
+                data["devDependencies"]["electron"] = "new"
+            atomic_json(file, data)
+        elif name.endswith(".py"):
+            file.write_bytes(b"RELEASE_KEY = '" + base64.b64encode(b"x" * 32) + b"'\n")
+        else:
+            file.write_bytes(b"2\n" if name.endswith("VERSION") else raw + b"\n// changed\n")
+        assert tool.runtime_hash(worker) != legacy
+        file.write_bytes(raw)
+    for name in ("pair/install.ps1", "pair/install.sh", "extension/selection.js", "scripts/package.cjs"):
+        (worker / "client" / name).unlink()
+    assert tool.runtime_hash(worker) == legacy  # independent of available installer materials
+
+
 def test_client_checkout_supports_case_insensitive_volumes():
     names = {name.casefold() for name in candidate.CLIENT_FILES}
     assert len(names) == len(candidate.CLIENT_FILES)
@@ -144,6 +198,14 @@ def test_client_checkout_supports_case_insensitive_volumes():
 
 def test_allowlist_includes_actual_source_only(tmp_path):
     assert all((ROOT / f).is_file() for f in candidate.CLIENT_FILES)
+    # Reverse check: a newly tracked module or test must not break the public
+    # tree check shared by controller, node and client releases.
+    if (ROOT / '.git').exists():
+        files = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'client'], cwd=ROOT)
+        sources = {p for p in files.decode().split('\0') if p and (ROOT / p).is_file()}
+    else:  # A release test container receives an exported checkout, not the Git index.
+        sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'client').rglob('*') if p.is_file()}
+    assert not sources - candidate.CLIENT_FILES
     assert {"client/RUNTIME_VERSION", "client/runtime/launch.cjs", "client/test/core.cjs", "client/test/settings-window.cjs",
             "client/.gitignore", "client/scripts/pack.cjs", "client/scripts/mac-sign.cjs",
             "client/src/updates.cjs", *client.VERSION_FILES} <= candidate.CLIENT_FILES
@@ -198,6 +260,43 @@ def fixture_checkout(repo, version, release_key):
     write_files(root, {"RUNTIME_VERSION": b"1\n"})
     write_files(repo / "app/update", {"client_key.py": b"RELEASE_KEY = '" + base64.b64encode(public(release_key)) + b"'\n"})
     return root
+
+
+@pytest.mark.parametrize('runtime', [False, True])
+def test_first_client_build_can_initialize_development_key(tmp_path, monkeypatch, runtime):
+    tool = client.build_client
+    root = fixture_checkout(tmp_path / 'repo', '1.2.3-dev.1', Ed25519PrivateKey.generate())
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setattr(build_desktop, 'ROOT', root.parent)
+    monkeypatch.setattr(tool, 'ROOT', root.parent)
+    monkeypatch.setattr(tool, 'runtime_hash', lambda _: RUNTIME)
+    inputs = {'runtime': RUNTIME, 'core': {}, 'web': {}, 'installers': {}, 'compatibility': {}}
+    monkeypatch.setattr(build_desktop, 'inputs', lambda _: inputs)
+    assert 'runtime' in build_desktop.build(root / 'bin', plan_only=True)
+    assert not home.exists()
+
+    def stop_before_packaging(command, **kwargs):
+        assert command == ['node', 'test/core.cjs']
+        raise RuntimeError('reached core test')
+
+    monkeypatch.setattr(tool.subprocess, 'run', stop_before_packaging)
+    monkeypatch.setattr(sys, 'argv', ['build_client.py', '--stage-only', *(['--runtime'] if runtime else [])])
+    with pytest.raises(RuntimeError, match='reached core test'):
+        tool.main()
+    assert tool.signing_key(False, create=False)
+    key = home / '.config/openbear/client-signing/development.pem'
+    key.chmod(0o644)
+    with pytest.raises(ValueError):
+        build_desktop.compatible_core(root / 'bin', inputs)
+    key.chmod(0o600)
+    key.write_bytes(b'corrupt')
+    with pytest.raises(ValueError):
+        build_desktop.compatible_core(root / 'bin', inputs)
+    key.unlink()
+    key.symlink_to(home / 'missing')
+    with pytest.raises(ValueError):
+        build_desktop.compatible_core(root / 'bin', inputs)
 
 
 def test_dev_runtime_index_then_mac_merge_without_bump_or_discovery(tmp_path, monkeypatch):
@@ -269,6 +368,379 @@ def test_dev_runtime_index_then_mac_merge_without_bump_or_discovery(tmp_path, mo
     assert load(pointer) == {"sha256": core["sha256"]} and load(output / "current.json") == {"sha256": update["sha256"]}
     with pytest.raises((ValueError, ReleaseError)):
         tool.sign_development(update["version"], [reviewed])
+
+
+def staged_channel(repo, key):
+    root = fixture_checkout(repo, "0.2.1-dev.1", Ed25519PrivateKey.generate())
+    output = root / "bin"
+    public_key = base64.b64encode(public(key)) + b"\n"
+
+    def put(version, base, *, active=False):
+        data = signed(key, version, base, runtimeHash="e" * 64 if active else RUNTIME)
+        m = json.loads(data["manifest.json"])
+        pointer = output if active else output / ("candidate-" + version)
+        write_files(output / m["sha256"], data)
+        write_files(pointer, {"development.pub": public_key})
+        atomic_json(pointer / "current.json", {"sha256": m["sha256"]})
+        return m
+
+    active = put("0.1.0-dev.28", "0.1.0-dev.21", active=True)
+    factory = put("0.1.1-dev.3", "0.1.1-dev.3")
+    update = put("0.1.1-dev.9", factory["version"])
+    atomic_json(output / ".desktop-build.json", {k: update[k] for k in ("version", "sha256")})
+    client.build_client.runtime_pointer(output / ("candidate-" + factory["version"]), factory)
+    files = {}
+    for suffix, target in assets.PLATFORM.items():
+        # Another version's DMG must not fill the missing Mac slot.
+        version = active["version"] if target == native.MAC else factory["version"]
+        path = root / "dist" / target / f"OBd-{version}-{suffix}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        make_installer(path)
+        if target != native.MAC:
+            files[suffix] = assets.metadata(path)
+    write_files(output / factory["sha256"], index_bytes(key, factory, files))
+    return output, active, factory, update
+
+
+def test_dev_supplement_installer_for_referenced_factory(tmp_path, monkeypatch):
+    key, tool = Ed25519PrivateKey.generate(), client.build_client
+    output, _, factory, update = staged_channel(tmp_path, key)
+    monkeypatch.setattr(tool, 'ROOT', tmp_path)
+    monkeypatch.setattr(tool, 'runtime_hash', lambda _: RUNTIME)
+    monkeypatch.setattr(tool, 'signing_key', lambda release, **kw: key)
+    tool.activate(update['version'], update['sha256'], factory['sha256'])
+    before = (output / 'current.json').read_bytes()
+    folder = output / factory['sha256']
+    prior = assets.local_installers(folder, factory, public(key), development=True)
+    mac = tool.dev_installer(output.parent, factory['version'], 'mac-arm64.dmg')
+    make_installer(mac)
+    review = 'mac-arm64.dmg=' + assets.metadata(mac)['sha256']
+    pointer = output / 'runtime' / (RUNTIME + '.json')
+    atomic_json(pointer, {'sha256': update['sha256']})
+    with pytest.raises((ValueError, ReleaseError)):
+        tool.sign_development(factory['version'], [review])
+    tool.runtime_pointer(output, factory)
+    with pytest.raises((ValueError, ReleaseError)):
+        tool.sign_development(update['version'], [review])
+    current = client.build_client.development_pointer(output, output, public(key))
+    assert 'mac-arm64.dmg' not in tool.installer_inventory(output, current, public(key))
+    tool.sign_development(factory['version'], [review])
+    assert set(tool.installer_inventory(output, current, public(key))) == set(assets.PLATFORM)
+    assert assets.local_installers(folder, factory, public(key), development=True) == {**prior, 'mac-arm64.dmg': assets.metadata(mac)}
+    assert (output / 'current.json').read_bytes() == before
+    assert not (output / update['sha256'] / 'installers.json').exists()
+
+
+def test_dev_approval_verifies_and_switches_factory_separately_from_core(tmp_path, monkeypatch):
+    key, tool = Ed25519PrivateKey.generate(), client.build_client
+    output, active, factory, update = staged_channel(tmp_path, key)
+    monkeypatch.setattr(build_desktop, "ROOT", tmp_path)
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    monkeypatch.setattr(tool, "runtime_hash", lambda _: RUNTIME)
+    monkeypatch.setattr(tool, "signing_key", lambda release, **kw: key if not release else pytest.fail("wrong channel"))
+    args = SimpleNamespace(release=False, output=None, runtime_version=None, runtime=False, target=None)
+    runtime = output / "runtime" / (RUNTIME + ".json")
+    old = load(output / "current.json")
+    assert old["sha256"] == active["sha256"]
+    with pytest.raises(ValueError, match="--activate"):
+        tool.build(args)
+    assert build_desktop.compatible_core(output, {"runtime": RUNTIME}) == update
+    assert not runtime.exists() and load(output / "current.json") == old
+
+    def activate():
+        return tool.activate(update["version"], update["sha256"], factory["sha256"])
+
+    for file in (output / "candidate-0.1.1-dev.9/development.pub", output / "candidate-0.1.1-dev.3/development.pub",
+                 output / "candidate-0.1.1-dev.3/runtime" / runtime.name, output / update["sha256"] / "manifest.sig",
+                 output / factory["sha256"] / "core.asar", output / factory["sha256"] / "installers.sig",
+                 output.parent / "dist/windows-amd64/OBd-0.1.1-dev.3-win-x64.exe"):
+        before = file.read_bytes()
+        file.write_bytes(b"bad")
+        with pytest.raises((ValueError, ReleaseError)):
+            activate()
+        file.write_bytes(before)
+        assert load(output / "current.json") == old and not runtime.exists()
+    for core_sha, factory_sha in ((RUNTIME, factory["sha256"]), (update["sha256"], update["sha256"])):
+        with pytest.raises(ValueError):
+            tool.activate(update["version"], core_sha, factory_sha)
+    real = tool.replace
+    with monkeypatch.context() as patch:
+        def fail(path, data):
+            if path == output / "current.json":
+                raise OSError("interrupted")
+            real(path, data)
+        patch.setattr(tool, "replace", fail)
+        with pytest.raises(OSError, match="interrupted"):
+            activate()
+    assert load(output / "current.json") == old and not runtime.exists()
+    monkeypatch.setattr(sys, "argv", ["build_client.py", "--activate", update["version"], "--sha256", update["sha256"],
+                                      "--factory-sha256", factory["sha256"]])
+    tool.main()
+    assert load(runtime) == {"sha256": factory["sha256"]}
+    assert tool.development_pointer(output, output, public(key)) == update
+    files = activate()["installers"]
+    assert len(files) == 7 and "mac-arm64.dmg" not in files
+    assert tool.read_version(output.parent) == "0.2.1-dev.1"
+    with pytest.raises(ValueError, match="downgrade"):
+        tool.activate(factory["version"], factory["sha256"], factory["sha256"])
+    # ASAR updates are independent of retained installers, even after a release bump.
+    shutil.rmtree(output.parent / "dist")
+
+    def fake(args, **kw):
+        assert args[1] in ("test/core.cjs", "scripts/core.cjs")
+        if args[1] == "scripts/core.cjs":
+            Path(args[2]).write_bytes(b"updated core")
+
+    monkeypatch.setattr(tool.subprocess, "run", fake)
+    built = tool.build(args)
+    assert built["version"] == "0.2.1-dev.2" and built["runtimeVersion"] == factory["version"]
+    assert load(runtime) == {"sha256": factory["sha256"]}
+
+
+def test_dev_core_only_approval_never_invents_an_installer_pointer(tmp_path, monkeypatch):
+    key, tool = Ed25519PrivateKey.generate(), client.build_client
+    output, _, factory, update = staged_channel(tmp_path, key)
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    monkeypatch.setattr(tool, "runtime_hash", lambda _: RUNTIME)
+    monkeypatch.setattr(tool, "signing_key", lambda release, **kw: key)
+    with pytest.raises(ValueError, match="--factory-sha256"):
+        tool.activate(factory["version"], factory["sha256"], None)
+    shutil.rmtree(output / factory["sha256"])
+    result = tool.activate(update["version"], update["sha256"], None)
+    assert not result["installers"] and not (output / "runtime").exists()
+    assert tool.development_pointer(output, output, public(key)) == update
+    for base in ("0.1.1-dev.10", "0.1.0", "0.1.1-beta.1", None):
+        with pytest.raises(ReleaseError):
+            assets.verify_core(signed(key, update["version"], base), update["version"], public(key), development=True)
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_development_build_accepts_reused_candidate_without_manual_switch(tmp_path, monkeypatch, standalone):
+    key, tool = Ed25519PrivateKey.generate(), client.build_client
+    output, active, factory, update = staged_channel(tmp_path, key)
+    monkeypatch.setattr(build_desktop, "ROOT", tmp_path)
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    monkeypatch.setattr(tool, "runtime_hash", lambda _: RUNTIME)
+    monkeypatch.setattr(tool, "signing_key", lambda release, **kw: key)
+    inputs = {"runtime": RUNTIME, "core": {"src": "x"}, "web": {"page": "y"}, "compatibility": {}, "installers": {}}
+    monkeypatch.setattr(build_desktop, "inputs", lambda _: inputs)
+    web = "web-0.1.1-dev.1"
+    page = {"index.html": b"page", "build-info.json": b'{"buildId":"page","version":"0.1.1-dev.1"}'}
+    write_files(output / web, page)
+    write_files(tmp_path / "web/dist", page)
+    state = output / ".desktop-build.json"
+    atomic_json(state, {**load(state), "web": web, "webDigest": build_desktop.web_digest(output / web), "inputs": inputs})
+    pointer = output / "current.json"
+    runtime = output / "runtime" / (RUNTIME + ".json")
+    version = tool.read_version(output.parent)
+
+    def run(**options):
+        if standalone:
+            monkeypatch.setattr(sys, "argv", ["build_client.py", *["--" + k.replace("_", "-") for k in options]])
+            tool.main()
+        else:
+            build_desktop.build(output, **options)
+
+    installer = output.parent / "dist/windows-amd64/OBd-0.1.1-dev.3-win-x64.exe"
+    original = installer.read_bytes()
+    installer.write_bytes(b"changed")
+    with pytest.raises((ValueError, ReleaseError)):
+        run()
+    assert load(pointer)["sha256"] == active["sha256"] and not runtime.exists()
+    installer.write_bytes(original)
+    run(stage_only=True)
+    assert load(pointer)["sha256"] == active["sha256"] and not runtime.exists()
+    live = tmp_path / "web/dist/build-info.json"
+    atomic_json(live, {"version": "0.1.0-dev.1", "buildId": "old"})
+    if not standalone:
+        with monkeypatch.context() as patch:
+            def fail(*args):
+                raise OSError("web switch failed")
+            patch.setattr(build_desktop, "publish_web", fail)
+            with pytest.raises(OSError, match="web switch failed"):
+                run()
+        assert load(pointer)["sha256"] == active["sha256"] and not runtime.exists()
+        shutil.copyfile(ROOT / "web/buildOutput.mjs", tmp_path / "web/buildOutput.mjs")
+        write_files(live.parent / "assets", {"previous.js": b"prior"})
+        write_files(live.parent, {'index.html': b'old', 'manifest.webmanifest': b'keep'})
+        old_digest = build_desktop.web_digest(live.parent)
+        with monkeypatch.context() as patch:
+            real = tool.replace
+            def fail_pointer(path, data):
+                if path == pointer:
+                    raise OSError('cannot commit core')
+                real(path, data)
+            patch.setattr(tool, 'replace', fail_pointer)
+            with pytest.raises(OSError, match='cannot commit core'):
+                run()
+        assert load(live)['buildId'] == 'old' and load(pointer)['sha256'] == active['sha256']
+        assert not runtime.exists() and (live.parent / 'assets/previous.js').read_bytes() == b'prior'
+        assert build_desktop.web_digest(live.parent) == old_digest
+    run()
+    assert load(live)["buildId"] == ("old" if standalone else "page")
+    if not standalone:
+        assert (live.parent / "assets/previous.js").read_bytes() == b"prior"
+        with pytest.raises(tool.subprocess.CalledProcessError):
+            build_desktop.publish_web(output / web, {"buildId": "stale"})
+        assert load(live)["buildId"] == "page"
+    assert load(pointer)["sha256"] == update["sha256"] and load(runtime)["sha256"] == factory["sha256"]
+    # Reused active cores must not trigger a new version or a second switch.
+    monkeypatch.setattr(tool, "activate", lambda *a, **kw: pytest.fail("already current"))
+    run()
+    assert tool.read_version(output.parent) == version
+
+
+def test_desktop_retention_uses_references_and_verified_outputs(tmp_path, monkeypatch):
+    key, tool = Ed25519PrivateKey.generate(), client.build_client
+    output, _, factory, update = staged_channel(tmp_path, key)
+    monkeypatch.setattr(tool, 'ROOT', tmp_path)
+    monkeypatch.setattr(tool, 'runtime_hash', lambda _: RUNTIME)
+    monkeypatch.setattr(tool, 'signing_key', lambda release, **kw: key)
+    tool.activate(update['version'], update['sha256'], factory['sha256'])
+    records = {}
+    for n in [1, 2, 4, 5, 6, 7, 8, 10]:
+        version = f'0.1.1-dev.{n}'
+        data = signed(key, version, version if n < 3 else factory['version'])
+        digest = sha(data['core.asar'])
+        folder = output / ('candidate-' + version)
+        write_files(output / digest, data)
+        write_files(folder, {'development.pub': base64.b64encode(public(key))})
+        atomic_json(folder / 'current.json', {'sha256': digest})
+        records[n] = digest
+    (output / 'candidate-0.1.1-dev.1/development.pub').unlink()
+    atomic_json(output / 'bridge.json', {'sha256': records[2], 'to': RUNTIME})
+    state = {'sha256': records[10], 'previousSha256': records[4], 'web': 'web-1.0.1-dev.5'}
+    old = tool.dev_installer(output.parent, '0.1.1-dev.1', 'win-x64.exe')
+    make_installer(old)
+    explicit = old.with_name('OBd-0.1.0-win-x64.exe')
+    explicit.write_bytes(b'public')
+    other = old.with_name('notes.txt')
+    other.write_text('untouched')
+    symlink = old.with_name('OBd-0.1.0-dev.1-win-x64.exe')
+    symlink.symlink_to(other)
+    for n in range(1, 6):
+        version = f'1.0.1-dev.{n}'
+        folder = output / ('web-' + version)
+        write_files(folder, {'index.html': b'page'})
+        atomic_json(folder / 'build-info.json', {'version': version, 'buildId': 'page'})
+    (output / 'web-1.0.1-dev.1/unknown').write_bytes(b'unknown')
+    live = {'version': '1.0.1-dev.4'}
+    plan = build_desktop.retention.expired(output, state, live)
+    assert old in plan and old.exists() and output / records[1] in plan
+    build_desktop.retention.prune(output, state, live)
+    assert not old.exists() and not (output / 'candidate-0.1.1-dev.1').exists()
+    assert symlink.is_symlink() and other.read_text() == 'untouched' and explicit.exists()
+    assert not (output / 'web-1.0.1-dev.2').exists()
+    assert all((output / f'web-1.0.1-dev.{n}').exists() for n in [1, 3, 4, 5])
+    assert all((output / records[n]).is_dir() for n in [2, 4, 8, 10])
+    assert len(tool.installer_inventory(output, update, public(key))) == 7
+    assert not build_desktop.retention.expired(output, state, live)
+
+
+def test_staged_plan_shows_the_referenced_factory_before_activation(tmp_path, monkeypatch, capsys):
+    key, tool = Ed25519PrivateKey.generate(), client.build_client
+    output, active, factory, update = staged_channel(tmp_path, key)
+    monkeypatch.setattr(build_desktop, 'ROOT', tmp_path)
+    monkeypatch.setattr(tool, 'signing_key', lambda release, **kw: key)
+    monkeypatch.setattr(build_desktop, 'inputs', lambda _: {'runtime': RUNTIME, 'core': {}, 'web': {}, 'installers': {}})
+    for first in (False, True):
+        if first:
+            (output / 'development.pub').unlink()
+            (output / 'current.json').unlink()
+        build_desktop.build(output, plan_only=True)
+        assert f"开发安装件 {factory['version']}：7/8，缺少或无法验证：mac-arm64.dmg" in capsys.readouterr().out
+        assert not (output / 'runtime').exists()
+        if not first:
+            assert load(output / 'current.json')['sha256'] == active['sha256']
+    tool.dev_installer(output.parent, factory['version'], 'win-x64.exe').unlink()
+    build_desktop.show_installers(output, update)
+    assert '6/8，缺少或无法验证：mac-arm64.dmg, win-x64.exe' in capsys.readouterr().out
+    atomic_json(output / ('candidate-' + factory['version']) / 'runtime' / (RUNTIME + '.json'), {'sha256': active['sha256']})
+    build_desktop.show_installers(output, update)
+    assert '0/8' in capsys.readouterr().out
+
+
+def test_desktop_retry_repairs_incomplete_live_frontend_without_rebuilding(tmp_path, monkeypatch):
+    key, tool = Ed25519PrivateKey.generate(), client.build_client
+    output, _, _, update = staged_channel(tmp_path, key)
+    monkeypatch.setattr(build_desktop, 'ROOT', tmp_path)
+    monkeypatch.setattr(tool, 'signing_key', lambda release, **kw: key)
+    inputs = {'runtime': RUNTIME, 'core': {}, 'web': {}, 'installers': {}, 'compatibility': {}}
+    monkeypatch.setattr(build_desktop, 'inputs', lambda _: inputs)
+    info = {'schema': 1, 'version': '0.1.1-dev.1', 'buildId': 'b' * 16}
+    web = 'web-' + info['version']
+    folder, live = output / web, tmp_path / 'web/dist'
+    for path in [folder, live]:
+        atomic_json(path / 'build-info.json', info)
+        write_files(path, {'index.html': b'<meta name="openbear-build" content="bbbbbbbbbbbbbbbb">'})
+        write_files(path / 'assets', {'build-id.txt': b'b' * 16, 'entry.js': b'active'})
+    write_files(live / 'assets', {'old.js': b'retained'})
+    shutil.copyfile(ROOT / 'web/buildOutput.mjs', tmp_path / 'web/buildOutput.mjs')
+    state = output / '.desktop-build.json'
+    atomic_json(state, {**load(state), 'web': web, 'webDigest': build_desktop.web_digest(folder), 'inputs': inputs,
+                        'previousWeb': 'web-0.1.0-dev.9'})
+    calls = []
+
+    def accept(m, *, switch_web):
+        assert m == update
+        if switch_web:
+            switch_web((lambda: None) if not calls else None)
+            calls.append(m['sha256'])
+        return False
+
+    monkeypatch.setattr(tool, 'build', lambda *a, **kw: pytest.fail('unexpected new core'))
+    monkeypatch.setattr(tool.subprocess, 'run', lambda *a, **kw: pytest.fail('unexpected Web build'))
+    monkeypatch.setattr(tool, 'accept_development', accept)
+    monkeypatch.setattr(build_desktop, 'tidy', lambda *a: None)
+    for name in ['index.html', 'assets/build-id.txt', 'assets/entry.js']:
+        if name == 'assets/entry.js':
+            (live / name).unlink()
+        else:
+            (live / name).write_bytes(b'old')
+        build_desktop.build(output)
+        assert (live / name).read_bytes() == (folder / name).read_bytes()
+        assert (live / 'assets/old.js').read_bytes() == b'retained'
+        assert load(state)['previousWeb'] == 'web-0.1.0-dev.9'
+    build_desktop.build(output)
+    assert calls == [update['sha256']] * 3, 'retained assets alone must not trigger another switch'
+    atomic_json(live / 'build-info.json', {**info, 'buildId': 'c' * 16})
+    with pytest.raises(ValueError, match='conflicting frontend'):
+        build_desktop.build(output)
+
+
+def test_staged_plan_does_not_promote_or_turn_web_changes_into_installers(tmp_path, monkeypatch):
+    key, tool = Ed25519PrivateKey.generate(), client.build_client
+    output, active, _, update = staged_channel(tmp_path, key)
+    monkeypatch.setattr(build_desktop, "ROOT", tmp_path)
+    monkeypatch.setattr(tool, "signing_key", lambda release, **kw: key)
+    web = "web-0.1.1-dev.1"
+    write_files(output / web, {"index.html": b"page"})
+    state = output / ".desktop-build.json"
+    inputs = {"runtime": RUNTIME, "core": {"client/src/main.cjs": "x"}, "web": {"web/desktop/ui/chrome.js": "y"},
+              "compatibility": {"client/runtime/store.cjs": "x"}, "installers": {"windows-amd64": {"client/pair/install.ps1": "x"}}}
+    atomic_json(state, {**load(state), "web": web, "webDigest": build_desktop.web_digest(output / web), "inputs": inputs})
+    prior = state.read_bytes()
+    now = {**inputs, "web": {"web/desktop/ui/chrome.js": "z"}}
+    monkeypatch.setattr(build_desktop, "inputs", lambda _: now)
+    assert set(build_desktop.build(output, True)) == {"web"}
+    now.update(web=inputs["web"], installers={"windows-amd64": {"client/pair/install.ps1": "z"}})
+    assert set(build_desktop.build(output, True)) == {"installers"}
+    assert set(build_desktop.build(output, True, runtime=True, targets=["windows-amd64"])) == {"installers", "core", "runtime"}
+    now.update(runtime="d" * 64, compatibility={"client/runtime/store.cjs": "z"})
+    with pytest.raises(ValueError, match="--runtime"):
+        build_desktop.build(output)
+    assert state.read_bytes() == prior and load(state)["sha256"] == update["sha256"]
+    assert load(output / "current.json")["sha256"] == active["sha256"]
+
+
+@pytest.mark.parametrize("base", ["1.0.0-dev.1", "1.0.0-beta.1", "1.0.0-rc.1", "v1.0.0", "2.0.0"])
+def test_release_rejects_cross_channel_future_and_noncanonical_runtime_before_signing(tmp_path, monkeypatch, base):
+    tool = client.build_client
+    fixture_checkout(tmp_path, "1.1.0", Ed25519PrivateKey.generate())
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    args = SimpleNamespace(release=True, output=tmp_path / "out", runtime_version=base, runtime=False, target=None)
+    with pytest.raises(ValueError, match="Invalid runtime release"):
+        tool.build(args)
 
 
 def test_dev_runtime_does_not_sign_stale_packager_output(tmp_path, monkeypatch):
@@ -570,6 +1042,10 @@ def test_installer_dependencies_are_checked_before_freezing_either_main(tmp_path
 
     add_node("1.7.0")
     run = client.ClientRunner(tmp_path, tmp_path, value, github=github)
+    with pytest.raises(ReleaseError, match="--with-installers"):
+        run.preflight()
+    assert "publicBase" not in value and value["clientPlan"]["installerPlatforms"] == list(assets.INSTALLERS)
+    client.configure(value, release.parser().parse_args(["client", "resume", RUN, "--with-installers"]), tmp_path)
     with pytest.raises(ReleaseError, match="incompatible with OBd"):
         run.preflight()
     assert not {"nodePin", "publicBase", "commitIntent", "candidate"}.intersection(value)
@@ -612,9 +1088,17 @@ def test_core_only_preflight_needs_no_node_or_mac(tmp_path, monkeypatch):
     monkeypatch.setattr(client, "signing_path", lambda _: "/only-a-fixture")
     monkeypatch.setattr(client, "runtime_identity", lambda _: (1, RUNTIME))
     monkeypatch.setattr(assets, "public_key", lambda _: public(key))
+    value["files"] = ["client/pair/install.ps1", "client/src/main.cjs"]
     client.ClientRunner(tmp_path, tmp_path, value, github=github).preflight()
     assert len(set(github.heads)) == 10 and "nodePin" not in value
     assert value["previousClientVersion"] == "1.2.2"
+    plan = value["clientPlan"]
+    assert plan["action"] == "core-only" and plan["assets"] == list(assets.CORE) and not plan["installerPlatforms"]
+    assert plan["reviewedFiles"]["client/pair/install.ps1"]["platforms"] == ["windows-amd64"]
+    assert plan["reviewedFiles"]["client/src/main.cjs"]["scope"] == "core"
+    value["runtimePlan"] = {"runtimeVersion": "1.2.2"}
+    with pytest.raises(ReleaseError, match="frozen core-only"):
+        client.configure(value, release.parser().parse_args(["client", "resume", RUN, "--with-installers"]), tmp_path)
 
 
 def test_node_is_pinned_stable_and_every_binary_is_checked(tmp_path, monkeypatch):
@@ -788,13 +1272,19 @@ def test_release_signer_checks_factory_and_acceptance_before_loading_key(tmp_pat
     assert not (tmp_path / INDEX[0]).exists()
 
 
-def test_first_runtime_requires_adapter_and_all_eight_before_materializing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("refresh", [False, True])
+def test_full_runtime_requires_adapter_and_all_eight_before_materializing(tmp_path, monkeypatch, refresh):
     github = GitHub()
     key, adapter_key = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
     version = "1.2.3"
     calls = Counter()
-    value = {"version": version, "previousClientVersion": None, "repository": github.repository, "notes": "说明\n",
+    previous = "1.2.2" if refresh else None
+    if previous:
+        github.add("client-v" + previous, signed_runtime(key, previous), full=True)
+    value = {"version": version, "previousClientVersion": previous, "repository": github.repository, "notes": "说明\n",
              "candidate": {"version": version, "sourceFingerprint": RUNTIME, "publicCommit": "a" * 40, "files": {}}}
+    args = release.parser().parse_args(["client", "start", version, "--notes", "unused", "--files", "--with-installers"])
+    client.configure(value, args, tmp_path)
     monkeypatch.setattr(candidate, "source_matches", lambda *_: True)
     monkeypatch.setattr(native, "pin_node", lambda *_: ({"version": "1.0.0"}, {"manifest.json": {}}, b"{}"))
     secret = tmp_path / "fixture-only.pem"
@@ -855,6 +1345,8 @@ def test_first_runtime_requires_adapter_and_all_eight_before_materializing(tmp_p
     assert not (tmp_path / "assets").exists()
     accepted = runner.build_assets()["assets"]
     assert tuple(accepted) == runner.assets == assets.CORE + assets.installer_names(version) + INDEX
+    assert value["clientPlan"]["action"] == ("refresh-installers" if refresh else "new-runtime")
+    assert value["runtimePlan"]["runtimeHash"] == RUNTIME and value["runtimePlan"]["runtimeVersion"] == version
     assert calls == {"core": 1, "local": 1, "mac": 2, "index": 1}
     assert len(list((tmp_path / "assets").iterdir())) == 13
     index = load(tmp_path / "assets/installers.json")

@@ -28,7 +28,9 @@ function harness(){
     mergeLedgerUsageIntoState(){},operationScrollImpact:()=> 'none',mergeScrollImpact:()=> 'none',
     isRootRunTerminalFrame,isTerminalOperationFrame,scheduleProjectedMessagesFlush:options=>flushes.push(options),
     operationFrameBuffer:createOperationFrameBuffer(),conversationStateRequests:{pending:false},
-    document:{visibilityState:'visible'},
+    document:{visibilityState:'visible'}, workMotion:{instant:false}, nextTick:fn=>Promise.resolve().then(fn),
+    messageVisibility:{apply(){}},updatePendingConfirmations(){},updatePendingSteering(){},
+    overviewFilesRevision:{value:0}, navigation:{retry(){}}, taskMemoryChangedEvent:{value:null},
     window:{setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id)},
     activeConversationUuid:{get value(){return props.conversationUuid;}},isLocalConversation:{value:false},
     operationsById:{value:new Map()},orderedOpIds:{value:[]},revisionByOpId:{value:new Map()},lastFrameSeq:{value:40000},
@@ -136,6 +138,73 @@ test('terminal frame arriving before its HTTP base is retained, then replayed wi
   assert.equal(h.context.lastFrameSeq.value,40002);assert.equal(h.context.operationFrameBuffer.blocked,false);
   h.snapshot.resolve({applied:true});await recovering;
   assert.equal(h.loads.length,1);assert.equal(h.timers.size,0);
+});
+
+test('a returning timeline publishes the whole durable gap once, then resumes live output', async () => {
+  const h=harness();
+  const source={socket:h.run('ws'),conversationUuid:'A',replay:createOperationFrameBuffer()};
+  h.context.source=source;
+  const send=data=>{h.context.packet=JSON.stringify(data);h.run('handleWsMessage(packet,source)');};
+  const frame=i=>({type:'frame',frame:{opId:`tool:${i}`,opType:'tool',action:'end',revision:1,frameSeq:40000+i,
+    displaySeq:i,targetType:'run',turnUuid:'turn',runRootTurnId:'turn',payload:{status:'completed'}}});
+  for(let i=1;i<=16;i++){send(frame(i));await tick();}
+  assert.equal(h.flushes.length,0,'no intermediate terminal paint while receiving the gap');
+  assert.equal(h.context.lastFrameSeq.value,40000,'an interrupted bootstrap cannot advance the cursor');
+  send({type:'bootstrap',frameSeq:40016});
+  assert.equal(h.context.lastFrameSeq.value,40016);
+  assert.equal(h.context.operationsById.value.size,16);
+  assert.equal(h.context.overviewFilesRevision.value,1,'one resource invalidation for the whole replay');
+  assert.equal(h.flushes.length,1);
+  assert.equal(h.flushes[0].force,true);
+  assert.equal(h.context.workMotion.instant,true);
+  await tick();
+  assert.equal(h.context.workMotion.instant,false);
+  send(frame(17));assert.equal(h.flushes.length,2);
+  send(frame(17));assert.equal(h.flushes.length,2,'duplicate frames stay idempotent');
+  assert.equal(h.context.overviewFilesRevision.value,1,'live frames still use ordinary settle refresh');
+});
+
+test('after a desktop hide and verified resume, the actual socket batches only the reconnect prefix', async()=>{
+  const h=harness();
+  Object.assign(h.context, {pageSession:{blocked:false}, desktopClient:true, createOperationFrameBuffer,
+    conversationWsUrl:(_uuid,cursor)=>String(cursor), contextWebSocket:url=>({url,readyState:1}),
+    closeWs:()=>h.run("ws=null;wsConversationUuid=''")});
+  h.run(between('async function connectWs(', 'function checkConnectionOnResume('));
+  h.run(between('function syncWorkspaceVisibility()', 'watch(() => [props.conversationUuid, props.navigationObscured'));
+  h.run("document.hidden=true; document.visibilityState='hidden';syncWorkspaceVisibility()");
+  assert.equal(h.run('ws'),null);
+  h.run("document.hidden=false;document.visibilityState='visible';syncWorkspaceVisibility();checkConnectionOnResume()");
+  await tick();
+  const socket=h.run('ws');assert.equal(socket.url,'40000');
+  const push=data=>socket.onmessage({data:JSON.stringify(data)});
+  const frame=i=>({type:'frame',frame:{opId:`tool:${i}`,opType:'tool',action:'end',revision:1,frameSeq:40000+i,
+    displaySeq:i,targetType:'run',turnUuid:'turn',runRootTurnId:'turn',payload:{status:'completed'}}});
+  push(frame(1));push(frame(2));assert.equal(h.flushes.length,0);
+  push({type:'bootstrap',frameSeq:40002});assert.equal(h.flushes.length,1);
+  push(frame(3));assert.equal(h.flushes.length,2);
+  h.snapshot.resolve({applied:true});await h.run('connectionResumePromise');
+});
+
+test('a peer omitting the empty bootstrap can still publish work after its pong',()=>{
+  const h=harness();
+  h.context.source={socket:h.run('ws'),conversationUuid:'A',replay:createOperationFrameBuffer()};
+  h.run(`handleWsMessage(JSON.stringify({type:'pong'}),source);
+    handleWsMessage(JSON.stringify({type:'frame',frame:{opId:'t',opType:'tool',frameSeq:40001,revision:1,action:'end'}}),source)`);
+  assert.equal(h.context.lastFrameSeq.value,40001);assert.equal(h.flushes.length,1);
+});
+
+test('an abandoned replay cannot paint a different visit; overflow requests a fresh snapshot',()=>{
+  const h=harness();
+  h.context.source={socket:h.run('ws'),conversationUuid:'A',replay:createOperationFrameBuffer({limit:1})};
+  h.run(`for (const i of [1,2]) handleWsMessage(JSON.stringify({type:'frame',frame:{opId:'t'+i,opType:'tool',frameSeq:40000+i,revision:1,action:'end'}}),source)`);
+  h.run(`handleWsMessage(JSON.stringify({type:'bootstrap',frameSeq:40002}),source)`);
+  assert.equal(h.flushes.length,0);assert.equal(h.context.lastFrameSeq.value,40000);
+  assert.equal(h.context.operationFrameBuffer.blocked,true);assert.equal(h.timers.size,1);
+  const old=harness();
+  old.context.source={socket:old.run('ws'),conversationUuid:'A',replay:createOperationFrameBuffer()};
+  old.run(`handleWsMessage(JSON.stringify({type:'frame',frame:{opId:'t',opType:'tool',frameSeq:40001,revision:1,action:'end'}}),source);
+    ws={id:'replacement'};handleWsMessage(JSON.stringify({type:'bootstrap',frameSeq:40001}),source)`);
+  assert.equal(old.context.operationsById.value.size,0);assert.equal(old.flushes.length,0);
 });
 
 test('ordinary terminal frames still flush projection immediately without becoming state refresh boundaries',()=>{
@@ -327,4 +396,16 @@ test('consistent HTTP compaction baseline and terminal replay count exactly once
   h.run(`loadOperationsFromState({frameSeq:11,operations:[{opId:'context-compaction:c',opType:'context_compaction',revision:2,displaySeq:1,status:'completed',lifecycle:'terminal',payload:{status:'completed',windowVersion:2}}]})`);
   h.run('applyOperationFrameMessage(frame)');
   assert.equal(h.context.chatState.value.contextUsage.compactionCount,5);
+});
+
+test('incremental and HTTP-crossing delivery frames invalidate the file list once per replay',async()=>{
+  const h=harness();
+  const frames=[1,2].map(i=>({opId:`tool:${i}`,opType:'tool',action:'end',revision:1,frameSeq:40000+i,
+    displaySeq:i,turnUuid:'t',runRootTurnId:'t',payload:{status:'completed'}}));
+  const recovery=h.run('resyncOperationFrames({afterFrameSeq:40000})');
+  h.requests[0].resolve({frames,frameSeq:40002});await recovery;
+  assert.equal(h.context.overviewFilesRevision.value,1);
+  for(const frame of frames)h.context.operationFrameBuffer.add({...frame,opId:frame.opId+'next',displaySeq:frame.displaySeq+2,frameSeq:frame.frameSeq+2});
+  h.run('replayBufferedOperationFrames(40002)');
+  assert.equal(h.context.overviewFilesRevision.value,2);
 });

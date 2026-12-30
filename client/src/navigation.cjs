@@ -49,7 +49,7 @@ function show(win){
   showWindow(win);win.focus();
 }
 
-function createNavigation({electron,origin,openPage,openViewer,external,isActive,isQuitting=()=>false}){
+function createNavigation({electron,origin,openPage,openViewer,external,isActive,returnToMain,isQuitting=()=>false}){
   const children=new Map();
   let main;
   const active=()=>main&&!main.isDestroyed()&&isActive();
@@ -101,6 +101,8 @@ function createNavigation({electron,origin,openPage,openViewer,external,isActive
     let url;
     try{url=new URL(spec.route,origin)}catch{return false}
     if(!page(url)||url.username||url.password||url.searchParams.has('desktop')||!publicLink(url))return false;
+    const innerApp=url.pathname==='/'&&url.searchParams.get('page')==='inner-app'?url.searchParams.get('appId'):null;
+    if(innerApp!=null&&(spec.id!=='inner-'+innerApp||!/^[-a-zA-Z0-9_]{1,70}$/.test(innerApp)))return false;
     const options={};
     for(const field of ['width','height','minWidth','minHeight','x','y']){
       if(spec[field]===undefined)continue;
@@ -110,31 +112,43 @@ function createNavigation({electron,origin,openPage,openViewer,external,isActive
     }
     if(typeof spec.title==='string')options.title=spec.title.replace(/[\u0000-\u001f\u007f]/g,'').slice(0,160);
     if(typeof spec.resizable==='boolean')options.resizable=spec.resizable;
-    return open(opener,url,'page',{id:spec.id,reuse:spec.reuse!==false,remember:spec.remember!==false,options});
+    return open(opener,url,'page',{id:spec.id,reuse:spec.reuse!==false,remember:spec.remember!==false,innerApp,options});
   }
 
   function open(opener,u,kind,spec){
     const key=desktopKey(u),mode=spec?(spec.reuse?'id':'never'):routing().reuse[kind];
     for(const [win,entry] of children){
-      if(win.isDestroyed()||entry.kind!==kind||mode==='never'||entry.id!==spec?.id)continue;
+      if(win.isDestroyed()||entry.kind!==kind||mode==='never'||entry.id!==spec?.id||entry.innerApp!==spec?.innerApp)continue;
       const same=mode==='id'||(mode==='session'?entry.key===key:(entry.wc.getURL()||entry.href)===u.href);
-      if(same){if(entry.ready)show(win);return true}
+      if(same){
+        if(spec?.innerApp){
+          entry.target=u.hash;
+          if(entry.ready)entry.wc.send('obd:inner-target',entry.target);
+        }
+        if(entry.ready)show(win);
+        return true;
+      }
     }
     const appPage=kind==='page'||kind==='desktop';
     if(!appPage&&!openViewer)return false;
     const win=appPage?openPage(u.href,kind,spec):openViewer(kind);
     const wc=appPage?win.webContents:viewer(win,kind==='guest');
-    const entry={kind,key,wc,href:u.href,ready:false,id:spec?.id};
+    const entry={kind,key,wc,href:u.href,ready:false,id:spec?.id,innerApp:spec?.innerApp};
     children.set(win,entry);
     win.once('closed',()=>{
       children.delete(win);
-      if(routing().returnToOpener.includes(kind)&&entry.ready&&active())show(opener.isDestroyed()?main:opener);
+      if(routing().returnToOpener.includes(kind)&&entry.ready&&active()){
+        const target=opener.isDestroyed()?main:opener;
+        if(target===main&&returnToMain)returnToMain();else show(target);
+      }
     });
     if(appPage)guard(win,key);
     return wc.loadURL(u.href).then(()=>{
       if(win.isDestroyed())return false;
       if(!owns(win)){win.destroy();return false}
-      entry.ready=true;show(win);return true;
+      entry.ready=true;
+      if(entry.target!==undefined)wc.send('obd:inner-target',entry.target);
+      show(win);return true;
     },()=>{
       // Attachment responses and cancelled redirects abort the hidden window.
       if(!win.isDestroyed())win.destroy();
@@ -188,4 +202,4 @@ function createNavigation({electron,origin,openPage,openViewer,external,isActive
   }
   return {attach,clear,create};
 }
-module.exports={createNavigation,workspacePage};
+module.exports={createNavigation,workspacePage,webUrl,publicLink};

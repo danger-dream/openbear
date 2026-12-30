@@ -247,6 +247,22 @@ async def test_servers_tool_scope_and_actual_state(env, desk):
         await ServersTool(env.servers).act('update_client', {'all': True}, ctx)
 
 
+async def test_client_trial_incompatible_and_development_publisher(env, desk, repo):  # noqa: F811
+    incompatible = dict(desk.data, runtimeHash='d' * 64)
+    await api(env, 'POST', REPORT, incompatible)
+    result = (await env.servers.clients.tool(123, {'all': True}))['items'][0]
+    assert result['phase'] == 'skipped' and result['error'] == 'client_runtime_mismatch' and not result['ok']
+    await api(env, 'POST', REPORT, dict(desk.data, trial=True))
+    trial = await view(env, desk.data)
+    assert trial['phase'] == 'trial' and not trial['canPrepare']
+    local = repo.local('1.2.0-dev.1')
+    await api(env, 'POST', REPORT, dict(desk.data, dev=True, devKeyId='2' * 64))
+    assert (await view(env, desk.data))['target'] == desk.target['version']
+    await api(env, 'POST', REPORT, dict(desk.data, dev=True, devKeyId=local['keyId']))
+    assert (await view(env, desk.data))['target'] == local['version']
+    assert not desk.calls
+
+
 async def test_prepare_new_build_of_same_version_requires_fresh_receipt(env, desk):
     env.servers.hub.sessions[desk.sid] = desk.session
     data = dict(desk.data, version=desk.target['version'])

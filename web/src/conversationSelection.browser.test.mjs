@@ -39,6 +39,27 @@ test('tree multi-select bar and tree fit desktop and phone, light and dark', {sk
     await page.goto(fixture.base+'/chat?id=manual');
     if(phone)await page.getByRole('button',{name:'打开导航',exact:true}).filter({visible:true}).click();
     await page.locator('[data-tree-id="event-0"]').waitFor({state:'visible',timeout:30000});
+    const directory = page.locator('[data-tree-id="discord"]');
+    const active = page.locator('[data-tree-id="manual"]');
+    const surfaces = await Promise.all([directory,active].map(row=>row.evaluate(el=>{
+      const surface=el.querySelector('.tree-row-surface');
+      if (!surface) return null;
+      const {left,top,bottom,right}=surface.getBoundingClientRect();
+      const guide=el.querySelector('.tree-guide');
+      return {left,top,bottom,right,guide:guide?.getBoundingClientRect().right,
+        background:getComputedStyle(el).backgroundColor,fill:getComputedStyle(surface).backgroundColor,
+        height:el.getBoundingClientRect().height};
+    })));
+    const [parent,child]=surfaces;
+    assert.ok(parent && child,'both rows have independent highlights');
+    for(const surface of surfaces){
+      assert.equal(surface.background,'rgba(0, 0, 0, 0)');
+      assert.notEqual(surface.fill,'rgba(0, 0, 0, 0)');
+      assert.equal(surface.height,phone?44:38);
+    }
+    assert.ok(child.left>child.guide,'the highlight stays clear of the parent guide');
+    assert.equal(child.right,parent.right);
+    assert.ok(child.top-parent.bottom>=4,'adjacent folder and conversation highlights stay separate');
     await page.getByRole('button',{name:'多选会话',exact:true}).click();
     const bar=page.locator('.selection-bar');
     await bar.waitFor({state:'visible'});

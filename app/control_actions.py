@@ -33,6 +33,8 @@ async def schedule_openbear_restart(*, delay_s: float = 1.0) -> None:
     proc = await asyncio.create_subprocess_exec(
         "systemd-run",
         "--collect",
+        # systemd otherwise coalesces timers in a one-minute window.
+        "--timer-property=AccuracySec=100ms",
         f"--on-active={delay_s:g}s",
         "/bin/systemctl",
         "restart",
@@ -154,6 +156,17 @@ class ControlActionQueue:
         if chat_id is not None:
             return len(self._after_turn.get(int(chat_id), []))
         return sum(len(v) for v in self._after_turn.values())
+
+    def restart_pending(self, chat_id: int) -> bool:
+        return any(item.action == 'restart' for item in self._after_turn.get(int(chat_id), ()))
+
+    def discard_restart(self, chat_id: int) -> None:
+        items = self._after_turn.get(int(chat_id))
+        if items and self.restart_pending(chat_id):
+            log.warning('本轮未正常完成，已取消待执行的重启', 会话=chat_id)
+            items[:] = [item for item in items if item.action != 'restart']
+            if not items:
+                self._after_turn.pop(int(chat_id))
 
     def request_soft_stop(self, chat_id: int, reason: str = "") -> None:
         self._soft_stop[int(chat_id)] = reason or "OpenBearControl stop requested"

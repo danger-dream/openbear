@@ -8,9 +8,12 @@
   .al-btn.al-solid, .al-btn.al-outline { min-height: 35px; }
   .al-search .al-icon { width: 34px; min-height: 36px; }
   .al-tabs { margin-top: 7px; }
-  .al-tabs button { min-height: 35px; font-size: 13px; }
+  .al-tabs button { min-height: 40px; font-size: 13px; }
+  .al-library .al-sort { min-height: 40px; }
+  .al-library .drag-handle, .al-library .group-handle { width: 40px; height: 40px; }
   .al-list { padding: 0 12px max(18px, env(safe-area-inset-bottom)); scrollbar-width: none; }
-  .al-group-heading { padding: 8px 6px 7px; font-size: 12px; }
+  .al-group-heading { padding: 2px 0; }
+  .al-group-label { min-height: 40px; font-size: var(--ob-size-control); }
   .al-rows { border-radius: 14px; overflow: hidden; background: var(--ob-sidebar); border: 1px solid var(--ob-border-soft); }
   .al-row { margin: 0; border-radius: 0; }
   .al-row-main { padding: 12px; min-height: 54px; }
@@ -48,5 +51,5 @@
   .al-menu { max-height: calc(var(--mobile-viewport-height, 100dvh) * .8); }
 }
 @media (max-width: 360px) {
-  .al-tabs button { font-size: 12px; padding-inline: 7px; }
+  .al-library .al-tabs .al-btn { padding-inline: 5px; }
 }

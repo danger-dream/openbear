@@ -4,6 +4,7 @@ import {createNative, native, provideNative} from './index.js';
 import {desktopProfile} from '../desktopClient.js';
 import {pushSupport} from '../pwa/pushClient.js';
 import {desktopWindow} from '../servers/desktopWindow.js';
+import {appWindowSpec, hasAppWindows, windowTarget} from '../innerApps/shell/appWindow.js';
 
 function browser() {
   return Object.assign(new EventTarget(), {location:new URL('https://example.test/settings?desktop=1'),
@@ -50,6 +51,61 @@ test('window creation only passes declarative options to an available, active sa
   win.navigator.userActivation.isActive = false;
   assert.equal(await host.window.create(options), false);
   assert.equal(requests.length, 1);
+});
+
+test('inner apps have one window per app, with separate targets and role-specific callbacks',()=>{
+  const win=browser();
+  win.obd={createWindow(){}};
+  assert.equal(hasAppWindows(native(win)),false);
+  win.obd={createWindow(){},onInnerEvent(){}};
+  assert.equal(hasAppWindows(native(win)),true);
+  assert.equal(native(win).window.postInnerEvent,undefined);
+  const child=browser();child.obd={onInnerTarget(){},postInnerEvent(){},createWindow(){}};
+  assert.equal(hasAppWindows(native(child)),false);
+  assert.ok(native(child).supports('window.onInnerTarget'));
+  const old=appWindowSpec({appId:'app_a',version:1,snapshot:'s_1',text:'private'},'sample');
+  assert.deepEqual(windowTarget(new URL(old.route,win.location.href).hash),{conversationUuid:'sample',version:1,snapshot:'s_1'});
+  assert.equal(old.id,appWindowSpec({appId:'app_a'},'other').id);
+  assert.notEqual(old.id,appWindowSpec({appId:'app_b'}).id);
+  assert.ok(old.remember&&old.reuse&&!JSON.stringify(old).includes('private'));
+  assert.equal(appWindowSpec({appId:'bad&x'}),null);
+});
+
+test('site shortcuts require the main host and pass a single declarative request inside the click', async () => {
+  const win = browser(), calls = [];
+  const obd = {openSite:async spec => { calls.push(spec); return true; }, forgetSite:async id => { calls.push(id); }};
+  for (const other of [win, {obd:{}}, {obd, obdSettings:{}}, {obd, obdDesktop:{}}]) {
+    assert.equal(native(other).sites.open, undefined);
+    assert.equal(native(other).sites.forget, undefined);
+    assert.equal(native(other).supports('sites.open'), false);
+  }
+  win.obd = obd;
+  win.navigator.userActivation = {isActive:true};
+  const host = native(win);
+  const spec = {id:'site-12345678-abcd-4123-b123-123456789abc', url:'http://example.test/docs', keep:true};
+  const pending = host.sites.open({...spec, preload:'ignored', session:'ignored'});
+  assert.deepEqual(calls, [spec]);
+  assert.equal(await pending, true);
+  for (const bad of [{url:'file:///docs'}, {url:'https://me:pw@example.test/'}, {keep:'yes'}]) {
+    assert.equal(await host.sites.open({...spec, ...bad}), false);
+  }
+  win.navigator.userActivation.isActive = false;
+  assert.equal(await host.sites.open(spec), false);
+  await host.sites.forget(spec.id);
+  assert.deepEqual(calls, [spec, spec.id]);
+});
+
+test('preference sync is an explicit workspace operation, never inherited by settings or viewer windows', () => {
+  const packets = [];
+  const obd = {syncPreferences(packet) { packets.push(packet); }};
+  for (const win of [browser(), {obd:{settingsStatus(){}}}, {obd,obdDesktop:obd}, {obd,obdSettings:obd}]) {
+    assert.equal(native(win).supports('panel.syncPreferences'), false);
+    assert.equal(native(win).panel.syncPreferences, undefined);
+  }
+  const host = native({obd});
+  assert.equal(host.supports('panel.syncPreferences'), true);
+  host.panel.syncPreferences({type:'wake'});
+  assert.deepEqual(packets, [{type:'wake'}]);
 });
 
 test('settings, notification, device and update listeners can be removed and mounted again', () => {

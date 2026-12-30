@@ -151,3 +151,15 @@ func TestTextFailurePreservesEarlierProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleTextCRAndCRLF(t *testing.T) {
+	for _, text := range []string{"\r", "\n", "\r\n"} {
+		var events []nativeInput
+		err := typeUnicodeText("a"+text+"b", func(batch []nativeInput) int { events = append(events, batch...); return len(batch) })
+		down, _ := keyEvent("Enter", true)
+		up, _ := keyEvent("Enter", false)
+		if err != nil || !slices.Equal(events, []nativeInput{keyboard(0, 97, 4), keyboard(0, 97, 6), down, up, keyboard(0, 98, 4), keyboard(0, 98, 6)}) {
+			t.Errorf("%q => %v, %v", text, events, err)
+		}
+	}
+}

@@ -234,6 +234,29 @@ async def test_http_auth_config_preview_and_statistics(cron_env):
     assert bad.status == 409
 
 
+async def test_change_only_notification_mode_keeps_schedule_and_scripts(cron_env):
+    e = cron_env
+    row = await e.server._create_web_conversation(123, folder_uuid='folder')
+    ctx = ToolRuntimeContext(conversation_uuid=row['conversation_uuid'], chat_id=row['internal_chat_id'], source='web')
+    job = await create(e, notifications={'mode': 'telegram', 'errorsOnly': True},
+                       pre={'enabled': True, 'code': 'print("line one")\nprint("line two")\n'})
+    request = {'jobId': job['id'], 'requestId': 'only-route', 'expectedRevision': job['revision'], 'notificationMode': 'inherit'}
+    result = await dispatch(e.cron, 'update', request, ctx)
+    assert await dispatch(e.cron, 'update', request, ctx) == result
+    assert result['job']['revision'] == job['revision'] + 1
+    assert result['job']['nextRunAt'] == job['nextRunAt']
+    job['config']['notifications']['mode'] = 'inherit'
+    assert result['job']['config'] == job['config']
+    assert (await e.cron.statistics(123, {}))['runs'] == 0
+    with pytest.raises(CronError) as stale:
+        await dispatch(e.cron, 'update', {**request, 'requestId': 'stale'}, ctx)
+    assert stale.value.status == 409 and stale.value.payload['code'] == 'revision_conflict'
+    for extra in ({'config': job['config']}, {'enabled': False}, {'notificationMode': 'unknown'}):
+        with pytest.raises(CronError, match='invalid_notification_update'):
+            await dispatch(e.cron, 'update', {**request, 'requestId': 'mixed', 'expectedRevision': result['job']['revision'], **extra}, ctx)
+    assert (await e.cron.get(123, job['id']))['job'] == result['job']
+
+
 @pytest.mark.parametrize('source', ['web'])
 async def test_tool_runtime_identity_and_delete_feedback(cron_env, source):
     e = cron_env; job = await create(e); result = await run(e, job)

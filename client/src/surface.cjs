@@ -27,6 +27,9 @@ function rules(key){
   if(!current.rules.has(key))current.rules.set(key,JSON.parse(fs.readFileSync(path.join(current.root,'rules',key+'.json'),'utf8')));
   return current.rules.get(key);
 }
+function status(documentFile){
+  return {builtin:current===offline,development:current.signer===1,changed:documentFile!==file('settings.html')};
+}
 function onChange(listener){listeners.add(listener);return ()=>listeners.delete(listener)}
 function select(surface){
   if(current.root===surface.root)return;
@@ -100,10 +103,11 @@ function activate(bytes,trust,id){
   if(!fs.existsSync(root))materialize(root,next.files);
   select({root,id:next.id,rules:next.rules,files:next.files,signer:next.signer});
 }
+const receipts=cache=>[cache,cache+'.previous',cache+'.public'];
 async function cacheFiles(directory){
   const folder=path.join(directory,'desktop-ui');
   const entries=await fs.promises.readdir(folder,{withFileTypes:true}).catch(e=>{if(e.code==='ENOENT')return [];throw e});
-  return entries.filter(d=>d.isFile()&&/^[a-f0-9]{64}\.json(?:\.previous)?$/.test(d.name)).map(d=>path.join(folder,d.name));
+  return entries.filter(d=>d.isFile()&&/^[a-f0-9]{64}\.json(?:\.(?:previous|public))?$/.test(d.name)).map(d=>path.join(folder,d.name));
 }
 async function cacheBytes(directory){
   const sizes=await Promise.all((await cacheFiles(directory)).map(async file=>(await fs.promises.lstat(file)).size));
@@ -116,19 +120,39 @@ async function clearCache(directory){
 }
 function connect({directory,account,trust}){
   reset();
-  if(!trust?.()?.keys)return;
+  const policy=trust?.();
+  if(!policy?.keys)return;
   const cache=path.join(directory,'desktop-ui',digest(account)+'.json');
-  scope={cache,trust};
-  for(const file of [cache,cache+'.previous'])try{
-    const stat=fs.lstatSync(file);
-    if(!stat.isFile()||stat.size>maximum)continue;
-    activate(fs.readFileSync(file),trust());
-    scope.last=file;
-    break;
-  }catch{} // A truncated file or a different trust channel cannot replace the fallback.
+  scope={cache,trust,dev:!!policy.dev};
+  restore();
 }
-function channelChanged(){
-  if(current.signer===1&&!scope?.trust().dev){++serial;select(offline)}
+function receipt(file){
+  const stat=fs.lstatSync(file);
+  if(!stat.isFile()||stat.size>maximum)throw Error('Invalid UI receipt');
+  return fs.readFileSync(file);
+}
+function cachedSigner(file,policy){
+  try{return verify(receipt(file),policy).signer}catch{return -1}
+}
+function restore(id){
+  const {cache,trust}=scope;
+  for(const file of receipts(cache))try{
+    activate(receipt(file),file===cache+'.public'?{...trust(),dev:false}:trust(),id);
+    scope.last=file;
+    return true;
+  }catch{} // A truncated file or a different trust channel cannot replace the fallback.
+  return false;
+}
+function channelChanged(id){
+  const dev=!!scope?.trust().dev;
+  if(!scope||scope.dev===dev)return false;
+  ++serial;
+  scope.dev=dev;
+  // Recheck only this account's receipts. Turning development off must not
+  // discard the last public UI; turning it on may restore the advertised build.
+  if(scope.dev)restore(id);
+  else if(current.signer===1&&!restore())select(offline);
+  return true;
 }
 async function refresh(id,session,origin){
   const attempt=++serial;
@@ -139,7 +163,7 @@ async function refresh(id,session,origin){
     // one would undo a rollback the next time this account starts offline.
     const changed=current.root!==offline.root;
     select(offline);
-    for(const file of [cache,cache+'.previous'])try{fs.rmSync(file,{force:true})}catch{}
+    for(const file of receipts(cache))try{fs.rmSync(file,{force:true})}catch{}
     scope.last=null;
     return changed;
   }
@@ -162,10 +186,18 @@ async function refresh(id,session,origin){
     try{
       fs.mkdirSync(path.dirname(cache),{recursive:true,mode:0o700});
       fs.writeFileSync(temp,data,{flag:'wx',mode:0o600});
-      if(scope.last===cache&&fs.existsSync(cache))fs.renameSync(cache,cache+'.previous');
+      const [,previous,pinned]=receipts(cache);
+      // Keep the immediate predecessor for a damaged latest download. Pin
+      // the displaced public receipt separately so disabling development can
+      // still restore it. Never rotate a failed read over a working fallback.
+      const signer=cachedSigner(cache,trust());
+      if(signer>=0&&(scope.last===cache||current.signer===1&&signer===0)){
+        if(cachedSigner(previous,trust())===0)fs.renameSync(previous,pinned);
+        fs.renameSync(cache,previous);
+      }
       fs.renameSync(temp,cache);scope.last=cache;
     }catch{try{fs.unlinkSync(temp)}catch{}}
     return true;
   }catch{return false}
 }
-module.exports={file,text,rules,onChange,verify,connect,refresh,reset,close,channelChanged,cacheBytes,clearCache};
+module.exports={file,text,rules,status,onChange,verify,connect,refresh,reset,close,channelChanged,cacheBytes,clearCache};

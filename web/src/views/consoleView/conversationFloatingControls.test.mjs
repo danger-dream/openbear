@@ -105,7 +105,7 @@ test('the down button returns to real latest content, clears a search window and
   assert.equal(el.scrollTop,el.scrollHeight);assert.equal(c.autoScrollLocked.value,true);assert.equal(c.scrollerAwayFromBottom.value,false);
   assert.equal(c.searchReturnPosition.value,null);assert.equal(c.searchWindowActive.value,false);assert.equal(c.released,true);
   assert.equal(c.nextBeforeDisplaySeq.value,10);assert.equal(c.hasMoreBefore.value,true);assert.equal(c.searchBaseOperationIds.size,0);
-  assert.match(source,/class="scroll-bottom-button"[^>]+@click\.stop="returnToLatestFromSearch"/);
+  assert.match(source,/class="scroll-bottom-button"[^>]+@click\.stop="replayingProgress \? skipPlayback\(\) : returnToLatestFromSearch\(\)"/);
 });
 
 test('bottom collapse reveals its own offscreen summary under a programmatic guard without changing follow',()=>{
@@ -151,11 +151,11 @@ test('the visible reading area excludes content under the header, including coll
 });
 
 test('the real dock keeps a stable lock after the optional jump, with a distinct assistant shortcut',async()=>{
-  const dock=compile(between('<div v-if="!contextEditorOpen && (isAssistant ?', '<MessageVisibilityBar'));
+  const dock=compile(between('<div v-if="!contextEditorOpen && (replayingProgress ||', '<MessageVisibilityBar'));
   const ctx=vm.createContext({autoScrollLocked:ref(true),computed});
   vm.runInContext(between('const scrollLockLabel =','const scrollerOverflow ='),ctx);
   async function view(values) {
-    const props={isAssistant:false,contextEditorOpen:false,scrollerOverflow:true,scrollerAwayFromBottom:false,
+    const props={isAssistant:false,contextEditorOpen:false,scrollerOverflow:true,scrollerAwayFromBottom:false,replayingProgress:false,
       autoScrollLocked:ctx.autoScrollLocked.value,scrollLockLabel:vm.runInContext('scrollLockLabel.value',ctx),
       toggleAutoScrollLock(){},returnToLatestFromSearch(){},...values};
     const app=createSSRApp({render(){return dock.call(this,props,[]);}});
@@ -166,6 +166,7 @@ test('the real dock keeps a stable lock after the optional jump, with a distinct
   const latest=await view({});
   assert.match(latest,/role="group"[\s\S]*scroll-lock-toggle locked[^>]*已锁定[^>]*aria-pressed="true"/);
   assert.doesNotMatch(latest,/scroll-bottom-button/);
+  assert.match(await view({scrollerOverflow:false,replayingProgress:true}),/scroll-bottom-button[\s\S]*已锁定/);
   ctx.autoScrollLocked.value=false;
   const history=await view({scrollerAwayFromBottom:true});
   assert.match(history,/scroll-bottom-button[\s\S]*scroll-lock-toggle[^>]*未锁定[^>]*aria-pressed="false"/);
@@ -207,7 +208,7 @@ test('only the header backdrop fades over the transcript; floating controls keep
       assert.equal(button['pointer-events'],'auto');assert.notEqual(button.position,'fixed');
     }
   }
-  assert.match(source,/<Transition name="scroll-jump">\s*<button v-if="scrollerAwayFromBottom"/);
+  assert.match(source,/<Transition name="scroll-jump">\s*<button v-if="replayingProgress \|\| scrollerAwayFromBottom"/);
   assert.equal(css('./ConsoleView.vue','.console-page.visibility-overlay-active .scroll-bottom-dock').display,'none');
   const collapse=css('./ConversationProcessEvent.vue','.process-collapse-dock');
   assert.equal(collapse.position,'sticky');assert.equal(collapse.bottom,'12px');assert.equal(collapse['justify-content'],'flex-end');

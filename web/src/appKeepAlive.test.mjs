@@ -41,7 +41,7 @@ test('the servers page survives a visit to a conversation or memory, other pages
   const active = Vue.ref('servers');
   const app = mount({
     components: { ConsoleView: page('ConsoleView'), MemoryView: page('MemoryView') },
-    setup: () => ({ active, activeView: Vue.computed(() => views[active.value]), activeFeatureState: 'on', isLocalConversation: () => false }),
+    setup: () => ({ active, activeView: Vue.computed(() => views[active.value]), activeFeatureState: 'on', hasAppWindows: () => false, isLocalConversation: () => false }),
     render: Vue.compile(pageSwitch),
   });
   for (const next of ['console', 'servers', 'memory', 'servers', 'settings', 'servers']) { active.value = next; await Vue.nextTick(); }

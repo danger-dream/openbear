@@ -12,7 +12,7 @@ const props = defineProps({
 	turn: {type: Object, required: true}, entries: {type: Array, default: () => []},
 	running: Boolean, durationMs: {type: Number, default: 0},
 });
-const resultIndices = computed(() => finalAnswerIndices(props.turn.events));
+const resultIndices = computed(() => props.turn.resumeResults ?? finalAnswerIndices(props.turn.events));
 const hasResult = computed(() => resultIndices.value.size > 0);
 const chunks = computed(() => conversationWorkChunks(props.entries, resultIndices.value));
 const entryIndices = computed(() => new Map(props.entries.map((entry, index) => [entry, index])));
@@ -25,7 +25,8 @@ function callsIn(event) {
 const callCount = computed(() => props.entries.reduce((sum, entry) => sum + callsIn(entry.event), 0));
 const motion = inject(WORK_MOTION, null);
 const turnChoice = ref(null);
-const open = computed(() => props.running || (turnChoice.value ?? !hasResult.value));
+const followingWork = computed(() => props.running || Boolean(props.turn.resumeResults));
+const open = computed(() => followingWork.value || (turnChoice.value ?? !hasResult.value));
 watch(() => props.running, () => { turnChoice.value = null; });
 function toggleTurn() {
 	if (!open.value) motion?.read?.();
@@ -35,10 +36,13 @@ function toggleTurn() {
 // the reader opens a detail or toggles it, even across whole-turn folds.
 const groupChoices = reactive(new Map());
 function groupOpen(section) {
-	return groupChoices.get(section.key) ?? Boolean(section.current && (props.running || !hasResult.value));
+	return groupChoices.get(section.key) ?? Boolean(section.current && (followingWork.value || !hasResult.value));
 }
 function chooseGroup(key, expanded) {
-	if (expanded) motion?.read?.();
+	if (expanded) {
+		if (props.turn.resumeResults) turnChoice.value = true;
+		motion?.read?.();
+	}
 	groupChoices.set(key, expanded);
 }
 const agentLocator = inject(AGENT_LOCATOR, null);
@@ -67,14 +71,14 @@ const requestSummary = computed(() => {
 
 <template>
 	<div class="conversation-work" :class="{'is-working': props.running}">
-		<button v-if="!props.running && firstWork" type="button" class="work-heading" :aria-expanded="open" @click="toggleTurn">
+		<button v-if="!followingWork && firstWork" type="button" class="work-heading" :aria-expanded="open" @click="toggleTurn">
 			<Activity class="work-activity" aria-hidden="true" :stroke-width="1.55"/>
 			<span>{{ label }}</span>
 			<span v-if="callCount" class="work-count">{{ callCount }} 次调用</span>
 			<span v-if="requestSummary && !open" class="work-heading-note">· {{ requestSummary }}</span>
 			<ChevronRight class="work-chevron" :stroke-width="1.75" :class="{'is-open': open}"/>
 		</button>
-		<span v-else-if="!props.running && props.durationMs" class="work-summary"><Activity class="work-activity" aria-hidden="true" :stroke-width="1.55"/>{{ label }}</span>
+		<span v-else-if="!followingWork && props.durationMs" class="work-summary"><Activity class="work-activity" aria-hidden="true" :stroke-width="1.55"/>{{ label }}</span>
 		<WorkDisclosure v-for="chunk in chunks" :key="chunk.key" :open="chunk.kind === 'exposed' || open">
 			<div :class="chunk.kind === 'work' ? 'work-sections' : 'work-exposed-stack'">
 				<template v-for="section in chunk.sections" :key="section.key">

@@ -9,6 +9,7 @@ import json
 import math
 from typing import Any
 
+from app.agent import steering
 from app.interaction_data import explicit_authorization
 from app.logging import get_logger
 from app.mcp.exposure import digest, warning_text
@@ -18,6 +19,7 @@ from app.models.thinking import (
     default_think_level,
     normalize_think_level,
 )
+from app.runtime.tool_result import ToolOutcome
 from app.tools import processes
 from app.tools.base import ToolRegistry, current_tool_context
 
@@ -330,19 +332,36 @@ async def _action_think(svc: Any, chat_id: int, args: dict[str, Any]) -> str:
     })
 
 
-async def _action_restart(svc: Any, chat_id: int, args: dict[str, Any], reason: str) -> str:
+async def _action_restart(svc: Any, chat_id: int, args: dict[str, Any], reason: str) -> str | ToolOutcome:
     try:
         delay_s = float(args.get("delayS") or args.get("delay_s") or 1.0)
         if not math.isfinite(delay_s) or delay_s < 0:
             raise ValueError
     except (TypeError, ValueError):
         return _json({"status": "error", "action": "restart", "error": "invalid_delay"})
+    ctx = current_tool_context()
+    reply = args.get('reply')
+    if reply is not None and not isinstance(reply, str):
+        return _json({'status': 'error', 'action': 'restart', 'error': 'invalid_reply'})
+    reply = (reply or '').strip()
+    blocker = ctx.restart_blocker
+    if not blocker and ctx.unfinished_work_items:
+        pending = await ctx.unfinished_work_items()
+        if pending:
+            numbers = ', '.join('#' + item['number'] for item in pending[:30])
+            blocker = (f'先处理本轮尚未收尾的任务：{numbers}。完成可执行的工作；只能重启后验收的项据实标记受阻，'
+                       '不要提前报成功。收尾后再单独调用 restart。')
+    if not blocker and steering.has_pending(chat_id):
+        blocker = '请先处理用户刚补充的消息，再决定是否重启。'
+    if blocker:
+        return ToolOutcome(_json({'status': 'not_started', 'action': 'restart', 'message': blocker}),
+                           'denied', 'not_started', business_success=False)
     confirm = await _confirm_if_needed(
         svc,
         action="restart",
         reason=reason,
         body=(
-            "这会重启 OpenBear 服务，当前回复会先完成收尾，随后由 systemd-run 延迟执行重启。\n"
+            f"确认后会先保存回复，再安排主控于 {delay_s:g} 秒后重启。网页和客户端将短暂断线。\n"
             f"运行中 OpenBear 回合：{svc.runs.count()}\n"
             f"Rath 任务：{svc.agents.count() if getattr(svc, 'agents', None) is not None else 0}\n"
             f"子进程：{processes.count()}"
@@ -359,7 +378,10 @@ async def _action_restart(svc: Any, chat_id: int, args: dict[str, Any], reason: 
         reason=reason,
         requested_by="OpenBearControl",
     )
-    return _json({"status": "scheduled", "action": "restart", "when": "after_current_turn"})
+    receipt = _json({"status": "scheduled", "action": "restart", "when": "after_current_turn"})
+    note = f'主控已安排在本轮结束 {delay_s:g} 秒后重启，网页和客户端会短暂重连。'
+    return ToolOutcome(receipt, 'completed', 'reported', business_success=True,
+                       metadata={'restart_reply': f'{reply}\n\n{note}' if reply else note})
 
 
 async def _action_new(svc: Any, chat_id: int, reason: str) -> str:
@@ -410,7 +432,7 @@ async def _action_stop(svc: Any, chat_id: int, args: dict[str, Any], reason: str
     return _json({"status": "ok", "action": "stop", "target": target, "softStopCurrentRun": stopped_run, "rathStopped": 0})
 
 
-async def make_openbear_control_tool(svc: Any, args: dict[str, Any]) -> str:
+async def make_openbear_control_tool(svc: Any, args: dict[str, Any]) -> str | ToolOutcome:
     ctx = current_tool_context()
     action = str(args.get("action") or "").strip().lower()
     if action == "restart" and getattr(getattr(getattr(svc, "config", None), "managed", None), "enabled", False):
@@ -465,6 +487,7 @@ def register_openbear_control_tool(reg: ToolRegistry, svc: Any) -> None:
             "OpenBear control plane: status/models/mcp_status/skills_status/skills_reload/mcp_reload/think/restart/new/foreground-run stop. "
             "Risky actions provide their own required channel confirmation; for an already requested action, call this tool directly without a redundant UserInteraction pre-confirmation. Never bypass its gate. "
             "A restart interrupts every running conversation: read status first, and while runningRuns counts runs besides this conversation's own, wait for them or name them in the reason. "
+            "Call restart alone, last: finish work and task records, consume Agent results and prepare any follow-up before asking. Put the full user-facing answer and deliverables in args.reply (omit for a simple restart). Approval sends it with a scheduling notice and ends the turn without another model call. "
             "Actions run safely after the reply when needed. decision=feedback is not authorization. On amendments_required the user has approved the amended action: read all confirmation.text, apply it, then resubmit with _openbearApprovalId=approvalId without asking again within that scope. Cancellation or timeout never authorizes execution; "
             "do not restart/stop openbear.service via Bash. Receipts keep the action and target fixed; restart delay may increase, not advance execution."
         ),
@@ -478,7 +501,7 @@ def register_openbear_control_tool(reg: ToolRegistry, svc: Any) -> None:
                 },
                 "args": {
                     "type": "object",
-                    "description": "动作参数，例如 think 用 {level}, skills_status 用 {query}, stop 用 {target: current_run}, restart 用 {delayS}",
+                    "description": "动作参数，例如 think 用 {level}, skills_status 用 {query}, stop 用 {target: current_run}, restart 用 {delayS, reply}，reply 是确认后的交付正文，系统会另附重启安排",
                     "additionalProperties": True,
                 },
                 "reason": {"type": "string", "description": "为什么需要执行该控制动作，会展示给用户确认。"},

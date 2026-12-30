@@ -450,6 +450,7 @@ async def _consume_proc(
         return rc if "rc" in locals() else 124, True, f"timeout after {timeout}s; process terminated", False
     if overflow_killed:
         return rc if "rc" in locals() else 137, True, f"output exceeded safety limit ({buf.spool_max_bytes} bytes); process terminated", False
+    await processes.reap_display_helpers(proc.pid)
     return rc, False, "", False
 
 

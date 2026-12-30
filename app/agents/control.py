@@ -50,9 +50,33 @@ class AgentControlService:
             self.scheduler.configure(max_concurrent_agents=max_concurrent_tasks)
 
     @asynccontextmanager
-    async def execution_slot(self, task_uuid: str) -> AsyncIterator[ExecutionLease]:
-        async with self.scheduler.execution_slot(self.scheduler.key("agent", task_uuid)) as lease:
+    async def execution_slot(self, task_uuid: str, *, session_uuid: str = "", chat_id: int = 0) -> AsyncIterator[ExecutionLease]:
+        conversation = session_uuid or f"chat:{chat_id}"
+        async with self.scheduler.execution_slot(self.scheduler.key("agent", task_uuid), conversation=conversation) as lease:
             yield lease
+
+    def queue_state(self, task_uuid: str) -> dict[str, int] | None:
+        lease = self.scheduler.lease(self.scheduler.key("agent", task_uuid))
+        if lease is None or lease.waiting_since is None:
+            return None
+        return {"inUse": lease.slots.in_use, "limit": self.max_concurrent_tasks,
+                "waitedSeconds": int(asyncio.get_running_loop().time() - lease.waiting_since)}
+
+    @staticmethod
+    def queue_label(queue: dict[str, int]) -> str:
+        return f"本会话已占用 {queue['inUse']}/{queue['limit']} 个名额，空出后自动执行"
+
+    def queue_notice_in(self, task_uuid: str) -> float | None:
+        lease = self.scheduler.lease(self.scheduler.key("agent", task_uuid))
+        if lease is None or lease.waiting_since is None or lease.wait_notified:
+            return None
+        return max(0.0, lease.waiting_since + 60 - asyncio.get_running_loop().time())
+
+    def take_queue_notice(self, task_uuid: str) -> bool:
+        if self.queue_notice_in(task_uuid) != 0:
+            return False
+        self.scheduler.lease(self.scheduler.key("agent", task_uuid)).wait_notified = True
+        return True
 
     def set_plan_waiter_canceller(self, callback: PlanWaiterCanceller) -> None:
         self._plan_waiter_canceller = callback
@@ -231,10 +255,10 @@ class AgentControlService:
             run_root_turn_uuid=run_root_turn_uuid,
         )
 
-    def start(self, task_uuid: str, chat_id: int, runner_factory: RunnerFactory) -> asyncio.Task:
+    def start(self, task_uuid: str, chat_id: int, runner_factory: RunnerFactory, *, session_uuid: str = "") -> asyncio.Task:
         async def _run() -> None:
             try:
-                async with self.execution_slot(task_uuid):
+                async with self.execution_slot(task_uuid, session_uuid=session_uuid, chat_id=chat_id):
                     await runner_factory(task_uuid)
             except asyncio.CancelledError:
                 await self.mark_cancelled(task_uuid)

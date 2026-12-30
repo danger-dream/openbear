@@ -31,7 +31,9 @@ test('settings downloads use the published installer and the matching signed cor
   await flushPromises();
   assert.deepEqual(page.findAll('.file-links a').map(a => a.attributes('href')), Object.values(files));
   assert.match(page.text(), /未经 Apple 公证/);
-  assert.match(page.text(), /登录即可更新/);
+  assert.match(page.text(), /当前主控提供公开版列表/);
+  assert.match(page.text(), /更新来源和通道/);
+  assert.doesNotMatch(page.text(), /登录即.*更新/);
   assert.equal(page.get('.core-download').attributes('href'), `${repo}/client-v1.0.4-rc.1/core.asar`);
   assert.deepEqual(page.findAll('.metadata a').map(a => a.attributes('href')), ['manifest.json', 'manifest.sig'].map(n => `${repo}/client-v1.0.4-rc.1/${n}`));
   await page.get('.refresh').trigger('click');
@@ -66,6 +68,8 @@ test('only opted-in desktop settings list native development files, independent 
   assert.equal(calls, 1);
   assert.equal(publicCalls, 0);
   assert.match(page.text(), /主控开发版/);
+  assert.ok(page.text().includes(`当前主控 ${window.location.host} 提供开发版文件`));
+  assert.match(page.text(), /只保存文件.*自动更新/);
   assert.match(page.text(), /1\.1\.0-dev\.7/);
   assert.match(page.text(), /1\.1\.0-dev\.9/);
   const buttons = page.findAll('.file-links button, button.core-download, .metadata button');
@@ -93,6 +97,8 @@ test('only opted-in desktop settings list native development files, independent 
   finish({version:'1.1.0-dev.9', runtimeVersion:'1.1.0-dev.7', files:names, sha256});
   await flushPromises();
   assert.doesNotMatch(page.text(), /开发版|-dev\./);
+  assert.ok(page.text().includes(`当前主控 ${window.location.host} 提供公开版列表`));
+  assert.match(page.text(), /仅更新来源主控提供开发文件/);
   assert.equal(page.findAll('.file-links a').length, 8);
   const before = calls;
   const browser = mount(ClientDownloadsView, {props:{developmentDownloads:true}});

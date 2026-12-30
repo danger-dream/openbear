@@ -121,6 +121,49 @@ async def test_owner_session_device_and_master_precedence(center):
     await e.api(cookies={_COOKIE: 'invalid'}, expected=401)
 
 
+@pytest.mark.parametrize('compact', [True, False])
+async def test_agent_control_waits_for_a_real_user_question_then_reports_completion(center, compact):
+    e = center
+    h = e.server
+    conv = await h._create_web_conversation(123, title='待裁决', model='openai/gpt')
+    cid = conv['conversation_uuid']
+    for kind in ('agent', 'waiting'):
+        await e.api('/settings', dict(action='rule', type=kind, targets=[e.tid]))
+    live = h._live_for(conv)
+    await live.publish(dict(type='accepted', turnUuid='turn', runUuid='turn'))
+    await live.publish(dict(type='tool_start', toolCallId='spawn', name='Agent', arguments='{}'))
+    await live.publish(dict(type='tool_progress', toolCallId='spawn', name='Agent',
+                            payload=dict(taskUuid='A', status='running', detached=True,
+                                         task=dict(taskUuid='A', status='running'))))
+    wait = dict(taskUuid='A', task=dict(taskUuid='A', status='needs_openbear_control'))
+    if not compact:
+        wait['status'] = 'needs_openbear_control'
+    assert h._is_waiting_control_notification(wait)
+    await h._publish_agent_notification_completion(live, wait)
+    assert not (await e.api(e.feed))['items']
+    question = asyncio.create_task(h.interactions.request(
+        dict(action='confirm', title='核对选择', body='是否继续？'), owner_chat_id=123, conversation_uuid=cid,
+        turn_uuid='turn', tool_call_id='decide'))
+    try:
+        async with asyncio.timeout(4):
+            while not (items := (await e.api(e.feed))['items']):
+                await asyncio.sleep(0.01)
+        item, = items
+        assert item['type'] == 'waiting' and item['pending'] and item['notify']
+        await h._publish_agent_notification_completion(live, wait)
+        assert (await h.interactions.submit(item['interactionId'], 123, {'confirmed':True}))['ok']
+        assert (await question)['confirmed']
+    finally:
+        if not question.done():
+            question.cancel()
+            await asyncio.gather(question, return_exceptions=True)
+    for _ in range(2):
+        await h._publish_agent_notification_completion(live, dict(taskUuid='A', status='completed'))
+    completed, answered = (await e.api(e.feed))['items']
+    assert completed['type'] == 'agent' and completed['notify'] and not completed['pending']
+    assert answered['type'] == 'waiting' and answered['resolved'] and not answered['notify']
+
+
 async def test_interaction_receipts_and_activity_read(center):
     e = center
     h = e.server

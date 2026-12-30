@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestObdUserLinuxLogindFixture(t *testing.T) {
@@ -81,6 +82,123 @@ func TestObdLinuxLaunchReportsFailure(t *testing.T) {
 		}
 		if err := obdLaunchLinux(t.Context(), op); err == nil {
 			t.Errorf("unexpected launch success for %s", target)
+		}
+	}
+}
+
+func TestObdLinuxRejectsLiteralArgsForDesktopIDs(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("DISPLAY", "")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	err := obdLaunchLinux(t.Context(), obdOperation{App: "openbear-not-an-installed-fixture-75981.desktop", Args: []string{"--new-window"}})
+	if err != obdUnsupportedArgs {
+		t.Fatalf("unexpected handler: %v", err)
+	}
+}
+
+func TestObdLinuxLiteralArguments(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "argv fixture")
+	dst := filepath.Join(dir, "argv.txt")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\" > \"$RESULT\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RESULT", dst)
+	args := []string{`你好 "1"`, "", `D:\Two Words\`, "--new-window"}
+	if err := obdLaunchLinux(t.Context(), obdOperation{App: exe, Args: args}); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(args, "\x00") + "\x00"
+	deadline := time.Now().Add(time.Second)
+	for {
+		got, _ := os.ReadFile(dst)
+		if string(got) == want {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// Optional integration: use an explicitly isolated Xvfb, never the developer's session.
+func TestObdLinuxDesktopIDHandler(t *testing.T) {
+	if os.Getenv("OB_TEST_XVFB_DESKTOP_ID") != "1" {
+		t.Skip("requires dedicated Xvfb")
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("XDG_DATA_DIRS", dir)
+	t.Setenv("GIO_USE_VFS", "local")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "missing"))
+	dst := filepath.Join(dir, "argv")
+	t.Setenv("RESULT", dst)
+	if err := os.Mkdir(filepath.Join(dir, "applications"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	handler := filepath.Join(dir, "handler")
+	if err := os.WriteFile(handler, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\" > \"$RESULT\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	app := "org.openbear.Dummy.desktop"
+	entry := filepath.Join(dir, "applications", app)
+	register := func(code string) {
+		if err := os.WriteFile(entry, []byte("[Desktop Entry]\nName=Dummy\nType=Application\nExec="+handler+" "+code+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register("%U")
+	args := []string{filepath.Join(dir, "文 档 %1.txt"), "ob-fixture:page?name=abc&n=2"}
+	if err := obdLaunchLinux(t.Context(), obdOperation{App: app, Args: args}); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(args, "\x00") + "\x00"
+	end := time.Now().Add(time.Second)
+	for {
+		got, _ := os.ReadFile(dst)
+		if string(got) == want {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	register("%F")
+	if err := obdLaunchLinux(t.Context(), obdOperation{App: app, Args: args}); err != obdUnsupportedArgs {
+		t.Fatal("gtk would silently drop remote URI", err)
+	}
+}
+
+func TestObdLinuxDesktopEntryTargets(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("XDG_DATA_DIRS", dir)
+	if err := os.Mkdir("applications", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		code     string
+		supports bool
+	}{{"%u", true}, {"%U", true}, {"%%u", false}, {"%f", false}, {"%F", false}} {
+		if err := os.WriteFile("applications/Fixture.desktop", []byte("[Desktop Entry]\nExec=example "+tc.code+"\n[Desktop Action A]\nExec=example %U\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := obdDesktopArgs("Fixture", []string{"/tmp/a %b#c.txt", "ob-demo:item"})
+		if tc.supports {
+			if err != nil || !slices.Equal(got, []string{"--", "Fixture", "file:///tmp/a%20%25b%23c.txt", "ob-demo:item"}) {
+				t.Fatal(got, err)
+			}
+		} else if err != obdUnsupportedArgs {
+			t.Error(tc, got, err)
+		}
+	}
+	for _, item := range []string{"--flag", "", "not a local file"} {
+		if _, err := obdDesktopArgs("Fixture", []string{item}); err != obdUnsupportedArgs {
+			t.Error(item, err)
 		}
 	}
 }

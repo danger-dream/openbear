@@ -540,3 +540,159 @@ func TestRelayStartupRate(t *testing.T) {
 		}
 	}
 }
+
+func TestViewerAndOneShotDoNotReleaseEachOthersKeys(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	host := NewHost(ServeOptions{})
+	box := func(dir string) *Box { return Derive("sample", "nonce", dir) }
+	s := &call{slot: host.active, ctx: ctx, cancel: cancel, control: true, rx: box("in"), tx: box("out"), in: make(chan packet, 16)}
+	s.route.Store("")
+	worker, app := net.Pipe()
+	defer worker.Close()
+	defer app.Close()
+	app.SetReadDeadline(time.Now().Add(6 * time.Second))
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		s.session(&WorkerSession{In: worker, Out: worker})
+	}()
+	tx := box("in")
+	send := func(p string) {
+		s.accept(packet{via: "relay", body: tx.Seal([]byte(p)), write: func([]byte) error { return nil }})
+	}
+	scan := bufio.NewScanner(app)
+	expect := func(want string) {
+		t.Helper()
+		for scan.Scan() {
+			var m struct {
+				T string `json:"t"`
+			}
+			if err := json.Unmarshal(scan.Bytes(), &m); err != nil {
+				t.Fatal(err)
+			}
+			if m.T == "metrics" {
+				continue
+			}
+			if m.T != want {
+				t.Fatalf("got %s want %s", scan.Text(), want)
+			}
+			return
+		}
+		t.Fatal("worker closed", scan.Err())
+	}
+	send("start")
+	send(`{"t":"config","monitor":0,"control":true,"fps":30,"kbps":4500,"height":1080}`)
+	expect("config")
+	send(`{"t":"key","code":"ControlLeft","down":true}`)
+	expect("key")
+	waiting := make(chan func(), 1)
+	wait, cancelWait := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelWait()
+	go func() { release, _ := host.WaitInput(wait, false, nil); waiting <- release }()
+	send(`{"t":"button","button":0,"down":true,"x":0.4,"y":0.5}`)
+	expect("button")
+	send(`{"t":"key","code":"ControlLeft","down":false}`)
+	expect("key")
+	select {
+	case early := <-waiting:
+		if early != nil {
+			early()
+		}
+		t.Error("tool did not wait for viewer drag")
+	case <-time.After(20 * time.Millisecond):
+		send(`{"t":"button","button":0,"down":false,"x":0.4,"y":0.5}`)
+		expect("button")
+		if done := <-waiting; done == nil {
+			t.Fatal("tool did not automatically resume")
+		} else {
+			done()
+		}
+	}
+	send(`{"t":"key","code":"ShiftLeft","down":true}`)
+	expect("key")
+	go func() { release, _ := host.WaitInput(wait, false, nil); waiting <- release }()
+	send(`{"t":"release"}`)
+	expect("release")
+	if done := <-waiting; done == nil {
+		t.Fatal("all-up did not resume tool")
+	} else {
+		done()
+	}
+	send(`{"t":"clipGet"}`)
+	expect("clipGet")
+	claim := func() func() {
+		done, err := host.WaitInput(wait, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return done
+	}
+	done := claim()
+	send(`{"t":"key","code":"ControlLeft","down":true}`)
+	send(`{"t":"key","code":"KeyC","down":true}`)
+	send(`{"t":"key","code":"KeyC","down":false}`)
+	send(`{"t":"key","code":"ControlLeft","down":false}`)
+	send(`{"t":"button","button":0,"down":true,"x":0.4,"y":0.5}`)
+	send(`{"t":"move","x":0.5,"y":0.5}`)
+	send(`{"t":"button","button":0,"down":false,"x":0.5,"y":0.5}`)
+	send(`{"t":"wheel","dy":1}`)
+	send(`{"t":"text","text":"bear"}`)
+	send(`{"t":"idr"}`) // media control must not queue behind input
+	expect("idr")
+	done()
+	for _, key := range []string{"ControlLeft", "KeyC", "KeyC", "ControlLeft"} {
+		expect("key")
+		if !strings.Contains(scan.Text(), key) {
+			t.Fatal("reordered chord", scan.Text())
+		}
+	}
+	for _, want := range []string{"button", "move", "button", "wheel", "text"} {
+		expect(want)
+	}
+	for _, reset := range []string{`{"t":"release"}`, `{"t":"pause","paused":true}`, `{"t":"config","control":false}`, `{"t":"config","control":true,"monitor":1}`} {
+		done = claim()
+		send(`{"t":"key","code":"ControlLeft","down":true}`)
+		send(`{"t":"text","text":"must not arrive"}`)
+		send(reset)
+		switch {
+		case strings.Contains(reset, "pause"):
+			expect("pause")
+			send(`{"t":"pause","paused":false}`)
+			expect("pause")
+			expect("idr")
+		case strings.Contains(reset, "config"):
+			expect("release")
+			expect("config")
+			send(`{"t":"config","control":true,"monitor":0}`)
+			if strings.Contains(reset, "monitor") {
+				expect("release")
+			}
+			expect("config")
+		default:
+			expect("release")
+		}
+		done()
+		send(`{"t":"clipGet"}`)
+		expect("clipGet")
+	}
+	done = claim()
+	send(`{"t":"key","code":"KeyB","down":true}`)
+	send(`{"t":"clipGet"}`)
+	expect("clipGet")
+	cancel()
+	expect("release")
+	select {
+	case <-time.After(time.Second):
+		t.Fatal("session blocked on tool")
+	case <-finished:
+	}
+	done()
+	ready, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	if release, err := host.WaitInput(ready, false, nil); err == nil {
+		release()
+	} else {
+		t.Fatal("input held after disconnect", err)
+	}
+}

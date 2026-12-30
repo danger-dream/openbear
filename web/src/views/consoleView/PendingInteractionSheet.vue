@@ -52,6 +52,7 @@ import {
 } from "./userInteractionState.js";
 
 const props = defineProps({
+	conversationUuid: {type: String, default: ""},
 	items: {type: Array, default: () => []},
 	submitting: {type: Object, default: () => ({})},
 	errors: {type: Object, default: () => ({})},
@@ -80,16 +81,31 @@ const questionnaireDrafts = reactive({});
 const localErrors = reactive({});
 const questionnaireErrors = reactive({});
 const uiStates = reactive({});
-useReloadBlocker(() => {
-	for (const item of props.items) {
-		const id = item.confirmationId;
-		if (isSubmitting(item)) return '交互回答正在提交，请等待提交结果。';
-		const changed = interactionDrafts[id] && JSON.stringify(interactionDrafts[id]) !== JSON.stringify(createInteractionDraft(item));
-		const answered = Object.values(questionnaireDrafts[id]?.answers || {}).some(answer => answer.text || answer.selectedValues.length);
-		if (changed || answered || uiStates[id]?.overallText) return '还有未提交的交互回答，请先提交或清空回答。';
+function edited(item) {
+	const id = item.confirmationId;
+	const changed = interactionDrafts[id] && JSON.stringify(interactionDrafts[id]) !== JSON.stringify(createInteractionDraft(item));
+	const answered = Object.values(questionnaireDrafts[id]?.answers || {}).some(answer => answer.text || answer.selectedValues.length);
+	return Boolean(changed || answered || uiStates[id]?.overallText);
+}
+
+// The form cache survives switching conversations. Keep only the identities
+// of dirty inactive forms until their owner's next authoritative queue arrives.
+const parked = new Map();
+watch([() => props.conversationUuid, () => props.items], ([uuid, items], [previous, old]) => {
+	if (uuid !== previous) {
+		for (const item of old) if (edited(item)) parked.set(item.confirmationId, previous);
 	}
-	return '';
+	if (uuid === previous || items.length) {
+		for (const [id, owner] of parked) if (owner === uuid) parked.delete(id);
+	}
 });
+function releaseParked(id) { parked.delete(id); }
+function interactionBlockReason() {
+	if (props.items.some(isSubmitting)) return '交互回答正在提交，请等待提交结果。';
+	if (props.items.some(edited)) return '还有未提交的交互回答，请先提交或清空回答。';
+	return parked.size ? '其他会话还有未提交的交互回答，请先返回处理。' : '';
+}
+useReloadBlocker(interactionBlockReason);
 
 // Desktop drag-resize height (px, null means CSS default).
 const desktopMaxHeight = ref(null);
@@ -248,7 +264,7 @@ watch(
 			const keys = Object.keys(map);
 			if (keys.length > 60) {
 				for (const key of keys) {
-					if (!valid.has(key) && Object.keys(map).length > 40) delete map[key];
+					if (!valid.has(key) && !parked.has(key) && Object.keys(map).length > 40) delete map[key];
 				}
 			}
 		}
@@ -822,7 +838,7 @@ function focusInteraction(interactionId) {
 	return true;
 }
 
-defineExpose({focusInteraction, collapsePanel, expandPanel});
+defineExpose({focusInteraction, collapsePanel, expandPanel, interactionBlockReason, releaseParked});
 </script>
 
 <template>

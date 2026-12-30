@@ -1,5 +1,5 @@
 import * as promptPolicy from './promptPolicy.js';
-import { userStorage } from '../sessionBoundary.js';
+import {createConversationLayout} from '../conversationLayout.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,7 +47,7 @@ function harness(t, {phone=true, storedView='recent', blockedStorage=false}={}) 
     locateConversationFolderInTree:async id=>{requests.push(['folder',id]);return {folderPath:[id],folderItems:[folder(id)]};},
     locateConversationInTree:async id=>{requests.push(['locate',id]);return {item:conversation(id),folderPath:['F'],folderItems:[folder('F')]};},
   };
-  const ctx=vm.createContext({...conversationGroupsTree,...conversationTreeSelection,userStorage,...promptPolicy,...icons,computed,nextTick,reactive,ref,watch,useRecentConversationRows,rowId,treeItemParent,compareTreeItems,resolveTreeDrop,activityLabel,activityState,activityReadRequests,isActivityWaiting,pendingConversationRows,pendingFolderCounts, folderActivityCounts,
+  const ctx=vm.createContext({...conversationGroupsTree,...conversationTreeSelection,useConversationLayout:()=>createConversationLayout(undefined, ctx.window),...promptPolicy,...icons,computed,nextTick,reactive,ref,watch,useRecentConversationRows,rowId,treeItemParent,compareTreeItems,resolveTreeDrop,activityLabel,activityState,activityReadRequests,isActivityWaiting,pendingConversationRows,pendingFolderCounts, folderActivityCounts,
     props,referenceCatalog:catalog,referenceItem:()=>null,acceptActivityReadReceipt(){},REFERENCE_MIME,referenceToken,
     defineLazyView:()=>({}),defineProps:()=>props,defineEmits:()=>(...args)=>events.push(args),defineExpose(){},
     onMounted:fn=>mounted.push(fn),onBeforeUnmount:fn=>unmounted.push(fn),Api:api,apiError:String,ElMessage:{error:value=>assert.fail(String(value))},

@@ -1,12 +1,6 @@
 import {computed, ref, watch} from 'vue';
 import {useAdminPhone} from '../../adminViewport.js';
-import {userStorage} from '../../sessionBoundary.js';
-
-const key = 'openbear.console.overview.v1';
-function preferences() {
-	try { return JSON.parse(userStorage(window.localStorage).getItem(key)) || {}; }
-	catch { return {}; }
-}
+import {useConversationLayout} from '../../conversationLayout.js';
 
 // Measure the entire workspace, not the chat column that shrinks when the rail opens.
 export function overviewLayout(available) {
@@ -17,9 +11,7 @@ export function overviewLayout(available) {
 
 export function useConversationOverview(workspace, conversation, suspended) {
 	const phone = useAdminPhone();
-	const saved = preferences();
-	const collapsed = ref(saved.collapsed === true);
-	const folded = ref(Array.isArray(saved.folded) ? saved.folded : []);
+	const {collapsed, folded} = useConversationLayout();
 	const overlay = ref(false);
 	const layout = computed(() => overviewLayout(workspace.value?.available || 0));
 	const enabled = computed(() => !phone.value && !!conversation.value && !conversation.value.startsWith('local:') && layout.value.width > 0);
@@ -34,9 +26,5 @@ export function useConversationOverview(workspace, conversation, suspended) {
 	}
 	function dismiss() { overlay.value = false; }
 	watch([conversation, () => layout.value.dock, available], dismiss);
-	watch([collapsed, folded], () => {
-		try { userStorage(window.localStorage).setItem(key, JSON.stringify({collapsed: collapsed.value, folded: folded.value})); }
-		catch { /* Retain the choice in this window if storage is unavailable. */ }
-	});
 	return {enabled, available, layout, shown, floating, dockWidth, folded, toggle, setOpen, dismiss};
 }

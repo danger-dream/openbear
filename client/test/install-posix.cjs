@@ -19,14 +19,28 @@ const read = file => fs.readFileSync(file, 'utf8');
 // real pkexec, codesign, package managers, open, ps and hdiutil).
 function tools(root) {
   const bin = root + '/bin'; mkdir(bin);
-  for (const name of ['cat','chmod','cp','grep','head','mkdir','mktemp','mv','od','rm','rmdir','sed','sha256sum','tr']) {
+  for (const name of ['cat','chmod','cp','grep','head','mkdir','mktemp','ln','od','rm','rmdir','sed','sha256sum','tr']) {
     fs.symlinkSync('/usr/bin/' + name, bin + '/' + name);
   }
   const tool = (name, body) => regular(bin + '/' + name, '#!/bin/sh\nset -efu\n' + body, 0o700);
+  tool('mv', `
+    /usr/bin/mv "$@"
+    if [ "$KIND" = image ] && [ "$1" = -fT ] && [ "$3" = "$TARGET" ]; then
+      case "$2" in
+        */next)
+          if [ "$BAD" = corrupt-after-move ]; then echo broken > "$TARGET"; fi
+          if [ "$BAD" = newer ]; then
+            echo newer > "$ROOT/other"
+            chmod 700 "$ROOT/other"
+            /usr/bin/mv -fT "$ROOT/other" "$TARGET"
+          fi ;;
+      esac
+    fi`);
   tool('id', 'echo "$AS_ROOT"');
   tool('uname', 'echo "$OS"');
   tool('ps', `
     [ "$1" = -p ] && [ "$2" = "$PARENT,$PPID" ] || exit 1
+    if [ "$BAD" = wait-error ]; then exit 1; fi
     echo "$PPID"
     if [ -f "$ROOT/running" ]; then echo "$PARENT"; : > "$ROOT/waiting"; fi`);
   tool('sleep', '/bin/sleep 0.01');
@@ -37,8 +51,9 @@ function tools(root) {
   tool('pkexec', `
     [ "$1 $2 $3" = '--disable-internal-agent /bin/sh -c' ]
     [ "$5 $6 $7 $8" = "obd-package $KIND $ARCH $PV" ]
-    [ "$#" = 10 ]
+    [ "$#" = 11 ]
     : > "$ROOT/consent"
+    if [ "$BAD" = newer ]; then printf 'newer factory' > "$CORE"; fi
     if [ "$BAD" = denied ]; then exit 126; fi
     if [ "$BAD" = race ]; then exec < "$ROOT/corrupt"; fi
     shift
@@ -175,7 +190,7 @@ function fixture(kind, arch = 'x64', bad = '') {
   }
   const corrupt = Buffer.from(bytes); corrupt[corrupt.length - 1] ^= 1;
   regular(file, bytes); regular(root + '/corrupt', corrupt);
-  const plan = {suffix, bytes: bytes.length, sha256: digest(bytes), coreSha256: digest(next), dir, file, resultPath,
+  const plan = {suffix, bytes: bytes.length, sha256: digest(bytes), coreSha256: digest(next), previousFactory: digest(old), dir, file, resultPath,
     version, exe: fake.execPath, pid: fake.pid, relaunch: kind !== 'image'};
   const env = {ROOT: root, HOME: root, OS: kind === 'mac' ? 'Darwin' : 'Linux', AS_ROOT: '501', KIND: kind, TARGET: target,
     VERSION: version, PV: pkgVersion, BAD: bad, ARCH: kind === 'rpm' ? rpm : deb, DEB: deb, RPM: rpm, EXE: fake.execPath,
@@ -197,13 +212,14 @@ function fixture(kind, arch = 'x64', bad = '') {
     return cp.execFile(cmd, intercept(cmd,args,opts), {env, cwd: root}, callback);
   }
   function spawn(cmd, args, opts) {
-    assert.equal(opts.detached, true); assert.equal(opts.stdio, 'ignore');
+    assert.equal(opts.detached, true); assert.equal(opts.stdio, 'ignore'); assert.ok(!opts.shell);
+    if (bad === 'spawn-error') return {once() {}};
     const child = cp.spawn(cmd, intercept(cmd,args,opts), {env, cwd: root, stdio:['ignore','ignore','pipe']});
     let log = '';
     child.stderr.on('data', chunk => { log += chunk; });
     children.push(new Promise(resolve => child.once('close', code => resolve({code, log}))));
     // Keep the test runner (unlike the real caller) alive until close.
-    return {once: child.once.bind(child), unref() {}};
+    return {pid: child.pid, once: child.once.bind(child), unref() {}};
   }
   function load(name) {
     const source = read(path.join(__dirname, '../src/install-' + name + '.cjs')).replace('/opt/OpenBear Desktop/',root + '/opt/OpenBear Desktop/');
@@ -223,7 +239,7 @@ function fixture(kind, arch = 'x64', bad = '') {
     const launch = await api.prepare(plan);
     assert.equal(children.length, 0);
     if (wait) regular(root + '/running', '');
-    launch(); launch(); assert.equal(children.length, 1);
+    assert.ok(launch() > 0); launch(); assert.equal(children.length, 1);
     if (wait) {
       for (let n = 0; n < 100 && !exists('waiting'); n++) await new Promise(r => setTimeout(r, 5));
       assert.ok(exists('waiting')); assert.ok(!fs.existsSync(resultPath));
@@ -236,13 +252,13 @@ function fixture(kind, arch = 'x64', bad = '') {
     assert.deepEqual(JSON.parse(read(resultPath)), {ok:expected}, `${suffix}: ${log}`);
     if (kind === 'image') {
       assert.equal(fs.statSync(target).mode & 0o777, 0o700);
-      assert.deepEqual(fs.readFileSync(target), expected ? bytes : bytes.subarray(0,64));
+      assert.deepEqual(fs.readFileSync(target), expected ? bytes : bad === 'newer' ? Buffer.from('newer\n') : bytes.subarray(0,64));
     } else {
-      assert.equal(read(core), expected ? next : old);
+      assert.equal(read(core), expected ? next : bad === 'newer' ? 'newer factory' : old);
       assert.equal(exists('reopened'), plan.relaunch && (expected || bad === 'rollback'));
       if (kind !== 'mac') {
         assert.ok(exists('consent')); assert.equal(exists('installed'), expected);
-        if (kind === 'deb') assert.equal(exists('queried'), !['race','denied'].includes(bad), 'unverified bytes reached dpkg');
+        if (kind === 'deb') assert.equal(exists('queried'), !['race','denied','newer'].includes(bad), 'unverified bytes reached dpkg');
       } else if (bad !== 'volume') assert.ok(exists('unmounted.app'));
     }
     if (bad !== 'volume') assert.ok(!fs.readdirSync(root).some(s => /^\.?obd[-.]/.test(s)));
@@ -287,14 +303,23 @@ async function main() {
   await test('mac','arm64','');
   await test('mac','arm64','', f => { f.plan.relaunch = false; return f.run(true); });
   for (const bad of ['volume','writable','signed','invalid','staged','rollback']) await test('mac','arm64',bad);
-  for (const bad of ['race','denied','metadata']) await test('deb','x64',bad);
+  await test('mac','arm64','stale', f => { f.plan.previousFactory = digest('different installation'); return f.run(false); });
+  for (const bad of ['race','denied','metadata','newer']) await test('deb','x64',bad);
+  for (const bad of ['corrupt-after-move','newer','wait-error']) await test('image','x64',bad);
+  await test('image','x64','spawn-error', async f => assert.throws(await f.api.prepare(f.plan)));
+  await test('image','x64','', async f => {
+    assert.equal(await f.api.detect(), f.plan.suffix);
+    fs.copyFileSync(f.target, f.target + '.other');
+    fs.renameSync(f.target + '.other', f.target);
+    await assert.rejects(f.api.prepare(f.plan), 'never install over a replacement made after detection');
+  });
   await test('rpm','arm64','metadata');
   for (const [kind,arch,bad] of [['mac','x64',''],['mac','arm64','bundle'],['image','x64','extract'],
     ['deb','x64','unowned'],['rpm','arm64','ambiguous']]) {
     await test(kind,arch,bad, async f => assert.equal(await f.api.detect(), ''));
   }
   await test('image','x64','', async ({api, fake, target, plan, root}) => {
-    for (const override of [{pid:1},{exe:'/other'},{suffix:'linux-amd64.deb'},{sha256:'x'},
+    for (const override of [{pid:1},{exe:'/other'},{suffix:'linux-amd64.deb'},{sha256:'x'},{previousFactory:''},
       {bytes:plan.bytes-1},{resultPath:root + '/outside'}]) await assert.rejects(api.prepare({...plan,...override}));
     const link = root + '/link'; fs.symlinkSync(target, link);
     fake.env.APPIMAGE = link; assert.equal(await api.detect(), '');

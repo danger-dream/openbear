@@ -344,6 +344,43 @@ func restartVideoInputs(reason string, ready bool, release func()) bool {
 	return false
 }
 
+// Allow X11's full selection timeout without blocking control or video.
+// The viewer also budgets two seconds for the round trip.
+type viewerClipboard struct {
+	cancel context.CancelFunc
+	reply  <-chan packet
+}
+
+func (c *viewerClipboard) clear() {
+	if c.cancel != nil {
+		c.cancel()
+	}
+	*c = viewerClipboard{}
+}
+
+func (c *viewerClipboard) request(ctx context.Context, id uint64, read func(context.Context) (string, error)) {
+	c.clear()
+	result := make(chan packet, 1)
+	child, cancel := context.WithTimeout(ctx, 10*time.Second)
+	c.cancel, c.reply = cancel, result
+	go func() {
+		defer cancel()
+		text, err := read(child)
+		if err != nil {
+			if child.Err() == context.DeadlineExceeded {
+				err = errors.New("读取 X11 剪贴板超时，请重试")
+			}
+			if id != 0 {
+				result <- statusPacket(ctx, object{"t": "clip", "clipId": id, "message": err.Error()})
+			} else {
+				result <- errorPacket(ctx, err.Error())
+			}
+			return
+		}
+		result <- statusPacket(ctx, object{"t": "clip", "text": text, "clipId": id})
+	}()
+}
+
 func runLinuxWorker(encoderPath string) {
 	ctx, stop := context.WithCancelCause(context.Background())
 	out := startWireOut(ctx, stop, os.Stdout)
@@ -392,6 +429,8 @@ func runLinuxWorker(encoderPath string) {
 	var guard sizeGuard
 	defer guard.close()
 	var control, audioOn, screenReady, paused bool
+	var clipboard viewerClipboard
+	defer clipboard.clear()
 	var encoder string
 	audioCap := audioAvailable()
 	cursors := newCursorWatch(x)
@@ -461,6 +500,11 @@ func runLinuxWorker(encoderPath string) {
 		select {
 		case <-ctx.Done():
 			break
+		case reply := <-clipboard.reply:
+			clipboard.clear()
+			if control && !paused {
+				out.send(reply, stop)
+			}
 		case <-x.stopSharing:
 			stop(errors.New("本机已停止共享"))
 		case <-tick.C:
@@ -483,6 +527,7 @@ func runLinuxWorker(encoderPath string) {
 					continue
 				}
 				paused = *m.Paused
+				clipboard.clear()
 				pointerSent = false
 				if curFPS != 0 {
 					startAudio(audioOn)
@@ -532,6 +577,9 @@ func runLinuxWorker(encoderPath string) {
 				}
 				card.draw(x.conn, monitors[idx], m.Metrics, w, h)
 				control = nextControl
+				if !control {
+					clipboard.clear()
+				}
 				drawMouse = !control
 				if *m.Audio != audioOn {
 					startAudio(*m.Audio)
@@ -574,12 +622,7 @@ func runLinuxWorker(encoderPath string) {
 						out.send(errorPacket(ctx, err.Error()), stop)
 					}
 				case "clipGet":
-					txt, err := x.GetClipboard(ctx)
-					if err != nil {
-						out.send(errorPacket(ctx, err.Error()), stop)
-					} else {
-						out.send(statusPacket(ctx, object{"t": "clip", "text": txt}), stop)
-					}
+					clipboard.request(ctx, m.ClipID, x.GetClipboard)
 				}
 			}
 		case ev, ok := <-videoCh:

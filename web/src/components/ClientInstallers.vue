@@ -1,6 +1,7 @@
 <script setup>
 import {ChevronDown, Download, ExternalLink} from '@lucide/vue';
 import {useClientDownloads} from '../clientDownloads.js';
+import ClientDownloadGuide from './ClientDownloadGuide.vue';
 
 const {busy, release, message, platforms, load} = useClientDownloads();
 function toggle(event) {
@@ -18,7 +19,7 @@ function toggle(event) {
       <a href="https://github.com/danger-dream/openbear/releases?q=client-v" target="_blank" rel="noreferrer">在 GitHub 查看<ExternalLink class="ob-action-icon" aria-hidden="true"/></a>
     </div>
     <template v-else-if="platforms.length">
-      <div class="installer-hint">安装包 v{{ release.runtimeVersion }}<template v-if="release.runtimeVersion !== release.version">，登录后可更新到 v{{ release.version }}</template>。安装后输入主控的 HTTPS 地址。</div>
+      <ClientDownloadGuide :release="release" compact/>
       <div v-for="group in platforms" :key="group.label" class="installer-row">
         <span>{{ group.label }}</span>
         <div class="installer-links">

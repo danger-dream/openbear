@@ -677,12 +677,13 @@ function requestRemoteClip() {
   clipStatus.value = '正在读取远端剪贴板…';
   clipReading.value = true;
   clipPendingVersion = ++clipVersion;
+  // Tagged or not, allow ten seconds for X11 plus the round trip.
   clipTimer = setTimeout(() => {
     if (clipPendingVersion === clipVersion) clipStatus.value = '读取超时，请重试';
     clipReading.value = false;
     clipTimer = 0;
-  }, 5000);
-  sendInput({ t: 'clipGet' });
+  }, effectivePlatform.value === 'linux' ? 12000 : 5000);
+  sendInput({ t: 'clipGet', clipId: clipPendingVersion });
 }
 
 function transmitClip(type) {
@@ -695,12 +696,16 @@ function transmitClip(type) {
   clipStatus.value = type === 'text' ? '已发送输入文本' : '已发送写入请求';
 }
 
-function acceptRemoteClip(text) {
-  if (!clipTimer) return;
+function acceptRemoteClip({ text, clipId, message }) {
+  // N-1 workers return only text. A tagged late reply must never consume
+  // the timer of a retry or of a newly opened clipboard panel.
+  if (!clipTimer || (clipId != null && clipId !== clipPendingVersion)) return;
   clearTimeout(clipTimer);
   clipTimer = 0;
   clipReading.value = false;
-  if (clipPendingVersion === clipVersion) receiveClipboard(text, '远端');
+  if (clipPendingVersion !== clipVersion) return;
+  if (message) clipStatus.value = String(message);
+  else receiveClipboard(text, '远端');
 }
 
 // Sheets
@@ -1040,7 +1045,7 @@ function handleMessage(msg) {
     else if (msg.t === 'display') handleDisplay(msg);
     else if (msg.t === 'sessions') sessionsState.value = msg;
     else if (msg.t === 'cursor') stage?.remoteCursor(msg);
-    else if (msg.t === 'clip') acceptRemoteClip(msg.text);
+    else if (msg.t === 'clip') acceptRemoteClip(msg);
     else if (msg.t === 'stats') stats.value = msg;
     else if (msg.t === 'timing') video?.acceptTxTiming(msg);
   }

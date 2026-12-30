@@ -1,3 +1,4 @@
+import {createConversationLayout} from '../conversationLayout.js';
 import * as promptPolicy from './promptPolicy.js';
 import test from 'node:test';
 import {useRecentConversationRows} from './conversationRecentRows.js';
@@ -27,7 +28,7 @@ function treeHarness(t) {
   const props = reactive({activeConversationUuid: '', draftConversation: null});
   const catalog = reactive({connected: false, ready: false, activityReadVersions: new Map()});
   const emitted = [], timers = new Map(); let time = 0, serial = 0;
-  const ctx = vm.createContext({...conversationGroupsTree,...conversationTreeSelection,...promptPolicy,...icons, referenceItem: () => null, useRecentConversationRows, computed, nextTick, reactive, ref, watch, rowId, treeItemParent, compareTreeItems, resolveTreeDrop,
+  const ctx = vm.createContext({...conversationGroupsTree,...conversationTreeSelection,...promptPolicy,...icons, referenceItem: () => null, useConversationLayout:createConversationLayout, useRecentConversationRows, computed, nextTick, reactive, ref, watch, rowId, treeItemParent, compareTreeItems, resolveTreeDrop,
     activityLabel, activityState, activityReadRequests, isActivityWaiting, pendingConversationRows, pendingFolderCounts, folderActivityCounts, referenceCatalog: catalog,
     defineLazyView: () => ({}), defineProps: () => props, defineEmits: () => (...args) => emitted.push(args), defineExpose() {}, onMounted() {}, onBeforeUnmount() {},
     Api: {}, apiError: String, ElMessage: {error(value) {assert.fail(String(value));}},

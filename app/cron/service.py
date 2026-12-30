@@ -168,6 +168,7 @@ class CronService:
         return dict(id=row['job_id'], folderId=row['folder_id'], folderName=folder['name'] if folder else '',
                     folderPath=self.host._tree_folder_path_text(row['folder_id'], folders) if folder else '', name=row['name'], description=row['description'],
                     enabled=bool(row['enabled']), revision=row['revision'], config=json.loads(row['config_json']),
+                    canUpdateNotificationMode=True,
                     nextRunAt=iso(row['next_run_at_ms']), scheduleState='deleted' if row['deleted_at_ms'] else 'target_missing' if not folder else row['schedule_state'],
                     activeRuns=active['n'], lastRun=self.run_public(last) if last else None,
                     createdAt=iso(row['created_at_ms']), updatedAt=iso(row['updated_at_ms']))
@@ -210,6 +211,19 @@ class CronService:
             old = await self.row(conn, owner, job_id) if job_id else None
             if old:
                 self.check_revision(old, request)
+            if 'notificationMode' in request:
+                if (not old or set(request) != {'notificationMode', 'requestId', 'expectedRevision'} or
+                        request['notificationMode'] not in ('inherit', 'silent', 'telegram', 'push', 'both')):
+                    raise CronError('invalid_notification_update')
+                # Do not round-trip scripts, runtime permissions or calendar state through the caller.
+                config = json.loads(old['config_json'])
+                config.setdefault('notifications', {})['mode'] = request['notificationMode']
+                await conn.execute('UPDATE cron_jobs SET config_json=?, revision=revision+1, updated_at_ms=? WHERE job_id=?',
+                                   (dumps(config), now, job_id))
+                result = {'job': await self.public(conn, await self.row(conn, owner, job_id))}
+                await self.record(conn, owner, request, fp, result)
+                return result
+            if old:
                 if 'folderId' in request and request['folderId'] != old['folder_id']:
                     raise CronError('folder_immutable')
                 if not isinstance(request.get('config'), dict):

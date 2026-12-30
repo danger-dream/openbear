@@ -25,6 +25,34 @@ def test_process_registry_restart_blocking(monkeypatch):
         processes.unregister(102)
 
 
+@pytest.mark.skipif(not Path('/proc/self/cgroup').is_file(), reason='Linux display cleanup')
+def test_only_an_abandoned_private_display_of_the_finished_shell_is_eligible(tmp_path, monkeypatch):
+    proc = tmp_path / '12345'
+    proc.mkdir()
+    monkeypatch.setattr(os, 'getsid', lambda pid: 77)
+    (proc / 'exe').symlink_to('/usr/bin/fluxbox')
+    (proc / 'cgroup').write_bytes(Path('/proc/self/cgroup').read_bytes())
+    (proc / 'environ').write_bytes(b'DISPLAY=:71717\0XAUTHORITY=/tmp/xvfb-run.abc123/Xauthority\0')
+    existing = set()
+    monkeypatch.setattr(Path, 'exists', lambda path: str(path) in existing)
+    assert processes._abandoned_display(proc, 77)
+    assert not processes._abandoned_display(proc, 87)
+    for path in ('/tmp/.X11-unix/X71717', '/tmp/xvfb-run.abc123'):
+        existing.add(path)
+        assert not processes._abandoned_display(proc, 77)
+        existing.clear()
+    (proc / 'cgroup').write_bytes(b'0::/different-scope')
+    assert not processes._abandoned_display(proc, 77)
+    (proc / 'cgroup').write_bytes(Path('/proc/self/cgroup').read_bytes())
+    (proc / 'exe').unlink()
+    (proc / 'exe').symlink_to('/usr/bin/other')
+    assert not processes._abandoned_display(proc, 77)
+    (proc / 'exe').unlink()
+    (proc / 'exe').symlink_to('/usr/bin/fluxbox')
+    (proc / 'environ').write_bytes(b'DISPLAY=:0\0XAUTHORITY=/home/user/.Xauthority\0')
+    assert not processes._abandoned_display(proc, 77)
+
+
 async def test_bash_echo():
     reg = ToolRegistry()
     register_bash_tool(reg)

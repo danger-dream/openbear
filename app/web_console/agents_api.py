@@ -43,6 +43,9 @@ class WebAdminAgentsMixin:
 
     def _rath_task_item(self, task, agent_names: dict[str, str] | None = None) -> dict[str, Any]:
         item = asdict(task)
+        queue = self.agents.queue_state(task.task_uuid)
+        if queue:
+            item.update(status="queued", queue=queue, current_status=self.agents.queue_label(queue))
         key = str(item.get("current_agent_key") or "")
         item["current_agent_name"] = self._agent_name_for_key(key, agent_names or {}, source=item.get("input") or {})
         return item
@@ -182,7 +185,7 @@ class WebAdminAgentsMixin:
             total = int((await cur.fetchone())[0])
         return web.json_response({"ok": True, "agentSession": agent_session_public(session) if session else {},
                                   "legacy": not independent, "total": total,
-                                  "tasks": [_task_public(item, include_output=True) for item in tasks]})
+                                  "tasks": [_task_public(item, include_output=True, manager=self.agents) for item in tasks]})
 
     async def handle_api_rath_task_plan(self, request: web.Request) -> web.Response:
         conversation_uuid = str(request.match_info.get("conversation_uuid") or "").strip()
@@ -546,7 +549,7 @@ class WebAdminAgentsMixin:
             )
             await runner.run()
 
-        self.agents.start(task_uuid, session.chat_id, _runner_factory)
+        self.agents.start(task_uuid, session.chat_id, _runner_factory, session_uuid=session_uuid)
         await self.audit(
             "rath.agent.trial.started",
             actor="web",

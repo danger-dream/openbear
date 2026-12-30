@@ -69,7 +69,7 @@ test('desktop management panes keep drafts, use real session identity, and reque
     switch (key) {
       case 'GET /api/rath/agents': return send({items: [preset]});
       case 'GET /api/rath/options': return send({models: [], tools: [{name: 'Read'}]});
-      case 'GET /api/settings': return send({values: {'rath.enabled': true}});
+      case 'GET /api/settings': return send({values: {'rath.enabled': true, 'rath.maxConcurrentTasks': 5}});
       case 'PUT /api/rath/agents/3': preset = {...preset, name: req.postDataJSON().name}; return send({ok: true});
       case 'GET /api/auth/sessions': return send({items: sessions});
       case 'DELETE /api/auth/sessions/41': return send({ok: false, error: 'session_not_found'}, 404);
@@ -109,6 +109,7 @@ test('desktop management panes keep drafts, use real session identity, and reque
   await page.waitForFunction(() => typeof window.showSection === 'function');
   await show('agents', 'Agent 预设');
   assert.deepEqual(requests.map(r => r.key).sort(), ['GET /api/rath/agents', 'GET /api/rath/options', 'GET /api/settings']);
+  assert.match(await page.locator('.extra-row').innerText(), /每个会话的 Agent 并发上限.*5 个任务/s);
   await button(page, '编辑').click();
   await dialog.getByLabel('名称').waitFor();
   assert.ok(await canLeave(page));
@@ -163,7 +164,11 @@ test('desktop management panes keep drafts, use real session identity, and reque
     window.enableDevelopment(true);
   }, Object.keys(files));
   await show('client', '客户端下载');
+  assert.equal(await page.locator('.release-version').innerText(), '开发版 v1.0.2-dev.9');
+  assert.equal(await page.getByText(/安装包内置/).isVisible(), false);
   await button(page, '下载 Windows · x64 EXE').click();
+  await page.locator('.release-details summary').click();
+  assert.match(await page.locator('.package-version').innerText(), /安装包内置 v1\.0\.2-dev\.7/);
   await button(page, '下载 ASAR').click();
   assert.deepEqual(await page.evaluate(() => window.saved), ['win-x64.exe', 'core.asar']);
   await button(page, '公开版').click(); await ready();

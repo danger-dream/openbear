@@ -140,6 +140,7 @@ def _task_public(
     model: str = "",
     context_window: int = 0,
     live_progress: bool = False,
+    manager: AgentControlService | None = None,
 ) -> dict[str, Any]:
     if task is None:
         return {}
@@ -153,7 +154,7 @@ def _task_public(
     duration_ms = max(0, finished_at_ms - started_at_ms) if started_at_ms and finished_at_ms else 0
     retry_state = task.output.get("retry") if isinstance(task.output, dict) else None
     include_runtime_output = isinstance(retry_state, dict)
-    return live_state.apply_public(task, {
+    payload = live_state.apply_public(task, {
         "taskUuid": task.task_uuid,
         "taskId": task.task_uuid,
         "agentId": task.agent_session_uuid,
@@ -203,6 +204,14 @@ def _task_public(
         "error": task.error,
         **({"output": task.output} if include_output or include_runtime_output else {}),
     }, include_progress=live_progress)
+    if manager is not None and task.status in {"queued", "running", "resuming"}:
+        queue = manager.queue_state(task.task_uuid)
+        if queue:
+            payload.update(status="queued", currentStatus=manager.queue_label(queue))
+        elif task.status == "queued" and manager.execution_slot_held(task.task_uuid):
+            # The runner can enter its slot before the first database write completes.
+            payload.update(status="running", currentStatus="准备中")
+    return payload
 
 
 def _agent_progress_signature(
@@ -1120,7 +1129,7 @@ class AgentTools(AgentContinuationTools):
                 return ""
             events = await self.dao.events(task_uuid, limit=12)
             refreshed_session = await self.dao.agent_session(task_row.agent_session_uuid or task.agent_session_uuid)
-            task_payload = _task_public(task_row, model=model_name, context_window=context_window, live_progress=True)
+            task_payload = _task_public(task_row, manager=self.manager, model=model_name, context_window=context_window, live_progress=True)
             task_payload["title"] = task_row.title
             task_payload["detached"] = detached
             task_payload["agentSession"] = (
@@ -1292,7 +1301,7 @@ class AgentTools(AgentContinuationTools):
         if progress_cb is not None or progress_payload_cb is not None:
             await _emit_progress_and_maybe_stop()
         async def _run_registered_continue() -> dict[str, Any]:
-            async with self.manager.execution_slot(task_uuid):
+            async with self.manager.execution_slot(task_uuid, session_uuid=task.parent_session_uuid, chat_id=task.chat_id):
                 return await runner.run_continue(guidance)
 
         claimed = await self.dao.update_task(
@@ -1340,18 +1349,13 @@ class AgentTools(AgentContinuationTools):
                     await _emit_progress()
                 refreshed = await self.dao.get_task(task_uuid)
                 session = await self.dao.agent_session(task.agent_session_uuid)
-                task_payload = _task_public(refreshed, model=model_name, context_window=context_window)
-                task_payload["detached"] = True
+                task_payload = _task_public(refreshed, manager=self.manager, model=model_name, context_window=context_window)
                 return _json({
                     "ok": True,
                     "continued": True,
-                    "status": "running",
-                    "detached": True,
                     "taskUuid": task_uuid,
-                    "message": f"{progress_tool_name} is running in background; do not poll repeatedly in this turn.",
-                    "next": "Wait for the task-notification or send AgentMessage only if the Agent needs specific guidance.",
+                    **self._detached_receipt(task_payload),
                     "agentSession": self._agent_session_public(session) if session else {},
-                    "task": task_payload,
                     "recentEvents": _events_public(await self.dao.events(task_uuid, limit=8)),
                 })
             try:
@@ -1812,6 +1816,18 @@ class AgentTools(AgentContinuationTools):
             )
         return await self.dao.get_task(task_uuid)
 
+    def _detached_receipt(self, task_payload: dict[str, Any]) -> dict[str, Any]:
+        task_payload["detached"] = True
+        status = task_payload.get("status") or "queued"
+        queue = self.manager.queue_state(task_payload.get("taskUuid", ""))
+        return {
+            "status": status, "detached": True, "task": task_payload,
+            **({"queue": queue} if queue else {}),
+            "message": ("排队中，" if queue else "") + (task_payload.get("currentStatus") or _task_status_label(status)),
+            "next": ("Leave this task queued. It starts automatically when this conversation has capacity. Do not resubmit."
+                     if queue else "Wait for the task-notification or send AgentMessage only if the Agent needs specific guidance."),
+        }
+
     def _agent_tool_foreground_wait_s(self) -> float:
         try:
             return max(0.0, float(getattr(self.config.agents, "agent_tool_foreground_wait_s", 0.0) or 0.0))
@@ -2071,7 +2087,7 @@ class AgentTools(AgentContinuationTools):
                 return ""
             events = await self.dao.events(task_uuid, limit=12)
             event_payload = _events_public(events)
-            task_payload = _task_public(task_row, model=model_name, context_window=context_window, live_progress=True)
+            task_payload = _task_public(task_row, manager=self.manager, model=model_name, context_window=context_window, live_progress=True)
             task_payload["title"] = task_row.title
             task_payload["agentSession"] = self._agent_session_public(agent_session)
             task_payload["detached"] = detached
@@ -2228,7 +2244,7 @@ class AgentTools(AgentContinuationTools):
             )
 
             async def _run_registered_child() -> dict[str, Any]:
-                async with self.manager.execution_slot(task_uuid):
+                async with self.manager.execution_slot(task_uuid, session_uuid=resolved_openbear_session_uuid):
                     return await runner.run()
 
             child_task = asyncio.create_task(_run_registered_child(), name=f"agent-tool-{task_uuid[:8]}")
@@ -2277,17 +2293,12 @@ class AgentTools(AgentContinuationTools):
                     await _emit_progress()
                 task = await self.dao.get_task(task_uuid)
                 refreshed_session = await self.dao.agent_session(agent_session.session_uuid)
-                task_payload = _task_public(task, model=model_name, context_window=context_window)
-                task_payload["detached"] = True
+                task_payload = _task_public(task, manager=self.manager, model=model_name, context_window=context_window)
                 return {
                     "ok": True,
-                    "status": "running",
-                    "detached": True,
                     "taskUuid": task_uuid,
-                    "message": "Agent task is running in background; do not poll repeatedly in this turn.",
-                    "next": "Wait for the task-notification or send AgentMessage only if the Agent needs specific guidance.",
+                    **self._detached_receipt(task_payload),
                     "agentSession": self._agent_session_public(refreshed_session or agent_session),
-                    "task": task_payload,
                     "recentEvents": await _recent_events(),
                 }
             try:
@@ -2399,7 +2410,7 @@ def register_agent_tools(
     register_continuation_tools(reg, tools)
     reg.add(
         "Agent",
-        "Create a NEW independent Agent instance and its first task; use AgentContinue to give an existing instance another task. The child sees only the prompt, attachments, shared TaskMemory, and granted tools, not this conversation; empty tools means no business tools. Usually returns running/detached; do not poll or redo the delegated work.",
+        "Create a NEW independent Agent instance and its first task; use AgentContinue to give an existing instance another task. The child sees only the prompt, attachments, shared TaskMemory, and granted tools, not this conversation; empty tools means no business tools. Detached tasks may queue at this conversation's limit; they start automatically. Do not poll or resubmit.",
         {"type": "object", "properties": {
             "prompt": {"type": "string", "description": "Self-contained brief from the child's point of view: what to answer or change, where, established facts not to redo, constraints, and what counts as finished."},
             "tools": {
@@ -2467,7 +2478,7 @@ def register_agent_tools(
         "AgentWait",
         "Suspend this same main-controller root turn only when no direct foreground user work remains and scoped Agents are still active. Choose event_only to wait for an interruption/important Agent event, or review_after to schedule one aggregate review of all scoped Agents. "
         "There is no forced review: an Agent making progress is not interrupted, and one with no activity for the stall time wakes you. "
-        "The wait also ends early with wakeReason=supervision_alert when an Agent stalls, fails the same tool repeatedly or repeats the same command or edit with no file changed in between, runs a command with external effect (git push, systemctl, docker, ssh/scp, rm -rf outside temporary or owned folders, external write requests, publishing), or goes over a budget; alerts lists what happened. "
+        "The wait also ends early with wakeReason=supervision_alert once when a capacity wait reaches 60s (leave the task queued), or when an Agent stalls, fails the same tool repeatedly or repeats the same command or edit with no file changed in between, runs a command with external effect (git push, systemctl, docker, ssh/scp, rm -rf outside temporary or owned folders, external write requests, publishing), or goes over a budget; alerts lists what happened. "
         "Edits outside its ownedPaths and a budget nearly used up do not wake you: they come with the next wake. Alerts only inform you: the Agent is never paused or blocked. "
         "Each Agent with something new carries progress (tool counts, files changed, commands, external effects, failures, compactions, token/cost delta, its latest own note), with its brief (objective and completion criteria) in its first report. Judge from that digest, not from elapsed time. "
         "After a review_due or supervision_alert result, the next AgentWait must pass assessments for every Agent in assessmentsRequired; otherwise it returns assessments_required. "
@@ -2489,11 +2500,11 @@ def register_agent_tools(
     )
     register_agent_plan_tools(reg, tools.plan)
     merge_agent_tools(reg, "Agent", "Delegate work to independent Agents and supervise them. action selects the operation (default start); fields of other actions are ignored and named in the result (ignoredFields), and a missing required field is reported with its action's error.", {
-        "start": "a NEW independent Agent instance and its first task. The child sees only the prompt, attachments, shared TaskMemory and granted tools, not this conversation; [] tools means no business tools. It usually returns running/detached: do not poll or redo the work.",
+        "start": "a NEW independent Agent instance and its first task. The child sees only the prompt, attachments, shared TaskMemory and granted tools, not this conversation; [] tools means no business tools. Detached tasks may queue at this conversation's limit and start automatically. Do not poll or resubmit.",
         "continue": "give the SAME instance a new task after its round ended; restores its actual retained context and private memory, and no prior memory report is needed. Pass the COMPLETE tools array: permissions are not inherited or unioned. Use message for an unfinished task.",
         "message": "a narrow intervention to an active task with its concrete basis; the Agent must accept, reject, appeal or ask before continuing. A material change to an approved Plan first needs plan with decision=request_replan.",
         "stop": "stop a scoped task.",
-        "wait": "suspend this root turn while scoped Agents run and no foreground work remains. event_only wakes on an event or an urgent alert; review_after also after reviewAfterSeconds. There is no forced review. An urgent alert (wakeReason=supervision_alert) reports a stall, repeated failures or commands with no file changed in between, a command with external effect or a budget gone over; edits outside ownedPaths and a nearly used budget come with the next wake. The Agent is never paused. After review_due or supervision_alert the next wait must pass assessments for every Agent in assessmentsRequired. When the result says reviewPending, call again to read the next recorded page.",
+        "wait": "suspend this root turn while scoped Agents run and no foreground work remains. event_only wakes on an event or an urgent alert; review_after also after reviewAfterSeconds. There is no forced review. An urgent alert (wakeReason=supervision_alert) reports a task waiting 60s for a slot (once per queue entry; leave it queued), a stall, repeated failures or commands with no file changed in between, a command with external effect or a budget gone over; edits outside ownedPaths and a nearly used budget come with the next wake. The Agent is never paused. After review_due or supervision_alert the next wait must pass assessments for every Agent in assessmentsRequired. When the result says reviewPending, call again to read the next recorded page.",
         "info": "instances, rounds, results, capabilities and the authoritative planRuntime (phase, Plan versions for version-checked plan decisions, steps, evidence). op=get gives the current round in full (includeHistory or taskUuid for earlier ones); tool_calls the last limit calls with arguments and result previews. Read-only, not a polling timer.",
         "plan": "approve, revise, cancel or request_replan a Plan version (taskUuid and expectedPlanVersion from info); grantedTools count only on the first approval.",
     }, fields={

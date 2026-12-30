@@ -70,6 +70,19 @@ test('switch states, changed settings and keyboard focus remain distinct', () =>
   assert.equal(value('.settings-effect.is-warning', 'color'), 'var(--ob-warning)');
 });
 
+test('local desktop and controller settings use the same switch colors in the same window', () => {
+  const local = postcss.parse(read('../../desktop/ui/settings.css'));
+  const controller = postcss.parse(read('./desktopSystem/system.css'));
+  const track = (sheet, selector) => declarations(sheet, `${selector}::before`).background;
+  const on = track(local, 'input[role=switch]:checked');
+  const off = track(local, 'input[role=switch]');
+  assert.equal(on, value('.mac-toggle.is-on', 'background'));
+  assert.equal(on, track(controller, '.desktop-system .sys-switch[aria-checked=true]'));
+  assert.equal(off, track(controller, '.desktop-system .sys-switch'));
+  assert.notEqual(off, on);
+  assert.notEqual(off, track(local, 'input[role=switch]:disabled'));
+});
+
 test('all seven settings sections and their teleported surfaces opt into the same palette', () => {
   const names = ['SettingsHubView', 'ChannelsView', 'TemplateView', 'RathAgentsView', 'SettingsView', 'SettingsValueDialog', 'SessionsView', 'LogsView', 'InstallAppView'];
   for (const name of names) {

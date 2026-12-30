@@ -53,7 +53,7 @@ function render(reset=false){
   $('#summary').textContent=unread?`${unread} 条未读`:'';
   const rows=hosts.flatMap(host=>host.items.map(item=>({host,item})));
   const all=$('[data-action=readAll]'),settings=$('[data-action=settings]');
-  all.disabled=!rows.some(({item})=>!item.pending&&!item.read);
+  all.disabled=!hosts.some(h=>h.canMarkAll);
   all.dataset.key=scope==='all'?'all':host.key;
   settings.disabled=!host;settings.dataset.key=host?.key||'';
   settings.title=host?`通知设置 · ${host.name}`:'通知设置';

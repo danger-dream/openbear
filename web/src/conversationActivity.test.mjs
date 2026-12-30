@@ -1,3 +1,4 @@
+import {createConversationLayout} from './conversationLayout.js';
 import {useRecentConversationRows} from './components/conversationRecentRows.js';
 import {normalizePromptPolicy, promptPolicyFlags} from './components/promptPolicy.js';
 import test from "node:test";
@@ -106,7 +107,7 @@ test("real tree alias opens the same row without moving/expanding folders; stale
   const emitted = [], sent = [];
   let resolve;
   const catalog = {connected: false, ready: false, activityReadVersions: new Map()};
-  const ctx = vm.createContext({...conversationGroupsTree, normalizePromptPolicy, promptPolicyFlags, useRecentConversationRows, computed, nextTick, reactive, ref, rowId, treeItemParent, compareTreeItems, resolveTreeDrop, activityLabel, activityState, activityReadRequests, isActivityWaiting, pendingConversationRows, pendingFolderCounts, folderActivityCounts,
+  const ctx = vm.createContext({...conversationGroupsTree, normalizePromptPolicy, promptPolicyFlags, useConversationLayout:createConversationLayout, useRecentConversationRows, computed, nextTick, reactive, ref, rowId, treeItemParent, compareTreeItems, resolveTreeDrop, activityLabel, activityState, activityReadRequests, isActivityWaiting, pendingConversationRows, pendingFolderCounts, folderActivityCounts,
     // UI import seam only; alias navigation and read-receipt behavior remain real.
     defineLazyView: () => ({}),
     clearTimeout, defineProps: () => ({activeConversationUuid: "", draftConversation: null}), defineEmits: () => (...args) => emitted.push(args), defineExpose() {},
@@ -137,7 +138,7 @@ test("ConsoleView snapshot rejects stale global status until matching rendered o
   const ctx = vm.createContext({withActivityReadVersion, props: {navigationObscured: false}, window: {matchMedia: () => ({matches: true})}, activeConversationUuid: ref("a"), referenceCatalog: {treeStatus: {activityItems: [row("a")]}, activityReadVersions: new Map()},
     chatState: ref({conversationUuid: "a"}), scroller: ref({clientHeight: 500}), scrollerDistanceFromBottom: () => 0,
     document: {visibilityState: "visible", hasFocus: () => true}, componentMounted: true, loading: ref(false), streamFlushPending: false,
-    turns: ref([{stats: {live: false}}]), running: ref(false), sendPending: ref(false), operationsById: ref(new Map()),
+    turns: ref([{stats: {live: false}}]), running: ref(false), sendPending: ref(false), operationsById: ref(new Map()), replayingProgress: ref(false),
   });
   vm.runInContext(code, ctx);
   let measures = 0;
@@ -151,6 +152,9 @@ test("ConsoleView snapshot rejects stale global status until matching rendered o
   assert.deepEqual(eligibleActivityRead(vm.runInContext("activityReadSnapshot()", ctx)), {conversationUuid: "a", version: 1});
   ctx.streamFlushPending = true; assert.equal(eligibleActivityRead(vm.runInContext("activityReadSnapshot()", ctx)), null);
   ctx.streamFlushPending = false;
+  ctx.replayingProgress.value = true;
+  assert.equal(eligibleActivityRead(vm.runInContext("activityReadSnapshot()", ctx)), null, 'the result is not on screen yet');
+  ctx.replayingProgress.value = false;
   ctx.props.navigationObscured = true;
   for (const width of [320, 375, 414, 760, 768, 1024]) {
     ctx.window.matchMedia = query => {assert.equal(query, "(max-width: 760px)"); return {matches: width <= 760};};

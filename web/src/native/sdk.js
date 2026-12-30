@@ -4,15 +4,16 @@ import {browserFiles} from './browserFiles.js';
 // not a successful no-op. on* returns a disposer; transfers.observe also emits
 // the initial snapshot synchronously so a reloaded view can rejoin a transfer.
 const operations = {
-  window: ['create', 'reportContentSize', 'openPreferences', 'openMenu', 'setAppearance'],
+  window: ['create', 'reportContentSize', 'openPreferences', 'openMenu', 'setAppearance', 'onInnerEvent', 'onInnerTarget', 'postInnerEvent'],
   files: ['pickDirectory', 'prepareSave', 'listReferences', 'saveReference'],
   preview: ['reserveHtml'],
+  sites: ['open', 'forget', 'icon'],
   transfers: ['observe', 'open'],
   shortcuts: ['read', 'onChange'],
   notifications: ['post', 'onAction', 'enabled', 'setEnabled', 'onChange'],
   device: ['current', 'onChange'],
   updates: ['read', 'onChange', 'open'],
-  panel: ['open', 'publish', 'onMessage', 'onRoute', 'rendered', 'index', 'back', 'changed'],
+  panel: ['open', 'publish', 'syncPreferences', 'onMessage', 'onRoute', 'rendered', 'index', 'back', 'changed'],
   session: ['requestLogout', 'expired'],
 };
 
@@ -33,6 +34,20 @@ function windowCreator(create, win) {
   };
 }
 
+// Pass only the bookmark identity and entry point. The host never returns
+// the current page, cookies or navigation history to the controller.
+function siteOpener(open, win) {
+  return async request => {
+    const {id, url, keep} = request || {};
+    if (typeof id !== 'string' || typeof url !== 'string' || typeof keep !== 'boolean' || win?.navigator?.userActivation?.isActive === false) return false;
+    try {
+      const address = new URL(url);
+      if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password) return false;
+      return await open({id, url, keep}) === true;
+    } catch { return false; }
+  };
+}
+
 // The adapter supplies only the operations granted to this view. Never pass
 // through an entire privileged object, an IPC channel, or a generic invoke().
 export function createNative(adapter = {}, win = globalThis.window) {
@@ -48,6 +63,7 @@ export function createNative(adapter = {}, win = globalThis.window) {
       if (typeof service?.[key] === 'function') methods[key] = service[key].bind(service);
     }
     if (group === 'window' && methods.create) methods.create = windowCreator(methods.create, win);
+    if (group === 'sites' && methods.open) methods.open = siteOpener(methods.open, win);
     if (group === 'files') browserFiles(methods, win);
     for (const method of Object.keys(methods)) available.add(`${group}.${method}`);
     sdk[group] = Object.freeze(methods);

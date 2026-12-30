@@ -17,7 +17,12 @@ from app.tools.base import ToolRegistry, ToolRuntimeContext, current_tool_contex
 from app.web_console.work_device import freeze
 from app.webhooks.repository import many, one
 from tests.test_extensions import DONE, call, request, run
-from tests.test_web_admin import _login_cookie, web_env  # noqa: F401
+from tests.test_web_admin import (  # noqa: F401
+    FakeRunFactory,
+    FakeStreamBackend,
+    _login_cookie,
+    web_env,
+)
 
 URL = '/api/work-device'
 
@@ -308,6 +313,195 @@ async def test_folder_properties_stage_one_binding_and_keep_legacy_workspace(dev
         del e.server._web_starting_turns[row['conversation_uuid']]
 
 
+@pytest.mark.parametrize('device', [{'serverId': ''}, {'serverId': 'a', 'asSystem': True}])
+async def test_folder_path_change_keeps_running_turn_frozen(devices, device):
+    e = devices
+    url = '/api/conversation-folders/root/properties'
+    row = await create(e, folderId='child')
+    own = await create(e, folderId='child', workDevice={'serverId': '', 'cwd': '/private'})
+    await request(e, 'put', url, {'workDevice': {**device, 'cwd': '/old'}})
+    frozen = await context(e, row)
+    e.server._web_starting_turns[row['conversation_uuid']] = {'turn'}
+    try:
+        change = {'workDevice': {**device, 'cwd': '/future'}}
+        impact = await request(e, 'post', url + '/impact', change)
+        assert impact['runningCount'] == impact['deviceChangedCount'] == 1
+        assert 'deviceChangeVersion' not in impact
+        assert (await state(e, row))['effective']['cwd'] == '/old'
+        result = await request(e, 'put', url, {**change, 'updateSnapshots': True})
+        assert result['updatedCount'] == 0 and result['skippedRunningCount'] == 1
+        assert frozen.work_device.target['cwd'] == '/old'
+        assert (await context(e, row)).work_device.target['cwd'] == '/future'
+        assert (await state(e, own))['effective']['cwd'] == '/private'
+        await request(e, 'put', url, {'workDevice': {'serverId': 'b', 'cwd': '/future'}}, status=409)
+        if device['serverId']:
+            await request(e, 'put', url, {'workDevice': {'serverId': 'a', 'cwd': '/future'}}, status=409)
+        await request(e, 'put', url, {'workDevice': {**device, 'cwd': ''}, 'updateSnapshots': False})
+        assert (await state(e, row))['effective']['cwd'] == ''
+    finally:
+        del e.server._web_starting_turns[row['conversation_uuid']]
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+async def test_folder_path_compares_effective_device_of_each_running_chat(devices, legacy):
+    e = devices
+    url = '/api/conversation-folders/root/properties'
+    row = await create(e, folderId='child', defaultWorkServerId='a', defaultWorkEnrolledAtMs=1)
+    pinned = await create(e, folderId='child', workDevice={'serverId': 'b', 'cwd': '/own', 'enrolledAtMs': 1})
+    local = {'workspaceDir': '/future'} if legacy else {'workDevice': {'serverId': '', 'cwd': '/future'}}
+    active = e.server._web_starting_turns
+    active[row['conversation_uuid']] = active[pinned['conversation_uuid']] = {'turn'}
+    try:
+        impact = await request(e, 'post', url + '/impact', local)
+        assert impact['deviceChangedCount'] == 1
+        assert impact['deviceChanges'][0]['before']['serverId'] == 'a'
+        assert impact['deviceChanges'][0]['after']['serverId'] == ''
+        assert impact['runningDeviceChangeCount'] == 1
+        assert impact['deviceChanges'][0]['conversations'][0]['conversationUuid'] == row['conversation_uuid']
+        missing = await request(e, 'put', url, local, status=409)
+        assert '确认' in missing['error'] and '下一轮' in missing['error']
+        assert (await state(e, row))['effective']['serverId'] == 'a'
+        if not legacy:
+            await request(e, 'put', url, {'workDevice': {'serverId': 'a', 'cwd': '/same'}})
+            await request(e, 'put', url, {'workDevice': None})
+            impact = await request(e, 'post', url + '/impact', local)
+        await request(e, 'put', url, {**local, 'confirmedDeviceChange': impact['deviceChangeVersion']})
+        assert (await state(e, row))['effective']['cwd'] == '/future'
+        assert (await state(e, pinned))['effective']['serverId'] == 'b'
+        del active[row['conversation_uuid']]
+        # The remaining running chat has a manual override; it must not veto a reset.
+        await request(e, 'put', url, {'workspaceDir': ''} if legacy else {'workDevice': None})
+        assert (await state(e, row))['effective']['serverId'] == 'a'
+    finally:
+        active.pop(row['conversation_uuid'], None)
+        active.pop(pinned['conversation_uuid'], None)
+
+
+async def test_running_folder_confirmation_is_bound_to_targets_and_commit_time_membership(devices, monkeypatch):
+    e = devices
+    url = '/api/conversation-folders/root/properties'
+    before = {'serverId': 'a', 'cwd': '/old'}
+    await request(e, 'put', url, {'workDevice': before})
+    first = await create(e, folderId='child', title='一号')
+    second = await create(e, folderId='child', title='二号')
+    await create(e, folderId='child', title='独立', workDevice={'serverId': '', 'cwd': '/mine'})
+    a, b = first['conversation_uuid'], second['conversation_uuid']
+    active = e.server._web_starting_turns
+    active[a] = {'turn'}
+    frozen = (await context(e, first)).work_device
+    body = {'workDevice': {**before, 'asSystem': True}, 'promptMarkdown': '新设置'}
+    preview = await request(e, 'post', url + '/impact', body)
+    assert preview['runningDeviceChangeCount'] == 1 and preview['deviceChangedCount'] == 2
+    group, = preview['deviceChanges']
+    assert group['before']['asSystem'] is False and group['after']['asSystem'] is True
+    assert {(item['conversationUuid'], item['title'], item['running']) for item in group['conversations']} == {
+        (a, '一号', True), (b, '二号', False)}
+    assert 'identities' not in json.dumps(preview) and 'registration' not in json.dumps(preview)
+    confirmed = {**body, 'confirmedDeviceChange': preview['deviceChangeVersion']}
+    await request(e, 'put', url, {**body, 'confirmedDeviceChange': True}, status=409)
+    for changed in [{'serverId': 'b'}, {'cwd': '/other'}, {'asSystem': False}]:
+        await request(e, 'put', url, {**confirmed, 'workDevice': {**body['workDevice'], **changed}}, status=409)
+    # Same number of running conversations, different identity. Ending all runs invalidates a stale confirmation too.
+    active[b] = active.pop(a)
+    await request(e, 'put', url, confirmed, status=409)
+    del active[b]
+    await request(e, 'put', url, confirmed, status=409)
+    active[a] = {'turn'}
+    apply = e.server._tree_apply_snapshot_updates_locked
+
+    async def start_during_save(*args, **kwargs):
+        active[b] = {'another'}
+        return await apply(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(e.server, '_tree_apply_snapshot_updates_locked', start_during_save)
+        stale = await request(e, 'put', url, confirmed, status=409)
+        assert '重新' in stale['error']
+    assert (await request(e, 'get', url))['prompt']['local'] == ''
+    assert not (await state(e, first))['effective']['asSystem']
+    current = await request(e, 'post', url + '/impact', body)
+    result = await request(e, 'put', url, {**body, 'confirmedDeviceChange': current['deviceChangeVersion'], 'updateSnapshots': True})
+    assert result['updatedCount'] == 1 and result['skippedRunningCount'] == 2
+    assert not frozen.target['asSystem'] and (await context(e, first)).work_device.target['asSystem']
+
+
+async def test_folder_reset_rechecks_inherited_enrollment_and_legacy_controller_binding(devices):
+    e = devices
+    url = '/api/conversation-folders/child/properties'
+    remote = {'serverId': 'a', 'cwd': '/inherited'}
+    await put(e, remote, folderId='root')
+    # Independent PUT did not populate workspace_dir; the legacy editor will
+    # delete this controller binding even though its initial text is empty.
+    await put(e, {'serverId': '', 'cwd': '/local'}, folderId='child')
+    row = await create(e, folderId='child')
+    e.server._web_starting_turns[row['conversation_uuid']] = {'turn'}
+    legacy = {'workspaceDir': ''}
+    impact = await request(e, 'post', url + '/impact', legacy)
+    assert impact['runningDeviceChangeCount'] == 1
+    assert impact['deviceChanges'][0]['after']['serverId'] == 'a'
+    await request(e, 'put', url, legacy, status=409)
+    async with e.db.write_transaction() as conn:
+        await conn.execute("UPDATE server_nodes SET public_key='replacement',enrolled_ms=2 WHERE server_id='a'")
+    e.service.hub.sessions['a'] = SimpleNamespace(registration=('replacement', 2), info={})
+    await put(e, remote, folderId='root')  # Child is still shielded by its own controller choice.
+    await request(e, 'put', url, {**legacy, 'confirmedDeviceChange': impact['deviceChangeVersion']}, status=409)
+    assert (await state(e, row))['effective']['cwd'] == '/local'
+    reset = {'workDevice': None}
+    latest = await request(e, 'post', url + '/impact', reset)
+    assert latest['deviceChanges'][0]['after']['enrolledAtMs'] == 2
+    await request(e, 'put', url, {**reset, 'confirmedDeviceChange': latest['deviceChangeVersion']})
+    assert (await state(e, row))['effective']['cwd'] == '/inherited'
+
+
+async def test_confirmed_folder_save_freezes_running_tools_until_next_turn(devices, monkeypatch):
+    e = devices
+    url = '/api/conversation-folders/root/properties'
+    await put(e, {'serverId': 'a', 'cwd': '/old'}, folderId='root')
+    row = await create(e, folderId='child', title='运行目标冻结')
+    targets = []
+
+    async def remote(name, args, ctx, target):
+        targets.append((target['serverId'], target['cwd'], target['asSystem']))
+        if len(targets) == 1:
+            body = {'workDevice': {'serverId': 'b', 'cwd': '/new', 'asSystem': True}}
+            preview = await request(e, 'post', url + '/impact', body)
+            await request(e, 'put', url, {**body, 'confirmedDeviceChange': preview['deviceChangeVersion']})
+        return 'ok'
+
+    monkeypatch.setitem(sys.modules, 'app.tools.device_tools', SimpleNamespace(execute_device_tool=remote))
+    e.server.tools.add('Bash', 'Bash', {}, lambda _: pytest.fail('local dispatch'))
+    # Start normally: the live stream and runner must be registered during the save.
+    for calls in (['one', 'two'], ['next']):
+        backend = FakeStreamBackend([*[call('Bash', {}, key) for key in calls], DONE])
+        e.server.llm_factory = FakeRunFactory(backend, context_window=128000)
+        result = await e.server._start_or_steer_web_conversation(row, 'go', [], e.server._live_for(row))
+        assert result['ok'] and not result['queued']
+        await e.server.runs.task(row['internal_chat_id'])
+    assert targets == [('a', '/old', False), ('a', '/old', False), ('b', '/new', True)]
+
+
+@pytest.mark.parametrize('folder', ['root', '__temporary'])
+async def test_standalone_folder_device_put_requires_a_matching_running_preview(devices, folder):
+    e = devices
+    row = await create(e, folderId='child' if folder == 'root' else '')
+    e.server._web_starting_turns[row['conversation_uuid']] = {'turn'}
+    scope = {'folderId': folder}
+    await put(e, {'serverId': '', 'cwd': '/ok'}, **scope)
+    body = {**scope, 'override': {'serverId': 'b', 'cwd': '/next'}}
+    missing = await request(e, 'put', URL, body, status=409)
+    assert missing['code'] == 'work_device_confirmation_required'
+    impact = missing['impact']
+    assert impact['runningDeviceChangeCount'] == 1
+    assert (await state(e, row))['effective']['cwd'] == '/ok'
+    confirmed = {**body, 'confirmedDeviceChange': impact['deviceChangeVersion']}
+    await request(e, 'put', URL, {**confirmed, 'override': {'serverId': 'a', 'cwd': '/next'}}, status=409)
+    await request(e, 'put', URL, {'conversationUuid': row['conversation_uuid'], 'override': body['override'],
+                                  'confirmedDeviceChange': impact['deviceChangeVersion']}, status=400)
+    await request(e, 'put', URL, confirmed)
+    assert (await state(e, row))['effective']['serverId'] == 'b'
+    await request(e, 'put', URL, confirmed, status=409)
+
+
 async def test_directory_picker_only_lists_directories_as_the_chosen_identity(devices, tmp_path, monkeypatch):
     e, url = devices, URL + '/directories'
     folder = {'folderId': 'child', 'serverId': ''}
@@ -594,9 +788,11 @@ async def test_work_device_socket_rejects_stale_path_and_keeps_accepted_target(d
     await put(e, {'serverId': 'a', 'cwd': '/shown'}, folderId='root')
     expected = {'serverId': 'a', 'enrolledAtMs': 1, 'cwd': '/shown', 'asSystem': False}
     accepted = asyncio.get_running_loop().create_future()
+    finish = asyncio.Event()
 
     async def observe(*args, accepted_work_device=None, **kwargs):
         accepted.set_result(accepted_work_device)
+        await finish.wait()  # Exercise an actual running turn, not a race with completion.
 
     monkeypatch.setattr(e.server, '_run_web_turn', observe)
     async with e.client.ws_connect(f'/api/conversations/{cid}/ws?bootstrap=incremental') as ws:
@@ -609,6 +805,13 @@ async def test_work_device_socket_rejects_stale_path_and_keeps_accepted_target(d
         rejected = await send('stale', {**expected, 'cwd': '/old'})
         assert rejected['type'] == 'error' and rejected['error'] == 'work_device_changed' and not accepted.done()
         assert (await send('fresh', expected))['type'] == 'ack'
-        await put(e, {'serverId': 'b', 'cwd': '/next'}, folderId='root')
-        assert (await asyncio.wait_for(accepted, timeout=5)).target['serverId'] == 'a'
-        assert (await context(e, row)).work_device.target['serverId'] == 'b'
+        frozen = await asyncio.wait_for(accepted, timeout=5)
+        try:
+            change = {'folderId': 'root', 'override': {'serverId': 'b', 'cwd': '/next'}}
+            preview = await request(e, 'put', URL, change, status=409)
+            assert (await state(e, row))['effective']['serverId'] == 'a'
+            await request(e, 'put', URL, {**change, 'confirmedDeviceChange': preview['impact']['deviceChangeVersion']})
+            assert frozen.target['serverId'] == 'a'
+            assert (await context(e, row)).work_device.target['serverId'] == 'b'
+        finally:
+            finish.set()

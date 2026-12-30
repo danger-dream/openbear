@@ -112,17 +112,30 @@ def install(app, host, service):
             if exc.status >= 500:
                 error.headers['Retry-After'] = str(client_release.RETRY_SECONDS)
             return error
-        return await stream_client_file(request, file, size, 'attachment')
+        return await stream_client_file(request, file, size, 'attachment', request.match_info['sha256'])
 
-    async def stream_client_file(request, file, size, disposition):
+    async def stream_client_file(request, file, size, disposition, digest=None):
         with file:
             # A slow upstream fetch can outlive an owner permission change.
             try:
                 owner_of(request)
             except InstanceError as exc:
                 return failure(exc)
-            response = web.StreamResponse(headers={'Content-Type': 'application/octet-stream', 'Content-Disposition': disposition,
-                                                   'Cache-Control': 'no-store, no-transform', 'X-Content-Type-Options': 'nosniff'})
+            headers = {'Content-Type': 'application/octet-stream', 'Content-Disposition': disposition,
+                       'Cache-Control': 'no-store, no-transform', 'X-Content-Type-Options': 'nosniff'}
+            offset = 0
+            if digest:
+                headers['ETag'] = f'"{digest}"'
+                headers['Accept-Ranges'] = 'bytes'
+                # Only resume a prefix of the exact verified installer. A stale
+                # or unsupported range gets a fresh 200, including on old clients.
+                part = re.fullmatch(r'bytes=([0-9]{1,10})-', request.headers.get('Range', ''))
+                if part and request.headers.get('If-Range') == headers['ETag'] and 0 < int(part[1]) < size:
+                    offset = int(part[1])
+                    headers['Content-Range'] = f'bytes {offset}-{size - 1}/{size}'
+                    file.seek(offset)
+                    size -= offset
+            response = web.StreamResponse(status=206 if offset else 200, headers=headers)
             response.content_length = size
             await response.prepare(request)
             while size:

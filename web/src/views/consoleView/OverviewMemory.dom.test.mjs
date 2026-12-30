@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ref} from 'vue';
 import {mount, flushPromises} from '@vue/test-utils';
-import ElementPlus, {ElMessage} from 'element-plus';
+import ElementPlus, {ElMessage, ElMessageBox} from 'element-plus';
 import {Api} from '../../api.js';
 import {TASK_MEMORY_CHANGED_EVENT_KEY} from './taskMemoryUiState.js';
 
@@ -57,7 +57,8 @@ function mountWithDrawer(t, memories) {
 	});
 	t.mock.method(Api, 'taskMemory', async (_, uuid) => ({memory: {...memories.find(m => m.memoryUuid === uuid)}}));
 	const drawer = mount(TaskMemoryDrawer, {global, props: {conversationUuid}, attachTo: document.body});
-	const group = mount(OverviewMemory, {global, props: {...props, onEdit: value => drawer.vm.overviewEdit(value)}});
+	const group = mount(OverviewMemory, {global, props: {...props,
+		onEdit: value => drawer.vm.overviewEdit(value), onDelete: value => drawer.vm.overviewDelete(value)}});
 	t.after(() => { group.unmount(); drawer.unmount(); });
 	return {changed, drawer, group};
 }
@@ -95,6 +96,57 @@ test('editing keeps the displayed revision and flags; a save or conflict refresh
 	assert.equal(group.get('.memory-body').text(), '其他客户端更新');
 });
 
+test('overview refresh and confirmed deletion stay conversation-scoped even after browsing Agent memories', async t => {
+	const memories = [];
+	const {group, drawer, changed} = mountWithDrawer(t, memories);
+	const confirm = t.mock.method(ElMessageBox, 'confirm', async () => {});
+	confirm.mock.mockImplementationOnce(async () => { throw 'cancel'; });
+	const remove = t.mock.method(Api, 'deleteTaskMemory', async () => ({memory: {...memories.pop(), deletedAt: 1, revision: 5}}));
+	await drawer.vm.open();
+	await flushPromises();
+	document.querySelectorAll('.memory-tabs [role="tab"]')[1].click();
+	await flushPromises();
+	document.querySelector('.drawer-close').click();
+	await flushPromises();
+	memories.push({...item, body: '正文'});
+	await group.get('[aria-label="刷新会话记忆"]').trigger('click');
+	await flushPromises();
+	await group.get('.ov-row').trigger('click');
+	await flushPromises();
+	assert.match(group.text(), /按需读取 · Agent 可读取/);
+	const button = group.get('[aria-label="删除会话记忆"]');
+	await button.trigger('click');
+	await flushPromises();
+	assert.equal(remove.mock.callCount(), 0);
+	await button.trigger('click');
+	await flushPromises();
+	assert.deepEqual(remove.mock.calls[0].arguments, [conversationUuid, 'm1', {scopeType: 'conversation', revision: 4}]);
+	assert.equal(changed.value.action, 'delete');
+	assert.equal('body' in changed.value, false);
+	assert.equal(group.find('.ov-detail').exists(), false);
+	assert.equal(group.get('.ov-fold small').text(), '0');
+	await drawer.vm.open();
+	await flushPromises();
+	assert.equal(document.querySelector('.memory-tabs [aria-selected="true"]').textContent, 'Agent 记忆');
+});
+
+test('a stale memory deletion cannot cross a conversation change during confirmation', async t => {
+	const record = {...item, body: '正文'};
+	const {drawer} = mountWithDrawer(t, [record]);
+	let confirm;
+	const prompt = t.mock.method(ElMessageBox, 'confirm', () => new Promise(resolve => { confirm = resolve; }));
+	const remove = t.mock.method(Api, 'deleteTaskMemory', async () => {});
+	for (const invalid of [item, {...record, scopeType: 'agent_task'}, {...record, conversationUuid: 'other'}, {...record, deletedAt: 1}]) {
+		drawer.vm.overviewDelete(invalid);
+	}
+	assert.equal(prompt.mock.callCount(), 0);
+	const pending = drawer.vm.overviewDelete(record);
+	await drawer.setProps({conversationUuid: 'other'});
+	confirm();
+	await pending;
+	assert.equal(remove.mock.callCount(), 0);
+});
+
 test('overview creation uses conversation defaults without switching the previous Agent tab', async t => {
 	const memories = [];
 	const create = t.mock.method(Api, 'createTaskMemory', async (_, payload) => {
@@ -121,4 +173,30 @@ test('overview creation uses conversation defaults without switching the previou
 	await drawer.vm.open();
 	await flushPromises();
 	assert.equal(document.querySelector('.memory-tabs [aria-selected="true"]').textContent, 'Agent 记忆');
+});
+
+test('a recovered subscription refreshes the closed badge for its current scope only', async t => {
+	const counts = {conversation: 1, agent_task: 5}, reads = [];
+	t.mock.method(Api, 'taskMemories', async (_, params) => {
+		reads.push(params);
+		return {items: [], total: counts[params.scopeType], activeTotal: counts[params.scopeType]};
+	});
+	t.mock.method(Api, 'taskMemoryTasks', async () => ({tasks: [{taskUuid: 'agent-x', title: '样本'}]}));
+	t.mock.method(Api, 'taskMemoryPreview', async () => ({}));
+	const changed = ref(null), global = {plugins: [ElementPlus], provide: {[TASK_MEMORY_CHANGED_EVENT_KEY]: changed}};
+	const drawer = mount(TaskMemoryDrawer, {global, props: {conversationUuid}, attachTo: document.body});
+	t.after(() => drawer.unmount());
+	await flushPromises();
+	const count = () => drawer.get('.task-memory-badge').text();
+	assert.equal(count(), '1');
+	counts.conversation = 2;
+	changed.value = {type: 'task_memory.refresh', conversationUuid, reconnect: true}; await flushPromises();
+	assert.equal(count(), '2');
+	await drawer.vm.open(); await flushPromises();
+	document.querySelectorAll('.memory-tabs [role="tab"]')[1].click(); await flushPromises();
+	document.querySelector('.drawer-close').click(); await flushPromises();
+	counts.agent_task = 6;
+	changed.value = {type: 'task_memory.refresh', conversationUuid, reconnect: true}; await flushPromises();
+	assert.equal(count(), '6');
+	assert.equal(reads.at(-1).taskUuid, 'agent-x');
 });

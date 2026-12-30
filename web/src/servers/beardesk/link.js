@@ -58,6 +58,7 @@ export function connectNative({
   let retryUntil = 0;
   let connected = false;
   const skipRoutes = new Set();
+  const failedHandoffs = new Map();
   let requestControl = Boolean(control);
 
   const emitState = (state, route = '', detail = '', code = '') => {
@@ -82,6 +83,7 @@ export function connectNative({
     const abort = new AbortController();
     let direct;
     let switching;
+    let handoffVia = '';
     let choosing = false;
     let path = '';
     let write;
@@ -117,6 +119,8 @@ export function connectNative({
 
     function fail(fatal = '', skip = false, code = '') {
       if (ended || stopped) return;
+      // switchReady drains the relay; only video proves the new route works.
+      if (handoffVia) direct.handoffFailed(handoffVia);
       destroy();
       const delay = Math.min(2000, 400 * 2 ** retries);
       if (!retryUntil) retryUntil = Date.now() + RETRY_WINDOW;
@@ -146,7 +150,9 @@ export function connectNative({
           return false;
         }
         const ack = new Promise(resolve => {
-          const timer = setTimeout(() => fail('', true), 3000);
+          // switchReady is behind the last queued frame; the host allows 6 s.
+          const timer = setTimeout(() => fail('', true), 5500);
+          handoffVia = next.via;
           switching = { code, finish(ok) { clearTimeout(timer); switching = null; resolve(ok); } };
         });
         await write(await seal(encode(JSON.stringify({ t: 'switch', action: next.via, code }))));
@@ -155,6 +161,7 @@ export function connectNative({
         if (ended) return false;
         if (next.closed) {
           await write(resume);
+          handoffVia = '';
           return false;
         }
         next.activate();
@@ -187,9 +194,19 @@ export function connectNative({
     };
 
     function video(p) {
-      if (p[0] === 1) onPacket(1, p.subarray(1), 0);
+      if (p[0] === 1 && p.length > 1) onPacket(1, p.subarray(1), 0);
       else if (p[0] === 6 && p.length > 5) onPacket(1, p.subarray(5), new DataView(p.buffer, p.byteOffset + 1, 4).getUint32(0));
       else return false;
+      // Display metadata alone is not evidence that video has resumed.
+      if (retries) {
+        retries = 0;
+        retryUntil = 0;
+      }
+      if (path === 'relay') direct.relayVideo();
+      else if (handoffVia) {
+        failedHandoffs.delete(handoffVia);
+        handoffVia = '';
+      }
       if (path === 'relay' && relayBytes !== null) {
         relayBytes += p.byteLength;
         current.send({ t: 'relayAck', received: relayBytes });
@@ -265,8 +282,6 @@ export function connectNative({
         }
         if (m.t === 'stats') m.rtt = rtt;
         if (m.t === 'display') {
-          retries = 0;
-          retryUntil = 0;
           hadError = '';
           hadCode = '';
         }
@@ -288,7 +303,7 @@ export function connectNative({
 
       if (ended) return;
       direct = directPaths({ ...hello, rtc: rtc && hello.rtc }, {
-        sock, signal: abort.signal, receive, lost: () => fail('', true),
+        sock, signal: abort.signal, receive, failedHandoffs, lost: () => fail('', true),
         report: items => { if (!ended) onMessage({ t: 'paths', items }); },
       });
       emitState('connecting', '', '正在连接桌面…');
@@ -357,7 +372,7 @@ export function connectNative({
         else fail('等待桌面服务响应超时，请重新连接。', false, 'not_ready');
         return;
       }
-      if (!waiting && !choosing && Date.now() - last > (path ? 5000 : 10000)) { fail('', true); return; }
+      if (!waiting && !choosing && !switching && Date.now() - last > (path ? 5000 : 10000)) { fail('', true); return; }
       if (sock.readyState === 1 && path !== 'relay') sock.send('{"t":"ping"}');
       if (online) current.send({ t: 'ping', time: Date.now(), rtt });
     }, 1000);

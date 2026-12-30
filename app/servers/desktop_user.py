@@ -64,6 +64,7 @@ async def user_info(target) -> dict | None:
         raise InstanceError('invalid_desktop_user_info', 502)
     if target.setdefault('_desktopSession', info['session']) != info['session']:
         raise InstanceError('desktop_session_changed', 409)
+    target['_desktopInputSAS'] = info.get('inputSAS') is True
     return {k: info[k] for k in (*fields, 'locked')}
 
 
@@ -73,7 +74,7 @@ def _uncertain(code):
     return error
 
 
-async def _logged(target, method, params, timeout, label, origin):
+async def _logged(target, method, params, timeout, label, origin, *, expect_sas=False):
     service, owner, sid = target['service'], target['owner'], target['serverId']
     _connection(target)
     started, receipt = now_ms(), {'outcome': 'unknown'}
@@ -83,7 +84,7 @@ async def _logged(target, method, params, timeout, label, origin):
         else:
             value = await service._node_call(owner, sid, method, params, timeout=timeout)
         if method == 'desktop.interact':
-            if value.get('done') is not True:
+            if value.get('done') is not True or (expect_sas and value.get('sas') is not True):
                 raise _uncertain('invalid_desktop_receipt')
             receipt = {'exitCode': 0, 'outcome': 'ok'}
             return value
@@ -97,6 +98,12 @@ async def _logged(target, method, params, timeout, label, origin):
                    **{k: value[k] for k in ('exitCode', 'stdout', 'stderr', 'truncated', 'timedOut', 'durationMs', 'shell')}}
         return receipt
     except InstanceError as exc:
+        if exc.error == 'desktop_sas_policy_denied':
+            exc.message = 'Windows 当前策略未允许服务发送 Ctrl+Alt+Del，本次未发送。'
+        elif exc.error == 'desktop_sas_unsupported':
+            exc.message = '当前 Windows 服务或控制台会话不支持发送 Ctrl+Alt+Del。'
+        elif exc.error == 'desktop_input_busy':
+            exc.message = '等待桌面键鼠空闲超时，未发送本次输入。'
         if exc.error in _UNKNOWN:
             exc.effect_state = 'unknown'
         if getattr(exc, 'effect_state', '') != 'unknown':
@@ -153,8 +160,9 @@ CONTRACT = {
     'serverId': 'required, one explicit node, not a group', 'op': '|'.join(_OPERATIONS),
     'authorization': 'Runs directly on the active desktop login without per-action prompts; supports unattended turns, locked sessions and active remote-desktop shares (Wayland full desktop control unsupported).',
     'app': 'open_app: application name, local path (executable, shortcut, document or folder), or URL/URI scheme.',
-    'args': 'open_app: optional array of literal arguments. Linux document and URL handlers do not accept arguments.',
-    'key': 'key: one physical KeyboardEvent.code, common alias or chord (e.g. KeyA, F5, Ctrl+Shift+S, Cmd+Shift+G, Ctrl+Alt+Delete). '
+    'args': 'open_app: optional array of literal arguments. Linux desktop IDs take files or supported URIs, not command options. '
+            'For documents or URLs, arguments require a Windows or macOS handler that accepts them.',
+    'key': 'key: one physical KeyboardEvent.code, common alias or chord (e.g. KeyA, F5, Ctrl+Shift+S, Cmd+Shift+G). Windows Ctrl+Alt+Delete uses the system action when available; a receipt confirms dispatch only. '
            'Pass text instead of key to type arbitrary UTF-8 text.',
     'x,y': 'click: normalized numbers 0..1 (left to right, top to bottom) on the screen used by screenshot',
     'text': 'clipboard_write: nonempty UTF-8 text (no separate clipboard quota). key: optional nonempty UTF-8 text to type directly.',
@@ -329,6 +337,16 @@ async def desktop_action(target, params, ctx, origin):
         raise InstanceError('desktop_busy', 409)
     if info['kind'] == 'wayland':
         raise InstanceError('desktop_wayland_unsupported', 409)
+    sas = False
+    if op == 'key' and info['kind'] == 'windows' and args.get('key', '').endswith('+Delete'):
+        modifiers = {k.removesuffix('Left').removesuffix('Right') for k in args['key'].split('+')[:-1]}
+        sas = modifiers == {'Control', 'Alt'}
+        if sas:
+            # Early v2 nodes accepted this chord as ordinary keys and falsely
+            # acknowledged it. Require an explicit service dispatch capability.
+            if not target.get('_desktopInputSAS'):
+                raise InstanceError('node_update_required', 409)
+            label = '请求 Windows 发送 Ctrl+Alt+Del'
     extended = (op == 'open_app' and ('args' in args or not _app_name(args['app'])) or
                 op == 'key' and ('text' in args or args.get('key') not in _LEGACY_KEYS) or
                 op == 'clipboard_write' and (len(args['text']) > 4096 or len(args['text'].encode()) > 4096))
@@ -336,17 +354,27 @@ async def desktop_action(target, params, ctx, origin):
         raise InstanceError('node_update_required', 409)
     modern = INPUT_FEATURE in session.features
     if op == 'clipboard_read':
-        args = {'offset': args.get('offset', 0), 'maxBytes': CLIPBOARD_PAGE_BYTES} if modern else {}
+        args = {'offset': 0, **args, 'maxBytes': CLIPBOARD_PAGE_BYTES} if modern else {}
     if _connection(target) is not session:
         raise InstanceError('node_connection_changed', 409)
     session.desktop_users += 1
     try:
         # N-1 may wait 75s for a local decision. Leave room for the reply on either version.
         value = await _logged(target, 'desktop.interact', {'session': info['session'], 'op': op, **args},
-                              55 if modern else 85, f'[桌面] {label}', origin)
+                              55 if modern else 85, f'[桌面] {label}', origin, expect_sas=sas)
+    except InstanceError as exc:
+        if exc.error == 'desktop_app_args_unsupported':
+            if info['kind'] == 'x11':
+                exc.message = ('此打开方式不支持所给参数。Linux 桌面应用 ID 接受文件路径或处理器支持的 URI；'
+                               '传递普通选项请指定可执行程序。')
+            else:
+                exc.message = '当前文件或协议的默认打开方式无法原样传递这些参数，请指定支持参数的应用程序。'
+        raise
     finally:
         session.desktop_users -= 1
-    if op == 'screenshot':
+    if sas:
+        result['sas'] = 'dispatched'
+    elif op == 'screenshot':
         image, artifact = await asyncio.to_thread(_screenshot, service.host.workspace_dir, ctx.conversation_uuid, value.get('image'))
         capture.record(image.path, 'write')
         ctx.tool_images.append({'type': 'image', 'path': str(image.path), 'mime_type': image.mime, 'name': image.path.name})

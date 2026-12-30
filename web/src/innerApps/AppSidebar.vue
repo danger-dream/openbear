@@ -1,6 +1,6 @@
 <script setup>
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch} from 'vue';
-import {ChartColumn, ChartPie, ChartSpline, ChevronRight, Ellipsis, FileCode, GripVertical, LayoutGrid, MessageSquare, Network, Pencil, Search, Share2, Star, Table2, Trash2, X} from '@lucide/vue';
+import {ChartColumn, ChartPie, ChartSpline, ChevronRight, Ellipsis, FileCode, GripVertical, LayoutGrid, MessageSquare, Network, PanelsTopLeft, Pencil, Search, Share2, Star, Table2, Trash2, X} from '@lucide/vue';
 import draggable from 'vuedraggable';
 import {MOBILE_VIEWPORT_QUERY} from '../mobileViewport.js';
 import AppSheet from './shell/AppSheet.vue';
@@ -92,14 +92,16 @@ function menu(row, event) {
   selected.value = row;
   problem.value = '';
   if (!phone.value) {
-    emit('menu', event, {kind:'app', id:row.appId, title:row.title});
+    emit('menu', event, {kind:'app', id:row.appId, title:row.title, originConversation:row.originConversation});
     return;
   }
   anchor.value = event.currentTarget.closest('.app-row');
   panel.value = 'menu';
 }
 function runAction(action) {
-  if (action === 'rename') edit();
+  if (action === 'open') openApp(selected.value);
+  else if (action === 'origin') openOrigin(selected.value);
+  else if (action === 'rename') edit();
   else if (action === 'share') center({appId:selected.value.appId, section:'share'});
   else if (action === 'delete') panel.value = 'delete';
 }
@@ -111,6 +113,7 @@ function menuKey(row, event) {
 }
 let originSeq = 0;
 function openApp(row) {
+  panel.value = '';
   originSeq++;
   emit('open', row.appId);
 }
@@ -199,19 +202,17 @@ defineExpose({load, runAction});
           @start="dragging = true" @end="endDrag" @update:model-value="reorder">
           <template #item="{element:row, index}">
             <div class="app-row" @contextmenu.prevent.stop="menu(row,$event)" @keydown="menuKey(row,$event)">
-              <div class="app-body" :class="{linked:row.originConversation}" @click.self="openApp(row)">
-                <button type="button" class="open-app" :aria-label="row.title" aria-keyshortcuts="Shift+F10"
+              <div class="app-body">
+                <button type="button" class="open-app" :aria-label="row.title" :aria-description="row.summary" aria-keyshortcuts="Shift+F10"
                   :title="row.summary ? `${row.title}\n${row.summary}` : row.title" @click="openApp(row)">
                   <component v-if="!group.sortable" :is="icons[row.view] || Table2" class="app-icon" :size="14"/>
                   <span class="app-label">{{ row.title }}</span>
-                  <small v-if="!row.originConversation">{{ row.summary || `第 ${row.version} 版` }}</small>
+                  <small>{{ row.summary || `第 ${row.version} 版` }}</small>
                 </button>
                 <button v-if="group.sortable" type="button" class="grip" title="拖动排序，也可按上下方向键" :aria-label="`调整 ${row.title} 顺序`"
                   @keydown.up.prevent="move(group.items,index,-1)" @keydown.down.prevent="move(group.items,index,1)">
                   <component :is="icons[row.view] || Table2" class="grip-icon" :size="14"/><GripVertical class="grip-dots" :size="15"/>
                 </button>
-                <button v-if="row.originConversation" type="button" class="app-origin" :title="`回到原会话：${row.originConversation.title}`"
-                  @click="openOrigin(row)"><span>来自 {{ row.originConversation.title }}</span></button>
               </div>
               <button type="button" class="star" :title="row.starred ? '取消收藏' : '收藏'" :aria-label="`${row.starred ? '取消收藏' : '收藏'} ${row.title}`"
                 :aria-pressed="row.starred" :disabled="busy" @click="mark(row, {starred:!row.starred})"><Star :size="15" :fill="row.starred ? 'currentColor' : 'none'"/></button>
@@ -226,7 +227,10 @@ defineExpose({load, runAction});
     </footer>
   </div>
   <AppSheet v-if="panel === 'menu'" :title="selected.title" :anchor="anchor" @close="panel = ''">
-    <button v-if="phone && selected.originConversation" type="button" @click="openOrigin(selected)"><MessageSquare :size="16"/>回到原会话</button>
+    <button type="button" @click="runAction('open')"><PanelsTopLeft :size="16"/>打开</button>
+    <button v-if="selected.originConversation?.conversationUuid" type="button" aria-label="跳转到原会话" @click="runAction('origin')">
+      <MessageSquare :size="16"/><span>跳转到原会话<small>{{ selected.originConversation.title }}</small></span>
+    </button>
     <button type="button" @click="runAction('rename')"><Pencil :size="16"/>重命名</button>
     <button type="button" @click="runAction('share')"><Share2 :size="16"/>分享</button>
     <button type="button" class="danger" @click="runAction('delete')"><Trash2 :size="16"/>删除</button>
@@ -261,18 +265,15 @@ h3 { margin:0; padding:7px 8px; color:var(--ob-text-subtle); font-weight:500; fo
 .app-row:hover,.app-row:focus-within { background:var(--ob-chat-hover); }
 .app-sidebar-list button { flex:none; display:flex; align-items:center; justify-content:center; width:29px; height:33px; padding:0; border-radius:7px; border:none; color:var(--ob-chat-subtle); background:none; font-size:13px; cursor:pointer; }
 .app-sidebar-list button:focus-visible { outline:2px solid var(--ob-focus); outline-offset:-2px; }
-button:not(.open-app,.app-origin,.grip,:disabled):hover { background:var(--ob-chat-selected); color:var(--ob-chat-text); }
+button:not(.open-app,.grip,:disabled):hover { background:var(--ob-chat-selected); color:var(--ob-chat-text); }
 button:disabled { cursor:default; }
 .app-sidebar-list svg { flex:none; stroke-width:1.7; }
 .app-sidebar-list .library { flex:1; min-width:0; justify-content:flex-start; gap:8px; padding-left:8px; color:inherit; }
 .library svg { color:var(--ob-chat-subtle); }
 .app-body { --indent:27px; position:relative; min-width:0; flex:1; cursor:pointer; }
 .app-body .open-app { width:100%; height:auto; min-height:48px; flex-direction:column; align-items:stretch; gap:2px; padding:5px 5px 5px var(--indent); text-align:left; font-size:13px; font-weight:400; line-height:1.4; color:inherit; }
-.app-label,.open-app small,.app-origin span { min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
-.open-app small,.app-body .app-origin { font-size:var(--ob-size-caption); line-height:1.45; color:var(--ob-text-subtle); }
-.app-body.linked .open-app { min-height:22px; padding-bottom:0; }
-.app-body .app-origin { margin-left:var(--indent); width:auto; max-width:calc(100% - var(--indent) - 5px); height:21px; padding-bottom:4px; text-align:left; }
-.app-body .app-origin:is(:hover,:focus-visible) { color:var(--ob-blue); text-decoration:underline; text-underline-offset:2px; }
+.app-label,.open-app small { min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.open-app small { font-size:var(--ob-size-caption); line-height:1.45; color:var(--ob-text-subtle); }
 .app-icon,.app-body .grip { position:absolute; top:50%; transform:translateY(-50%); color:var(--ob-text-subtle); }
 .app-icon { left:7px; }
 .app-body .grip { left:0; cursor:grab; width:var(--indent); height:100%; touch-action:none; user-select:none; -webkit-touch-callout:none; }
@@ -295,9 +296,6 @@ footer { flex:none; gap:4px; margin:4px 0 0; padding:5px 0 0; border-top:1px sol
   .app-body { --indent:32px; }
   .app-icon { left:9px; }
   .app-body .open-app { min-height:54px; font-size:13px; }
-  .app-body.linked .open-app { min-height:28px; }
-  .open-app small,.app-body .app-origin { font-size:var(--ob-size-caption); }
-  .app-body .app-origin { height:26px; }
   .grip-icon { display:none; }
   .grip-dots { display:block; }
 }

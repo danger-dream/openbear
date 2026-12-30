@@ -114,7 +114,7 @@ function installFakeNativeWS(t) {
   return sockets;
 }
 
-async function completeHandshake(sock, { control = true, platform = 'windows', name = '测试主机', hello, monitors, displayIds = false } = {}) {
+async function completeHandshake(sock, { control = true, platform = 'windows', name = '测试主机', hello, monitors, displayIds = false, clipIds } = {}) {
   const ticket = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
   const nonce = 'n1';
   const seal = await makePeerCrypto(ticket, nonce, 'out');
@@ -151,7 +151,7 @@ async function completeHandshake(sock, { control = true, platform = 'windows', n
     return received;
   };
 
-  await sendHostJson({ t: 'policy', name, platform, control, displayIds });
+  await sendHostJson({ t: 'policy', name, platform, control, displayIds, clipIds });
   await sendHostJson({ t: 'display', monitors: monitors || [{ name: 'Main', width: 1280, height: 720 }], monitor: 0, width: 1280, height: 720, encoder: 'H264', audio: true, control, displayId: displayIds ? 1 : undefined });
   await sendKeyFrame(displayIds ? 1 : 0);
   return { openMsg, sendHostJson, sendKeyFrame, drainClient, ticket };
@@ -567,4 +567,45 @@ test('Windows recovery replaces a stale picture, keeps the driver error and wait
   await page.locator('.bd-actions .bd-primary').click();
   await waitUntil(() => sockets.length === 2);
   await unmount();
+});
+
+for (const [platform, clipIds, deadline] of [
+  ['linux', true, 12000], ['linux', undefined, 12000], ['windows', true, 5000], ['darwin', undefined, 5000],
+]) test(`clipboard deadline and reply matching: ${platform} (${clipIds ? 'tagged' : 'legacy'})`, async t => {
+  installWebCodecsMock(t);
+  const sockets = installFakeNativeWS(t);
+  const {page} = mountApp(t, {render: () => h(BearDesk, {serverId:'desk', name:'Desk', platform})}, {width:1440,height:900});
+  await waitUntil(() => sockets.length === 1);
+  const hs = await completeHandshake(sockets[0], {platform, clipIds});
+  await waitUntil(() => document.querySelector('.bd-control-btn')?.getAttribute('aria-pressed') === 'true');
+  await page.locator('button[aria-label="剪贴板"]').click();
+  const read = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === '读取远端');
+  const field = document.querySelector('.bd-clip-status').closest('section').querySelector('textarea');
+  const req = async n => {
+    read.click();
+    let ids;
+    await waitUntil(async () => { ids = (await hs.drainClient()).filter(m => m.t === 'clipGet'); return ids.length === n; });
+    return ids.at(-1).clipId;
+  };
+  const id = await req(1);
+  await hs.sendHostJson({t:'clip',clipId:clipIds ? id : undefined,text:'first'});
+  await waitUntil(() => field.value === 'first');
+  const realTimer = globalThis.setTimeout;
+  let timeout;
+  const timer = t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms === 12000 || ms === 5000) { timeout = {fn, ms}; return 42; }
+    return realTimer(fn, ms, ...args);
+  });
+  const late = await req(2);
+  timer.mock.restore();
+  assert.equal(timeout?.ms, deadline);
+  timeout.fn();
+  await nextTick();
+  const next = await req(3);
+  await hs.sendHostJson({t:'clip',clipId:late,message:'stale error'});
+  await hs.sendHostJson({t:'clip',clipId:late,text:'stale'});
+  await hs.sendHostJson({t:'clip',clipId:next,text:'fresh'});
+  await waitUntil(() => !read.disabled);
+  assert.equal(field.value, 'fresh');
+  assert.notEqual(next, id);
 });

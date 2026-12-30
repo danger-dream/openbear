@@ -244,8 +244,9 @@ test('waiting state tolerates brief session startup without duplicating open, th
   assert.equal(socket.closed, true);
 });
 
+const realTimeout = setTimeout;
 async function waitForPacket(ready) {
-  for (let i = 0; i < 100 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  for (let i = 0; i < 200 && !ready(); i++) await new Promise(resolve => realTimeout(resolve, 5));
   assert.ok(ready(), 'packet was not processed');
 }
 
@@ -325,4 +326,155 @@ test('startup recovery is bounded and a manual close cancels scheduled attempts'
     if (!cancel) assert.equal(states.at(-1).state, 'error');
     link.close();
   }
+});
+
+async function slowRelay(t) {
+  const {created, createSocket} = fakeSocketFactory();
+  const states = [], frames = [];
+  const ticket = 'A'.repeat(43), nonce = 'handoff';
+  let ready, directPacket, attempts = 0, displays = 0;
+  const oldTransport = globalThis.WebTransport;
+  t.after(() => { if (oldTransport) globalThis.WebTransport = oldTransport; else delete globalThis.WebTransport; });
+  globalThis.WebTransport = class {
+    constructor() {
+      attempts++;
+      this.closed = new Promise(resolve => { this.close = resolve; });
+      this.ready = new Promise(resolve => { ready = resolve; });
+    }
+    createBidirectionalStream() {
+      let echo;
+      const readable = new ReadableStream({start(c) { echo = directPacket = b => c.enqueue(b); }});
+      const writable = new WritableStream({write(b) { echo?.(b); echo = null; }});
+      return {readable, writable};
+    }
+  };
+  t.mock.timers.enable({apis:['setTimeout', 'setInterval', 'Date']});
+  const link = connectNative({serverId:'desk', rtc:false, createSocket, onState:s => states.push(s), onPacket:(k,b) => frames.push(b.length),
+    onMessage:m => { if (m.t === 'display') displays++; }});
+  t.after(() => link.close());
+  await Promise.resolve();
+  const hello = JSON.stringify({t:'hello', handoff:true, ticket, nonce, lan:[{url:'fake', pin:'A'.repeat(43)}]});
+  async function connect() {
+    const sock = created.at(-1), expected = attempts || 1;
+    sock.fireOpen(); sock.fireMessage(hello);
+    const seal = await makePeerCrypto(ticket, nonce, 'out');
+    const open = await makePeerCrypto(ticket, nonce, 'in');
+    const host = async obj => sock.fireMessage((await seal(Uint8Array.of(3,...enc.encode(JSON.stringify(obj))))).buffer);
+    if (sock === created[0]) {
+      await waitForPacket(() => ready);
+      t.mock.timers.tick(500);
+    }
+    await waitForPacket(() => sock.sent.length >= 2 || attempts > expected);
+    assert.equal(attempts, expected, 'do not redial during reconnect');
+    await open(sock.sent[1]);
+    async function display() {
+      const prior = displays;
+      await host({t:'display'});
+      await waitForPacket(() => displays > prior);
+    }
+    await host({t:'policy'});
+    await display();
+    assert.equal(states.at(-1).route, 'relay');
+    async function video(packet = Uint8Array.of(1,9)) {
+      const count = frames.length;
+      const data = await seal(packet);
+      if (states.at(-1).route === 'lan') {
+        const frame = new Uint8Array(4 + data.length);
+        new DataView(frame.buffer).setUint32(0, data.length);
+        frame.set(data, 4);
+        directPacket(frame);
+      } else sock.fireMessage(data.buffer);
+      await waitForPacket(() => frames.length > count);
+    }
+    async function switchRequest() {
+      ready();
+      for (let i = 2; ; i++) {
+        await waitForPacket(() => sock.sent.length > i);
+        const msg = JSON.parse(new TextDecoder().decode(await open(sock.sent[i])));
+        if (msg.t === 'ping') continue;
+        assert.equal(msg.t, 'switch');
+        return msg;
+      }
+    }
+    return {sock, host, display, video, switchRequest};
+  }
+  const first = await connect();
+  const change = await first.switchRequest();
+  const reconnect = async () => {
+    const sock = created.at(-1);
+    t.mock.timers.tick(5500);
+    assert.ok(sock.closed);
+    t.mock.timers.tick(400);
+    assert.notEqual(created.at(-1), sock, 'video resets the reconnect budget');
+    return connect();
+  };
+  return {first, change, reconnect, created, states, frames, attempts: () => attempts};
+}
+
+test('slow relay handoff: drain the last frame', async t => {
+  const {first, change, states, frames} = await slowRelay(t);
+  t.mock.timers.tick(3200);
+  assert.equal(first.sock.closed, false);
+  const last = new Uint8Array(300005); last.set([6,0,0,0,1,0,0,1,0x65]);
+  await first.video(last);
+  await first.host({t:'switchReady',code:change.code});
+  await waitForPacket(() => states.at(-1).route === 'lan');
+  assert.deepEqual(frames, [300000]);
+});
+
+test('slow relay handoff: back off the failed path without resetting on display metadata', async t => {
+  const {reconnect, created, attempts} = await slowRelay(t);
+  const second = await reconnect();
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(4000);
+    await second.display();
+  }
+  assert.equal(attempts(), 1, 'display alone must not arm another handoff');
+  second.sock.fireMessage(JSON.stringify({t:'error',code:'recovering'}));
+  t.mock.timers.tick(799);
+  assert.equal(created.length, 2, 'metadata alone must not reset the retry budget');
+  t.mock.timers.tick(1);
+  assert.equal(created.length, 3);
+});
+
+test('slow relay handoff: switchReady without direct video still backs off on loss', async t => {
+  const {first, change, states, reconnect, attempts} = await slowRelay(t);
+  await first.host({t:'switchReady',code:change.code});
+  await waitForPacket(() => states.at(-1).route === 'lan');
+  const relay = await reconnect();
+  await relay.video();
+  t.mock.timers.tick(4000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts(), 1);
+});
+
+test('slow relay handoff: keep showing video, back off across failures, then upgrade without a wake', async t => {
+  const {reconnect, states, attempts} = await slowRelay(t);
+  let relay, change;
+  for (const delay of [15000, 30000, 60000]) {
+    relay = await reconnect();
+    const before = attempts();
+    // Maintain real in-band video and the normal heartbeat throughout the cooldown.
+    for (let left = delay - 1; left > 0; left -= 4000) {
+      await relay.video();
+      t.mock.timers.tick(Math.min(left, 4000));
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(relay.sock.closed, false);
+    assert.equal(attempts(), before, 'a bad handoff must not immediately interrupt the restored relay');
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts(), before + 1, 'a healthy relay must retry automatically');
+    change = await relay.switchRequest();
+  }
+  await relay.host({t:'switchReady',code:change.code});
+  await waitForPacket(() => states.at(-1).route === 'lan');
+  await relay.video();
+  // Once video has arrived over LAN, a later drop gets normal LAN retries.
+  const before = attempts();
+  const next = await reconnect();
+  await next.video();
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts(), before + 1);
 });

@@ -297,10 +297,12 @@ func (s *session) run(ctx context.Context, stop context.CancelCauseFunc, command
 						continue
 					}
 					text, err := s.clipboard(ctx, m)
-					if err != nil {
+					if err != nil && m.Type == "clipGet" && m.ClipID != 0 {
+						send(status(ctx, object{"t": "clip", "message": err.Error(), "clipId": m.ClipID}))
+					} else if err != nil {
 						send(failure(ctx, err.Error()))
 					} else if m.Type == "clipGet" {
-						send(status(ctx, object{"t": "clip", "text": text}))
+						send(status(ctx, object{"t": "clip", "text": text, "clipId": m.ClipID}))
 					}
 				} else if !s.in.inject(m, spec.monitor) && time.Since(lastInputError) > time.Second {
 					lastInputError = time.Now()

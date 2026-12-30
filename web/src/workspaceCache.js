@@ -73,15 +73,20 @@ export function useWorkspaceRefresh(refresh, release) {
 export function startWorkspaceCache(browser = window) {
   const store = cache = createWorkspaceCache();
   const page = browser.document;
-  let pending, idleTimer, retryTimer, hiddenAt, stopped = false, resumeId = 0;
+  let pending, idleTimer, retryTimer, hiddenAt, stopped = false, paused = false, resumeId = 0;
+  function pause() {
+    paused = true;
+    hide();
+  }
+  function unlock() { paused = false; } // The following online event verifies the same owner again.
   function revoke() {
-    stopped = true;
+    paused = true;
     discardWorkspaceCache();
     store.pause();
     browser.dispatchEvent(new browser.Event('openbear:session-ended'));
   }
   function check() {
-    if (stopped || page.hidden || pageSession.blocked) return Promise.resolve(false);
+    if (stopped || paused || page.hidden || pageSession.blocked) return Promise.resolve(false);
     if (pending) return verifying;
     browser.clearTimeout(retryTimer);
     const request = pending = new AbortController();
@@ -110,7 +115,7 @@ export function startWorkspaceCache(browser = window) {
         return true;
       } catch { return false; }
     })().then(ok => {
-      if (!ok && pending === request && !stopped && !pageSession.blocked) {
+      if (!ok && pending === request && !paused && !stopped && !pageSession.blocked) {
         store.pause();
         // A controller can still be restarting when the window is shown. The
         // network need not transition through 'offline' for this to recover.
@@ -145,6 +150,8 @@ export function startWorkspaceCache(browser = window) {
   }
   function visible() { if (page.hidden) hide(); else void resume(); }
   const unsubscribe = onSessionEnd(discardWorkspaceCache);
+  browser.addEventListener('obd:workspace-pause', pause);
+  browser.addEventListener('obd:workspace-resume', unlock);
   browser.addEventListener('obd:clear-cache', discardWorkspaceCache);
   browser.addEventListener('online', resume);
   page.addEventListener('visibilitychange', visible);
@@ -152,6 +159,8 @@ export function startWorkspaceCache(browser = window) {
   return () => {
     stopped = true;
     pending?.abort(); browser.clearTimeout(idleTimer); browser.clearTimeout(retryTimer);
+    browser.removeEventListener('obd:workspace-pause', pause);
+    browser.removeEventListener('obd:workspace-resume', unlock);
     browser.removeEventListener('obd:clear-cache', discardWorkspaceCache);
     browser.removeEventListener('online', resume);
     page.removeEventListener('visibilitychange', visible);

@@ -1,3 +1,4 @@
+import {createConversationLayout} from '../conversationLayout.js';
 import * as promptPolicy from './promptPolicy.js';
 import * as conversationActivity from '../conversationActivity.js';
 import test from 'node:test';
@@ -17,7 +18,7 @@ function deferred() { let resolve, reject; const promise = new Promise((a, b) =>
 function harness(Api = {}) {
   const errors = [], notifications = [];
   let closedNotices = 0;
-  const context = vm.createContext({...conversationGroupsTree,...promptPolicy,...conversationActivity, useRecentConversationRows, computed, nextTick, reactive, ref, rowId, treeItemParent, compareTreeItems, resolveTreeDrop, Api, apiError: String, referenceCatalog: { connected: false, ready: false },
+  const context = vm.createContext({...conversationGroupsTree,...promptPolicy,...conversationActivity, useConversationLayout:createConversationLayout, useRecentConversationRows, computed, nextTick, reactive, ref, rowId, treeItemParent, compareTreeItems, resolveTreeDrop, Api, apiError: String, referenceCatalog: { connected: false, ready: false },
     // Imports are seams in this loader-only fixture; lazy UI rendering is exercised in lazyView.test.mjs.
     defineLazyView: () => ({}),
     defineProps: () => ({ activeConversationUuid: '', draftConversation: null }), defineEmits: () => () => {}, defineExpose() {},
@@ -37,6 +38,35 @@ function harness(Api = {}) {
   return tree;
 }
 const ids = tree => JSON.stringify(tree.visibleRows.value.map(row => [row.kind, row.id || rowId(row)]));
+
+test('expanded subfolders keep ancestor guides only through the last sibling', () => {
+  const tree = harness();
+  const child = folder('child', 'a');
+  const parent = tree.stateFor('a');
+  parent.items = [child, folder('next', 'a')];
+  tree.stateFor('child').items = [conversation('first', 'child'), conversation('last', 'child')];
+  tree.setExpanded('child', true);
+  const check = (id, levels, end) => {
+    const row = tree.visibleRows.value.find(item => item.id === id);
+    assert.deepEqual([...row.guides], levels, id);
+    assert.equal(row.guideEnd, end, id);
+  };
+  check('a', [], 0);
+  check('child', [1], 0);
+  check('first', [1, 2], 0);
+  check('last', [1, 2], 2);
+  check('next', [1], 1);
+  check('b', [], 0);
+  parent.items = [child];
+  check('child', [1], 1);
+  check('last', [2], 2);
+  parent.hasMore = true;
+  check('last', [1, 2], 2);
+  check('more:a', [1], 1);
+  tree.setExpanded('child', false);
+  check('child', [1], 0);
+  assert.equal(tree.visibleRows.value.some(row => row.id === 'last'), false);
+});
 
 for (const [parent, system, owner, item] of [
   ['a', '', folder('a'), conversation('c')],

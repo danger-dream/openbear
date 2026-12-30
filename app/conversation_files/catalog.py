@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -365,7 +366,98 @@ def _reader(db, chat, workspace, history):
     return reader, params
 
 
-def catalog(db, chat, workspace, history, group, q, cursor, limit, *, view=None):
+def _overview_files(conn, params, result, cursor):
+    # Presentation preferences apply only to the overview; do not change the
+    # full panel or the independent authorization checks on a file deep link.
+    hidden = {row[0] for row in conn.execute(
+        'SELECT op_id FROM web_hidden_operations WHERE conversation_uuid=:conv', params)}
+    sources = [item['operationId'] for item in result['items'] if item['operationId']]
+    if sources:
+        # Check only this page's source ids. Avoid decoding tool payloads.
+        hidden.update(row[0] for row in conn.execute('''SELECT op_id FROM web_operations
+            WHERE conversation_uuid=:conv AND op_id IN (SELECT value FROM json_each(:ids))
+            AND (internal=1 OR CASE WHEN op_type IN ('user_message','assistant_message') AND json_valid(payload_json)
+                THEN json_extract(payload_json,'$.hidden') OR json_extract(payload_json,'$.internal') END)''',
+            dict(params, ids=json.dumps(sources))))
+    if hidden:
+        # The same named bytes can be delivered in several turns. The panel
+        # keeps one provenance record, but hiding it need not hide every copy.
+        missing = {item['id']: item for item in result['items']
+                   if item['snapshot'] and item['operationId'] in hidden}
+        if missing:
+            # Use the indexed assistant links. For re-uploads only inspect the
+            # attachment array, never interpret a user's pasted URL as a delivery.
+            rows = conn.execute('''WITH wanted AS (SELECT value AS artifact FROM json_each(:artifacts)),
+                candidates AS (
+                    SELECT l.artifact, l.id FROM wanted w JOIN links l ON l.artifact=w.artifact
+                    UNION ALL
+                    SELECT w.artifact, u.id FROM web_operations u,
+                        json_each(CASE WHEN json_valid(u.payload_json) THEN u.payload_json END, '$.attachments') a
+                        JOIN wanted w ON w.artifact=CASE WHEN a.type='object' THEN json_extract(a.value,'$.artifactUuid') END
+                    WHERE u.conversation_uuid=:conv AND u.op_type='user_message'
+                )
+                SELECT c.artifact, o.op_id, o.turn_uuid FROM candidates c JOIN web_operations o ON o.id=c.id
+                WHERE o.conversation_uuid=:conv AND o.internal=0
+                  AND NOT EXISTS (SELECT 1 FROM web_hidden_operations h
+                                  WHERE h.conversation_uuid=:conv AND h.op_id=o.op_id)
+                  AND CASE WHEN json_valid(o.payload_json) THEN
+                      NOT COALESCE(json_extract(o.payload_json,'$.hidden'),0) AND
+                      NOT COALESCE(json_extract(o.payload_json,'$.internal'),0) END
+                ORDER BY o.display_seq DESC, o.id DESC''', dict(params, artifacts=json.dumps(list(missing))))
+            for row in rows:
+                if item := missing.pop(row['artifact'], None):
+                    item.update(operationId=row['op_id'], turnUuid=row['turn_uuid'])
+        result['items'] = [item for item in result['items'] if item['operationId'] not in hidden]
+        # Don't claim an exact count for a partially read, visibility-filtered list.
+        result['total'] = None if cursor or result['nextCursor'] else len(result['items'])
+
+
+def _overview_apps(conn, params, associated):
+    # The store's live, conversation-scoped ids are candidates, not evidence of a
+    # visible delivery. Both presentation receipts and older final answers count.
+    remaining = set(associated)
+    if not remaining:
+        return []
+    # Walk this conversation's message index newest first. No tool bodies, no
+    # library documents, and no further reads once each app has a visible source.
+    rows = conn.execute('''SELECT o.op_id,o.turn_uuid,o.created_at_ms,o.payload_json
+        FROM web_operations o INDEXED BY idx_web_operations_message_display
+        WHERE o.conversation_uuid=:conv AND o.op_type IN ('user_message','assistant_message')
+          AND o.op_type='assistant_message' AND o.internal_chat_id=:chat AND o.internal=0
+          AND o.status='completed' AND instr(o.payload_json,'"presentations"')
+          AND NOT EXISTS (SELECT 1 FROM web_hidden_operations h WHERE h.conversation_uuid=:conv AND h.op_id=o.op_id)
+        ORDER BY o.display_seq DESC,o.id DESC''', params)
+    apps = []
+    for row in rows:
+        try:
+            payload = json.loads(row['payload_json'])
+        except (ValueError, RecursionError):
+            continue
+        if (not isinstance(payload, dict) or payload.get('complete') is not True
+                or any(payload.get(key) for key in ('hidden', 'internal', 'error', 'contextEdited'))
+                or not isinstance(payload.get('presentations'), list)):
+            continue
+        # Same persisted inline display contract as innerApps/shell/answer.js.
+        seen, titles = set(), {}
+        for display in payload['presentations']:
+            if (not isinstance(display, dict) or display.get('intent') != 'inline'
+                    or type(display.get('version')) is not int or not 1 <= display['version'] < 2**53
+                    or not all(isinstance(display.get(k), str) and display[k] for k in ('appId', 'snapshot', 'displayId'))
+                    or display['displayId'] in seen):
+                continue
+            seen.add(display['displayId'])
+            if display['appId'] in remaining:
+                titles[display['appId']] = display.get('title')
+        for app_id, title in titles.items():
+            remaining.remove(app_id)
+            apps.append(dict(appId=app_id, title=title if isinstance(title, str) else '', operationId=row['op_id'],
+                             turnUuid=row['turn_uuid'], createdAt=row['created_at_ms'] // 1000))
+        if not remaining:
+            break
+    return apps
+
+
+def catalog(db, chat, workspace, history, group, q, cursor, limit, *, view=None, overview=False, associated=()):
     reader, params = _reader(db, chat, workspace, history)
     conn = reader.conn
     with reader.lock:
@@ -389,6 +481,10 @@ def catalog(db, chat, workspace, history, group, q, cursor, limit, *, view=None)
                 scope = _sync(conn, params, workspace, scope)
             try:
                 result = _page(conn, params, workspace, group, q, cursor, limit, view)
+                if overview:
+                    _overview_files(conn, params, result, cursor)
+                    if not cursor:
+                        result['apps'] = _overview_apps(conn, params, associated)
             except PageChanged:
                 result = None  # Commit the refreshed TEMP index before replying with a conflict.
         reader.version, reader.scope = version, scope

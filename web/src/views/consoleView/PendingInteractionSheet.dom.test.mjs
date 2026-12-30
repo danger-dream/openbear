@@ -26,6 +26,7 @@ async function mountSheet(initialProps = {}) {
 			return h(PendingInteractionSheet, {
 				ref: (el) => { exposed = el; },
 				items: state.items,
+				conversationUuid: state.conversationUuid,
 				submitting: state.submitting,
 				errors: state.errors,
 				phone: state.phone,
@@ -463,5 +464,35 @@ test("busy restart warns; unrelated tools, unrecognised reports and free-form re
 			assert.equal(document.querySelector(".restart-impact"), null);
 			assert.match(document.querySelector(".pi-body").textContent, /systemd-run/);
 		}
+	} finally { h.unmount(); }
+});
+
+test('exit and reload protection follows edited answers across collapse, navigation, clear and submit', async () => {
+	const prompt = {confirmationId: 'input', action: 'prompt', title: '请输入', defaultValue: '预填'};
+	const h = await mountSheet({conversationUuid: 'A', items: [prompt]});
+	const reason = () => h.exposed.interactionBlockReason();
+	try {
+		assert.equal(reason(), '');
+		await fill('textarea[aria-label="请输入"]', '未提交');
+		assert.match(reason(), /未提交/);
+		h.exposed.collapsePanel(); await nextTick();
+		assert.match(reason(), /未提交/);
+		h.state.conversationUuid = 'B'; h.state.items = []; await nextTick();
+		assert.match(reason(), /其他会话/);
+		h.state.conversationUuid = 'A'; await nextTick();
+		assert.match(reason(), /未提交/);
+		h.state.items = [prompt]; await nextTick();
+		assert.equal(document.querySelector('textarea[aria-label="请输入"]').value, '未提交');
+		await fill('textarea[aria-label="请输入"]', '预填');
+		assert.equal(reason(), '');
+		h.state.submitting = {input: true}; await nextTick();
+		assert.match(reason(), /提交结果/);
+		h.state.items = [longProposalQuestionnaire]; h.state.submitting = {}; await nextTick();
+		assert.equal(reason(), '');
+		document.querySelector('.pi-foot .pi-btn.is-primary').click(); await nextTick();
+		document.querySelector('.pi-opt').click(); await nextTick();
+		assert.match(reason(), /未提交/);
+		h.state.items = []; await nextTick();
+		assert.equal(reason(), '');
 	} finally { h.unmount(); }
 });

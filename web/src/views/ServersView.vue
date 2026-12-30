@@ -52,7 +52,7 @@ const spark = ref({}), batchTargets = ref([]), filesFor = ref(''), phone = ref(f
 const pings = ref({});
 // The page is on screen (KeepAlive puts it away while another one is shown).
 const visible = ref(true);
-let alive = true, pingGen = 0, listGen = 0, liveGen = 0, livePoll, listPoll, pingPoll, clock, media;
+let alive = true, pingGen = 0, listGen = 0, liveRequest, livePoll, listPoll, pingPoll, clock, media;
 useReloadBlocker(() => {
   if (terminalCount.value) return '服务器终端仍然打开，重新载入会断开连接。请先关闭终端。';
   if (dialog.value || filesFor.value) return '请先完成服务器上的编辑或文件操作，再重新载入。';
@@ -99,11 +99,13 @@ async function load(silent = false) {
   finally { if (alive && generation === listGen) loading.value = false; }
 }
 async function refreshLive() {
-  if (!alive || !visible.value || document.hidden) return;
-  const generation = ++liveGen;
+  // A slow but successful poll must not be superseded by the next tick.
+  if (!alive || !visible.value || document.hidden || liveRequest) return;
+  const request = Symbol();
+  liveRequest = request;
   try {
     const data = ok(await Api.serversLive());
-    if (!alive || !visible.value || generation !== liveGen || document.hidden) return;
+    if (!alive || !visible.value || request !== liveRequest || document.hidden) return;
     for (const item of items.value) {
       const value = data.items[item.id] || null;
       if (item.node) {
@@ -120,6 +122,7 @@ async function refreshLive() {
       }
     }
   } catch { /* the next round retries; cards keep their last values */ }
+  finally { if (liveRequest === request) liveRequest = null; }
 }
 
 async function refreshPings() {
@@ -221,7 +224,7 @@ function openBatch(ids = []) { batchTargets.value = ids; dialog.value = 'batch';
 function openFiles(id) { filesFor.value = id; }
 function syncPhone() { phone.value = media.matches; }
 function syncVisibility() {
-  if (document.hidden) { liveGen++; pingGen++; stopPolls(); return; }
+  if (document.hidden) { liveRequest = null; pingGen++; stopPolls(); return; }
   if (!visible.value) return;
   now.value = Date.now();
   startPolls();
@@ -265,7 +268,7 @@ onActivated(() => {
   }
   shownBefore = true;
 });
-onDeactivated(() => { visible.value = false; stopPolls(); });
+onDeactivated(() => { visible.value = false; liveRequest = null; stopPolls(); });
 onBeforeUnmount(() => { alive = false; stopPolls(); media?.removeEventListener?.('change', syncPhone); document.removeEventListener('visibilitychange', syncVisibility); emit('mobile-header-ready', false); document.removeEventListener('keydown', escBgp); document.removeEventListener('pointerdown', pressBgp, true); });
 
 // BGP 上游 from a card's network line: one popover for the whole board, by the line tapped; a bottom sheet on a phone.

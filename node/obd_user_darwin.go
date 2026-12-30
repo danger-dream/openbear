@@ -119,18 +119,31 @@ function act() {
   }
   if (!$.CGPreflightPostEventAccess) ObjC.bindFunction('CGPreflightPostEventAccess',['bool',[]]);
   if (!$.AXIsProcessTrusted() || !$.CGPreflightPostEventAccess()) return {error:'desktop_missing_accessibility'};
+  if (p.checkHeld) {
+    const busy=()=>{
+      // Combined session state includes the legacy viewer's posted events.
+      for (let i=0;i<3;i++) if ($.CGEventSourceButtonState(0,i)) return true;
+      for (let i=0;i<128;i++) if ($.CGEventSourceKeyState(0,i)) return true;
+      return false;
+    };
+    const until=Date.now()+1000;
+    while (busy()) {
+      if (Date.now()>=until) return {error:'desktop_input_busy'};
+      $.NSThread.sleepForTimeInterval(0.015);
+    }
+  }
   if (p.op==='key') {
     if (p.text && p.text.length) {
       if (!$.CGEventKeyboardSetUnicodeString) {
         ObjC.bindFunction('CGEventKeyboardSetUnicodeString',['void',['void*','unsigned long','void*']]);
       }
-      const str=p.text.replace(/\r/g,'');
+      const str=p.text.replace(/\r\n?/g,'\n');
       for (let i=0; i<str.length; ) {
         if (str[i]==='\n' || str[i]==='\t') {
           const code=str[i]==='\n'?36:48;
           const d=$.CGEventCreateKeyboardEvent(null,code,true);
           const u=$.CGEventCreateKeyboardEvent(null,code,false);
-          if (!d || !u) return {error:'desktop_input_denied'};
+          if (!d || !u) return {error:i ? 'desktop_input_incomplete' : 'desktop_input_denied'};
           $.CGEventPost(0,d); $.CGEventPost(0,u);
           i++;
           continue;
@@ -143,7 +156,7 @@ function act() {
         const buf=ns.dataUsingEncoding($.NSUTF16LittleEndianStringEncoding);
         const d=$.CGEventCreateKeyboardEvent(null,0,true);
         const u=$.CGEventCreateKeyboardEvent(null,0,false);
-        if (!d || !u) return {error:'desktop_input_denied'};
+        if (!d || !u) return {error:i ? 'desktop_input_incomplete' : 'desktop_input_denied'};
         $.CGEventKeyboardSetUnicodeString(d,ns.length,buf.bytes);
         $.CGEventKeyboardSetUnicodeString(u,ns.length,buf.bytes);
         $.CGEventPost(0,d); $.CGEventPost(0,u);
@@ -176,46 +189,60 @@ JSON.stringify(act())`
 
 func obdKeySupported(code string) bool { return macdesk.HasUserKey(code) }
 
+// open passes argv only when launching a new instance. Place every argument
+// after --args, including options and empty strings, never among the URLs.
+func obdOpenArgs(target string, args []string, selector ...string) []string {
+	var argv []string
+	if len(args) > 0 {
+		argv = append(argv, "-n")
+	}
+	argv = append(argv, selector...)
+	argv = append(argv, target)
+	if len(args) > 0 {
+		argv = append(argv, "--args")
+		argv = append(argv, args...)
+	}
+	return argv
+}
+
 func obdLaunchDarwin(ctx context.Context, op obdOperation) error {
 	target := op.App
-	if strings.Contains(target, "://") {
-		args := append([]string{target}, op.Args...)
-		return exec.CommandContext(ctx, "/usr/bin/open", args...).Run()
+	open := func(selector ...string) error {
+		return exec.CommandContext(ctx, "/usr/bin/open", obdOpenArgs(target, op.Args, selector...)...).Run()
 	}
-	if filepath.IsAbs(target) {
+	if op.isURI() {
+		return open()
+	}
+	if filepath.IsAbs(target) || strings.Contains(target, "/") {
+		path, err := filepath.Abs(target)
+		if err != nil {
+			return err
+		}
+		target = path
 		if strings.HasSuffix(strings.ToLower(target), ".app") {
-			if len(op.Args) > 0 {
-				return exec.CommandContext(ctx, "/usr/bin/open", append([]string{"-n", target, "--args"}, op.Args...)...).Run()
-			}
-			return exec.CommandContext(ctx, "/usr/bin/open", target).Run()
+			return open()
 		}
-		if st, err := os.Stat(target); err == nil {
-			if !st.IsDir() && st.Mode()&0o111 != 0 {
-				cmd := exec.Command(target, op.Args...)
-				if err := cmd.Start(); err != nil {
-					return err
-				}
-				return cmd.Process.Release()
-			}
-			return exec.CommandContext(ctx, "/usr/bin/open", append([]string{target}, op.Args...)...).Run()
+		st, err := os.Stat(target)
+		if err != nil {
+			return err
 		}
-		return errors.New("desktop_app_launch_failed")
+		if st.IsDir() || st.Mode()&0o111 == 0 {
+			return open()
+		}
+		cmd := exec.Command(target, op.Args...)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Process.Release()
 	}
-	openArgs := []string{"-a", target}
-	if len(op.Args) > 0 {
-		openArgs = append([]string{"-n", "-a", target, "--args"}, op.Args...)
-	}
-	if exec.CommandContext(ctx, "/usr/bin/open", openArgs...).Run() == nil {
+	if open("-a") == nil {
 		return nil
 	}
-	if strings.Contains(target, ".") {
-		bundleArgs := []string{"-b", target}
-		if len(op.Args) > 0 {
-			bundleArgs = append([]string{"-n", "-b", target, "--args"}, op.Args...)
-		}
-		if exec.CommandContext(ctx, "/usr/bin/open", bundleArgs...).Run() == nil {
-			return nil
-		}
+	if strings.Contains(target, ".") && open("-b") == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if resolved, err := exec.LookPath(target); err == nil {
 		cmd := exec.Command(resolved, op.Args...)
@@ -223,10 +250,14 @@ func obdLaunchDarwin(ctx context.Context, op obdOperation) error {
 			return cmd.Process.Release()
 		}
 	}
-	if len(op.Args) == 0 {
-		if exec.CommandContext(ctx, "/usr/bin/open", target).Run() == nil {
-			return nil
+	if path, err := filepath.Abs(target); err == nil {
+		if _, err := os.Stat(path); err == nil {
+			target = path
+			return open()
 		}
+	}
+	if len(op.Args) == 0 {
+		return open()
 	}
 	return errors.New("desktop_app_launch_failed")
 }

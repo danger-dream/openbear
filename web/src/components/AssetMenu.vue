@@ -24,7 +24,7 @@ function close() { open.value = false; }
     </el-drawer>
   </template>
   <el-popover v-else v-model:visible="open" :placement="props.placement" :width="286" trigger="click" :disabled="disabled"
-    :show-arrow="false" popper-class="al-menu-popover" @show="emit('open')">
+    :show-arrow="false" popper-class="al-menu-popover" @before-enter="emit('open')">
     <template #reference>
       <button type="button" class="al-btn" :class="buttonClass" :disabled="disabled" :title="label" :aria-label="label" aria-haspopup="dialog"><slot name="toggle" /></button>
     </template>

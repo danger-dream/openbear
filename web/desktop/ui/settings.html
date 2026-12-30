@@ -58,7 +58,7 @@
       <div class="group">
         <label><span>记住主窗口布局<small>恢复上次的位置、大小和最大化状态</small></span><input type="checkbox" role="switch" id="rememberMain"></label>
         <div class="row"><span>重置主窗口<small>恢复默认大小并在当前屏幕居中</small></span><button data-command="resetWindow">重置</button></div>
-        <label><span>记住其他窗口大小<small>分别记住设置、下载、通知中心和预览等窗口的大小</small></span><input type="checkbox" role="switch" id="rememberAux"></label>
+        <label><span>记住其他窗口大小<small>分别记住设置、下载、通知中心和预览等窗口的大小，以及每个内应用的位置和大小</small></span><input type="checkbox" role="switch" id="rememberAux"></label>
         <label><span>记住远程桌面大小<small>按设备和协议记住窗口大小，不改变远端分辨率</small></span><input type="checkbox" role="switch" id="rememberDesktop"></label>
       </div>
     </section>
@@ -80,7 +80,7 @@
       </div>
       <h2>聊天预览</h2>
       <div class="dialogue"><span>查看今天的任务</span><div><img width="27" height="27" src="../.generated/icon.png" alt=""><div><b>OpenBear</b><p>已完成 3 项任务，还有 1 项等待你确认。</p></div></div><div>继续对话… <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m16 12-4-4-4 4"></path><path d="M12 16V8"></path></svg></div></div>
-      <p>外观只影响这台电脑，聊天和设置窗口保持一致。</p>
+      <p><span id="appearanceHint">聊天和设置窗口使用同一主题。</span> <button hidden id="appearanceSync">同步设置</button></p>
     </section>
     <section id="notifications" hidden>
       <div class="heading"><h2>桌面通知</h2><button data-command="test">发送测试通知</button></div>
@@ -89,6 +89,7 @@
         <label>任务完成<input type="checkbox" role="switch" id="completed"></label>
         <label>失败或中断<input type="checkbox" role="switch" id="failed"></label>
         <label>等待确认<input type="checkbox" role="switch" id="waiting"></label>
+        <p id="targetedNoticeHint" hidden>主控明确指定本机接收的通知不受这三项分类开关影响。关闭「允许桌面通知」可暂停本机所有桌面提醒。</p>
       </div>
       <h2>显示方式</h2>
       <div class="group">
@@ -108,6 +109,26 @@
       <p id="keyWarning" class="warning" role="alert" hidden></p>
       <p>远程桌面窗口获得焦点时，按键交给远端处理。</p>
     </section>
+    <section id="sync" hidden>
+      <div class="sync-summary">
+        <label><span>在这台电脑上双向同步<small id="syncHost"></small></span><input type="checkbox" role="switch" id="syncEnabled"></label>
+        <div class="row"><span id="syncStatus" role="status"></span><button id="syncNow">立即同步</button></div>
+      </div>
+      <div id="syncPeers">
+        <div class="heading"><h2>同步路线</h2><span class="choice"><select id="syncWhich" aria-label="查看同步项目"></select></span></div>
+        <div class="sync-map">
+          <div class="sync-hub"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="7" x="3" y="3" rx="2"/><rect width="18" height="7" x="3" y="14" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg><strong id="syncHub"></strong><small>同步主控</small><small id="syncParticipants"></small></div>
+          <div id="syncDevices"></div>
+        </div>
+        <small id="syncExplanation" aria-live="polite"></small>
+      </div>
+      <div class="heading"><h2>本机同步内容</h2><small id="syncCount"></small></div>
+      <p>勾选后双向同步。取消勾选只影响本机，其他设备照常同步。</p>
+      <div class="group" id="workspaceChoices"></div>
+      <div class="row" id="syncSourceRow"><span>客户端偏好来源<small id="syncSourceName"></small></span><button id="syncSource">改用当前主控</button></div>
+      <div class="group" id="clientChoices"></div>
+      <p id="syncPolicy">首次同步会合并两边的站点。其他设置优先使用主控已有值。登录状态、窗口位置和显示器只留在本机。</p>
+    </section>
     <section id="cache" hidden>
       <div class="heading"><h2>存储与缓存</h2><button id="measureCache">刷新用量</button></div>
       <div class="row cache-summary"><div><strong id="cacheTotal"></strong><small>可清理的本机磁盘缓存</small></div><button id="clearAllCache">清理全部</button></div>
@@ -124,7 +145,7 @@
     <section id="about" hidden>
       <div class="product">
         <img src="../.generated/icon.png" alt="" width="50" height="50" draggable="false">
-        <div><h2>OpenBear Desktop</h2><small id="version"></small></div>
+        <div><h2>OpenBear Desktop</h2><small id="version"></small><small id="surfaceStatus"></small></div>
       </div>
       <div class="group">
         <div class="row" id="sourceRow" hidden>
@@ -140,7 +161,7 @@
             <progress aria-label="客户端更新进度" aria-describedby="updateAmount"></progress>
           </div>
         </div>
-        <div class="row" id="next" hidden><span id="target"></span><button class="primary" id="updateAction"></button></div>
+        <div class="row" id="next" hidden><span id="target"></span><div class="update-actions"><button id="cancelUpdate" hidden>取消更新</button><button class="primary" id="updateAction"></button></div></div>
         <details hidden><summary>更新说明</summary><p id="notes"></p></details>
       </div>
       <div id="controllerVersion" hidden>
@@ -158,8 +179,8 @@
       <div class="group">
         <label><span>自动下载更新<small id="autoHint"></small></span><input type="checkbox" role="switch" id="auto"></label>
         <label><span>开发通道<small id="devHint"></small></span><input type="checkbox" role="switch" id="dev"></label>
-        <div id="prerelease" class="row" hidden><span><span id="prereleaseLabel">主控接收测试版</span><small>主控与节点的 Beta 和 RC 更新</small></span><button data-jump="system-settings" data-path="updates.prerelease">管理</button></div>
-        <div class="row"><span>恢复上个版本<small id="previous"></small></span><button data-command="rollback">恢复</button></div>
+        <div id="prerelease" class="row" hidden><span><span id="prereleaseLabel">主控接收测试版</span><small>此主控接收 Beta 和 RC，也影响它提供的节点与客户端版本。</small></span><button data-jump="system-settings" data-path="updates.prerelease">管理</button></div>
+        <div class="row"><span>恢复上个核心版本<small id="previous"></small></span><button data-command="rollback">恢复</button></div>
       </div>
       <button id="packages" data-jump="client" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13V7"></path><path d="m15 10-3 3-3-3"></path><rect width="20" height="14" x="2" y="3" rx="2"></rect><path d="M12 17v4"></path><path d="M8 21h8"></path></svg>其他平台安装包与 ASAR <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
     </section>
@@ -180,6 +201,10 @@
       <div class="dialog-actions"><button id="workspaceCancel" type="button" autofocus>取消</button><button id="workspaceSubmit" class="primary" type="submit"></button></div>
     </form>
   </dialog>
+  <dialog id="syncDialog" aria-labelledby="syncQuestion" aria-describedby="syncDetail">
+    <h2 id="syncQuestion"></h2><p id="syncDetail"></p>
+    <div class="dialog-actions"><button id="syncCancel" autofocus>取消</button><button id="syncConfirm" class="primary">确定</button></div>
+  </dialog>
   <template id="navIcons">
     <svg data-icon="briefcase" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v13H3z M8 7V4h8v3 M3 12q9 4 18 0 M12 13v2"/></svg>
     <svg data-icon="home" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10l9-7 9 7v11h-7v-7h-4v7H3z"/></svg>
@@ -193,6 +218,8 @@
     <svg data-icon="sliders" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H3"></path><path d="M12 19H3"></path><path d="M14 3v4"></path><path d="M16 17v4"></path><path d="M21 12h-9"></path><path d="M21 19h-5"></path><path d="M21 5h-7"></path><path d="M8 10v4"></path><path d="M8 12H3"></path></svg>
     <svg data-icon="contrast" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v2"></path><path d="M14.837 16.385a6 6 0 1 1-7.223-7.222c.624-.147.97.66.715 1.248a4 4 0 0 0 5.26 5.259c.589-.255 1.396.09 1.248.715"></path><path d="M16 12a4 4 0 0 0-4-4"></path><path d="m19 5-1.256 1.256"></path><path d="M20 12h2"></path></svg>
     <svg data-icon="bell" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"></path><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"></path></svg>
+    <svg data-icon="phone" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
+    <svg data-icon="sync" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4v6h-6M3 20v-6h6M4 9a8.5 8.5 0 0 1 14-3l3 4M20 15a8.5 8.5 0 0 1-14 3l-3-4"/></svg>
     <svg data-icon="keyboard" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 8h.01"></path><path d="M12 12h.01"></path><path d="M14 8h.01"></path><path d="M16 12h.01"></path><path d="M18 8h.01"></path><path d="M6 8h.01"></path><path d="M7 16h10"></path><path d="M8 12h.01"></path><rect width="20" height="16" x="2" y="4" rx="2"></rect></svg>
     <svg data-icon="info" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
     <svg data-icon="network" viewBox="0 0 24 24" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"></rect><rect x="2" y="16" width="6" height="6" rx="1"></rect><rect x="9" y="2" width="6" height="6" rx="1"></rect><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"></path><path d="M12 12V8"></path></svg>
@@ -206,6 +233,7 @@
   <script src="settings-keys.js"></script>
   <script src="settings-nav.js"></script>
   <script src="settings-workspaces.js"></script>
+  <script src="settings-sync.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

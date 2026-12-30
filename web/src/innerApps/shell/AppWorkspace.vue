@@ -4,8 +4,10 @@ import {request} from '../api.js';
 import {userStorage} from '../../sessionBoundary.js';
 import {panelWidth} from './answer.js';
 import AppFrame from './AppFrame.vue';
+import {hasAppWindows, notifyAppWindow, openAppWindow} from './appWindow.js';
 
-const props = defineProps({conversationUuid: {type: String, required: true}, pinnedApps: Array, library: Boolean});
+const props = defineProps({conversationUuid: {type: String, required: true}, pinnedApps: Array, library: Boolean, standalone: Boolean});
+const separate = !props.standalone && hasAppWindows();
 const emit = defineEmits(['reflow', 'ask']);
 const pane = ref(null), available = ref(0), preferred = ref(null);
 const width = computed(() => panelWidth(available.value, preferred.value));
@@ -19,27 +21,27 @@ const dock = computed(() => {
   const ids = [...new Set([...recent.value.filter(id => pinned.value.includes(id)), ...pinned.value])];
   return ids.map(id => records.get(id) || index.get(id)).filter(item => item && !item.deleted);
 });
-const persistent = Boolean(props.conversationUuid && !props.conversationUuid.startsWith('local:'));
+const persistent = computed(() => Boolean(props.conversationUuid && !props.conversationUuid.startsWith('local:')));
 
 // No library request on legacy conversations without displays. The marker
 // carries no document data; the server always determines the actual pins.
-const pinHint = `openbear.innerApps.pinned.${props.conversationUuid}`;
+const pinHint = computed(() => `openbear.innerApps.pinned.${props.conversationUuid}`);
 function rememberPins() {
-  if (!persistent) return;
+  if (!persistent.value) return;
   try {
     const storage = userStorage(window.localStorage);
-    if (pinned.value.length) storage.setItem(pinHint, '1');
-    else storage.removeItem(pinHint);
+    if (pinned.value.length) storage.setItem(pinHint.value, '1');
+    else storage.removeItem(pinHint.value);
   } catch { /* Storage may be unavailable. */ }
 }
 // undefined: state still loading. null: older server without a pins field.
 // A supplied list (including []) is authoritative on a fresh browser, with
 // no document fetch and no automatic opening of a pinned application.
 watch(() => props.pinnedApps, rows => {
-  if (!persistent || rows === undefined) return;
+  if (!persistent.value || rows === undefined) return;
   if (!Array.isArray(rows)) {
     try {
-      if (!listSeq && userStorage(window.localStorage).getItem(pinHint)) refresh();
+      if (!listSeq && userStorage(window.localStorage).getItem(pinHint.value)) refresh();
     } catch { /* Registering a display also checks older servers. */ }
     return;
   }
@@ -50,18 +52,25 @@ watch(() => props.pinnedApps, rows => {
     if (app && meta.version > app.latest) updateVersion(app, meta);
   }
 }, {immediate: true});
+watch(() => props.conversationUuid, () => {
+  listSeq++;
+  pinned.value = [];
+  index = new Map();
+  if (persistent.value) refresh();
+});
 function reflow() {
   if (reflowFrame || disposed) return;
   reflowFrame = requestAnimationFrame(() => { reflowFrame = 0; emit('reflow'); });
 }
 function record(appId) {
-  if (!listSeq && persistent && !Array.isArray(props.pinnedApps)) refresh();
+  if (!listSeq && persistent.value && !Array.isArray(props.pinnedApps)) refresh();
   if (!records.has(appId)) {
     const meta = index.get(appId);
     records.set(appId, shallowReactive({
       appId, title: meta?.title, latest: meta?.latest || meta?.version || 0, starred: Boolean(meta?.starred),
       anchors: new Set(), inline: null, target: {}, deleted: false, busy: false, notice: '',
       viewState: null, selection: null, scrollTop: 0, task: '',
+      onSaved: separate ? (version, stateRevision) => notifyAppWindow(appId, {type:'saved', version, stateRevision}) : null,
     }));
   }
   return records.get(appId);
@@ -132,17 +141,34 @@ function expand(app, maximize = false) {
   nextTick(() => pane.value?.querySelector('.ia-close')?.focus({preventScroll: true}));
   reflow();
 }
-function open({appId, version, snapshot} = {}) {
+function launch(app, maximize, target = app.target) {
+  if (!separate) return expand(app, maximize);
+  app.flush?.();
+  const pending = openAppWindow({appId:app.appId, version:target.version, snapshot:target.snapshot}, props.conversationUuid);
+  Promise.resolve(pending).then(opened => {
+    if (disposed || app.deleted) return;
+    if (opened) recent.value = [app.appId, ...recent.value.filter(id => id !== app.appId)];
+    else {
+      app.target = target;
+      expand(app, true);
+    }
+  });
+}
+function open({appId, version, snapshot, inPage} = {}) {
   if (typeof appId !== 'string' || !appId || (version != null && (!Number.isSafeInteger(version) || version < 1))) return;
   const app = record(appId);
   app.deleted = false;
+  if (separate && !inPage) return launch(app, true, {version, snapshot, check: !version});
   if (version || app.target.version) app.target = {version, snapshot};
-  else if (active.value !== app) app.target = {check: true};
-  expand(app, props.library);
+  else if (active.value !== app || props.standalone) app.target = {check: true};
+  expand(app, props.library || props.standalone || inPage);
 }
 function openEvent({detail}) {
   if (detail?.conversationUuid && detail.conversationUuid !== props.conversationUuid) return;
   open(detail);
+}
+function savedElsewhere({detail}) {
+  records.get(detail?.appId)?.savedElsewhere?.(detail);
 }
 function returnToOrigin({detail}) {
   if (detail?.fromInnerApp && detail.conversationUuid === props.conversationUuid) close(false);
@@ -155,7 +181,7 @@ function center(appId, section) {
   window.dispatchEvent(new CustomEvent('openbear:apps-center', {detail: {appId, section, conversationUuid: props.conversationUuid}}));
 }
 function ask(detail) {
-  if (props.library) return emit('ask', detail);
+  if (props.library || props.standalone) return emit('ask', detail);
   if (full.value) close(false);
   window.dispatchEvent(new CustomEvent('openbear:app-ask', {detail: {...detail, conversationUuid: props.conversationUuid}}));
 }
@@ -163,13 +189,16 @@ function remove(app) {
   app.deleted = true;
   app.viewState = app.selection = null;
   app.drafts?.clear();
-  if (active.value === app) close();
+  if (active.value === app) {
+    if (props.standalone) window.close();
+    else close();
+  }
 }
 async function refresh(event) {
-  if (!persistent && !event) return;
+  if (!persistent.value && !event) return;
   const seq = ++listSeq;
   try {
-    const data = await request('list', props.library ? {} : {conversationUuid: props.conversationUuid});
+    const data = await request('list', props.library || !persistent.value ? {} : {conversationUuid: props.conversationUuid});
     if (seq !== listSeq || disposed || !Array.isArray(data.apps)) return;
     index = new Map(data.apps.map(doc => [doc.appId, doc]));
     pinned.value = (data.pinned || []).filter(id => index.has(id));
@@ -191,18 +220,20 @@ async function refresh(event) {
   } catch { /* A missing apps endpoint must never block or disturb ordinary chat. */ }
 }
 async function mark(app, pin) {
-  if (app.busy || (pin && !persistent)) return;
+  if (app.busy || (pin && !persistent.value)) return;
   app.busy = true;
   const {appId} = app;
+  const owner = props.conversationUuid;
   const value = pin ? !pinned.value.includes(appId) : !app.starred;
   try {
     if (pin) await request('pin', {conversationUuid: props.conversationUuid, appId, pinned: value});
     else await request('mark', {appId, starred: value});
-    if (disposed) return;
+    if (disposed || (pin && owner !== props.conversationUuid)) return;
     if (pin) {
       pinned.value = pinned.value.filter(id => id !== appId);
       if (value) pinned.value.unshift(appId);
       rememberPins();
+      if (props.standalone) window.dispatchEvent(new CustomEvent('openbear:apps-changed', {detail: {appId, pinned: value}}));
     } else {
       app.starred = value;
       window.dispatchEvent(new CustomEvent('openbear:apps-changed', {detail: {appId, starred: value}}));
@@ -222,7 +253,7 @@ function drag(event) {
   }
 }
 function escape(event) {
-  if (!active.value || event.key !== 'Escape' || event.isComposing || event.defaultPrevented ||
+  if (props.standalone || !active.value || event.key !== 'Escape' || event.isComposing || event.defaultPrevented ||
       [...document.querySelectorAll('.ia-sheet, [aria-modal="true"]:not(.ia-pane)')].some(el => el.getClientRects().length)) return;
   event.preventDefault();
   if (full.value && fromSplit && width.value && !props.library) full.value = false;
@@ -235,6 +266,7 @@ onMounted(() => {
     observer.observe(pane.value.parentElement);
   }
   window.addEventListener('openbear:app-open', openEvent);
+  if (separate) window.addEventListener('openbear:app-saved', savedElsewhere);
   window.addEventListener('openbear:open-conversation', returnToOrigin);
   window.addEventListener('openbear:apps-changed', refresh);
   window.addEventListener('keydown', escape);
@@ -244,6 +276,7 @@ onBeforeUnmount(() => {
   observer?.disconnect();
   if (reflowFrame) cancelAnimationFrame(reflowFrame);
   window.removeEventListener('openbear:app-open', openEvent);
+  window.removeEventListener('openbear:app-saved', savedElsewhere);
   window.removeEventListener('openbear:open-conversation', returnToOrigin);
   window.removeEventListener('openbear:apps-changed', refresh);
   window.removeEventListener('keydown', escape);
@@ -253,7 +286,7 @@ defineExpose({available, register, reflow, open, toggle, center, active, full, s
 
 <template>
   <aside ref="pane" v-show="active" class="ia-pane" :class="{full, split: splitWidth}" :style="{width: splitWidth ? `${splitWidth}px` : undefined}"
-    :aria-label="full ? '内应用全屏' : '内应用右栏'" :role="full ? 'dialog' : 'complementary'" :aria-modal="full || undefined">
+    :aria-label="standalone ? '内应用' : full ? '内应用全屏' : '内应用右栏'" :role="standalone ? 'main' : full ? 'dialog' : 'complementary'" :aria-modal="(full && !standalone) || undefined">
     <div v-if="splitWidth" class="ia-divider" role="separator" aria-orientation="vertical" tabindex="0"
       aria-label="调整右栏宽度" title="拖动调整宽度，双击恢复默认" aria-valuemin="380" :aria-valuenow="width"
       :aria-valuemax="Math.min(520, available - 540)"
@@ -263,8 +296,8 @@ defineExpose({available, register, reflow, open, toggle, center, active, full, s
       @keydown.right.prevent="preferred = panelWidth(available, width - 16)"/>
   </aside>
   <AppFrame v-for="app in frames" :key="app.appId" :app="app" :pinned="pinned.includes(app.appId)" :persistent="persistent"
-    :host="active === app ? pane : app.inline?.element" :mode="active !== app ? 'inline' : full ? 'full' : 'split'" :can-split="!!width"
-    @expand="expand(app, $event)" @close="close" @mark="mark(app, $event)" @center="center(app.appId, $event)"
+    :host="active === app ? pane : app.inline?.element" :mode="active !== app ? 'inline' : standalone ? 'window' : full ? 'full' : 'split'" :can-split="!!width && !separate" :separate="separate"
+    @expand="launch(app, $event)" @close="close" @mark="mark(app, $event)" @center="center(app.appId, $event)"
     @ask="ask" @remove="remove(app)"/>
 </template>
 

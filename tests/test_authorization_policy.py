@@ -12,12 +12,13 @@ from app.tools.user_interaction import UserInteractionManager, register_user_int
 from tests.test_openbear_control_tool import FakeSvc
 
 
+@pytest.mark.parametrize("template", ["prompts/openbear-system.tpl", "prompts/openbear-assistant.tpl"])
 @pytest.mark.parametrize("tools", [[], ["UserInteraction", "OpenBearControl", "TaskMemory", "History", "Read", "Bash"]])
-async def test_default_policy_renders_continuity_without_relaxing_execution_gates(tmp_path, tools):
+async def test_default_policy_renders_continuity_without_relaxing_execution_gates(tmp_path, tools, template):
     db = DB(str(tmp_path / "policy.db"))
     await db.connect()
     try:
-        content = Path("prompts/openbear-system.tpl").read_text()
+        content = Path(template).read_text()
         output = await BuiltinMemoryClient(db).render_system_prompt({
             "toolNames": tools, "builtinToolNames": tools,
             "workspaceDir": "/shared", "folderWorkspaceDir": "/project",
@@ -36,13 +37,42 @@ async def test_default_policy_renders_continuity_without_relaxing_execution_gate
             "`decision=confirm_with_changes` authorizes the proposal as amended by the user's full text",
             "apply every condition before acting",
             "Cancellation and timeout grant nothing",
+            "continue unaffected work",
+            "preserve automatic or unattended operation",
+            "product behavior and runtime tool approval are distinct",
+            "verify the user's normal workflow",
+            "request only the missing authorization",
+            "the same operation in this turn only",
         ]:
             assert phrase in output
+        assert "主动查办法和提建议，不等于擅自实施" in output
+        assert "临时恢复和机制修好要分开说" in output
+        assert "最终答复也要把关键做法和验证办法交给用户" in output
+        assert "用以前真实的失败案例和正常案例" in output
+        assert "纯问答、闲聊或明确只要结论时自然收住" in output
+        assert "ask with UserInteraction whether to implement" not in output
+        assert "Respect stop, pause, cancel, and correction immediately" not in output
         assert "preserve directory instructions" in output
         assert "workspace/artifacts/" in output
         if tools:
             assert "Do not ask a design question and then a separate execution confirmation for the same decision" in output
             assert "an assistant's confirmation habit is not a user constraint" in output
+    finally:
+        await db.close()
+
+
+async def test_agent_policy_keeps_automation_and_runtime_approval_distinct(tmp_path):
+    db = DB(str(tmp_path / "agent-policy.db"))
+    await db.connect()
+    try:
+        output = await BuiltinMemoryClient(db).render_agent_system_prompt({"workspaceDir": "/shared"})
+        assert "[[ERROR:" not in output
+        assert "preserve automatic or unattended operation" in output
+        assert "product behavior and runtime tool approval are distinct" in output
+        assert "hand back the best supported remedy" in output
+        assert "Honor all required approval gates" in output
+        assert "continue unaffected work" in output
+        assert "Read-only investigation must not modify the system being inspected" in output
     finally:
         await db.close()
 

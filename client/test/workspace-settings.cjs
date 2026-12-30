@@ -36,21 +36,23 @@ async function capture(name){
 async function login(){
   nativeTheme.themeSource='light';
   windowFor({width:430,height:600},'local-preload.cjs');
-  let request;
+  let request,ready=false;
+  win.webContents.ipc.on('obd:login-ready',()=>{ready=true});
   win.webContents.ipc.handle('login',(_e,method,address,options)=>{
+    assert.ok(ready,'the offline form must be usable before a login or resume can replace it');
     request={method,address,options};
     try{profile(controllerOrigin(address),options,[])}catch(e){return {error:e.message}}
     return {code:'AB24'};
   });
   await win.loadFile(path.resolve(__dirname,'../ui/login.html'));
   const render=data=>win.webContents.send('obd:render',{canChangeSource:true,...data});
-  render({first:true});win.show();await until(()=>win.isFocused());
+  render({first:true});win.show();await until(()=>win.isFocused()&&ready);
   await capture('first');
   assert.equal(await js(`document.querySelector('form').clientHeight>=document.querySelector('form').scrollHeight`),true);
   assert.equal(await js('document.getElementById("source").disabled'),true);
   await js(`document.querySelector('#origin').value='work.example.org';document.querySelector('.main').click()`);
   await visible('#pending');
-  assert.deepEqual(request.options,{name:'work',icon:'briefcase',autoConnect:true,keepAlive:true,source:true});
+  assert.deepEqual(request.options,{name:'work',icon:'briefcase',autoConnect:true,keepAlive:true,source:false});
   await click('#cancel');
   nativeTheme.themeSource='dark';render({first:false});
   await js(`const originInput=document.querySelector('#origin');originInput.value='daily.example.org';originInput.dispatchEvent(new Event('input'))`);
@@ -64,6 +66,7 @@ async function login(){
   assert.equal(await js(`document.querySelector('#origin').readOnly&&document.querySelector('#source').disabled`),true);
   await js(`document.querySelector('#name').value='👩‍💻';document.querySelector('.main').click()`);
   await visible('#status');assert.equal(await js(`document.activeElement.id`),'name');
+  assert.equal(request.options.source,false,'a checked read-only source is not a new selection');
   win.destroy();
 }
 const server=http.createServer((_,res)=>res.end(`<script>obdSettings.connect(r=>{window.route=r;obdSettings.rendered(r.serial)})</script>`));

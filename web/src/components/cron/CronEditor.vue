@@ -22,10 +22,10 @@ const inherited=computed(()=>inheritedModel(draft.config.runConfig,folder.value,
 const errorFor=path=>errors.value.find(item=>item.path===path)?.message;
 const disabled=computed(()=>saving.value || loading.value);
 const notificationModes=computed(()=>{
-  const legacy=[{value:'telegram',label:'Telegram'},{value:'push',label:'Push 推送'},{value:'both',label:'Telegram + Push'}];
+  const legacy=[{value:'telegram',label:'仅 Telegram'},{value:'push',label:'仅浏览器推送'},{value:'both',label:'Telegram 和浏览器推送'}];
   const modern=Boolean(editor.notifications.targets.value);
   return [{value:'inherit',label:modern?'按规则通知':'继承系统会话通知'},{value:'silent',label:'静默'},
-    ...legacy.filter(item=>!modern || item.value===draft.config.notifications.mode)];
+    ...legacy.filter(item=>!modern || item.value===job.value?.config?.notifications?.mode || item.value===draft.config.notifications.mode)];
 });
 const localTimezone=Intl.DateTimeFormat().resolvedOptions().timeZone;
 const timezones=computed(()=>timezoneOptions(draft.config.schedule.timezone));
@@ -106,7 +106,7 @@ defineExpose({canLeave,saving});
               <Field v-model="draft.config.notifications.mode" label="完成通知" :disabled="disabled" :options="notificationModes" />
               <Field label="通知范围"><el-checkbox v-model="draft.config.notifications.errorsOnly" :disabled="disabled || draft.config.notifications.mode==='silent'">仅异常通知</el-checkbox></Field>
             </div>
-            <p v-if="editor.notifications.targets.value && !['silent','inherit'].includes(draft.config.notifications.mode)" class="cron-note">此任务使用旧版渠道。改为「按规则通知」后可单独指定接收目标。</p>
+            <p v-if="editor.notifications.targets.value && !['silent','inherit'].includes(draft.config.notifications.mode)" class="cron-note">此任务固定使用上述渠道，不跟随全局规则。选择「按规则通知」后，可跟随全局设置或单独指定设备。</p>
             <NotificationOverride v-else :routing="editor.notifications" :id="job?.id" :mode="draft.config.notifications.mode" :disabled="disabled" />
             <p class="cron-note">后置结束后通知；所选渠道须已在系统中配置。</p>
             <div class="cron-grid">

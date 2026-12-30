@@ -124,7 +124,7 @@ test('conversation resources and optional cleanup in the real App', {skip: !chro
     const ball = page.locator('.assistant-ball');
     const before = !phone && await ball.isVisible() ? await ball.boundingBox() : null;
     await open();
-    assert.equal(backend.calls.find(r => r.path === `${root}/resources`).query.limit, '80');
+    assert.equal(backend.calls.find(r => r.path === `${root}/resources` && !r.query.overview).query.limit, '80');
     assert.equal(await drawer.getByRole('button', {name: /删除/}).count(), 0);
     assert.equal(await drawer.getByText('命令记录.log').count(), 0);
     assert.equal(await drawer.locator('.resources-panel').evaluate(el => el.scrollWidth - el.clientWidth), 0);

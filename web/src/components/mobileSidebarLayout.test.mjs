@@ -187,6 +187,7 @@ async function renderDesktop(items,active){
   const compiled=compile(desktopDescriptor.template.content);
   const ssr=createSSRApp({render(){return compiled.call(this,binding,[]);}});
   ssr.component('RailIcon',{render:()=>h('svg')});
+  ssr.component('SiteIcon',{render:()=>h('img')});
   ssr.component('draggable',{props:['modelValue'],render(){
     for(const [index,element] of this.modelValue.entries()) buttons.push(...this.$slots.item({element,index}));
     return h('nav',buttons);

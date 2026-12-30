@@ -10,6 +10,9 @@ const {auxiliaryLayout,showWindow,popupRegion}=require('./main-layout.cjs');
 const surface=require('./surface.cjs');
 
 const base='/api/notifications',management='/settings?section=notification-management';
+// Feed types can be newer than this machine's signed/offline activity rules.
+const taskCategories={cron_completed:'completed',webhook_completed:'completed',agent:'completed',
+  cron_failed:'failed',webhook_failed:'failed'};
 const routes={cron_completed:'/cron',cron_failed:'/cron',webhook_completed:'/webhooks',webhook_failed:'/webhooks',
   server:'/servers',ddns:'/ddns',instance:'/instances',update:'/settings',test:management};
 const page=path.join(__dirname,'../ui/notifications.html'),localURL=pathToFileURL(page).href;
@@ -103,8 +106,12 @@ function noticeCenter({electron,alerts,prefs,windowFor,changed,open,expired,acti
   }
   function allowed(s,item,opening=false){
     const category=surface.rules('notices').activity.types;
-    const field=Object.hasOwn(category,item.type)?category[item.type].category:null;
-    return enabled()&&item.notify&&!item.read&&!item.resolved&&(!field||prefs.state[field]!==false)&&(opening||!focused(s,item));
+    const field=item.type==='agent'&&item.taskCategory==='failed'?'failed':
+      Object.hasOwn(category,item.type)?category[item.type].category:
+      Object.hasOwn(taskCategories,item.type)?taskCategories[item.type]:null;
+    // Only an explicit delivery to this device supersedes its legacy category.
+    return enabled()&&item.notify&&!item.read&&!item.resolved&&(opening||!focused(s,item))&&
+      (item.explicitTarget||!field||prefs.state[field]!==false);
   }
   // Notices is shared with other controllers, test popups and client updates.
   // Use the queue's private replacement token, never a server-assigned ID.
@@ -113,6 +120,14 @@ function noticeCenter({electron,alerts,prefs,windowFor,changed,open,expired,acti
       if(replace?.owner===s&&drop(replace)&&!win.isDestroyed())win.destroy();
     }
   }
+  function readScope(s,unread=s.unread){
+    const rows=[...s.items.values()].filter(({item})=>!item.read);
+    const ids=new Set(rows.filter(({item})=>!item.pending).map(({item})=>item.id));
+    const more=s.mode==='feed'&&typeof s.through==='string'&&unread>rows.length;
+    return {mode:s.mode,through:s.through,ids,more};
+  }
+  const canMarkAll=s=>s.opening?.mode===s.mode&&(s.opening.more||s.opening.ids.size>0)&&
+    [...s.items.values()].some(({item})=>!item.pending&&!item.read);
   function sync(s,items,unread){
     if(!live(s))return;
     const previous=s.items;
@@ -124,12 +139,15 @@ function noticeCenter({electron,alerts,prefs,windowFor,changed,open,expired,acti
       const old=previous.get(item.id);
       const key=old?.key||String(++serial);
       s.items.set(item.id,{key,item});
+      if(item.pending||item.read)s.opening?.ids.delete(item.id);
       if(!item.notify&&enabled())continue;
       const id=receipt(item.id);
       if(s.seen.has(id))continue;
       s.seen.add(id);dirty=true;
       if(allowed(s,item))show.push({key,item});
     }
+    s.synced=true;
+    if(s.opening===null)s.opening=readScope(s,unread);
     if(dirty&&s.seen.size>800){
       // Never evict a receipt still present in the feed (in particular, an
       // outstanding question older than the recent history window).
@@ -228,13 +246,15 @@ function noticeCenter({electron,alerts,prefs,windowFor,changed,open,expired,acti
       if(!data){await legacy(s);return}
       if(!live(s)||revision!==s.revision)return;
       const items=data.items.filter(item=>validId(item?.id)).map(item=>({
-        id:item.id,type:plain(item.type,64),createdAt:Number.isSafeInteger(item.createdAt)?item.createdAt:0,
+        id:item.id,type:plain(item.type,64),taskCategory:item.taskCategory==='failed'?'failed':'',
+        createdAt:Number.isSafeInteger(item.createdAt)?item.createdAt:0,
         title:plain(item.title,256)||'OpenBear',body:plain(item.body,1024),version:Number.isSafeInteger(item.version)?item.version:0,
         read:item.read===true,pending:item.pending===true&&item.resolved!==true,resolved:item.resolved===true,
-        notify:!!target&&!s.device.removed&&item.notify===true,conversationUuid:item.conversationUuid,
+        notify:!!target&&!s.device.removed&&item.notify===true,explicitTarget:item.explicitTarget===true,
+        conversationUuid:item.conversationUuid,
         interactionId:item.interactionId,path:item.path,
       }));
-      s.delay=0;s.offline=false;
+      s.delay=0;s.offline=false;s.through=data.readThrough;
       sync(s,items,data.unread);
     }catch{
       if(!live(s))return;
@@ -252,18 +272,28 @@ function noticeCenter({electron,alerts,prefs,windowFor,changed,open,expired,acti
     }
   }
   async function mark(s,one){
-    const rows=[...s.items.values()].filter(row=>(!one||one.key===row.key)&&!row.item.pending&&!row.item.read);
+    const batch=s.opening;
+    if(!one&&!canMarkAll(s))return;
+    const rows=[...s.items.values()].filter(({key,item})=>!item.pending&&!item.read&&
+      (one?one.key===key:batch.ids.has(item.id)));
     const token=one?.key||'all';
-    if(!rows.length||s.writing.has(token)||s.writing.has('all'))return;
+    if((one&&!rows.length)||s.writing.has(token)||s.writing.has('all'))return;
     s.writing.add(token);
     try{
-      if(s.mode==='feed')await request(s,base+'/read',one?{id:one.item.id}:{all:true});
+      if(s.mode==='feed'){
+        if(one)await request(s,base+'/read',{id:one.item.id});
+        else if(typeof batch.through==='string'&&typeof s.through==='string'){
+          await request(s,base+'/read',{all:true,through:batch.through});
+        }else for(const id of batch.ids)await request(s,base+'/read',{id});
+      }
       if(!live(s))return;
+      if(!one&&s.opening===batch)s.opening=undefined;
       let read=0;
       for(const row of rows){
         const entry=s.items.get(row.item.id);
         if(entry?.key!==row.key||entry.item.pending||entry.item.read)continue;
         entry.item.read=true;read++;
+        s.opening?.ids.delete(entry.item.id);
       }
       s.revision++;
       withdraw(s,({id})=>s.items.get(id)?.item.read);
@@ -315,7 +345,7 @@ function noticeCenter({electron,alerts,prefs,windowFor,changed,open,expired,acti
   function feedback(text){if(ready())window.webContents.send('obd:center-feedback',text)}
   function publish(reset=false){
     if(!ready())return;
-    const hosts=Array.from(sources.values(),s=>({key:s.key,name:label(s),unread:s.unread,mode:s.mode,
+    const hosts=Array.from(sources.values(),s=>({key:s.key,name:label(s),unread:s.unread,mode:s.mode,canMarkAll:canMarkAll(s),
       offline:s.offline,bindingError:s.bindingError,items:Array.from(s.items.values(),({key,item})=>{
         const {type,title,body,createdAt,read,pending,resolved}=item;
         return {key,type,title,body,createdAt,read,pending,resolved};
@@ -346,6 +376,11 @@ function noticeCenter({electron,alerts,prefs,windowFor,changed,open,expired,acti
   function show(origin){
     if(closed)return;
     here=origin||active();
+    // Only controllers attached at opening belong to this batch. null waits
+    // for their first successful sync; a later attach has no scope until reopen.
+    if(!window||window.isDestroyed()||(!window.isVisible()&&!window.isMinimized())){
+      for(const s of sources.values())s.opening=s.synced?readScope(s):null;
+    }
     function reveal(){
       if(!ready())return;
       publish(true);

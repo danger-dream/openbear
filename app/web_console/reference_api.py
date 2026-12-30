@@ -19,6 +19,39 @@ from app.tools.history import _group_turns, _visible_history_items
 from app.web_console.core import _WEB_SESSION_KEY
 
 
+def _turn_navigation(conn: sqlite3.Connection, conversation_uuid: str) -> dict:
+    """Visible user prompts in display order. Array position is the global ordinal."""
+    # The IN predicate matches the partial message/display index. Never materialize
+    # answer/tool payloads, private reference bundles or full prompts for this view.
+    rows = conn.execute(
+        """SELECT o.op_id, o.display_seq,
+                  substr(CASE WHEN json_type(o.payload_json,'$.text')='text'
+                              THEN json_extract(o.payload_json,'$.text')
+                              WHEN json_type(o.payload_json,'$.content')='text'
+                              THEN json_extract(o.payload_json,'$.content') END, 1, 512) AS preview
+           FROM web_operations o
+           WHERE o.conversation_uuid=?
+             AND o.op_type IN ('user_message','assistant_message') AND o.op_type='user_message'
+             AND COALESCE(o.internal,0)=0 AND json_valid(o.payload_json)
+             AND COALESCE(json_extract(o.payload_json,'$.internal'),0)=0
+             AND COALESCE(json_extract(o.payload_json,'$.hidden'),0)=0
+             AND COALESCE(json_extract(o.payload_json,'$.interruption'),0)=0
+             AND COALESCE(json_extract(o.payload_json,'$.queued'),0)=0
+             AND NOT EXISTS (SELECT 1 FROM web_hidden_operations h
+                             WHERE h.conversation_uuid=o.conversation_uuid AND h.op_id=o.op_id)
+           ORDER BY o.display_seq, o.id""",
+        (conversation_uuid,),
+    )
+    return {
+        "ok": True, "view": "navigation", "conversationUuid": conversation_uuid,
+        "items": [
+            {"opId": row["op_id"], "displaySeq": row["display_seq"],
+             "label": " ".join(reference_display_text(row["preview"] or "").split())[:100]}
+            for row in rows
+        ],
+    }
+
+
 class WebAdminReferenceMixin:
     def _reference_store(self):
         if not hasattr(self, "_reference_material_store"):
@@ -172,10 +205,15 @@ class WebAdminReferenceMixin:
     async def handle_api_reference_history(self, request):
         owner = int(request[_WEB_SESSION_KEY].chat_id)
         conv_uuid = str(request.match_info["conversation_uuid"])
-        if not await self._conversation_row(owner, conv_uuid):
+        conversation = await self._conversation_row(owner, conv_uuid)
+        navigation = request.query.get("view") == "navigation"
+        if not conversation or (navigation and conversation.get("assistant")):
             return web.json_response({"ok": False, "error": "conversation_not_found"}, status=404)
         try:
-            offset = max(0, int(request.query.get("offset", "0")))
+            # offset=all lets clients request one compact snapshot. Older servers
+            # reject it before falling through to the mixed, full-history reader.
+            raw_offset = request.query.get("offset", "0")
+            offset = 0 if navigation and raw_offset == "all" else max(0, int(raw_offset))
         except ValueError:
             return web.json_response({"ok": False, "error": "invalid_offset"}, status=400)
         turns_only = request.query.get("view") == "turns"
@@ -185,6 +223,12 @@ class WebAdminReferenceMixin:
                 Path(self.db.path).resolve().as_uri() + "?mode=ro", uri=True
             ) as conn:
                 conn.row_factory = sqlite3.Row
+                if navigation:
+                    # Keep UTF-8 titles compact and serialize even very long
+                    # directories off the request loop, just like the SQL read.
+                    return json.dumps(
+                        _turn_navigation(conn, conv_uuid), ensure_ascii=False, separators=(",", ":")
+                    ).encode("utf-8")
                 visible = _visible_history_items(conn, conv_uuid)
                 turns = _group_turns(visible)
                 items = []
@@ -225,6 +269,8 @@ class WebAdminReferenceMixin:
                     "conversationContentLimit": CONVERSATION_CONTENT_LIMIT,
                 }
 
-        return web.json_response(
-            await asyncio.to_thread(read), headers={"Cache-Control": "no-store"}
-        )
+        result = await asyncio.to_thread(read)
+        headers = {"Cache-Control": "no-store"}
+        if navigation:
+            return web.json_response(body=result, headers=headers)
+        return web.json_response(result, headers=headers)

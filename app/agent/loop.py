@@ -23,6 +23,7 @@ from app.agent.context_overflow import is_request_size_error
 from app.agent.direct_finish import DirectFinish
 from app.agent.native_continuation import native_items_for_tool_calls
 from app.agent.result import RunResult
+from app.agents.schemas import pending_agent_count
 from app.runtime.engine import ExecutionRuntime, RuntimeDecision, ToolBatch
 from app.runtime.model_call import ModelCallDriver, PreparedRequest
 from app.runtime.thinking_recovery import THINKING_RECOVERY_NOTICE, strip_anthropic_thinking
@@ -189,7 +190,7 @@ def _redundant_agent_wait_result() -> str:
         "skipped": True,
         "alreadyTerminal": True,
         "wakeReason": "all_terminal",
-        "summary": {"running": 0, "waitingControl": 0},
+        "summary": {"running": 0, "queued": 0, "waitingControl": 0},
         "message": (
             "All scoped Agents are already terminal and their completion was already consumed. "
             "Do not call Agent(action=wait) again; integrate the results and continue the root task as needed."
@@ -1237,6 +1238,15 @@ class Agent:
                     progress_update=_text_progress if callable(text_progress) else None,
                     progress_update_payload=_structured_progress if callable(structured_progress) else None,
                 )
+                if kind == 'OpenBearControl':
+                    if len(pending) != 1 or batch_recovered:
+                        dispatch_context.restart_blocker = '重启会结束本轮。请先做完其他操作，再单独调用 restart。'
+                    elif agent_wait_required:
+                        dispatch_context.restart_blocker = '先用 Agent(action=wait) 收齐本轮后台结果并处理，再调用 restart。'
+                    elif any(name != kind for name in result.tools_used):
+                        args = _json_obj(kind_arguments).get('args')
+                        if not isinstance(args, dict) or not str(args.get('reply') or '').strip():
+                            dispatch_context.restart_blocker = '确认后不会再请求模型。请用 args.reply 提前写好本轮交付正文，再调用 restart。'
                 # Agent terminal results never lock the main controller's tools:
                 # they are intermediate inputs to the root task. AgentWait still
                 # has precise batch/redundancy guards because waiting is valid only
@@ -1337,7 +1347,7 @@ class Agent:
                             parsed_wait_args = {}
                         last_agent_wait_delay_s = float((parsed_wait_args if isinstance(parsed_wait_args, dict) else {}).get("reviewAfterSeconds") or 0.0)
                         summary = wait_payload.get("summary") if isinstance(wait_payload.get("summary"), dict) else {}
-                        remaining = int(summary.get("running") or 0) + int(summary.get("waitingControl") or 0)
+                        remaining = pending_agent_count(summary)
                         # Each AgentWait arms exactly one wait. After it wakes,
                         # the model must explicitly choose a fresh wait if scoped
                         # Agents remain; an old review plan never carries forward.
@@ -1387,7 +1397,8 @@ class Agent:
                 # private model chain. If rotation rebuilt convo, checkpoint the
                 # rebuilt neutral context rather than stale opaque items.
                 await _checkpoint_native_context(convo, replayable=native_round_replayable)
-                if window_runtime is not None and window_runtime.pending:
+                restart_reply = direct_finish.restart_reply if not resumed and len(pending) == 1 and not agent_wait_required else ''
+                if window_runtime is not None and window_runtime.pending and not restart_reply:
                     await _prepare_window(phase="post_tool_results")
                     await _checkpoint_native_context(convo, replayable=native_round_replayable, window_saved=True)
 
@@ -1400,8 +1411,9 @@ class Agent:
                     _apply_footer()
                     await renderer.finalize_notice("（已达时长上限，停止）")
                     return RuntimeDecision.complete(result)
-                conclusion = "" if (len(pending) != 1 or resumed or batch_recovered or agent_wait_required
-                                    or result.steered) else direct_finish.conclusion(tool_context, spoken=full_text)
+                conclusion = restart_reply
+                if not conclusion and len(pending) == 1 and not (resumed or batch_recovered or agent_wait_required or result.steered):
+                    conclusion = direct_finish.conclusion(tool_context, spoken=full_text)
                 if not conclusion:
                     return RuntimeDecision.continue_()
                 # New input needs the model's own reply, not the conclusion it reached before reading it.
@@ -1420,8 +1432,8 @@ class Agent:
                 await renderer.on_delta(full_text, "")
                 await renderer.on_status("正在收尾 …")  # flushes the text: its row binds to the open segment
                 await session.phase("finishing")
-                return await host_self.finish_response()
-            async def finish_response(host_self):
+                return await host_self.finish_response(restarting=bool(restart_reply))
+            async def finish_response(host_self, *, restarting=False):
                 nonlocal convo, round_no, open_rendered, emergency_overflow_tries, empty_retry, reasoning_only_retry, agent_terminal_snapshot_consumed, async_agent_tool_result_seen, agent_wait_reminder_sent, agent_wait_required, last_agent_wait_delay_s, full_text, reasoning_text, signature, pending, finish, produced_any, native_output_items, native_round_replayable, detached_agent_count, delivered_agent_output_tokens, delivered_agent_result_count, batch_tool_images
                 # 正常结束
                 # 最终模型调用期间也可能收到插话。此时如果直接 finalize 并 return，
@@ -1511,10 +1523,7 @@ class Agent:
                         })
                         fallback_payload = _json_obj(fallback)
                         fallback_summary = fallback_payload.get("summary") if isinstance(fallback_payload.get("summary"), dict) else {}
-                        agent_wait_required = (
-                            int(fallback_summary.get("running") or 0)
-                            + int(fallback_summary.get("waitingControl") or 0)
-                        ) > 0
+                        agent_wait_required = pending_agent_count(fallback_summary) > 0
                         agent_wait_reminder_sent = False
                         if fallback.strip():
                             convo.append({"role": "user", "content": fallback})
@@ -1598,17 +1607,18 @@ class Agent:
                     convo.append(assistant_message)
                     # Maintenance can fail/cancel; the completed model response must
                     # already be recoverable without rebuilding a lossy transcript.
-                    if window_runtime is not None:
+                    if window_runtime is not None or restarting:
                         await _checkpoint_native_context(convo, replayable=native_round_replayable)
-                    steered_before_compression = result.steered
-                    await _prepare_window(phase="post_model_response")
-                    await _checkpoint_native_context(
-                        convo,
-                        replayable=native_round_replayable,
-                        window_saved=True,
-                    )
-                    if result.steered != steered_before_compression:
-                        return RuntimeDecision.continue_()
+                    if restarting:
+                        # Defer potentially model-backed compaction until the next request.
+                        if await _inject_steers(_drain_steers(), cut=open_rendered):
+                            return RuntimeDecision.continue_()
+                    else:
+                        steered_before_compression = result.steered
+                        await _prepare_window(phase="post_model_response")
+                        await _checkpoint_native_context(convo, replayable=native_round_replayable, window_saved=True)
+                        if result.steered != steered_before_compression:
+                            return RuntimeDecision.continue_()
                 result.total_time_ms = int((time.monotonic() - t0) * 1000)
                 # 统计页脚拼进这条最终消息末尾（与正文同属一条消息）
                 if empty_response_failed:

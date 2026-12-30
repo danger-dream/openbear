@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
-import { BookOpen, Check, ChevronRight, SquarePen } from '@lucide/vue';
+import { Archive, BookOpen, Check, ChevronRight, SquarePen } from '@lucide/vue';
 import { mobileSelectOptions } from '../mobileSelect.js';
 import { assetTimeLine } from '../utils/assetTime.js';
 import MdEditor from './AdaptiveMdEditor.vue';
@@ -35,9 +35,9 @@ const tags = computed(() => options('tags'));
       <input v-model="draft[nameKey]" class="al-name-input" :aria-label="kind === 'doc' ? '标题' : '名称'" :placeholder="kind === 'doc' ? (draft.name || '文档标题') : libraries[kind].label + '名称'" />
       <label v-if="!draft.archived" class="al-edit-mode al-line">
         {{ kind === 'mem' ? '使用方式' : '提示词索引' }}
-        <select v-model="mode" class="al-input"><option v-for="value in choices" :key="value" :value="value">{{ statuses[value] }}</option></select>
+        <select v-model="mode" class="al-input" :class="{off: mode === 'off'}"><option v-for="value in choices" :key="value" :value="value">{{ statuses[value] }}</option></select>
       </label>
-      <p v-else class="al-edit-mode">已归档</p>
+      <p v-else class="al-edit-mode al-archived"><Archive />已归档</p>
       <template v-if="kind === 'secret'">
         <label class="al-label">用途<textarea v-model="draft.note" rows="2" class="al-input" placeholder="对应的服务或环境" /></label>
         <SecretFields :fields="draft.kv" editing />

@@ -1,4 +1,4 @@
-"""Independent OBd releases: a signed core, plus eight installers only for a new runtime."""
+"""Independent OBd releases: one signed core, plus eight installers only on request."""
 from __future__ import annotations
 
 import base64
@@ -26,7 +26,33 @@ TAG_PREFIX = assets.TAG_PREFIX
 RUN_ID_RE = re.compile("client-" + versions.RUN_ID_RE.pattern)
 VERSION_FILES = {"client/package.json", "client/package-lock.json"}
 SIGNING_ENV = "OPENBEAR_CLIENT_SIGNING_KEY"
-configure = installers.configure
+
+
+def configure(value, args, repo):
+    if args.with_installers and not value.get("withInstallers"):
+        if value.get("publicationIntent") or value.get("runtimePlan", {}).get("runtimeVersion", value["version"]) != value["version"]:
+            raise ReleaseError("Cannot switch a frozen core-only plan or publication to a full release", code=2)
+        value["withInstallers"] = True
+    installers.configure(value, args, repo)
+
+
+def impact(name):
+    targets = build_client.installer_targets(name)
+    if name in VERSION_FILES:
+        kind = "dependencies-and-packaging"
+    elif name in {"app/update/client_key.py", "client/RUNTIME_VERSION"} or name.startswith("client/runtime/"):
+        kind, targets = "compatibility", list(assets.INSTALLERS)
+    elif name == "client/scripts/runtime.cjs":
+        kind = "compatibility-check"
+    elif name.startswith(("client/src/", "client/ui/")) or name in {"client/pair/index.cjs", "client/scripts/core.cjs", "client/scripts/assets.cjs"}:
+        kind, targets = "core", list(assets.INSTALLERS)
+    elif targets:
+        kind = "bundled-resource" if name.startswith(("client/pair/", "client/extension/")) else "packaging"
+    elif name.startswith("web/"):
+        kind = "web"
+    else:
+        kind = "other"
+    return {"scope": kind, "platforms": targets}
 
 
 def client_version(repo) -> str:
@@ -142,13 +168,43 @@ class ClientRunner(ComponentRunner):
             versions.require_newer(version, published, TAG_PREFIX)
         self.preflight_release(check_dependencies=self._preflight_dependencies if before_freeze else None)
 
+    def _release_plan(self, previous, public, generation, digest):
+        value = self.value
+        version = value["version"]
+        plan = assets.runtime_plan(self.github, version, previous, public, generation, digest)
+        reusable = "baseline" in plan
+        if reusable and value.get("withInstallers"):
+            # New factory / distribution material, NOT a new launcher ABI.
+            plan.pop("baseline")
+            plan["runtimeVersion"] = version
+        base = plan["runtimeVersion"]
+        full = base == version
+        summary = {"runtimeHash": digest, "runtimeVersion": base,
+                   "action": "refresh-installers" if full and reusable else "new-runtime" if full else "core-only",
+                   "assets": list(assets.bundle_names(version, base)), "installerPlatforms": list(assets.INSTALLERS) if full else [],
+                   "reviewedFiles": {name: impact(name) for name in value.get("files", [])}}
+        if summary != value.get("clientPlan"):
+            print(f"OBd {summary['action']}: {', '.join(summary['assets'])}; runtimeVersion={base}", flush=True)
+            for name, item in summary["reviewedFiles"].items():
+                if item["scope"] != "other":
+                    targets = f" ({', '.join(item['platforms'])})" if item["platforms"] else ""
+                    print(f"  {name}: {item['scope']}{targets}", flush=True)
+            if not full and any(item["scope"] in {"packaging", "bundled-resource"} for item in summary["reviewedFiles"].values()):
+                print("Core-only release: packaging and bundled resources will not be refreshed.", flush=True)
+            value["clientPlan"] = summary
+        # A saved, already pinned full run predating this switch can resume as-is.
+        pinned = value.get("runtimePlan", {}).get("runtimeVersion") == version and value.get("nodePin") and value.get("macBuilder")
+        if full and not (value.get("withInstallers") or pinned):
+            raise ReleaseError("No compatible signed installer baseline. Review clientPlan before resuming "
+                               "with --with-installers to build all eight installers", code=2)
+        return plan
+
     def _preflight_dependencies(self, previous):
         # The package version does not enter the runtime hash. Preview before any
         # version write; _plan verifies again using only the actual frozen export.
         public = assets.public_key(self.repo)
-        version = self.value["version"]
-        plan = assets.runtime_plan(self.github, version, previous, public, *runtime_identity(self.repo))
-        if plan["runtimeVersion"] == version:
+        plan = self._release_plan(previous, public, *runtime_identity(self.repo))
+        if plan["runtimeVersion"] == self.value["version"]:
             self._pin_installers(self.repo, public)
 
     def _pin_installers(self, source, public):
@@ -157,7 +213,7 @@ class ClientRunner(ComponentRunner):
         if value.get("nodePin", pin) != pin:
             raise ReleaseError("Pinned node release changed; refusing to replace it", code=2)
         if "macBuilder" not in value:
-            raise ReleaseError("A new OBd runtime needs all eight installers; resume with --mac-builder and --mac-public-key", code=2)
+            raise ReleaseError("A full OBd release needs all eight installers; resume with --mac-builder and --mac-public-key", code=2)
         if assets.decode(value["macBuilder"]["publicKey"], 32) == public:
             raise ReleaseError("Mac attestation and release signing require independent keys")
         value.update(nodeVersion=pin["version"], nodePin=pin)
@@ -173,6 +229,8 @@ class ClientRunner(ComponentRunner):
             raise ReleaseError("Incomplete or changed OBd public candidate")
         self.public = assets.public_key(self.source)
         self.generation, self.digest = runtime_identity(self.source)
+        # This audit record is never a trust source or a signed manifest field.
+        self.value["installerInputs"] = build_client.installer_inputs(self.source)
 
     def cleanup_owned(self):
         # Only a hard interruption leaves per-attempt scratch trees. Never discard verified stage output.
@@ -186,7 +244,7 @@ class ClientRunner(ComponentRunner):
 
     def _plan(self):
         value, identity = self.value, self.value["candidate"]
-        plan = assets.runtime_plan(self.github, value["version"], value["previousClientVersion"], self.public, self.generation, self.digest)
+        plan = self._release_plan(value["previousClientVersion"], self.public, self.generation, self.digest)
         plan["candidate"] = identity["sourceFingerprint"]
         prior = value.get("runtimePlan")
         if prior and prior["candidate"] == plan["candidate"] and prior != plan:

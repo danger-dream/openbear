@@ -27,11 +27,13 @@ import TurnList from "./TurnList.vue";
 import AppWorkspace from "../../innerApps/shell/AppWorkspace.vue";
 import AppDock from "../../innerApps/shell/AppDock.vue";
 import {WORK_MOTION} from './conversationWork.js';
+import {useResumePlayback} from './resumePlayback.js';
 import HiddenMessagesDrawer from "./HiddenMessagesDrawer.vue";
 import MessageVisibilityBar from "./MessageVisibilityBar.vue";
 import MessageVisibilityMobileMenu from "./MessageVisibilityMobileMenu.vue";
 import {createMessageVisibility, MESSAGE_VISIBILITY} from "./messageVisibility.js";
 import TurnMinimap from "./TurnMinimap.vue";
+import {useTurnNavigation} from './turnNavigation.js';
 import TaskMemoryDrawer from "./TaskMemoryDrawer.vue";
 import WorkItemsDrawer from "./WorkItemsDrawer.vue";
 import ConversationResources from './ConversationResources.vue';
@@ -183,6 +185,8 @@ const props = defineProps({
 	pageHost: {type: Function, default: null},
 	// (localDraftUuid) => fields added when that draft becomes a conversation, e.g. the assistant's scope.
 	createExtras: {type: Function, default: null},
+	// Capture the inner-app owner before any navigation or asynchronous creation.
+	trackAppDraft: {type: Function, default: null},
 });
 const isAssistant = computed(() => props.variant === "assistant");
 const localDraftUuid = computed(() => isAssistant.value ? "local:assistant" : "local:new");
@@ -307,6 +311,8 @@ const detailOpen = ref(loadAgentPanelIntents());
 const pendingConfirmations = ref([]);
 const pendingInteractionFocus = ref(null);
 const confirmationSubmitting = ref({});
+// Unlike the current queue, pending HTTP answers also outlive a conversation switch.
+const pendingAnswers = new Set();
 const confirmationErrors = ref({});
 const pendingSteering = ref([]);
 const promptSuggestions = ref({conversationUuid: "", items: []});
@@ -553,6 +559,11 @@ const messageVisibility = createMessageVisibility({
 	onError: error => ElMessage.error(apiError(error)),
 });
 const hiddenMessageCount = computed(() => messageVisibility.items.value.length);
+const navigationPage = shallowRef(null);
+const navigation = useTurnNavigation({
+	page: navigationPage, turns, activeIndex: activeTurnIndex,
+	operations: operationsById, visibility: messageVisibility, history: Api.referenceHistory,
+});
 const preview = shallowRef(null);
 watch(() => props.conversationUuid, uuid => {
 	preview.value = !isAssistant.value && uuid && !uuid.startsWith('local:') && workspaceSnapshot(`chat:${uuid}`)?.preview;
@@ -561,6 +572,14 @@ watch([running, sendPending, () => messageVisibility.snapshot.value.revision], (
 	if (running.value || sendPending.value || messageVisibility.snapshot.value.revision >= 0) forgetSnapshot(`chat:${props.conversationUuid}`);
 }, {flush:'sync'});
 provide(MESSAGE_VISIBILITY, messageVisibility);
+const {transcriptTurns, playing: replayingProgress, skip: skipPlayback} = useResumePlayback({
+	turns, uuid: activeConversationUuid, state: chatState, hidden: messageVisibility.isHidden,
+	eligible: () => autoScrollLocked.value && !isAssistant.value && !loading.value && !sendPending.value
+		&& !pendingConfirmations.value.length && !contextEditorOpen.value && !searchWindowActive.value
+		&& !searchOpen.value && !messageVisibility.selecting.value && !messageVisibility.managing.value
+		&& !(props.navigationObscured && window.matchMedia('(max-width: 760px)').matches),
+	follow: () => scheduleScrollBottom({cause: 'tail'}),
+});
 const appWorkspace = shallowRef(null);
 const appDock = shallowRef(null);
 provide('openbear.appWorkspace', appWorkspace);
@@ -583,7 +602,8 @@ function closeOverview() {
 	setOverviewOpen(false);
 	nextTick(() => overviewToggle.value?.focus({preventScroll: true}));
 }
-provide(WORK_MOTION, {capture: captureWorkMotion, restore: restoreWorkMotion, finish: finishWorkMotion, reveal: revealWorkSummary, read: unlockAutoScroll});
+const workMotion = {capture: captureWorkMotion, restore: restoreWorkMotion, finish: finishWorkMotion, reveal: revealWorkSummary, read: unlockAutoScroll, instant: false};
+provide(WORK_MOTION, workMotion);
 const agentLocateRequest = ref({key: "", seq: 0});
 provide(AGENT_LOCATOR, {request: agentLocateRequest, locate: locateAgent});
 const isLocalConversation = computed(() => String(props.conversationUuid || "").startsWith("local:"));
@@ -896,6 +916,7 @@ async function persistForProperties(override) {
 	propertyPersisting.value = true;
 	propertyPersistence = (async () => {
 		const sourceUuid = String(props.conversationUuid || '');
+		const promoteApps = props.trackAppDraft?.();
 		const folderId = props.folderId || '';
 		const workDevice = newConversationWorkDevice(sourceUuid, props.variant, override);
 		await ensureLocalRunDefaults();
@@ -908,6 +929,7 @@ async function persistForProperties(override) {
 		forgetLocalDraftChoices();
 		forgetExtensionDraft(sourceUuid);
 		migrateAttachmentDraft(sourceUuid, uuid);
+		promoteApps?.(uuid);
 		if (props.conversationUuid === sourceUuid) {
 			// Applying a property before the first send must bring the unsent text along with the files.
 			setDraftForConversation(uuid, draft.value);
@@ -1223,6 +1245,7 @@ function sameStatsFields(previous, next) {
 }
 
 function resetTimelinePagination(conversationUuid = "") {
+	navigationPage.value = null;
 	searchNavigationGeneration += 1;
 	searchWindowActive.value = false;
 	searchReturnPosition.value = null;
@@ -1482,6 +1505,8 @@ async function answerPendingConfirmation(item, answer = {}) {
 	const generation = conversationSwitchGeneration;
 	const isCurrent = () => componentMounted && generation === conversationSwitchGeneration
 		&& conversationUuid === props.conversationUuid;
+	const submission = {confirmationId};
+	pendingAnswers.add(submission);
 	confirmationSubmitting.value = {...confirmationSubmitting.value, [confirmationId]: true};
 	const nextErrors = {...confirmationErrors.value};
 	delete nextErrors[confirmationId];
@@ -1491,10 +1516,16 @@ async function answerPendingConfirmation(item, answer = {}) {
 			...answer,
 			revision: interactionRevision(item),
 		});
-		if (!isCurrent()) return;
+		if (!isCurrent()) {
+			composer.value?.releaseParkedInteraction?.(confirmationId);
+			return;
+		}
 		pendingConfirmations.value = pendingConfirmations.value.filter((x) => x.confirmationId !== confirmationId);
 	} catch (error) {
-		if (!isCurrent()) return;
+		if (!isCurrent()) {
+			if (isTerminalInteractionError(error)) composer.value?.releaseParkedInteraction?.(confirmationId);
+			return;
+		}
 		const statusCode = Number(error?.response?.status || 0);
 		const errorCode = interactionErrorCode(error);
 		if (isTerminalInteractionError(error)) {
@@ -1512,6 +1543,7 @@ async function answerPendingConfirmation(item, answer = {}) {
 					: `提交失败：${message || "请稍后重试。"}`),
 		};
 	} finally {
+		pendingAnswers.delete(submission);
 		if (isCurrent()) {
 			const nextSubmitting = {...confirmationSubmitting.value};
 			delete nextSubmitting[confirmationId];
@@ -1619,7 +1651,7 @@ function hasUnstoredDraft() {
 }
 
 function guardDesktopDraft(event) {
-	if (!event.isTrusted && hasUnstoredDraft()) event.preventDefault();
+	if (!event.isTrusted && (pendingAnswers.size || composer.value?.interactionBlockReason?.() || hasUnstoredDraft())) event.preventDefault();
 }
 
 function persistAttachmentList(key, attachments) {
@@ -2725,7 +2757,7 @@ async function resyncOperationFrames(reason = {}) {
 		&& operationResyncInFlight === recovery
 		&& recovery.conversationUuid === String(props.conversationUuid)
 		&& recovery.socket === ws;
-	let snapshotApplied = false;
+	let snapshotApplied = false, delivered = false;
 	const refreshState = async () => {
 		const result = await load({
 			conversationUuid: recovery.conversationUuid,
@@ -2757,6 +2789,7 @@ async function resyncOperationFrames(reason = {}) {
 				// whose base was pruned. One snapshot replaces the unusable replay;
 				// a page of 1000 missing bases must never launch 1000 HTTP requests.
 				const result = applyOperationFrameMessage(frame, {resyncing: true});
+				delivered ||= result?.applied && terminalDelivery(frame);
 				if (result?.needsResync) {
 					await refreshState();
 					return;
@@ -2774,6 +2807,7 @@ async function resyncOperationFrames(reason = {}) {
 		await refreshState();
 	} finally {
 		if (operationResyncInFlight === recovery) {
+			if (delivered && isCurrent() && !snapshotApplied) overviewFilesRevision.value++;
 			operationResyncInFlight = null;
 			if (snapshotApplied && operationFrameBuffer.blocked) scheduleOperationStateResync({requiresFullState: true});
 		}
@@ -2884,8 +2918,10 @@ function flushProjectedMessages() {
 		pendingTerminalFrame = null;
 	}
 	noteVisibleOutput(messages.value, {signature: afterSignature});
-	if (shouldScrollForImpact(scrollImpact)) scheduleScrollBottom({cause: scrollImpact});
-	else if (preserveAnchor) void restoreScrollAnchor(preserveAnchor);
+	if (shouldScrollForImpact(scrollImpact)) {
+		if (autoScrollLocked.value && workMotion.instant) void scrollBottom();
+		else scheduleScrollBottom({cause: scrollImpact});
+	} else if (preserveAnchor) void restoreScrollAnchor(preserveAnchor);
 }
 
 function scheduleProjectedMessagesFlush(options = {}) {
@@ -2974,14 +3010,14 @@ function applyOperationFrameMessage(frame, options = {}) {
 	const appliedOperation = operationsById.value.get(frame.opId);
 	if (changed) workItems.noteOperationFrame(frame, appliedOperation);
 	const scrollImpact = operationScrollImpact(frame, appliedOperation, {visibleChanged: changed});
-	pendingProjectionOps = orderedOperationsList();
 	pendingScrollImpact = mergeScrollImpact(pendingScrollImpact, scrollImpact);
 	if (!options?.resyncing && isRootRunTerminalFrame(frame)) {
 		pendingTerminalFrame = {frame: operationDebugRow(appliedOperation), frameSeq: Number(frame.frameSeq || 0) || 0};
 	}
-	// Every terminal operation remains an immediate projection boundary, but only
-	// the root controller run is an authoritative full-state calibration boundary.
-	scheduleProjectedMessagesFlush({force: isTerminalOperationFrame(frame)});
+	if (!options.replaying) {
+		pendingProjectionOps = orderedOperationsList();
+		scheduleProjectedMessagesFlush({force: isTerminalOperationFrame(frame)});
+	}
 	debugFrames("frame-after-apply", {changed, scrollImpact, applied: operationDebugRow(appliedOperation)});
 	return {applied: true, scrollImpact, visibleChanged: changed};
 }
@@ -3428,6 +3464,15 @@ function scrollToTurnIndex(index) {
 	}, 700);
 }
 
+function navigateToTurn(index) {
+	const target = navigation.rows.value[index];
+	if (!target) return;
+	if (target.localIndex != null && !searchLocating.value) return scrollToTurnIndex(target.localIndex);
+	workItemReturn.value = null;
+	noteReturn.value = null;
+	void locateSearchResult({opId: target.id, fromMinimap: true});
+}
+
 function searchResultNode(opId, resource) {
 	const direct = Array.from(scroller.value?.querySelectorAll('[data-search-op-id]') || [])
 		.find(node => node.dataset.searchOpId === opId);
@@ -3435,11 +3480,13 @@ function searchResultNode(opId, resource) {
 	// Tool rows may be folded. Fall back to the visible source turn, also
 	// after loading an older operation window; never expand hidden content.
 	const op = operationsById.value.get(opId);
-	const turnId = resource.turnUuid || op?.runRootTurnId || op?.turnId || op?.turnUuid;
+	if (resource.operationId && !op) return null;
+	if (op?.internal || op?.payload?.internal || op?.payload?.hidden) return null;
+	const turnId = op?.runRootTurnId || resource.turnUuid || op?.turnId || op?.turnUuid;
 	if (!turnId) return null;
 	const index = turns.value.findIndex(turn => (turn.user?.turnUuid || turn.turnUuid) === turnId);
 	const block = scroller.value?.querySelector(`.turn-block[data-turn-index="${index}"]`);
-	return block?.querySelector('[data-search-op-id]') || block;
+	return block?.querySelector('[data-search-op-id]') || null;
 }
 
 async function locateFromResources(item) {
@@ -3455,6 +3502,10 @@ function releaseSearchWindow() {
 	if (!searchAddedOperationIds.size) return;
 	const retained = orderedOperationsList().filter(op => searchBaseOperationIds.has(op.opId));
 	searchAddedOperationIds.clear();
+	if (searchReturnPosition.value) {
+		nextBeforeDisplaySeq.value = searchReturnPosition.value.savedBeforeDisplaySeq;
+		hasMoreBefore.value = searchReturnPosition.value.savedHasMoreBefore;
+	}
 	replaceOperationSnapshots(retained);
 	if (streamFlushPending) pendingProjectionOps = retained;
 	messages.value = projectOperationMessages(retained);
@@ -3522,11 +3573,14 @@ async function locateSearchResult(hit) {
 			releaseSearchWindow();
 			await nextTick();
 		}
+		let anchorId = hit.opId;
 		if (!searchResultNode(hit.opId, hit.resource)) {
-			const data = await Api.conversationOperationWindow(uuid, hit.opId);
+			const sourceTurn = hit.resource && !hit.resource.operationId ? hit.resource.turnUuid : undefined;
+			const data = await Api.conversationOperationWindow(uuid, hit.opId, {sourceTurn});
 			if (!current()) return false;
 			const incoming = normalizeOperations(data?.operations || []);
-			if (!incoming.some(op => op.opId === hit.opId)) throw new Error('目标消息已不存在');
+			if (sourceTurn && data?.anchorOpId) anchorId = data.anchorOpId;
+			if (!incoming.some(op => op.opId === anchorId)) throw new Error('目标消息已不存在');
 			// Keep pre-search manual pages and all newer live frames, but replace
 			// the previous seek window instead of accumulating every clicked hit.
 			const baseline = orderedOperationsList().filter(op => searchBaseOperationIds.has(op.opId));
@@ -3548,13 +3602,19 @@ async function locateSearchResult(hit) {
 			await nextTick();
 		}
 		if (!current()) return false;
-		if (messageVisibility.hiddenIds.value.has(hit.opId)) throw new Error('这条消息已隐藏，请在隐藏内容中预览');
-		const node = searchResultNode(hit.opId, hit.resource);
+		if (messageVisibility.hiddenIds.value.has(anchorId)) throw new Error('这条消息已隐藏，请在隐藏内容中预览');
+		const node = searchResultNode(anchorId, hit.resource);
 		if (!node) throw new Error('目标消息目前无法在历史记录中显示');
 		if (scrollFrame) window.cancelAnimationFrame(scrollFrame);
 		scrollFrame = 0;
-		pinnedActiveTurnIndex = null;
-		runProgrammaticScroll(() => node.scrollIntoView({block: 'center', behavior: 'instant'}), 250);
+		pinnedActiveTurnIndex = hit.fromMinimap ? turns.value.findIndex(turn => turn.user?.opId === hit.opId) : null;
+		runProgrammaticScroll(() => {
+			// A focused minimap stays open over the right-hand user bubble at
+			// viewport center. Place the chosen prompt just below the return bar.
+			const bar = hit.fromMinimap && scroller.value.parentElement?.querySelector('.search-return-bar');
+			if (bar) scroller.value.scrollTop += node.getBoundingClientRect().top - bar.getBoundingClientRect().bottom - 12;
+			else node.scrollIntoView({block: 'center', behavior: 'instant'});
+		}, 250);
 		highlightSearchNode(node);
 		updateScrollerOverflow();
 		scheduleActiveTurnFromScroll({force: true});
@@ -3645,6 +3705,7 @@ async function returnFromSearch() {
 	if (!position || position.uuid !== String(activeConversationUuid.value || '')) return;
 	const seq = ++searchNavigationGeneration;
 	searchLocating.value = false;
+	pinnedActiveTurnIndex = null;
 	releaseSearchWindow();
 	searchWindowActive.value = false;
 	searchReturnPosition.value = null;
@@ -3684,8 +3745,10 @@ async function loadEarlierOperations() {
 		|| conversationUuid.startsWith("local:")
 		|| !hasMoreBefore.value
 		|| requestedCursor <= 0
+		|| searchLocating.value
 		|| timelinePageInFlight.value
 	) return false;
+	const seek = searchNavigationGeneration;
 	const request = {
 		generation: timelinePageGeneration,
 		token: ++timelinePageRequestToken,
@@ -3700,14 +3763,22 @@ async function loadEarlierOperations() {
 		if (
 			!sameTimelinePageRequest(timelinePageInFlight.value, request)
 			|| request.generation !== timelinePageGeneration
+			|| seek !== searchNavigationGeneration
 			|| conversationUuid !== String(activeConversationUuid.value || "")
 			|| timelinePageConversationUuid !== conversationUuid
+			|| requestedCursor !== nextBeforeDisplaySeq.value
 		) return false;
 		const preservedActiveTurnIdentity = stableTurnIdentity(activeTurn.value);
 		const activeTurnWasPinned = pinnedActiveTurnIndex !== null;
 		const anchor = capturePrependAnchor(scroller.value);
 		const incoming = normalizeOperations(Array.isArray(data?.operations) ? data.operations : []);
-		if (searchWindowActive.value) for (const op of incoming) searchBaseOperationIds.add(op.opId);
+		// A page read above a distant seek is contiguous with that seek only.
+		// Never promote it or its cursor into the reader's original timeline.
+		const temporary = searchWindowActive.value && searchAddedOperationIds.size > 0;
+		if (searchWindowActive.value) for (const op of incoming) {
+			if (!temporary) searchBaseOperationIds.add(op.opId);
+			else if (!searchBaseOperationIds.has(op.opId)) searchAddedOperationIds.add(op.opId);
+		}
 		const merged = mergeOperationSnapshots(orderedOperationsList(), incoming);
 		replaceOperationSnapshots(merged);
 		messages.value = projectOperationMessages(merged);
@@ -3721,7 +3792,7 @@ async function loadEarlierOperations() {
 		const cursorProgressed = nextCursor > 0 && nextCursor < requestedCursor;
 		hasMoreBefore.value = Boolean(data?.hasMoreBefore && cursorProgressed);
 		nextBeforeDisplaySeq.value = hasMoreBefore.value ? nextCursor : null;
-		if (searchReturnPosition.value) {
+		if (searchReturnPosition.value && !temporary) {
 			searchReturnPosition.value.savedBeforeDisplaySeq = nextBeforeDisplaySeq.value;
 			searchReturnPosition.value.savedHasMoreBefore = hasMoreBefore.value;
 		}
@@ -3735,6 +3806,7 @@ async function loadEarlierOperations() {
 		if (
 			!sameTimelinePageRequest(timelinePageInFlight.value, request)
 			|| request.generation !== timelinePageGeneration
+			|| seek !== searchNavigationGeneration
 			|| conversationUuid !== String(activeConversationUuid.value || "")
 		) return false;
 		const el = scroller.value;
@@ -3972,7 +4044,7 @@ function updatePendingSteering(items = []) {
 // One shared empty list keeps run-state churn from re-rendering the transcript.
 const NO_PROMPT_SUGGESTIONS = Object.freeze([]);
 const transcriptPromptSuggestions = computed(() => (
-	running.value || pendingConfirmations.value.length || pendingSteering.value.length || !visiblePromptSuggestions.value.length
+	running.value || pendingConfirmations.value.length || pendingSteering.value.length || replayingProgress.value || !visiblePromptSuggestions.value.length
 		? NO_PROMPT_SUGGESTIONS : visiblePromptSuggestions.value
 ));
 watch(() => transcriptPromptSuggestions.value.join("\n"), (items) => {
@@ -4142,6 +4214,11 @@ function handleWsMessage(raw, source = {}) {
 	} catch {
 		return;
 	}
+	// A pong or live update also proves the writer has finished its handshake,
+	// even when an older peer omits an empty bootstrap.
+	if (source.replay && (data.type === 'pong' || data.type === 'live' || data.type === 'live_snapshot')) {
+		finishTimelineReplay(source, data.frameSeq);
+	}
 	if (data.type === "page_request") {
 		const socket = source.socket || ws;
 		if (!props.pageHost || !socket) return;
@@ -4173,17 +4250,20 @@ function handleWsMessage(raw, source = {}) {
 	}
 	if (data.type === "bootstrap") {
 		messageVisibility.apply(data.messageVisibility);
+		finishTimelineReplay(source, data.frameSeq);
 		updatePendingConfirmations(data.pendingConfirmations || []);
 		updatePendingSteering(data.pendingSteering || []);
 		if (data.promptSuggestions) updatePromptSuggestions(data.promptSuggestions, source.conversationUuid);
 		return;
 	}
 	if (data.type === "resync_required") {
+		source.replay = null;
 		debugFrames("ws-resync-required", data);
 		void resyncOperationFrames({...data, requiresFullState: true});
 		return;
 	}
 	if (data.type === "state") {
+		source.replay = null;
 		debugFrames("ws-state", {state: data.state});
 		const state = data.state || {};
 		messageVisibility.apply(state.messageVisibility, false);
@@ -4248,16 +4328,8 @@ function handleWsMessage(raw, source = {}) {
 	}
 	if (data.type === "frame") {
 		const frame = data.frame || {};
-		if (conversationStateRequests.pending || operationResyncInFlight || operationFrameBuffer.blocked) operationFrameBuffer.add(frame);
-		if (operationFrameBuffer.blocked) return;
-		const shouldApply = shouldApplyOperationFrame(frame, {
-			operationsById: operationsById.value,
-			revisionByOpId: revisionByOpId.value,
-			lastFrameSeq: lastFrameSeq.value,
-		});
-		debugFrames("ws-frame", {shouldApply, frame});
-		if (!shouldApply) return;
-		applyOperationFrameMessage(frame);
+		if (source.replay) source.replay.add(frame);
+		else receiveTimelineFrame(frame);
 		return;
 	}
 	if (data.type === "event") return;
@@ -4290,7 +4362,52 @@ function handleWsMessage(raw, source = {}) {
 	}
 }
 
-async function connectWs(conversationUuid = props.conversationUuid) {
+function receiveTimelineFrame(frame, replaying = false) {
+	if (conversationStateRequests.pending || operationResyncInFlight || operationFrameBuffer.blocked) operationFrameBuffer.add(frame);
+	if (operationFrameBuffer.blocked) return false;
+	const shouldApply = shouldApplyOperationFrame(frame, {
+		operationsById: operationsById.value,
+		revisionByOpId: revisionByOpId.value,
+		lastFrameSeq: lastFrameSeq.value,
+	});
+	debugFrames("ws-frame", {shouldApply, frame});
+	return shouldApply && applyOperationFrameMessage(frame, {replaying}).applied;
+}
+
+function terminalDelivery(op) {
+	return isRootRunTerminalFrame(op)
+		|| (['tool', 'agent', 'assistant_message'].includes(op.opType) && isTerminalOperationFrame(op));
+}
+
+function finishTimelineReplay(source, highWater) {
+	// The incremental bootstrap closes the durable gap, before any live events.
+	// An interrupted socket takes its uncommitted frames with it, not the cursor.
+	const replay = source.replay;
+	source.replay = null;
+	if (!replay) return;
+	if (replay.blocked) {
+		operationFrameBuffer.requireSnapshotThrough(highWater);
+		scheduleOperationStateResync({requiresFullState: true});
+		return;
+	}
+	navigation.retry();
+	let changed = false, delivered = false;
+	replay.replayAfter(0, frame => {
+		if (!receiveTimelineFrame(frame, true)) return;
+		changed = true;
+		delivered ||= terminalDelivery(frame);
+	});
+	if (!changed || operationFrameBuffer.blocked) return;
+	pendingProjectionOps = orderedOperationsList();
+	workMotion.instant = true;
+	scheduleProjectedMessagesFlush({force: true});
+	// The entire run can start and finish inside one paint (idle -> idle).
+	// The revision and a real running -> idle transition share one Vue tick.
+	if (delivered) overviewFilesRevision.value++;
+	nextTick(() => { workMotion.instant = false; });
+}
+
+async function connectWs(conversationUuid = props.conversationUuid, {recover = false} = {}) {
 	if (pageSession.blocked || (globalThis.document?.hidden && desktopClient && !props.pageHost)) return null;
 	const uuid = conversationUuid;
 	if (!uuid || String(uuid).startsWith("local:")) return null;
@@ -4299,7 +4416,8 @@ async function connectWs(conversationUuid = props.conversationUuid) {
 	wsConversationUuid = uuid;
 	const socket = contextWebSocket(conversationWsUrl(uuid, lastFrameSeq.value, {bootstrap: "incremental"}));
 	ws = socket;
-	socket.onmessage = (event) => handleWsMessage(event, {socket, conversationUuid: uuid});
+	const source = {socket, conversationUuid: uuid, replay: recover ? createOperationFrameBuffer() : null};
+	socket.onmessage = (event) => handleWsMessage(event, source);
 	// Keep the baseline user-visible connection acknowledgement even though the
 	// transport now bootstraps incrementally instead of sending a second state.
 	socket.onopen = () => {
@@ -4308,6 +4426,7 @@ async function connectWs(conversationUuid = props.conversationUuid) {
 		if (referenceCatalog.retryAt) reconnectReferenceCatalog();
 		status.value = running.value ? status.value : "已连接";
 		workItems.socketOpened(uuid);
+		if (recover) taskMemoryChangedEvent.value = {type: 'task_memory.refresh', conversationUuid: uuid, reconnect: true};
 		if (operationFrameBuffer.blocked) scheduleOperationStateResync({requiresFullState: true});
 	};
 	socket.onerror = () => {
@@ -4320,7 +4439,7 @@ async function connectWs(conversationUuid = props.conversationUuid) {
 		terminalStateRefreshScheduler.invalidate();
 		if (!reconnectTimer) reconnectTimer = window.setTimeout(() => {
 			reconnectTimer = null;
-			if (!['offline', 'expired', 'restarting', 'retrying'].includes(referenceCatalog.connection)) void connectWs();
+			if (!['offline', 'expired', 'restarting', 'retrying'].includes(referenceCatalog.connection)) void connectWs(uuid, {recover: true});
 		}, 1200);
 	};
 	return socket;
@@ -4346,14 +4465,14 @@ function checkConnectionOnResume() {
 	const promise = (async () => {
 		let socket = null;
 		try {
-			socket = await connectWs(uuid);
+			socket = await connectWs(uuid, {recover: true});
 			await waitForSocketOpen(socket);
 			if (!isCurrent() || socket !== ws) return;
 			await probeSocket(socket);
 		} catch {
 			if (!isCurrent() || !socket || socket !== ws) return;
 			closeWs();
-			socket = await connectWs(uuid);
+			socket = await connectWs(uuid, {recover: true});
 		}
 		if (!isCurrent() || socket !== ws) return;
 		// A pong proves transport liveness, not that the suspended page received
@@ -4391,6 +4510,7 @@ async function ensureServerConversationForSend(firstText, pending) {
 	// The composer keeps these files until a receipt releases them, so they must
 	// follow the conversation to its server id before any receipt can arrive.
 	migrateAttachmentDraft(sourceUuid, uuid);
+	pending.promoteApps?.(uuid);
 	if (stillViewingSource) {
 		chatState.value = mergeCreatedConversationState(chatState.value, created, uuid, submittedRunConfig);
 		emit("conversation-created", uuid);
@@ -4479,8 +4599,28 @@ function applyLoadedConversationState(data, conversationUuid, {replaceOperations
 	const mergeExisting = !replaceOperations
 		&& timelinePageConversationUuid === String(conversationUuid || "")
 		&& operationsById.value.size > 0;
+	const incoming = Array.isArray(data.operations) ? data.operations : [];
+	const boundary = Number(data.nextBeforeDisplaySeq);
+	// Active turns may be included as extras below the true page boundary.
+	// Only overlap with the continuous tail proves that no gap was skipped.
+	const gap = mergeExisting && data.hasMoreBefore && boundary > 0 && !incoming.some(op =>
+		Number(op.displaySeq) === boundary && operationsById.value.has(op.opId) && !searchAddedOperationIds.has(op.opId));
+	const recovery = mergeExisting && (gap || operationFrameBuffer.blocked);
+	if (recovery || (mergeExisting && incoming.some(op => terminalDelivery(op)
+		&& (!operationsById.value.has(op.opId) || op.revision > operationsById.value.get(op.opId).revision)))) {
+		overviewFilesRevision.value++;
+	}
 	const ops = loadOperationsFromState(data, {merge: mergeExisting, replace: replaceOperations});
-	applyTimelinePageMetadata(data, conversationUuid, {preserve: mergeExisting});
+	if (gap && searchReturnPosition.value) {
+		// Retain the current seek, but return to the new continuous cursor.
+		searchReturnPosition.value.savedBeforeDisplaySeq = boundary;
+		searchReturnPosition.value.savedHasMoreBefore = true;
+	}
+	applyTimelinePageMetadata(data, conversationUuid, {preserve: mergeExisting && (!gap || searchAddedOperationIds.size > 0)});
+	if (!mergeExisting || recovery || !navigationPage.value) {
+		navigationPage.value = data.hasMoreBefore && !isAssistant.value && !data.conversation?.assistant
+			? {uuid: conversationUuid} : null;
+	} else navigation.retry();
 	const preserveOptimisticMessages = shouldPreserveOptimisticMessages(data) && !ops.length;
 	if (!preserveOptimisticMessages) messages.value = ops.length ? projectOperationMessages(ops) : (Array.isArray(data.messages) ? data.messages : []);
 	chatState.value = {
@@ -4517,7 +4657,13 @@ function applyLoadedConversationState(data, conversationUuid, {replaceOperations
 }
 
 function replayBufferedOperationFrames(cursor) {
-	const replayed = operationFrameBuffer.replayAfter(cursor, frame => applyOperationFrameMessage(frame, {resyncing: true}));
+	let delivered = false;
+	const replayed = operationFrameBuffer.replayAfter(cursor, frame => {
+		const result = applyOperationFrameMessage(frame, {resyncing: true});
+		delivered ||= result.applied && terminalDelivery(frame);
+		return result;
+	});
+	if (delivered && replayed) overviewFilesRevision.value++;
 	if (replayed && pendingLiveUpdates.length) {
 		const updates = pendingLiveUpdates;
 		pendingLiveUpdates = [];
@@ -4642,18 +4788,36 @@ async function deleteTurnSuffix(turn) {
 		ElMessage.warning("请先停止当前运行并等待收尾，再删除历史轮次");
 		return;
 	}
-	const allTurns = turns.value;
-	const index = allTurns.findIndex((item) => String(item?.user?.turnUuid || "") === turnUuid);
-	const affectedTurns = index >= 0 ? allTurns.length - index : 1;
 	// Canonical reference tokens retain exact IDs/scopes through this same
 	// durable draft path; the rich editor restores them as inline nodes.
 	const originalUserText = String(turn?.user?.content || "");
 	const stillHere = () => componentMounted && activeConversationUuid.value === conversationUuid;
 	const originalAttachments = Array.isArray(turn?.user?.attachments) ? turn.user.attachments : [];
 	const preview = plainText(originalUserText).replace(/\s+/g, " ").trim().slice(0, 72);
+	// The timeline may contain a seek window, a gap and the tail. Only the
+	// server can count the roots that the destructive transaction will remove.
+	let scope;
+	deletingTurnUuid.value = turnUuid;
+	try {
+		scope = await Api.previewConversationTurnSuffix(conversationUuid, turnUuid);
+		if (!scope?.ok || !Number.isSafeInteger(scope.turnCount) || scope.turnCount < 1
+			|| typeof scope.version !== 'string' || !scope.version) throw new Error('无法确认待删除的历史范围');
+	} catch (error) {
+		// Old controllers have DELETE but no GET. Never fall back after a
+		// missing turn, a conflict, or a transient failure on a new server.
+		if (error.response?.status !== 405) {
+			if (stillHere()) ElMessage.error(error.response?.data?.message || apiError(error));
+			return;
+		}
+	} finally {
+		deletingTurnUuid.value = "";
+	}
+	if (!stillHere()) return;
+	const range = scope ? `本轮及全部后续内容（共 ${scope.turnCount} 轮，含未加载或已隐藏的轮次）`
+		: '本轮及全部后续内容（包括未加载或已隐藏的轮次；旧版主控无法核对数量或检测确认期间的变化）';
 	try {
 		await ElMessageBox.confirm(
-			`将永久删除这轮${affectedTurns > 1 ? `及后续 ${affectedTurns - 1} 轮` : ""}内容。相关回答、工具/Agent 过程、附件引用和覆盖删除点的模型摘要会一起移除，Agent 仅能从可靠的存活检查点续接，之后可从删除点之前继续对话。会话/实例便笺仍保留当前版本；这不会撤销已发生的文件修改、配置变更、发送或其他现实副作用。${preview ? `\n\n起点：${preview}${preview.length >= 72 ? "…" : ""}` : ""}`,
+			`将永久删除${range}。相关回答、工具/Agent 过程、附件引用和覆盖删除点的模型摘要会一起移除，Agent 仅能从可靠的存活检查点续接，之后可从删除点之前继续对话。会话/实例便笺仍保留当前版本；这不会撤销已发生的文件修改、配置变更、发送或其他现实副作用。${preview ? `\n\n起点：${preview}${preview.length >= 72 ? "…" : ""}` : ""}`,
 			"从此处重新开始？",
 			{
 				type: "warning",
@@ -4686,7 +4850,7 @@ async function deleteTurnSuffix(turn) {
 	const draftRevisionAtDelete = draftEditRevision;
 	deletingTurnUuid.value = turnUuid;
 	try {
-		const result = await Api.deleteConversationTurnSuffix(conversationUuid, turnUuid);
+		const result = await Api.deleteConversationTurnSuffix(conversationUuid, turnUuid, scope?.version);
 		if (!stillHere()) { emit("conversations-refresh"); return; }
 		// DELETE committed: remove only server-confirmed roots immediately. Keep
 		// surviving turns visible even when the fresh HTTP request is still pending.
@@ -4702,13 +4866,11 @@ async function deleteTurnSuffix(turn) {
 			await focusComposer();
 			restoredOriginalText = true;
 		}
-		const deletedTurns = Array.isArray(result?.deletedRootTurns) ? result.deletedRootTurns.length : affectedTurns;
-		ElMessage.success(restoredOriginalText
-			? `已删除 ${deletedTurns} 轮内容，原消息已放回输入框`
-			: `已删除 ${deletedTurns} 轮内容，可以从这里继续`);
+		const deletedTurns = Array.isArray(result?.deletedRootTurns) ? result.deletedRootTurns.length : scope?.turnCount;
+		ElMessage.success(`已删除${deletedTurns ? ` ${deletedTurns} 轮` : '本轮及后续'}内容，${restoredOriginalText ? '原消息已放回输入框' : '可以从这里继续'}`);
 		if (originalAttachments.length) ElMessage.warning("原消息包含附件，附件需要重新上传");
 	} catch (error) {
-		ElMessage.error(apiError(error));
+		if (stillHere()) ElMessage.error(error.response?.data?.message || apiError(error));
 	} finally {
 		deletingTurnUuid.value = "";
 	}
@@ -4756,6 +4918,7 @@ async function send({text: composed = null} = {}) {
 		wasRunning,
 		editorDraft: isComposed ? draft.value : "",
 		localFolderId: props.folderId || "",
+		promoteApps: isLocalConversation.value ? props.trackAppDraft?.() : null,
 		localWorkDevice: isLocalConversation.value ? newConversationWorkDevice(activeConversationUuid.value, props.variant) : null,
 		localRunConfig: isLocalConversation.value && localDefaultsFolderId === String(props.folderId || "") ? completeLocalRunConfig() : null,
 		sendFrameSeq: timelinePageInitialized && timelinePageConversationUuid === activeConversationUuid.value ? lastFrameSeq.value : 0,
@@ -4975,7 +5138,7 @@ watch(() => referenceCatalog.connection, (state, previous) => {
 	const uuid = activeConversationUuid.value;
 	if (!componentMounted || !uuid || isLocalConversation.value || !timelinePageInitialized || timelinePageConversationUuid !== uuid) return;
 	// Resume the timeline at its cursor, never the independent send/ACK socket.
-	void connectWs(uuid);
+	void connectWs(uuid, {recover: true});
 });
 watch(activeConversationUuid, next => workItems.setConversation(next), {immediate: true});
 // Only an initial running snapshot can reuse the task read made on entry.
@@ -5050,7 +5213,7 @@ function activityReadSnapshot() {
 		visible: document.visibilityState === "visible"
 			&& !(props.navigationObscured && window.matchMedia("(max-width: 760px)").matches),
 		focused: document.hasFocus(),
-		ready: componentMounted && !loading.value && !streamFlushPending && turns.value.length > 0 && !turns.value.at(-1)?.stats?.live,
+		ready: componentMounted && !loading.value && !streamFlushPending && !replayingProgress.value && turns.value.length > 0 && !turns.value.at(-1)?.stats?.live,
 		get atLatest() { return Boolean(el && el.clientHeight > 0 && scrollerDistanceFromBottom(el) <= 12); },
 		running: running.value || sendPending.value,
 		operation: operationsById.value.get(item?.activityResult?.opId),
@@ -5058,6 +5221,7 @@ function activityReadSnapshot() {
 }
 function scheduleActivityRead() { activityReadTracker?.schedule(); }
 useReloadBlocker(() => {
+	if (pendingAnswers.size) return '交互回答正在提交，请等待提交结果。';
 	if (sendPending.value || outboundSends.current) return '消息或附件还在发送，请等待发送结果。';
 	if (unsavedTextKeys.size) return '聊天草稿无法保存到本机，请先复制或发送。';
 	if (contextEditor.value?.hasUnstoredDraft?.()) return '上下文有未保存的编辑，请先保存。';
@@ -5082,7 +5246,7 @@ function syncWorkspaceVisibility() {
 	if (document.hidden || !desktopClient) checkConnectionOnResume();
 }
 watch(() => [props.conversationUuid, props.navigationObscured, chatState.value, referenceCatalog.treeStatus, referenceCatalog.activityReadVersions,
-	running.value, loading.value, messages.value, operationsById.value], scheduleActivityRead, {flush: "post"});
+	running.value, loading.value, messages.value, operationsById.value, replayingProgress.value], scheduleActivityRead, {flush: "post"});
 
 onMounted(async () => {
 	componentMounted = true;
@@ -5151,7 +5315,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-	<section class="console-page h-full min-h-0 flex bg-ob-bg text-ob-text" :data-native-draft-guard="desktopClient || undefined" :class="{'visibility-overlay-active': messageVisibility.selecting.value || messageVisibility.undoIds.value.length, 'is-assistant-console': isAssistant}" :style="{'--console-composer-height': `${composerHeight}px`}" @click="onConsoleClick">
+	<section class="console-page h-full min-h-0 flex bg-ob-bg text-ob-text" :data-native-draft-guard="desktopClient || undefined" :class="{'visibility-overlay-active': messageVisibility.selecting.value || messageVisibility.undoIds.value.length, 'is-assistant-console': isAssistant}" :style="{'--console-composer-height': `${composerHeight}px`}" @click="onConsoleClick" @keydown.esc="skipPlayback">
 		<div class="console-main min-w-0 flex flex-1 flex-col" :class="{'app-split': appWorkspace?.splitWidth, 'has-app-dock': appWorkspace?.dock?.length, 'with-overview': overviewDock}"
 		     :style="workspaceStyle">
 			<ConsoleHeader
@@ -5292,11 +5456,11 @@ onBeforeUnmount(() => {
 					</div>
 				</div>
 				
-				<div v-else ref="timelineContent" class="conversation-timeline-shell mx-auto"
+				<div v-else ref="timelineContent" class="conversation-timeline-shell mx-auto" :class="{'is-catching-up': replayingProgress}"
 				     :data-media-draft="draftKey()" @attach-media.stop="attachMedia"
 				     @load.capture="onTranscriptMediaLoad" @loadedmetadata.capture="onTranscriptMediaLoad" @resize.capture="onTranscriptMediaLoad">
 					<TurnList
-						:turns="turns"
+						:turns="transcriptTurns"
 						:conversation-uuid="activeConversationUuid"
 						:running="running"
 						:controller-running="rootTurnRunning || foregroundRunning"
@@ -5325,10 +5489,10 @@ onBeforeUnmount(() => {
 				</div>
 			</div>
 			
-			<div v-if="!contextEditorOpen && (isAssistant ? scrollerAwayFromBottom : scrollerOverflow)"
+			<div v-if="!contextEditorOpen && (replayingProgress || (isAssistant ? scrollerAwayFromBottom : scrollerOverflow))"
 			     class="scroll-bottom-dock" :class="{'scroll-controls': !isAssistant}" role="group" aria-label="消息滚动">
 				<Transition name="scroll-jump">
-					<button v-if="scrollerAwayFromBottom" type="button" class="scroll-bottom-button" aria-label="回到最新消息" title="回到最新消息" @click.stop="returnToLatestFromSearch"><ArrowDown aria-hidden="true"/></button>
+					<button v-if="replayingProgress || scrollerAwayFromBottom" type="button" class="scroll-bottom-button" aria-label="回到最新消息" title="回到最新消息" @click.stop="replayingProgress ? skipPlayback() : returnToLatestFromSearch()"><ArrowDown aria-hidden="true"/></button>
 				</Transition>
 				<el-tooltip v-if="!isAssistant" :content="scrollLockLabel" placement="top" :show-after="260" :enterable="false">
 					<button type="button" class="scroll-lock-toggle" :class="{locked: autoScrollLocked}"
@@ -5344,12 +5508,14 @@ onBeforeUnmount(() => {
 			<ContextEditor v-if="!isLocalConversation && !isAssistant" :entry-target="contextEntryTarget" ref="contextEditor" :conversation-uuid="activeConversationUuid" :busy="running" @open-change="contextEditorOpen = $event" @saved="onContextEditorSaved"/>
 			<aside class="console-navigation" v-show="!contextEditorOpen" :inert="contextEditorOpen" v-if="!isAssistant" aria-label="会话工具与导航">
 				<AppDock ref="appDock"/>
-			<TurnMinimap
-				:turns="turns"
-				:active-turn-index="activeTurnIndex"
-				:running="running"
-				@scroll-to-turn="scrollToTurnIndex"
-			/>
+				<TurnMinimap v-if="!chatState?.conversation?.assistant" :key="activeConversationUuid"
+					:turns="navigation.rows.value"
+					:active-turn-index="navigation.current.value"
+					:partial="navigation.partial.value"
+					:loading="navigation.loading.value"
+					:running="running"
+					@scroll-to-turn="navigateToTurn"
+				/>
 			</aside>
 			
 			<ConsoleComposer
@@ -5418,6 +5584,8 @@ onBeforeUnmount(() => {
 				:cache-percent-text="cachePct(totalTokenParts.cache, totalTokenParts.input)"
 				:duration-text="totalDurationDisplay"
 				:cost-text="totalCostDisplay"
+				:duration-ms="totalDurationMs"
+				:cost-usd="totalCostUsd"
 				@attachment-change="$event.forEach(addAttachment)"
 				@remove-attachment="removeAttachment"
 				@clear-draft="clearDraftAndAttachments"
@@ -5456,6 +5624,7 @@ onBeforeUnmount(() => {
 				<ConversationOverview v-show="overviewShown" v-model:folded="overviewFolded"
 				                      :conversation-uuid="activeConversationUuid" :turns="turns" :running="running" :visible="overviewShown" :floating="overviewFloating"
 				                      @close="closeOverview" @manage-memory="taskMemoryDrawer?.open()" @edit-memory="taskMemoryDrawer?.overviewEdit($event)"
+				                      @delete-memory="taskMemoryDrawer?.overviewDelete($event)"
 				                      @manage-notes="dismissOverview(); userNotes.openPanel({pin: true})" @manage-files="resources?.open()"
 				                      @locate-note="dismissOverview(); locateFromNotes($event)" @locate-file="dismissOverview(); locateFromResources($event)"
 				                      @locate-task="dismissOverview(); locateFromWorkItems($event)" @opening="dismissOverview"
@@ -5818,6 +5987,7 @@ html.obd .console-page:not(.is-assistant-console) .console-scroll {
 @media (max-width: 760px) {
 	.console-page { --console-header-height: calc(52px + env(safe-area-inset-top, 0px)); --console-content-gutter: 1rem; }
 	.conversation-timeline-shell { padding: 12px 0 32px; }
+	.conversation-timeline-shell.is-catching-up { padding-bottom: calc(var(--console-float-control-size) + 12px); }
 	.is-assistant-console .conversation-timeline-shell { padding-bottom: 24px; }
 	/* Selection adds scroll clearance; a scrollbar must not rewrap the text. */
 	.console-scroll { scrollbar-gutter: stable; }

@@ -178,6 +178,17 @@ test("single Agent summary uses its task title for running and completed states"
   assert.equal(completed.bindings.summarySubtitle.value, "· 分析会话首屏加载链路 · 本轮已结束");
 });
 
+test("a queued launch stays live but is not labeled running until it gets a slot", (t) => {
+  const task = {taskUuid: "task-queued", title: "校对", status: "queued", currentStatus: "排队中，本会话已占用 5/5 个名额，空出后自动执行"};
+  const card = createCard(task, {previewOnly: true, processRow: true});
+  t.after(card.stop);
+  assert.equal(card.bindings.isActiveLiveAgent.value, true);
+  assert.equal(card.bindings.launchStatus.value.label, "排队中");
+  assert.equal(card.bindings.panelTitle.value, "Agent 排队中");
+  card.props.event = taskEvent({...task, status: "running", currentStatus: "准备中"});
+  assert.equal(card.bindings.launchStatus.value.label, "运行中");
+});
+
 test("a started Agent in the work timeline shows its own title and status", (t) => {
   installApi(async () => noPlanSnapshot());
   const cards = {

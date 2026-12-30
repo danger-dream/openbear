@@ -20,6 +20,7 @@ const features=createFeatureState(),chat=createSelectionBackend();
 features.values={'features.instances':true,'features.servers':true,'assistant.enabled':true};
 const demo={appId:'disk',title:'备份中心 · 工作区布局验证',view:'html',version:8,latest:8,starred:true,
   trusted:true,summary:'使用情况',snapshot:'disk8',html:'<h2>备份概况</h2><button>刷新</button>'};
+const budget={...demo,appId:'budget',title:'月费试算',snapshot:'budget8',html:'<h2>月费试算</h2>'};
 const uuid='00000000-0000-4000-8000-000000000001';
 const pageId='00000000-0000-4000-8000-000000000002';
 const artifact=`/api/conversations/${uuid}/artifacts/${pageId}`;
@@ -69,7 +70,13 @@ const server=http.createServer(async(req,res)=>{
     else if(name.startsWith('/api/skills'))result={json:{ok:true,items:[skill],item:skill}};
     else if(name.startsWith('/api/memory/render-logs'))result={json:{ok:true,items:[{id:1}],total:1,item:{id:1}}};
     else if(name==='/api/mcp/status')result={json:{ok:true,enabled:true,servers:[{key:'test',name:'test',enabled:true,status:'connected'}],tools:[]}};
-    else if(name==='/api/inner-apps')result={json:{ok:true,apps:[demo],doc:demo,pinned:[],versions:[demo]}};
+    else if(name==='/api/inner-apps'){
+      let raw='';for await(const chunk of req)raw+=chunk;
+      const input=JSON.parse(raw||'{}');
+      const doc=input.appId==='budget'?budget:input.version===7?{...demo,version:7,snapshot:'disk7'}:demo;
+      const selection={kind:'app_selection',id:doc.appId,itemId:'sel_'+'a'.repeat(32),version:doc.version,snapshot:doc.snapshot,indices:[],values:{},label:doc.title};
+      result={json:input.action==='selection'?{ok:true,...selection}:{ok:true,apps:[demo,budget],doc,pinned:[],versions:[demo],lastOpenedAt:Date.now(),stateRevision:0}};
+    }
     else if(name.startsWith('/api/settings')||name==='/api/rath/options')result=await featureApi(features,params);
     else if(name.startsWith('/api/servers'))result=await servers.handle(params);
     else result=chat.handle(params);
@@ -144,6 +151,10 @@ server.listen(0,'127.0.0.1',async()=>{
     await check(name.startsWith('settings?')?name.slice(17):name.split('?')[0]||'apps');
   };
   await until(()=>js(`!!document.querySelector('.console-header')`));await pause(300);await visit('chat?id=manual');
+  if(process.env.OBD_TEST_INNER){
+    await require('./inner-app-window.cjs')({win,js,until,pause,log,capture,visit});
+    return done();
+  }
   if(win.isFocused()){
     const tap=async selector=>{
       const xy=await until(()=>js(`(()=>{const e=document.querySelector('${selector}');if(!e)return;

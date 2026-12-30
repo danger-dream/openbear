@@ -134,7 +134,7 @@ class AgentContinuationTools:
         except AgentContinuityError as exc:
             if exc.code == "agent_continue_replayed":
                 existing = await self.dao.get_task(exc.task_uuid)
-                return _json({"ok": True, "replayed": True, "task": _task_public(existing, include_output=True),
+                return _json({"ok": True, "replayed": True, "task": _task_public(existing, include_output=True, manager=self.manager),
                               "taskUuid": exc.task_uuid, "status": existing.status})
             return _json(exc.public())
         except ValueError as exc:
@@ -278,7 +278,7 @@ class AgentContinuationTools:
 
             return _json({"ok": True, "agentSession": agent_session_public(session) if session else {},
                           "legacy": not independent, "tasks": [task_view(item) for item in tasks],
-                          "task": _task_public(current, include_output=True),
+                          "task": _task_public(current, include_output=True, manager=self.manager),
                           "contextAvailable": bool(checkpoint),
                           "contextState": str((checkpoint or {}).get("state", {}).get("stage") or "unavailable"),
                           "memoryScope": "agent_session" if independent else "agent_task",

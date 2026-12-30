@@ -126,6 +126,7 @@ def component_parser(component, kind):
         resume.add_argument("--local", action="store_true", help="Switch this resumed component run to local Docker execution")
     else:
         for action in (start, resume):
+            action.add_argument("--with-installers", action="store_true", help="Explicitly publish all eight installers, even for a compatible launcher")
             action.add_argument("--node-version", help="Pin this published stable node for new installers")
             action.add_argument("--mac-builder", help="Absolute path of the approved macOS builder adapter (new runtime only)")
             action.add_argument("--mac-public-key", help="Adapter's Ed25519 attestation public key file (base64)")

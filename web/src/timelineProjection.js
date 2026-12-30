@@ -474,6 +474,7 @@ function agentOperationTitle(op = {}) {
 
 // One entry per awaited task; a tool-call row merged into its task row is not a second Agent.
 function waitingAgentItems(ops = []) {
+  let queued = 0;
   const seen = new Set();
   const items = [];
   for (const op of ops) {
@@ -481,9 +482,11 @@ function waitingAgentItems(ops = []) {
     const key = operationTaskUuid(op) || String(op?.opId || "");
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    items.push({key, title: agentOperationTitle(op)});
+    const waiting = (op.payload?.task?.status || op.status || op.payload?.status) === "queued";
+    if (waiting) queued++;
+    items.push({key, title: agentOperationTitle(op) + (waiting ? "（排队中）" : "")});
   }
-  return items;
+  return {items, queued};
 }
 
 // Reuse the previous list when nothing visible changed, so a run-state sync
@@ -519,10 +522,14 @@ export function deriveOperationRunState(operations = []) {
   const activeTurn = activeRootRun || activeTools.at(-1) || null;
   const activeAgent = activeAgents.at(-1) || null;
   const activeSupervisor = activeSupervision.at(-1) || null;
+  const {items, queued} = waitingAgentItems(activeAgents);
+  const waiting = String(activeSupervisor?.payload?.statusText || "");
+  const queueLabel = queued ? `${items.length - queued} 个运行中，${queued} 个排队中` : "";
+  const waitingLabel = queueLabel ? [queueLabel, waiting === "等待 Agent 事件" ? "" : waiting].filter(Boolean).join(" · ") : waiting;
   const startedAt = Number(activeTurn?.createdAtMs || activeAgent?.createdAtMs || activeSupervisor?.createdAtMs || 0) || 0;
   let statusLabel = "就绪";
   if (foregroundRunning) statusLabel = activeTools.length ? "工具执行中" : "运行中";
-  else if (backgroundRunning) statusLabel = String(activeSupervisor?.payload?.statusText || "") || (activeAgents.length > 1 ? "Agent 并行执行中" : "Agent 后台执行中");
+  else if (backgroundRunning) statusLabel = waitingLabel || (activeAgents.length > 1 ? "Agent 并行执行中" : "Agent 后台执行中");
   else if (waitingControl.some((op) => op.opType === "agent")) statusLabel = "Agent 等待裁决";
   return {
     rootTurnRunning,
@@ -534,8 +541,8 @@ export function deriveOperationRunState(operations = []) {
     statusLabel: modelOutput ? (outputStatus.payload.statusText || statusLabel) : statusLabel,
     modelOutput,
     // A root turn waiting on Agents or other conversations says what it waits for.
-    waitingLabel: rootTurnRunning && activeSupervisor ? String(activeSupervisor.payload?.statusText || "") : "",
-    waitingAgents: rootTurnRunning && activeSupervisor ? waitingAgentItems(activeAgents) : [],
+    waitingLabel: rootTurnRunning && activeSupervisor ? waitingLabel : "",
+    waitingAgents: rootTurnRunning && activeSupervisor ? items : [],
     activeTurnId: activeTurn?.turnId || activeTurn?.turnUuid || "",
     activeStartedAtMs: startedAt,
     activeOperationIds: active.map((op) => op.opId).filter(Boolean),

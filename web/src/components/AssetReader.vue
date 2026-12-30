@@ -54,11 +54,11 @@ function jump(node) { node.scrollIntoView({ block: 'start', behavior: 'smooth' }
     <div class="al-paper">
       <h2 class="al-title">{{ assetTitle(item) }}</h2>
       <div class="al-info al-line">
-        <span v-if="item.archived">已归档</span>
+        <span v-if="item.archived" class="al-archived"><Archive />已归档</span>
         <AssetMenu v-else :label="kind === 'mem' ? '使用方式' : '提示词索引'" :button-class="`al-status ${current}`" :disabled="busy" placement="bottom-start">
           <template #toggle><Pin v-if="current === 'always'" /><Pause v-else-if="current === 'off'" /><CircleDashed v-else />{{ statuses[current] }}<ChevronDown /></template>
           <template #default="{ close }">
-            <button v-for="[mode, icon, hint] in options" :key="mode" type="button" class="al-choice" :aria-pressed="mode === current" @click="close(); mode !== current && emit('change', mode)">
+            <button v-for="[mode, icon, hint] in options" :key="mode" type="button" class="al-choice" :class="{'al-off-option': mode === 'off'}" :aria-pressed="mode === current" @click="close(); mode !== current && emit('change', mode)">
               <component :is="icon" /><span class="al-grow">{{ statuses[mode] }}<small>{{ hint }}</small></span><Check v-if="mode === current" />
             </button>
           </template>

@@ -11,7 +11,7 @@ import ConversationSheet from '../views/consoleView/ConversationSheet.vue';
 
 const props = defineProps({
   conversationUuid: String, folderId: String, folderName: String,
-  running: Boolean, busy: Boolean, saveConversation: Function,
+  running: Boolean, busy: Boolean, saveConversation: Function, confirmFolderChange: Function,
 });
 const emit = defineEmits(['closed']);
 const fields = ref(null);
@@ -122,12 +122,27 @@ onBeforeUnmount(() => {
 });
 
 async function apply(override) {
-  if (props.running || props.busy || loading.value || saving.value || disconnected.value) return;
+  if (props.busy || loading.value || saving.value || disconnected.value) return;
+  if (props.running && (!folder.value || !data.value?.canConfirmRunningDevice)) return;
   const id = request;
   saving.value = true;
   saveError.value = '';
   try {
-    const result = folder.value ? await Api.setWorkDevice(scope.value, override) : await props.saveConversation(override);
+    let result;
+    if (!folder.value) result = await props.saveConversation(override);
+    else {
+      // The independent folder editor has no properties preview. Its first
+      // PUT rolls back and returns the exact impact if confirmation is needed.
+      const scopeAtSubmit = scope.value;
+      try { result = await Api.setWorkDevice(scopeAtSubmit, override); }
+      catch (error) {
+        const {code, impact} = error.response?.data || {};
+        if (code !== 'work_device_confirmation_required' || !impact?.deviceChangeVersion || !props.confirmFolderChange) throw error;
+        if (id !== request || !open.value || !await props.confirmFolderChange(impact)) return;
+        if (id !== request || !open.value || props.busy || disconnected.value) return;
+        result = await Api.setWorkDevice({...scopeAtSubmit, confirmedDeviceChange: impact.deviceChangeVersion}, override);
+      }
+    }
     if (result?.ok === false) throw new Error(result.error || '未能保存工作设备');
     if (id === request) open.value = false;
     if (folder.value) window.dispatchEvent(new CustomEvent('openbear:folder-device-changed'));

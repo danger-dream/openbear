@@ -24,7 +24,10 @@ test('only an explicit download lookup gets release assets; retry and show the a
   assert.equal(wrapper.findAll('.installer-links a').length, 0);
   await wrapper.get('button').trigger('click');
   await flushPromises();
-  assert.match(wrapper.text(), /安装包 v1\.0\.0，登录后可更新到 v1\.0\.2/);
+  assert.equal(wrapper.get('.release-version').text(), '公开版 v1.0.2');
+  assert.match(wrapper.text(), /安装包内置 v1\.0\.0/);
+  assert.match(wrapper.text(), /已安装.*检查更新/);
+  assert.doesNotMatch(wrapper.text(), /登录后可更新/);
   assert.deepEqual(wrapper.findAll('.installer-links a').map(a => a.attributes('href')), Object.values(files));
   assert.equal(wrapper.findAll('.installer-row').length, 4);
   assert.equal(calls, 2);

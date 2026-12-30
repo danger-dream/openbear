@@ -298,9 +298,135 @@ func obdExec(ctx context.Context, raw json.RawMessage) (ExecResult, error) {
 
 func obdKeySupported(code string) bool { return windesk.HasUserKey(code) }
 
+// ShellExecuteW receives the file separately. Its first parameter is a
+// literal argument too, not argv[0] as in windows.ComposeCommandLine.
+func obdShellParams(args []string) string {
+	escaped := make([]string, len(args))
+	for i, arg := range args {
+		escaped[i] = windows.EscapeArg(arg)
+	}
+	return strings.Join(escaped, " ")
+}
+
+// ShellExecuteW documents lpParameters for programs, not documents. Query
+// the user's effective association (including protocol handlers) rather than
+// silently dropping parameters or inventing a shell command. DDE and COM
+// activation have no general argv channel.
+func obdWindowsOpenCommand(association string, protocol bool) []string {
+	proc := windows.NewLazySystemDLL("shlwapi.dll").NewProc("AssocQueryStringW")
+	if proc.Find() != nil {
+		return nil
+	}
+	flags := uintptr(0)
+	if protocol {
+		flags = 0x1000 // ASSOCF_IS_PROTOCOL
+	}
+	name, err := windows.UTF16PtrFromString(association)
+	if err != nil {
+		return nil
+	}
+	verb := windows.StringToUTF16Ptr("open")
+	buffer := make([]uint16, 32768)
+	query := func(kind uintptr) string {
+		n := uint32(len(buffer))
+		hr, _, _ := proc.Call(flags, kind, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(&buffer[0])), uintptr(unsafe.Pointer(&n)))
+		if hr != 0 {
+			return ""
+		}
+		return windows.UTF16ToString(buffer)
+	}
+	const (
+		command         = 1
+		executable      = 2
+		ddeCommand      = 7
+		delegateExecute = 18
+	)
+	if query(ddeCommand) != "" || query(delegateExecute) != "" {
+		return nil
+	}
+	argv, err := windows.DecomposeCommandLine(query(command))
+	if err != nil {
+		return nil
+	}
+	if len(argv) > 0 && !filepath.IsAbs(argv[0]) {
+		if path := query(executable); strings.EqualFold(filepath.Base(path), argv[0]) {
+			argv[0] = path
+		}
+	}
+	return argv
+}
+
+func obdWindowsTarget(op obdOperation, lookup func(string, bool) []string) (string, []string, error) {
+	target, args := op.App, op.Args
+	if len(args) == 0 {
+		return target, args, nil
+	}
+	protocol := op.isURI()
+	assoc := strings.ToLower(filepath.Ext(target))
+	if protocol {
+		assoc, _, _ = strings.Cut(target, ":")
+	} else {
+		switch assoc {
+		case ".exe", ".com", ".lnk":
+			return target, args, nil
+		case ".cmd", ".bat":
+			// Let the registered script handler open the file. Its grammar is
+			// not CommandLineToArgvW: some values cannot be passed literally.
+			for _, arg := range args {
+				if strings.ContainsAny(arg, "\r\n\"%&|<>^!()") || (strings.HasSuffix(arg, `\`) && strings.ContainsAny(arg, " \t")) {
+					return "", nil, obdUnsupportedArgs
+				}
+			}
+			return target, args, nil
+		case "":
+			if !strings.ContainsAny(target, `\/`) {
+				return target, args, nil // App Paths
+			}
+			return "", nil, obdUnsupportedArgs
+		}
+	}
+	command := lookup(assoc, protocol)
+	if len(command) < 2 || !filepath.IsAbs(command[0]) || !strings.EqualFold(filepath.Ext(command[0]), ".exe") {
+		return "", nil, obdUnsupportedArgs
+	}
+	switch strings.ToLower(filepath.Base(command[0])) {
+	case "cmd.exe", "powershell.exe", "pwsh.exe", "rundll32.exe", "explorer.exe":
+		return "", nil, obdUnsupportedArgs
+	}
+	// Substitute whole argv fields only. Keep the handler's fixed arguments
+	// in their registered positions, then pass any remaining application args.
+	var argv []string
+	inserted, extra := false, false
+	for _, part := range command[1:] {
+		switch part {
+		case "%1", "%l", "%L":
+			argv = append(argv, target)
+			inserted = true
+		case "%*":
+			if extra {
+				return "", nil, obdUnsupportedArgs
+			}
+			argv = append(argv, args...)
+			extra = true
+		default:
+			if strings.Contains(part, "%") || part == "--single-argument" {
+				return "", nil, obdUnsupportedArgs
+			}
+			argv = append(argv, part)
+		}
+	}
+	if !inserted {
+		return "", nil, obdUnsupportedArgs
+	}
+	if !extra {
+		argv = append(argv, args...)
+	}
+	return command[0], argv, nil
+}
+
 func obdLaunchWindows(op obdOperation) error {
 	target := op.App
-	isURI := strings.Contains(target, "://") || strings.HasPrefix(strings.ToLower(target), "ms-") || strings.HasPrefix(strings.ToLower(target), "shell:")
+	isURI := op.isURI()
 	if !isURI {
 		if info, err := os.Stat(target); err == nil && !info.IsDir() {
 			ext := strings.ToLower(filepath.Ext(target))
@@ -314,6 +440,9 @@ func obdLaunchWindows(op obdOperation) error {
 		} else if !strings.ContainsAny(target, `\/`) {
 			if resolved, err := exec.LookPath(target); err == nil {
 				ext := strings.ToLower(filepath.Ext(resolved))
+				if ext == ".bat" || ext == ".cmd" {
+					op.App = resolved
+				}
 				if ext == ".exe" || ext == ".com" {
 					cmd := exec.Command(resolved, op.Args...)
 					if err := cmd.Start(); err == nil {
@@ -323,6 +452,10 @@ func obdLaunchWindows(op obdOperation) error {
 				}
 			}
 		}
+	}
+	target, args, err := obdWindowsTarget(op, obdWindowsOpenCommand)
+	if err != nil {
+		return err
 	}
 	shell32 := windows.NewLazySystemDLL("shell32.dll")
 	shellExec := shell32.NewProc("ShellExecuteW")
@@ -335,8 +468,8 @@ func obdLaunchWindows(op obdOperation) error {
 		return errors.New("desktop_app_launch_failed")
 	}
 	var paramsPtr *uint16
-	if len(op.Args) > 0 {
-		paramsPtr, err = windows.UTF16PtrFromString(windows.ComposeCommandLine(op.Args))
+	if len(args) > 0 {
+		paramsPtr, err = windows.UTF16PtrFromString(obdShellParams(args))
 		if err != nil {
 			return errors.New("desktop_app_launch_failed")
 		}
@@ -348,7 +481,33 @@ func obdLaunchWindows(op obdOperation) error {
 	return nil
 }
 
+func (s *obdLoginSession) checkSAS() error {
+	if s.sessionID == 0 || s.sessionID != windows.WTSGetActiveConsoleSessionId() {
+		return obdNoSAS
+	}
+	return windesk.CheckServiceSAS()
+}
+
 func obdInteractDisplayInput(op obdOperation) (obdReply, error) {
+	// Never turn a service-only system action into a normal SendInput chord.
+	if op.isSAS() {
+		return obdReply{}, obdNoSAS
+	}
+	if op.CheckHeld && (op.Op == "key" || op.Op == "click") {
+		state := windows.NewLazySystemDLL("user32.dll").NewProc("GetAsyncKeyState")
+		err := obdWaitIdle(context.Background(), func() (bool, error) {
+			// Includes mouse buttons. Only the high (currently down) bit matters.
+			for vk := uintptr(1); vk < 255; vk++ {
+				if bits, _, _ := state.Call(vk); bits&0x8000 != 0 {
+					return false, nil
+				}
+			}
+			return true, nil
+		})
+		if err != nil {
+			return obdReply{}, err
+		}
+	}
 	switch op.Op {
 	case "screenshot":
 		data, w, h, err := windesk.UserStill()

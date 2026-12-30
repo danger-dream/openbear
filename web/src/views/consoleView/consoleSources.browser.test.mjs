@@ -48,7 +48,9 @@ async function open(t, browser, base, {width, settings = false}) {
 			const items = state.operations.length ? [{id: 'report', fileName: '行程报告.pdf', group: 'generated', canOpen: true}] : [];
 			return ok({view: 'files', items, total: items.length});
 		}
-		if (req.method() === 'DELETE' && path === `${mainPath}/turns/turn-files/suffix`) {
+		if (path === `${mainPath}/turns/turn-files/suffix`) {
+			if (req.method() === 'GET') return ok({turnCount: 1, version: 'fixture-1'});
+			assert.equal(url.searchParams.get('expectedVersion'), 'fixture-1');
 			state.operations = [];
 			return ok({deletedRootTurns: ['turn-files']});
 		}
@@ -118,27 +120,25 @@ test('console table ownership and committed turn deletion', {skip: !chromium, ti
 			assert.deepEqual(sends, []);
 		});
 	}
-	await t.test('restarting a turn drops cached history before the next explicit read', async t => {
+	await t.test('restarting a turn drops cached history and reloads the visible overview once', async t => {
 		const {page, historyReads} = await open(t, browser, fixture.base, {width: 1440});
 		const files = page.locator('.session-overview [data-section=files]');
-		const load = files.getByRole('button', {name: '加载历史文件'});
-		await load.click();
 		await files.getByText('行程报告.pdf').waitFor();
+		assert.equal(historyReads(), 1);
 		await page.locator('.message-user').hover();
 		await page.getByRole('button', {name: '从此处重来'}).click();
 		await page.getByRole('button', {name: '删除本轮及之后'}).click();
 		await page.locator('.reference-editor-content').getByText('看看这两个文件').waitFor();
+		await files.getByText('暂无会话产物').waitFor();
 		assert.deepEqual(await files.locator('.product .ov-label').allTextContents(), []);
 		assert.equal(await files.locator('.ov-fold small').innerText(), '0');
-		assert.equal(historyReads(), 1);
-		await load.click();
-		await files.getByText('暂无会话产物').waitFor();
 		assert.equal(historyReads(), 2);
 	});
 	await t.test('a reset outside the loaded turns retires even a non-cancellable history response', async t => {
 		const {page, reset} = await open(t, browser, fixture.base, {width: 1440});
 		const files = page.locator('.session-overview [data-section=files]');
-		const load = files.getByRole('button', {name: '加载历史文件'});
+		const load = files.getByRole('button', {name: '刷新会话产物'});
+		await files.getByText('行程报告.pdf').waitFor();
 		await page.getByText('主会话样本', {exact: true}).waitFor();
 		await page.evaluate(async () => {
 			const {Api} = await import('/src/api.js');
@@ -154,7 +154,6 @@ test('console table ownership and committed turn deletion', {skip: !chromium, ti
 		reset();
 		await refresh;
 		assert.ok(await page.evaluate(() => window.pendingFiles.signal.aborted));
-		await load.click();
 		await files.locator('.product').waitFor();
 		await page.evaluate(() => window.pendingFiles.resolve({ok: true, view: 'files', total: 10,
 			items: [{id: 'stale', fileName: '迟到的结果.pdf', group: 'generated'}]}));

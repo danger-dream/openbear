@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.runtime.lifecycle import cancel_execution
 
@@ -28,48 +28,62 @@ class ScheduledExecution:
     occupies_chat: bool
 
 
-class ExecutionLease:
-    """A shared-scheduler Agent slot, releasable during approval/wait states."""
+@dataclass
+class _ConversationSlots:
+    changed: asyncio.Condition = field(default_factory=asyncio.Condition)
+    leases: int = 0
+    in_use: int = 0
 
-    def __init__(self, scheduler: ExecutionScheduler, key: ExecutionKey) -> None:
-        self.scheduler, self.key = scheduler, key
+
+class ExecutionLease:
+    """An Agent keeps its conversation scope across Plan release/reacquire."""
+
+    def __init__(self, scheduler: ExecutionScheduler, key: ExecutionKey, slots: _ConversationSlots) -> None:
+        self.scheduler, self.key, self.slots = scheduler, key, slots
         self.held = False
         self.closed = False
+        self.waiting_since: float | None = None
+        self.wait_notified = False
 
     async def acquire(self) -> bool:
-        scheduler = self.scheduler
-        async with scheduler._slot_condition:
+        async with self.slots.changed:
             if self.closed:
                 raise RuntimeError("execution lease is closed")
             if self.held:
                 return False
-            await scheduler._slot_condition.wait_for(
-                lambda: self.closed or scheduler._slots_in_use < scheduler.max_concurrent_agents
-            )
+            if self.slots.in_use >= self.scheduler.max_concurrent_agents:
+                self.waiting_since = asyncio.get_running_loop().time()
+                self.wait_notified = False
+                try:
+                    await self.slots.changed.wait_for(
+                        lambda: self.closed or self.slots.in_use < self.scheduler.max_concurrent_agents
+                    )
+                finally:
+                    self.waiting_since = None
             if self.closed:
                 raise RuntimeError("execution lease is closed")
             if self.held:
                 return False
-            scheduler._slots_in_use += 1
+            self.slots.in_use += 1
             self.held = True
             return True
 
     async def release(self) -> bool:
-        async with self.scheduler._slot_condition:
+        async with self.slots.changed:
             if not self.held:
                 return False
             self.held = False
-            self.scheduler._slots_in_use -= 1
-            self.scheduler._slot_condition.notify_all()
+            self.slots.in_use -= 1
+            self.slots.changed.notify_all()
             return True
 
     async def close(self) -> None:
-        async with self.scheduler._slot_condition:
+        async with self.slots.changed:
             self.closed = True
             if self.held:
                 self.held = False
-                self.scheduler._slots_in_use -= 1
-            self.scheduler._slot_condition.notify_all()
+                self.slots.in_use -= 1
+            self.slots.changed.notify_all()
 
 
 class ExecutionScheduler:
@@ -78,8 +92,7 @@ class ExecutionScheduler:
         self._retry_cancel: set[ExecutionKey] = set()
         self._retry_actions: dict[ExecutionKey, tuple[str, str]] = {}
         self.max_concurrent_agents = max(1, int(max_concurrent_agents or 1))
-        self._slot_condition = asyncio.Condition()
-        self._slots_in_use = 0
+        self._conversations: dict[str, _ConversationSlots] = {}
         self._leases: dict[ExecutionKey, ExecutionLease] = {}
 
     @staticmethod
@@ -189,8 +202,9 @@ class ExecutionScheduler:
         self.max_concurrent_agents = limit
 
         async def wake() -> None:
-            async with self._slot_condition:
-                self._slot_condition.notify_all()
+            for slots in list(self._conversations.values()):
+                async with slots.changed:
+                    slots.changed.notify_all()
         try:
             asyncio.get_running_loop().create_task(wake())
         except RuntimeError:
@@ -198,16 +212,18 @@ class ExecutionScheduler:
 
     @property
     def slots_in_use(self) -> int:
-        return self._slots_in_use
+        return sum(slots.in_use for slots in self._conversations.values())
 
     def lease(self, key: ExecutionKey) -> ExecutionLease | None:
         return self._leases.get(key)
 
     @asynccontextmanager
-    async def execution_slot(self, key: ExecutionKey) -> AsyncIterator[ExecutionLease]:
+    async def execution_slot(self, key: ExecutionKey, *, conversation: str) -> AsyncIterator[ExecutionLease]:
         if key in self._leases:
             raise RuntimeError(f"execution already owns a lease: {key.identity}")
-        lease = ExecutionLease(self, key)
+        slots = self._conversations.setdefault(conversation, _ConversationSlots())
+        slots.leases += 1
+        lease = ExecutionLease(self, key, slots)
         self._leases[key] = lease
         try:
             await lease.acquire()
@@ -216,6 +232,9 @@ class ExecutionScheduler:
             if self._leases.get(key) is lease:
                 self._leases.pop(key, None)
             await lease.close()
+            slots.leases -= 1
+            if not slots.leases:
+                self._conversations.pop(conversation, None)
 
 
 class ControllerRuns:

@@ -31,6 +31,7 @@ function reset(message='') {
   submit.querySelector('span').textContent='通过 Telegram 登录';
   clearError();
   $('status').textContent=message;
+  if(message.includes('更新来源'))return $('source').focus();
   const field=message.includes('名称')?$('name'):$('origin');
   if(message)field.setAttribute('aria-invalid','true');
   field.focus();
@@ -45,7 +46,7 @@ async function login(method){
     // The main process validates the address, graphemes and uniqueness against all saved profiles.
     const result=await desktop.login(method,$('origin').value,{
       name:$('name').value.trim(),icon:form.elements.icon.value,autoConnect:$('autoConnect').checked,
-      keepAlive:$('keepAlive').checked,source:$('source').checked,
+      keepAlive:$('keepAlive').checked,source:method==='start'&&$('source').checked&&!$('source').disabled,
     });
     if(serial!==generation)return;
     if(result.error||result.login)return reset(result.error);
@@ -98,5 +99,6 @@ desktop.render(data=>{
   $('hint').textContent=first?'首台主控将提供客户端更新。':source?'可在「关于与更新」中更换更新来源。':
     !canChangeSource?'正在更新客户端，暂时不能更换来源。':'关闭后台在线后，切离主控可能暂停桌面通知。';
   reset(data.message);
+  desktop.ready();
   if(data.resume)login('resume');
 });

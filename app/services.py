@@ -329,38 +329,58 @@ class Services:
                           self.web_admin.interaction_telegram, self.web_admin.telegram_replies):
             if component is not None:
                 component.startup_ready = self.startup_ready
+        db_start = time.monotonic()
         await self.db.connect()
+        connected = last = time.monotonic()
+        stages_ms: dict[str, float] = {}
+
+        def checkpoint(stage: str) -> None:
+            nonlocal last
+            now = time.monotonic()
+            stages_ms[stage] = round((now - last) * 1000, 1)
+            last = now
+
         await self._decide_optional_features()
         await self.mcp_exposure_approvals.initialize(self.config)
         if self.managed_runtime:
             await self.managed_runtime.open()
+        checkpoint("配置初始化")
         from app.runtime.store import RuntimeStore
         await RuntimeStore(self.db).interrupt_open_runs()
+        checkpoint("Runtime恢复")
         if isinstance(self.mem, BuiltinMemoryClient):
             await self.mem._bootstrap()
+            checkpoint("内置记忆")
         await self._mark_interrupted_operations()
+        checkpoint("操作恢复")
         # Rath/controller coroutines are process-local even when Rath is disabled
         # in the new config.  Always close durable leftovers from the old process.
         interrupted = await self.agent_dao.mark_interrupted_running()
         if interrupted:
             log.warning("启动时标记未完成 Rath 任务为 interrupted", 数量=interrupted)
+        checkpoint("Agent任务恢复")
         reconciled = await self._mark_interrupted_web_agent_operations()
         if reconciled:
             log.warning("启动时同步终结未完成 Web Agent 操作", 数量=reconciled)
+        checkpoint("WebAgent恢复")
         reconciled_runtime = await self._mark_interrupted_web_runtime_operations()
         if reconciled_runtime:
             log.warning("启动时同步终结未完成 Web 运行操作", 数量=reconciled_runtime)
+        checkpoint("Web运行恢复")
         if self.config.agents.enabled:
             await ensure_builtin_workflows(self.agent_dao)
+            checkpoint("Agent工作流")
         if self.config.mcp.enabled:
             try:
                 await self.mcp.start(defer_optional=True, startup_ready=self.startup_ready)
             except Exception:
                 await self.mcp.close()
                 raise
+            checkpoint("MCP连接")
             self._rebuild_tools_and_context(include_mcp=True)
             registered_mcp_tools = len(self.mcp.available_tools())
             log.info("MCP 工具已注册", 数量=registered_mcp_tools)
+            checkpoint("MCP工具注册")
         if self.update:
             # Before what runs from them: the gateway binaries, a queued benchmark's package.
             self.update.restore_extras()
@@ -369,7 +389,9 @@ class Services:
         if self.servers is not None:
             await self.servers.start()
         await self.inner_apps.start()
+        checkpoint("实例主机及应用")
         await self.web_admin.start()
+        checkpoint("Web启动")
         await self.webhook_worker.start()
         await self.cron.start()
         await self.collab.start()
@@ -379,7 +401,10 @@ class Services:
             await self.managed_runtime.start()
         await self.models_dev_catalog.start()
         self.startup_ready.set()
+        checkpoint("后台服务")
         self._schedule_browser_validation()
+        log.info("服务启动耗时（毫秒）", 数据库连接=round((connected - db_start) * 1000, 1),
+                 连接后至就绪=round((last - connected) * 1000, 1), **stages_ms)
         log.info("服务已启动", 工具数=len(self.tools.names()), skills=len(self.skills),
                  主力模型=self.selection.current)
 
@@ -602,16 +627,23 @@ class Services:
         the durable Web operation can remain `running/active` forever, making the
         browser show a zombie Agent even though Rath already terminated it.
         """
+        # Gather IDs from the live and covering status indexes before touching
+        # payloads. IN deduplicates overlaps; keep the old rowid traversal order.
         cur = await self.db.conn.execute(
             """
             SELECT id, conversation_uuid, internal_chat_id, op_id, turn_uuid, status, lifecycle, payload_json
             FROM web_operations
-            WHERE op_type='agent'
-              AND (
-                lifecycle='active'
-                OR status IN ('queued','running','pausing','resuming','stopping')
-                OR status IN ('failed','cancelled','interrupted')
-              )
+            WHERE op_type='agent' AND id IN (
+                SELECT id FROM web_operations INDEXED BY idx_web_operations_active_conversation
+                WHERE op_type!='notice' AND lifecycle IN ('active','paused','waiting_control')
+                  AND lifecycle='active'
+                UNION ALL
+                SELECT id FROM web_operations INDEXED BY idx_web_operations_internal_status
+                -- Reject common completed history before the longer membership test.
+                WHERE status!='completed'
+                  AND status IN ('queued','running','pausing','resuming','stopping','failed','cancelled','interrupted')
+            )
+            ORDER BY id
             """
         )
         rows = await cur.fetchall()
@@ -641,18 +673,13 @@ class Services:
             status = self._terminal_agent_status([str(task.get("status") or "") for task in task_rows.values()])
             if not status:
                 continue
-            next_payload = self._apply_terminal_task_to_agent_payload(payload, task_rows, status)
-            next_payload_json = json.dumps(next_payload, ensure_ascii=False, separators=(",", ":"), default=str)
-            row_status = str(row["status"] or "")
-            row_lifecycle = str(row["lifecycle"] or "")
-            row_is_terminal = row_lifecycle == "terminal" and row_status in {
+            # A terminal card never needs a payload rewrite, but its task usage
+            # may still be missing from the turn's historical stats below.
+            row_is_terminal = row["lifecycle"] == "terminal" and row["status"] in {
                 "completed", "failed", "cancelled", "interrupted", "partial",
             }
-            if not row_is_terminal and (
-                row_status != status
-                or row_lifecycle != "terminal"
-                or next_payload_json != str(row["payload_json"] or "")
-            ):
+            if not row_is_terminal:
+                next_payload = self._apply_terminal_task_to_agent_payload(payload, task_rows, status)
                 await self.web_admin._publish_operation(
                     str(row["conversation_uuid"] or ""),
                     internal_chat_id=int(row["internal_chat_id"] or 0),
@@ -688,9 +715,9 @@ class Services:
         """
         cur = await self.db.conn.execute(
             """
-            SELECT * FROM web_operations
-            WHERE op_type IN ('run','status','tool','user_interaction','agent_control','assistant_message','reasoning','agent_supervision','context_compaction')
-              AND COALESCE(lifecycle,'') IN ('active','paused','waiting_control')
+            SELECT * FROM web_operations INDEXED BY idx_web_operations_active_conversation
+            WHERE op_type!='notice' AND lifecycle IN ('active','paused','waiting_control')
+              AND op_type IN ('run','status','tool','user_interaction','agent_control','assistant_message','reasoning','agent_supervision','context_compaction')
             ORDER BY conversation_uuid, display_seq, id
             """
         )

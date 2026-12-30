@@ -277,8 +277,8 @@ function downloadsWindow({windowFor,settings,prefs,dark,main,changed,moved,parti
       if(windowURL)show();
       return;
     }
-    const {area}=popupRegion(screen,main());
-    const options=windowOptions('downloads',area);
+    const {display}=popupRegion(screen,main());
+    const options=windowOptions('downloads',display.workArea);
     const page=surface.file('downloads.html'),url=pathToFileURL(page).href;
     const bindLayout=auxiliaryLayout('downloads',options,screen,prefs,'',main);
     const win=window=windowFor(options,'downloads-preload.cjs',{partition:'obd-downloads'},true);

@@ -66,10 +66,13 @@ function application(win, app) {
     window: {
       create, openPreferences:method(app, 'openSettings'), openMenu:method(app, 'openMenu'),
       setAppearance:method(app, 'setAppearance'),
+      onInnerEvent:relay(method(app, 'onInnerEvent')), onInnerTarget:relay(method(app, 'onInnerTarget'), true),
+      postInnerEvent:method(app, 'postInnerEvent'),
     },
+    sites: {open:method(app, 'openSite'), forget:method(app, 'forgetSite'), icon:method(app, 'siteIcon')},
     panel: {
       open:has(app, 'openUnifiedSettings') && (({section, setting} = {}) => app.openUnifiedSettings(section, setting)),
-      publish:method(app, 'settingsStatus'),
+      publish:method(app, 'settingsStatus'), syncPreferences:method(app, 'syncPreferences'),
       onMessage:message && (callback => message((name, value) => callback({name, value}))),
     },
     notifications: {

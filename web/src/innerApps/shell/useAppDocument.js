@@ -12,7 +12,7 @@ export function useAppDocument(app, remove) {
   const loading = ref(false), error = ref('');
   const stages = computed(() => [current.value, pending.value].filter(Boolean));
   const doc = computed(() => current.value?.doc || pending.value?.doc);
-  let sequence = 0, timeout, timer, queued;
+  let sequence = 0, timeout, timer, queued, refreshing = false;
   const {appId} = app;
   // A draft exists only between an edit and its acknowledgement. It belongs to
   // the workspace (survives a pane close), never to another app/version or disk.
@@ -39,6 +39,7 @@ export function useAppDocument(app, remove) {
         if (!result.ok || !Number.isSafeInteger(result.stateRevision)) throw Error();
         draft.revision = stage.revision = result.stateRevision;
         if (draft.value === value && drafts.get(version) === draft) drafts.delete(version);
+        app.onSaved?.(version, result.stateRevision);
         ack(true);
       } catch (e) {
         draft.conflict = e.code === 'state_conflict' || e.code === 'version_conflict';
@@ -49,6 +50,14 @@ export function useAppDocument(app, remove) {
   }
   function state(stage, value, ack = () => {}, issue = '') {
     if (!writable(stage)) return ack(false);
+    // An edit can land after a peer's notification, during either the read
+    // or the offscreen mount. Keep this exact stage and its original CAS base.
+    if (refreshing) {
+      refreshing = false;
+      sequence++;
+      clearTimeout(timeout);
+      pending.value = null;
+    }
     let text;
     try { text = value && typeof value === 'object' && JSON.stringify(value); } catch { /* not JSON */ }
     if (!text || text.length > STATE_LIMIT) {
@@ -77,6 +86,7 @@ export function useAppDocument(app, remove) {
   function ready(stage) {
     if (pending.value !== stage || stage.id !== sequence) return;
     clearTimeout(timeout);
+    refreshing = false;
     current.value = stage;
     if (!stage.readonly) app.loadedVersion = stage.doc.version;
     pending.value = null;
@@ -97,11 +107,25 @@ export function useAppDocument(app, remove) {
       loading.value = false;
       sequence++;
     }
+    refreshing = false;
     error.value = message || '页面未能完成加载。';
+  }
+  async function savedElsewhere({version, stateRevision}) {
+    // A later commit can be announced before our own response arrives.
+    if (app.saving) await app.saving;
+    const stage = current.value;
+    if (app.savedElsewhere !== savedElsewhere || app.deleted || drafts.size || stage?.warning ||
+        (version && app.target.version && version !== app.target.version)) return;
+    if (!loading.value && stage && (stage.readonly ||
+        (version === stage.doc.version && stage.revision >= stateRevision))) return;
+    // A launch can read the old revision while the opener's save is pending.
+    // Supersede that read too, retaining the requested version and snapshot.
+    return load({...app.target, check:true, background:!!stage && !loading.value});
   }
   async function load(target = app.target) {
     const id = ++sequence;
-    loading.value = true;
+    refreshing = !!target.background;
+    loading.value = !refreshing;
     attempted.value = null;
     pending.value = null;
     error.value = app.notice = '';
@@ -131,6 +155,7 @@ export function useAppDocument(app, remove) {
       }
       if (target.check && current.value?.doc.version === doc.version && current.value.readonly === readonly &&
           (draft || current.value.revision === revision)) {
+        refreshing = false;
         loading.value = false;
         clearTimeout(timeout);
         return;
@@ -153,8 +178,10 @@ export function useAppDocument(app, remove) {
       fail(null, e.message);
     }
   }
+  app.flush = save;
+  app.savedElsewhere = savedElsewhere;
   watch(() => app.target, load, {immediate: true});
-  onBeforeUnmount(() => { sequence++; clearTimeout(timeout); save(); });
+  onBeforeUnmount(() => { sequence++; clearTimeout(timeout); save(); delete app.flush; delete app.savedElsewhere; });
   return {current, stages, doc, attempted, loading, error, state, select, ready, fail, writable,
     retry: () => load({...app.target, check: false}), discard: () => load({discard: true})};
 }

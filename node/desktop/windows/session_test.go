@@ -53,6 +53,9 @@ func TestSession(t *testing.T) {
 		mode: func(bool) {},
 		clipboard: func(_ context.Context, m message) (string, error) {
 			clipOps <- m.Type
+			if m.ClipID == 24 {
+				return "", io.ErrUnexpectedEOF
+			}
 			if m.Type == "clipSet" {
 				clip = *m.Text
 			}
@@ -98,7 +101,7 @@ func TestSession(t *testing.T) {
 		return o
 	}
 	const key = `{"t":"key","code":"KeyA","down":true}`
-	const get = `{"t":"clipGet"}`
+	const get = `{"t":"clipGet","clipId":23}`
 	const set = `{"t":"clipSet","text":"汉字"}`
 	const view = `{"t":"config","monitor":0,"fps":30,"kbps":4500,"height":1080,"audio":false,"control":false}`
 	const allow = `{"t":"config","monitor":0,"fps":30,"kbps":4500,"height":1080,"audio":false,"control":true}`
@@ -152,8 +155,16 @@ func TestSession(t *testing.T) {
 	}
 	send(set)
 	send(get)
-	if status("clip")["text"] != "汉字" || recv(t, clipOps) != "clipSet" || recv(t, clipOps) != "clipGet" {
+	if got := status("clip"); got["clipId"] != float64(23) || got["text"] != "汉字" || recv(t, clipOps) != "clipSet" || recv(t, clipOps) != "clipGet" {
 		t.Fatal("explicit clipboard")
+	}
+	send(`{"t":"clipGet","clipId":24}`)
+	if got := status("clip"); got["clipId"] != float64(24) || got["message"] != io.ErrUnexpectedEOF.Error() || recv(t, clipOps) != "clipGet" {
+		t.Fatal("unmatched error", got)
+	}
+	send(`{"t":"clipGet"}`)
+	if got := status("clip"); got["text"] != "汉字" || recv(t, clipOps) != "clipGet" {
+		t.Fatal("legacy get", got)
 	}
 	send(key)
 	send(`{"t":"release"}`)

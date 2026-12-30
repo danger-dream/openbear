@@ -75,6 +75,8 @@ class DB:
         await self._add_column_if_missing("web_push_deliveries", "last_error", "last_error TEXT NOT NULL DEFAULT ''")
         await self._add_column_if_missing("web_tg_notification_runs", "direct_reply", "direct_reply INTEGER NOT NULL DEFAULT 0")
         await self._conn.executescript(Path(__file__).with_name("notifications.sql").read_text(encoding="utf-8"))
+        await self._add_column_if_missing("notification_rules", "inherit_tg", "inherit_tg INTEGER NOT NULL DEFAULT 0")
+        await self._add_column_if_missing("notification_deliveries", "explicit_target", "explicit_target INTEGER NOT NULL DEFAULT 0")
         await self._conn.executescript(reference_schema())
         await self._remove_structural_memory_categories()
         # executescript() commits first, so the removal shares the final startup transaction.

@@ -36,6 +36,9 @@ async function moveRailIcon(page, phone, from, to, cancel = false) {
     await page.mouse.up();
   }
   await page.locator('.rail-dragging').waitFor({state:'detached'});
+  // The ghost disappears before Sortable finishes moving the other tiles back.
+  if (cancel) await page.waitForFunction(() => [...document.querySelectorAll('.sidebar-desktop-nav [data-page]')]
+    .every(tile => !tile.style.transform && !tile.animated));
 }
 
 async function drag(page, phone) {
@@ -57,12 +60,12 @@ async function drag(page, phone) {
   }
 }
 
-test('sidebar opens a real workspace in place; stars, touch reorder and owner actions', {skip:!chromium,timeout:150000}, async t => {
+test('sidebar opens apps from their summaries and locates chats from menus; stars and touch reorder', {skip:!chromium,timeout:150000}, async t => {
   const fixture = await startBrowserTestServer(t,{name:'app-sidebar',entries:['/src/main.js','/src/App.vue'],plugins:[]});
   let browser;
   t.after(async()=>{try {await browser?.close();} finally {await fixture.close();}});
   browser = await chromium.launch({executablePath:process.env.OPENBEAR_CHROME || '/usr/bin/google-chrome',args:['--no-sandbox']});
-  for (const width of [1440,320]) await t.test(`${width}px`, async t => {
+  for (const width of [1440,390,320]) await t.test(`${width}px`, async t => {
     const phone = width < 761, backend = createSelectionBackend(), calls = [], errors = [];
     const docs = ['磁盘空间分布','团队预算试算','线路延迟','各平台问题清单','项目与部门本季度及年度运营成本结构对比表'].map((title,i) => ({title,
       appId:'app_'+i, version:1, latest:1, snapshot:'s_'+i, summary:i===2?'东京和新加坡':'摘要', starred:i<2, favoriteOrder:i,
@@ -71,7 +74,10 @@ test('sidebar opens a real workspace in place; stars, touch reorder and owner ac
     docs[0].originConversation = origin;
     docs[1].originConversation = {conversationUuid:'manual', title:'控制 Discord 网页版'};
     docs[3].originConversation = {conversationUuid:'manual', title:'控制 Discord 网页版'};
+    docs[0].summary = '查看磁盘使用趋势和大目录，按日期对比存储用量';
+    docs[1].summary = '对比不同方案的每月支出';
     docs[2].summary = '东京和新加坡七日往返延迟';
+    docs[3].summary = '按平台查看待解决的问题';
     docs[4].summary = '按项目核对实际支出和预算';
     const created = [];
     let removed = false;
@@ -84,7 +90,7 @@ test('sidebar opens a real workspace in place; stars, touch reorder and owner ac
       localStorage.setItem('openbear.theme.v1',dark?'dark':'light');
       localStorage.setItem('openbear.sidebar.pinned',JSON.stringify(['memory','docs','innerApps']));
       window.addEventListener('openbear:apps-center', e=>window.centerRequest=e.detail);
-    },phone);
+    },width===320);
     await page.route('**/api/**', async route => {
       const req = route.request(), url = new URL(req.url()), path = url.pathname, body = req.postDataJSON();
       let {json} = backend.handle({path,body,query:Object.fromEntries(url.searchParams)});
@@ -151,12 +157,19 @@ test('sidebar opens a real workspace in place; stars, touch reorder and owner ac
     assert.ok(await sidebar.locator('.app-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     assert.ok(calls.some(c=>c.action==='list' && c.includeOrigins===true));
     assert.equal(await sidebar.locator('.more').count(), phone?docs.length:0);
-    assert.equal(await sidebar.locator('.app-origin').count(),3);
+    assert.deepEqual(await sidebar.locator('.open-app small').allTextContents(),[0,1,2,4,3].map(i=>docs[i].summary));
+    assert.equal(await sidebar.getByText(`来自 ${origin.title}`,{exact:true}).count(),0);
+    const menuItem = name => page.getByRole(phone?'button':'menuitem',{name,exact:true});
+    async function menuFor(title) {
+      if (phone) await button(`${title}：更多操作`).tap();
+      else await sidebar.getByText(title,{exact:true}).click({button:'right'});
+      await menuItem('打开').waitFor();
+    }
     assert.ok(await sidebar.locator('.app-row').first().evaluate((row,phone)=>{
       const star = row.querySelector('.star').getBoundingClientRect();
       const title = row.querySelector('.open-app').getBoundingClientRect();
-      const origin = row.querySelector('.app-origin').getBoundingClientRect();
-      return (phone || star.right >= row.getBoundingClientRect().right-1) && title.bottom <= origin.top && origin.right <= star.left;
+      const summary = row.querySelector('.open-app small').getBoundingClientRect();
+      return (phone || star.right >= row.getBoundingClientRect().right-1) && title.bottom >= summary.bottom && summary.right <= star.left;
     }, phone));
     if(shots) await page.screenshot({path:`${shots}/${width}-sidebar.png`});
     if (!phone) {
@@ -183,25 +196,37 @@ test('sidebar opens a real workspace in place; stars, touch reorder and owner ac
     assert.equal((await labels()).length,5);
     await button('取消收藏 线路延迟').click();
     const search = sidebar.getByRole('textbox');
+    await search.fill('原始测试会话');
+    assert.deepEqual(await labels(),[docs[0].title]);
     await search.fill('东京');
     assert.deepEqual(await labels(),['线路延迟']);
     await search.fill('');
     assert.deepEqual(opened(),[]);
     const editor = page.locator('.reference-editor-content').first();
     if (!phone) await editor.fill('保留这条草稿');
-    await sidebar.getByText('各平台问题清单',{exact:true}).click();
+    await sidebar.getByText(docs[3].summary,{exact:true}).click();
     await page.locator('.ia-pane .part[data-key]').first().waitFor();
     if (phone) await page.locator('.ia-pane .ia-close').click();
-    else await sidebar.locator('.app-row').filter({hasText:'各平台问题清单'}).locator('.app-origin').click();
+    else {
+      await menuFor(docs[3].title);
+      await menuItem('跳转到原会话').click();
+    }
     await page.locator('.ia-pane').waitFor({state:'hidden'});
     assert.equal(page.url(),route);
     if (!phone) assert.match(await editor.innerText(),/保留这条草稿/);
     await show();
     await sidebar.locator('section[aria-label="最近使用"] .open-app').first().getByText('各平台问题清单').waitFor();
     assert.deepEqual(opened(),['app_3']);
-    if(phone) await button('线路延迟：更多操作').tap();
-    else await sidebar.getByText('线路延迟').click({button:'right'});
-    const menuItem = name => page.getByRole(phone?'button':'menuitem',{name,exact:true});
+    await menuFor(docs[3].title);
+    if (shots) await page.screenshot({path:`${shots}/${width}-app-menu.png`});
+    await menuItem('打开').click();
+    await page.locator('.ia-pane .part[data-key]').first().waitFor();
+    await page.locator('.ia-pane .ia-close').click();
+    await show();
+    assert.equal(page.url(),route);
+    assert.deepEqual(opened(),['app_3','app_3']);
+    await menuFor(docs[2].title);
+    assert.equal(await menuItem('跳转到原会话').count(),0);
     await menuItem('重命名').click();
     await page.getByLabel('内应用名称').fill('线路测速');
     if(shots) await page.screenshot({path:`${shots}/${width}-rename.png`});
@@ -211,6 +236,7 @@ test('sidebar opens a real workspace in place; stars, touch reorder and owner ac
       const trigger = sidebar.getByRole('button',{name:'线路测速',exact:true});
       await trigger.press('Shift+F10');
       await menuItem('删除').waitFor();
+      assert.equal(await menuItem('打开').evaluate(el=>el===document.activeElement),true);
       const bounds = await trigger.evaluate(el=>el.closest('.app-row').getBoundingClientRect().toJSON());
       const menu = await page.getByRole('menu',{name:'线路测速菜单'}).boundingBox();
       assert.ok(Math.abs(menu.x-(bounds.x+bounds.width-8))<=1);
@@ -223,9 +249,9 @@ test('sidebar opens a real workspace in place; stars, touch reorder and owner ac
     assert.equal(await page.getByLabel('搜索目录或会话').inputValue(),'Discord');
     assert.equal(await page.evaluate(()=>localStorage.getItem('openbear:conversation-sidebar-view')),'folders');
     await page.getByRole('tab',{name:'内应用'}).click();
-    const back = sidebar.getByText(`来自 ${origin.title}`,{exact:true});
-    if (phone) await back.tap();
-    else await back.click();
+    await menuFor(docs[0].title);
+    const back = menuItem('跳转到原会话');
+    await back.click();
     await page.waitForURL(fixture.base+'/chat?id=original');
     await page.getByText('这条消息只在创建应用的原会话中出现',{exact:true}).first().waitFor();
     await page.locator('.console-page .animated-title-visible').filter({hasText:origin.title}).first().waitFor();
@@ -235,9 +261,13 @@ test('sidebar opens a real workspace in place; stars, touch reorder and owner ac
     await page.waitForURL(route);
     await show();
     removed = true;
+    await menuFor(docs[0].title);
     await back.click();
     await sidebar.getByRole('alert').waitFor();
+    await menuFor(docs[0].title);
     assert.equal(await back.count(),0);
+    await page.keyboard.press('Escape');
+    await menuItem('打开').waitFor({state:'hidden'});
     assert.equal(page.url(),route);
     assert.deepEqual(created,[]);
     if (phone) await button('团队预算试算：更多操作').tap();
@@ -245,7 +275,7 @@ test('sidebar opens a real workspace in place; stars, touch reorder and owner ac
     await menuItem('分享').click();
     await page.locator('.ia-center').waitFor();
     assert.deepEqual(await page.evaluate(()=>window.centerRequest), {appId:'app_1',section:'share'});
-    assert.deepEqual(opened(),['app_3']);
+    assert.deepEqual(opened(),['app_3','app_3']);
     assert.deepEqual(errors,[]);
   });
 });

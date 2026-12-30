@@ -16,7 +16,9 @@ const ready = computed(() => clients.value.filter(c => c.canPrepare && c.ticket)
 const summary = computed(() => {
   const count = phase => clients.value.filter(c => phase.includes(c.phase)).length;
   const waiting = count(['queued']), pending = count(['pending', 'staged']);
-  return [ready.value.length && `${ready.value.length} 可更新`, waiting && `${waiting} 已排队`, pending && `${pending} 待启用`].filter(Boolean).join(' · ');
+  const full = clients.value.filter(c => c.state === 'runtime' && !c.phase).length;
+  return [ready.value.length && `${ready.value.length} 可更新核心`, waiting && `${waiting} 已排队`,
+    pending && `${pending} 待启用`, full && `${full} 需完整安装包`].filter(Boolean).join(' · ');
 });
 const reasons = {
   node_update_required: '请先更新节点', capability_disabled: '节点未开启命令执行', desktop_busy: '桌面正忙，稍后再试',
@@ -29,12 +31,15 @@ const reasons = {
   client_core_unavailable: '更新包已不可用', desktop_session_changed: '登录用户已变化',
 };
 function status(c) {
+  if (c.phase === 'withdrawn') return '待启用版本已撤回，请在客户端重新检查';
+  if (c.phase === 'trial') return `${c.version} 正在试运行，等待启动确认`;
+  if (c.error === 'client_report_stale') return '超过 7 天未上报，请打开客户端重新连接';
   if (c.phase === 'queued') return c.online ? `正在准备 ${c.requested}` : `已排队 · 节点上线后准备 ${c.requested}`;
   if (c.phase === 'staged') return `节点已准备 ${c.pending} · 待启用`;
   if (c.phase === 'pending') return `${c.pending} 待启用 · 下次启动生效`;
   if (c.phase === 'failed') return reasons[c.error] || '未能确认准备结果，请检查设备和桌面登录状态';
   if (c.state === 'current') return '已是目标版本';
-  if (c.state === 'runtime') return `${c.target} 需要在本机安装新版运行环境`;
+  if (c.state === 'runtime') return `${c.target} 需要完整安装包，由客户端按更新设置处理`;
   if (c.state === 'ahead') return '比目标版本新，不降级';
   if (c.state === 'withdrawn') return '运行版本已撤回，暂无可用升级';
   if (!c.target) return '暂时没有可用的客户端版本';
@@ -84,7 +89,7 @@ async function prepare(list) {
     </header>
     <template v-if="single || expanded">
       <div v-if="!single" class="cl-intro">
-        <span class="instance-muted">离线时排队，下次启动生效。<span>不会自动重启。</span></span>
+        <span class="instance-muted">只准备核心更新，离线时排队，下次启动生效。<span>不会自动重启。</span></span>
         <el-button v-if="ready.length > 1" size="small" :disabled="Boolean(busy)" :loading="busy === 'all'" @click="prepare(ready)">全部准备（{{ ready.length }}）</el-button>
       </div>
       <div v-for="c in clients" :key="c.id" class="cl-row" :data-phase="c.phase || c.state">

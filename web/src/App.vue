@@ -58,9 +58,14 @@ import {discardWorkspaceCache, forgetSnapshot, startWorkspaceCache, useWorkspace
 import {reloadBlockReason, reloadReadiness} from './workspaceReload.js';
 import {clearServerDirectory} from './references/servers.js';
 import {clearMarkdownCache} from './views/consoleView/markdown.js';
+import {appWindowOwner, discardAppDraft, hasAppWindows, openAppWindow, syncAppWindowOwner, trackAppDraft} from './innerApps/shell/appWindow.js';
 import { getThemeState, setThemeMode, subscribeTheme } from "./theme.js";
 import ReferencePicker from "./references/ReferencePicker.vue";
 import SidebarDesktopNav from "./components/SidebarDesktopNav.vue";
+import SidebarMore from './components/SidebarMore.vue';
+import SidebarSites from './components/SidebarSites.vue';
+import {useSidebarShortcuts} from './components/sidebarShortcuts.js';
+import {conversationLayoutKey, createConversationLayout} from './conversationLayout.js';
 import ReferenceInspector from "./references/ReferenceInspector.vue";
 import ArtifactPreview from "./artifacts/ArtifactPreview.vue";
 import NoteCaptureDialog from "./notes/NoteCaptureDialog.vue";
@@ -129,6 +134,26 @@ async function saveMessageTable({target, detail}) {
   } catch (error) { ElMessage.error(error.response?.data?.message || '无法保存表格，原文仍可查看'); }
   finally { savingTable = false; }
 }
+async function receiveAppWindow({type, appId, conversationUuid: target, version, stateRevision, snapshot, selection, text, edit, starred, lastOpenedAt}) {
+  if (!appId) return;
+  if (type === 'opened') {
+    syncAppWindowOwner(appId); // Creation can finish before the new window subscribes.
+    window.dispatchEvent(new CustomEvent('openbear:app-opened', {detail:{appId, lastOpenedAt}}));
+  }
+  if (type === 'changed') window.dispatchEvent(new CustomEvent('openbear:apps-changed', {detail:{appId, starred}}));
+  if (type === 'saved') window.dispatchEvent(new CustomEvent('openbear:app-saved', {detail:{appId, version, stateRevision}}));
+  if (type !== 'ask' || !Number.isSafeInteger(version) || !snapshot) return;
+  const detail = {doc:{appId, version, snapshot}, selection, text, edit, mode:'fill'};
+  if (!target) return askFromLibrary(detail);
+  const conversationUuid = appWindowOwner(appId, target);
+  if (!conversationUuid || (isLocalConversation(conversationUuid) && !currentDraftConversation())) {
+    return ElMessage.warning('找不到原来的草稿，请从目标会话重新打开内应用。');
+  }
+  if (active.value !== 'console' || activeConversationUuid.value !== conversationUuid) await openConversation({conversationUuid});
+  await nextTick();
+  if (active.value !== 'console' || activeConversationUuid.value !== conversationUuid || appWindowOwner(appId, target) !== conversationUuid) return;
+  window.dispatchEvent(new CustomEvent('openbear:app-ask', {detail:{...detail, conversationUuid}}));
+}
 async function askFromLibrary(detail) {
   appCenterTarget.value = null;
   await handleTreeNewConversation(currentDraftConversation()?.folderId ?? selectedFolderId.value);
@@ -138,6 +163,7 @@ async function askFromLibrary(detail) {
 }
 async function openSidebarApp(appId) {
   closeSidebar();
+  if (hasAppWindows(host)) return useInnerApp({appId});
   // Reuse the current workspace, even when coming back from a settings page.
   if (active.value !== 'innerApps' && active.value !== 'console' && activeConversationUuid.value) {
     await selectNav('console');
@@ -148,6 +174,11 @@ async function openSidebarApp(appId) {
 }
 async function useInnerApp(detail, edit = false) {
   appCenterTarget.value = null;
+  if (!edit && hasAppWindows(host)) {
+    const conversation = active.value === 'innerApps' ? '' : activeConversationUuid.value;
+    if (await openAppWindow(detail, conversation)) return;
+    detail = {...detail, inPage:true};
+  }
   if (active.value === 'innerApps') {
     if (edit) return askFromLibrary({doc: detail, edit: true, text: '请在这个内应用的当前版本上修改：', mode: 'fill'});
     window.dispatchEvent(new CustomEvent('openbear:app-open', {detail}));
@@ -158,7 +189,7 @@ async function useInnerApp(detail, edit = false) {
   }
   if (active.value !== 'console') return;
   await nextTick();
-  if (!edit || document.querySelector('.console-workspace')?.clientWidth >= 920) {
+  if (!edit || (!hasAppWindows(host) && document.querySelector('.console-workspace')?.clientWidth >= 920)) {
     window.dispatchEvent(new CustomEvent('openbear:app-open', {detail}));
   }
   if (edit) window.dispatchEvent(new CustomEvent('openbear:app-ask', {
@@ -235,10 +266,40 @@ const desktopNav = computed(() => [
 ]);
 function selectRailPage(key) {
   closeReferenceShelf();
+  const site = shortcuts.sites.find(i => i.key === key);
+  if (site && host.sites?.open) {
+    closeSidebar();
+    void host.sites.open({id:key, url:site.url, keep:site.keep}).catch(() => false).then(ok => {
+      if (!ok) ElMessage.warning('站点未能打开，请检查网址或选择用外部浏览器打开。');
+    });
+    return;
+  }
   if (key === 'console' && active.value === 'console') toggleConversationList();
   else selectNav(key);
 }
 const active = ref("console");
+const moreMenu = ref(null), siteViews = ref(null);
+const isLoginPath = window.location.pathname === '/login';
+// main.js initializes the page session (including its storage boundary) before
+// mounting App. Only a controller workspace with the new preload can opt in.
+const syncPreferences = desktopClient && !isLoginPath && authMode.value === 'controller' ? host.panel.syncPreferences : undefined;
+async function sendPreferences(type, data) {
+  try {
+    // No Vue proxies, callbacks or references to subsequently edited arrays in IPC.
+    await syncPreferences(data ? {type, data:JSON.parse(JSON.stringify(data))} : {type});
+  } catch { /* A disconnected host can request a fresh snapshot. Keep local edits. */ }
+}
+const preferencesChanged = syncPreferences && (data => sendPreferences('changed', data));
+const shortcuts = useSidebarShortcuts(desktopNav, railKeys, {
+  changed:preferencesChanged,
+  warn: message => ElMessage.warning(message),
+  forget(key) {
+    siteViews.value?.reset(key);
+    if (key === active.value) selectNav('console');
+    host.sites?.forget?.(key)?.catch(() => ElMessage.warning('请手动关闭原站点窗口。'));
+  },
+});
+const currentSite = computed(() => shortcuts.sites.find(i => i.key === active.value));
 setPageInfo(() => {
   const item = allNav.find((x) => x.key === active.value);
   return {key: active.value, label: active.value === "console" ? "对话" : item?.label || active.value};
@@ -348,7 +409,6 @@ const versionInfo = ref(null);
 const versionDialogOpen = ref(false);
 const versionBusy = ref(false);
 const versionUpdating = ref(false);
-const isLoginPath = window.location.pathname === "/login";
 const VERSION_POLL_MS = 30000;
 let versionPollTimer = null;
 let stopBuildWatch = null;
@@ -377,6 +437,10 @@ function formatPublishedAt(value) {
 }
 const activeView = computed(() => nav.value.find((x) => x.key === active.value)?.component || ConsoleView);
 const conversations = ref([]);
+// A deleted, unpromoted draft must not be inherited by a new local:new, even in the same tick.
+if (hasAppWindows(host)) watch(() => !!currentDraftConversation(), exists => {
+  if (!exists) discardAppDraft();
+}, {flush:'sync'});
 const conversationsLoading = ref(false);
 const conversationListRef = ref(null);
 const conversationTreeRef = ref(null);
@@ -620,8 +684,18 @@ const newChatShortcut = shallowRef(null);
 if (desktopClient && !isLoginPath) {
   if (desktopNotifications) watch(treeActivityStatus, desktopActivity(host.notifications.post, () => active.value === 'console' ? activeConversationUuid.value : ''));
   const openDesktopNotice = detail => void navigateNotice(noticeDestination(detail));
+  const layout = syncPreferences && createConversationLayout(preferencesChanged);
+  const snapshot = () => sendPreferences('snapshot', {...shortcuts.snapshot(), layout:layout.state});
+  if (layout) {
+    provide(conversationLayoutKey, layout);
+    onMounted(snapshot);
+  }
   const stopMessages = host.panel.onMessage?.(({name, value}) => {
-    if (name === 'theme' && themeMode.value !== value) setThemeMode(value);
+    if (layout && name === 'preferences-request') void snapshot();
+    else if (layout && name === 'preferences' && value?.data) {
+      shortcuts.apply(value.data);
+      layout.apply(value.data.layout);
+    } else if (name === 'theme' && themeMode.value !== value) setThemeMode(value);
     else if (name === 'reconnect') reconnectReferenceCatalog();
     else if (name === 'version') void loadVersionInfo();
     else if (name === 'settings' || name === 'models') {
@@ -748,6 +822,7 @@ function currentRouteConversationUuid() {
 }
 function routeForCurrentState() {
   if (active.value === 'servers' && desktopPath.value) return desktopPath.value;
+  if (active.value.startsWith('site-')) return `/?page=site&id=${encodeURIComponent(active.value)}`;
   const path = pageToPath[active.value] || "/chat";
   const params = new URLSearchParams();
   if (active.value === "innerApps") params.set("page", "apps");
@@ -779,6 +854,10 @@ function syncRoute(options = {}) {
 }
 function routePage(url) {
   if (url.pathname === '/' && url.searchParams.get('page') === 'apps') return 'innerApps';
+  if (url.pathname === '/' && url.searchParams.get('page') === 'site' && !host.sites?.open) {
+    const item = shortcuts.sites.find(i => i.key === url.searchParams.get('id') && !i.external);
+    if (item) return item.key;
+  }
   return pathToPage[url.pathname] || 'console';
 }
 function applyRouteFromLocation(options = {}) {
@@ -1601,10 +1680,22 @@ watch([pageDocumentTitle, showingDesktop], ([title, desktop]) => {
   if (!desktop && typeof document !== "undefined") document.title = title;
 }, {immediate: true});
 
-let stopMobileViewport = null;
+function startWorkspaceCatalog(event) {
+  // Tell the host that this page can resume in place, without a legacy reload.
+  event?.preventDefault();
+  startReferenceCatalog({deferHiddenIndex:desktopClient,
+    onPreferenceSync:syncPreferences ? () => sendPreferences('wake') : undefined});
+}
+function pauseWorkspaceCatalog() {
+  stopReferenceCatalog();
+  referenceCatalog.connection = 'offline';
+  discardWorkspaceCache();
+}
+let stopMobileViewport = null, stopAppWindows;
 let stopPushNavigation = null, pushPresence = null;
 watch([active, activeConversationUuid], () => pushPresence?.update(), {flush: 'post'});
 onMounted(() => {
+  if (!isLoginPath) stopAppWindows = host.window.onInnerEvent?.(receiveAppWindow);
   window.addEventListener('openbear:table-save', saveMessageTable);
   window.addEventListener('openbear:apps-center', openAppCenter);
   void loadAuthMode().then(mode => {
@@ -1632,7 +1723,11 @@ onMounted(() => {
   window.addEventListener("resize", closeConversationMenu);
   window.addEventListener("keydown", handleConversationMenuKeydown);
   if (!isLoginPath) {
-    startReferenceCatalog({deferHiddenIndex:desktopClient});
+    if (desktopClient) {
+      window.addEventListener('obd:workspace-pause', pauseWorkspaceCatalog);
+      window.addEventListener('obd:workspace-resume', startWorkspaceCatalog);
+    }
+    startWorkspaceCatalog();
     if (FRONTEND_BUILD.buildId) {
       stopBuildWatch = watchFrontendBuild(() => lastPromptedFrontend || FRONTEND_BUILD.buildId, loadVersionInfo, window, loadVersionInfo);
     }
@@ -1646,6 +1741,7 @@ onMounted(() => {
   }
 });
 onBeforeUnmount(() => {
+  stopAppWindows?.();
   window.removeEventListener('openbear:table-save', saveMessageTable);
   window.removeEventListener('openbear:apps-center', openAppCenter);
   document.documentElement.removeAttribute('data-openbear-console');
@@ -1653,6 +1749,8 @@ onBeforeUnmount(() => {
   pushPresence?.stop();
   stopMobileViewport?.();
   closeReferenceShelf();
+  window.removeEventListener('obd:workspace-pause', pauseWorkspaceCatalog);
+  window.removeEventListener('obd:workspace-resume', startWorkspaceCatalog);
   stopReferenceCatalog({clear:true});
   stopThemeSubscription();
   window.removeEventListener('click', preferencesLink, true);
@@ -1705,7 +1803,7 @@ onBeforeUnmount(() => {
       </button>
       <div class="mobile-app-brand">
         <span class="mobile-brand-logo"><BearLogoPreview /></span>
-        <strong>{{ nav.find(item => item.key === active)?.label || 'OpenBear' }}</strong>
+        <strong>{{ currentSite?.label || nav.find(item => item.key === active)?.label || 'OpenBear' }}</strong>
       </div>
     </div>
     <Transition name="sidebar-shade">
@@ -1731,8 +1829,11 @@ onBeforeUnmount(() => {
     >
       <div class="sidebar-rail">
         <div class="sidebar-brand-logo"><BearLogo class="bear-logo-inline" /></div>
-        <SidebarDesktopNav :items="desktopNav" :active="active" :all-keys="railKeys" @select="selectRailPage"
+        <SidebarDesktopNav :items="desktopNav" :active="active" :all-keys="railKeys" :layout="shortcuts" @select="selectRailPage"
+          @context="(event,item) => moreMenu?.show(event,item)"
           @shelf-enter="showReferenceShelf" @shelf-leave="leaveReferenceShelf" @shelf-key="referenceNavKey" @reorder-start="closeReferenceShelf(); clearSidebarHint()" />
+        <SidebarMore ref="moreMenu" :layout="shortcuts" :active="active" :sidebar-open="sidebarOpen" @select="selectRailPage"
+          @open="closeReferenceShelf(); clearSidebarHint()" />
         <button v-if="!isPhone && !sidebarVisible && pendingConversations.length" class="theme-entry rail-pending" type="button"
           :title="`待处理会话 · ${pendingConversations.length}`" :aria-label="`查看待处理会话，共 ${pendingConversations.length} 个`"
           @click="pendingConversationsOpen = true"><CircleAlert :size="16" /></button>
@@ -2111,6 +2212,7 @@ onBeforeUnmount(() => {
         :conversation-path="activeConversationPath"
         :navigation-obscured="sidebarOpen || pendingConversationsOpen"
         :folder-id="isLocalConversation(activeConversationUuid) ? draftFolderId : selectedFolderId"
+        :track-app-draft="hasAppWindows(host) ? trackAppDraft : null"
         @conversation-created="handleConsoleConversationCreated"
         @conversations-refresh="handleConsoleRefreshList"
       >
@@ -2159,7 +2261,7 @@ onBeforeUnmount(() => {
         </template>
       </FeatureDisabledView>
       <component
-        v-else-if="!showingDesktop"
+        v-else-if="!showingDesktop && !currentSite"
         :is="activeView"
         :section="settingsSection"
         :navigation-obscured="sidebarOpen || pendingConversationsOpen"
@@ -2187,6 +2289,7 @@ onBeforeUnmount(() => {
         </template>
       </component>
       </KeepAlive>
+      <SidebarSites v-if="shortcuts.sites.length && !host.sites?.open" ref="siteViews" :sites="shortcuts.sites" :active="active" @close="selectNav('console')"/>
     </main>
     <AssistantDock :page="active" :composer-height="desktopClient && active === 'console' ? consoleViewRef?.composerHeight : 0"
                    :overview-width="active === 'console' ? consoleViewRef?.overviewWidth : 0" :class="{ 'behind-navigation': sidebarOpen }" />
@@ -2330,7 +2433,7 @@ onBeforeUnmount(() => {
 }
 .mobile-sidebar-toggle svg { stroke-width: 1.65; }
 .sidebar-rail button:is(:hover, :focus-visible, [aria-expanded="true"]:where([data-rail-hint])) { background: var(--ob-chat-hover); color: var(--ob-chat-text); }
-.sidebar-rail button[aria-current="page"] {
+.sidebar-rail .rail-more.is-active, .sidebar-rail button[aria-current="page"] {
   background: var(--ob-chat-panel);
   color: var(--ob-chat-text);
   box-shadow: var(--ob-shadow-panel), 0 0 0 1px var(--ob-border);
@@ -3166,6 +3269,11 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
+@media (min-width: 761px) {
+  /* The refresh strip, not the page header below it, now shares the window controls. */
+  html.obd-pc:not(.assistant-docked) .app-main > .frontend-refresh { min-height: var(--obd-bar); }
+  html.obd-pc:not(.assistant-docked) .app-main > .frontend-refresh ~ * { --obd-right: 16px; }
+}
 @media (max-width: 760px) {
   /* When the top pending strip occupies the very top of a self-headed mobile page,
      it owns the status-bar safe area and the page header below must not add it a second time. */

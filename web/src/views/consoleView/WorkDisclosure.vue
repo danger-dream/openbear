@@ -38,7 +38,7 @@ function animate(el, expanding, done) {
 			}
 		});
 	};
-	if (!el.animate || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+	if (motion?.instant || !el.animate || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
 		finish();
 		return;
 	}

@@ -840,7 +840,7 @@ func (a *Agent) dispatch(ctx context.Context, m envelope) (result any, next erro
 			}
 			defer a.desktopAction.Store(false)
 		}
-		result, err = desktopUserCall(ctx, m.Method, m.Params)
+		result, err = a.desktopUserCall(ctx, m.Method, m.Params)
 	case "mesh.status", "mesh.install", "mesh.apply", "mesh.tls", "mesh.upgrade", "mesh.uninstall",
 		"mesh.prepare", "mesh.activate", "mesh.confirm", "mesh.abort", "mesh.probe":
 		result, err = a.meshCall(ctx, m.Method, m.Params)

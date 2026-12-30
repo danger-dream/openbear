@@ -15,6 +15,9 @@ const CHUNK = 64 * 1024;
 const jobs = ref(null), error = ref(''), stopping = ref(''), phone = ref(false);
 const viewing = ref(''), log = ref(null), logError = ref(''), loadingEarlier = ref(false), logBox = ref(null);
 let alive = true, timer, logTimer, media, reads = 0, loads = 0, failures = 0;
+// Also true while a read is in flight. A visibility change must not restart a
+// finished log or give a permanent failure another retry budget.
+let followPending = false;
 
 const STATES = {running: '运行中', exited: '已结束', stopped: '已停止', interrupted: '已中断'};
 const job = computed(() => log.value?.job || jobs.value?.find(j => j.id === viewing.value) || null);
@@ -48,7 +51,9 @@ async function load() {
 async function follow() {
   clearTimeout(logTimer);
   const id = viewing.value, read = ++reads;
-  if (!id || !alive || document.hidden) return;
+  if (!id || !alive) return;
+  followPending = true;
+  if (document.hidden) return;
   try {
     const current = log.value;
     const params = current ? {offset: current.next, limit: CHUNK * 4} : {limit: CHUNK};
@@ -66,12 +71,14 @@ async function follow() {
     logError.value = '';
     failures = 0;
     const delay = followDelay(part, current?.next);
-    if (data.job.state === 'running' || delay === FOLLOW_GAP) logTimer = setTimeout(follow, delay);
+    followPending = data.job.state === 'running' || delay === FOLLOW_GAP;
+    if (followPending) logTimer = setTimeout(follow, delay);
   } catch (e) {
     if (!alive || viewing.value !== id || read !== reads) return;
     logError.value = safeError(e);
     const delay = retryDelay(e, ++failures);
-    if (delay != null) logTimer = setTimeout(follow, delay);
+    followPending = delay != null;
+    if (followPending) logTimer = setTimeout(follow, delay);
   }
 }
 async function earlier() {
@@ -87,7 +94,7 @@ async function earlier() {
 }
 function retryLog() { failures = 0; void follow(); }
 function open(j) { viewing.value = j.id; log.value = null; logError.value = ''; retryLog(); }
-function close() { ++reads; viewing.value = ''; clearTimeout(logTimer); log.value = null; failures = 0; }
+function close() { ++reads; followPending = false; viewing.value = ''; clearTimeout(logTimer); log.value = null; failures = 0; }
 async function stop(j) {
   try {
     await ElMessageBox.confirm(`${j.state === 'interrupted' ? '任务管理进程已中断，但节点确认仍有残留命令运行。停止这些残留进程？' : '结束这个任务和它启动的所有进程？'}\n${j.command.length > 200 ? j.command.slice(0, 200) + '…' : j.command}`, '停止后台任务',
@@ -105,7 +112,7 @@ function syncPhone() { phone.value = media.matches; }
 function syncVisibility() {
   if (document.hidden) { loads++; reads++; clearTimeout(timer); clearTimeout(logTimer); return; }
   if (props.active) void load();
-  if (viewing.value) void follow();
+  if (followPending) void follow();
 }
 watch(() => [props.serverId, props.active], ([serverId], [previousId]) => {
   if (serverId !== previousId) { loads++; close(); }

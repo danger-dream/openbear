@@ -4,9 +4,11 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.agent.loop import Agent
 from app.control_actions import (
     ControlActionQueue,
     resolve_restart_completion_chat_id,
@@ -16,6 +18,8 @@ from app.restart_notify import restart_notification_path
 from app.tools.base import ToolRegistry, ToolRuntimeContext
 from app.tools.openbear_control import register_openbear_control_tool
 from app.tools.user_interaction import UserInteractionManager
+from app.web_console.live_stream import _WebLiveStream, _WebStreamRenderer
+from tests.test_inner_app_finish import DONE, Backend, Persister, calls
 
 
 class FakeBot:
@@ -221,6 +225,123 @@ async def test_openbear_control_restart_uses_web_confirmation_for_web_internal_c
     assert svc.control_actions.pending_count(-13) == 1
 
 
+RESTART = ('OpenBearControl', {'action': 'restart', 'args': {'reply': '已验证更新，网页稍后会重连。'}})
+
+
+async def _restart_turn(*scripts, answer=None, prepare=None, steer=None, **options):
+    events, prompts, queue = [], [], []
+    svc = FakeSvc()
+    registry = _reg(svc)
+    if prepare:
+        prepare(registry)
+
+    async def sink(event):
+        events.append(event)
+        return event
+
+    async def confirm(payload):
+        prompts.append(payload)
+        if steer:
+            queue.append(steer)
+        return answer or {'status': 'answered', 'confirmed': True, 'choice': 'confirm'}
+
+    def drain():
+        items = queue[:]
+        queue.clear()
+        return items
+
+    live = _WebLiveStream('chat', -21, event_sink=sink)
+    await live.publish({'type': 'accepted', 'turnUuid': 'root'})
+    backend = Backend([*scripts, DONE])
+    persister = Persister(live)
+    result = await Agent(backend, registry, retry_backoff_s=0).run(
+        [{'role': 'user', 'content': '请重启主控'}], _WebStreamRenderer(live), model='m',
+        persister=persister, steer_drain=drain, tool_context=ToolRuntimeContext(
+            chat_id=-21, source='web', conversation_uuid='chat', turn_uuid='root', web_confirm=confirm, **options))
+    return SimpleNamespace(result=result, prompts=prompts, backend=backend, rows=persister.rows,
+                           events=events, pending=svc.control_actions.pending_count(-21))
+
+
+async def test_confirmed_restart_is_the_last_call_with_a_persisted_answer():
+    r = await _restart_turn(calls(('OpenBearControl', {'action': 'status'})), calls(RESTART))
+    assert r.pending == len(r.prompts) == 1
+    assert r.result.model_calls == 2
+    assert r.rows[-2].role == 'tool' and json.loads(r.rows[-2].content)['status'] == 'scheduled'
+    assert r.rows[-1].content == r.result.text == next(e['text'] for e in r.events if e['type'] == 'final')
+    assert '已验证更新' in r.result.text and '已安排' in r.result.text
+    assert '已重启' not in r.result.text
+
+
+async def test_simple_restart_closes_without_requiring_a_report():
+    r = await _restart_turn(calls(('OpenBearControl', {'action': 'restart'})))
+    assert r.result.model_calls == r.pending == 1
+    assert '已安排' in r.result.text
+
+
+@pytest.mark.parametrize('answer', [
+    {'status': 'timeout', 'confirmed': False},
+    {'status': 'answered', 'confirmed': False, 'decision': 'feedback', 'text': '先看下情况'},
+    {'status': 'answered', 'confirmed': True, 'decision': 'confirm_with_changes', 'authorizationGranted': True,
+     'interactionId': 'receipt', 'text': '延后 10 秒'},
+])
+async def test_restart_without_plain_approval_returns_to_model(answer):
+    r = await _restart_turn(calls(RESTART), answer=answer)
+    assert r.pending == 0 and r.result.model_calls == 2
+    assert r.result.text == '模型自己写的回答'
+
+
+async def test_restart_waits_for_agent_receipt_before_showing_confirmation():
+    def register(reg):
+        reg.add('Agent', '', {}, AsyncMock(return_value='{"detached":true}'))
+        reg.add('AgentWait', '', {}, AsyncMock(return_value='{"ok":true,"summary":{"terminal":1}}'))
+
+    r = await _restart_turn(calls(('Agent', {})), calls(RESTART), calls(('AgentWait', {})), calls(RESTART), prepare=register)
+    assert r.pending == len(r.prompts) == 1
+    assert r.result.model_calls == 4
+    assert 'Agent' in r.backend.requests[2][-1]['content']
+
+
+async def test_restart_never_confirms_in_a_mixed_tool_batch():
+    r = await _restart_turn(calls(RESTART, ('OpenBearControl', {'action': 'status'})))
+    assert not r.prompts and not r.pending
+    assert r.result.model_calls == 2
+
+
+async def test_restart_preflights_the_work_list_and_keeps_the_final_check():
+    pending = AsyncMock(side_effect=[[{'number': '5.1'}], []])
+    finish = AsyncMock(return_value={'action': 'close'})
+    r = await _restart_turn(calls(RESTART), calls(RESTART), unfinished_work_items=pending, finish_policy=finish)
+    assert r.pending == len(r.prompts) == 1 and r.result.model_calls == 2
+    assert '#5.1' in r.backend.requests[1][-1]['content']
+    finish.assert_awaited_once_with(r.result.text)
+
+
+async def test_restart_after_other_work_requires_the_delivery_before_confirmation():
+    def register(reg):
+        reg.add('Edit', '', {}, AsyncMock(return_value='done'))
+
+    r = await _restart_turn(calls(('Edit', {})), calls(('OpenBearControl', {'action': 'restart'})),
+                            calls(RESTART), prepare=register)
+    assert len(r.prompts) == 1 and r.result.model_calls == 3
+    assert 'args.reply' in r.backend.requests[2][-1]['content']
+    assert '已验证更新' in r.result.text
+
+
+async def test_restart_does_not_trust_a_text_receipt_or_inherit_a_previous_final():
+    def register(reg):
+        reg._tools['OpenBearControl'].handler = AsyncMock(return_value='{"status":"scheduled","action":"restart"}')
+
+    r = await _restart_turn(calls(RESTART), prepare=register)
+    assert r.pending == 0 and r.result.model_calls == 2
+    assert r.result.text == '模型自己写的回答'
+
+
+async def test_new_input_during_restart_confirmation_still_gets_an_answer():
+    r = await _restart_turn(calls(RESTART), steer='还有一条补充')
+    assert r.result.model_calls == 2 and r.result.text == '模型自己写的回答'
+    assert r.backend.requests[-1][-1]['content'] == '还有一条补充'
+
+
 async def test_openbear_control_think_sets_level():
     svc = FakeSvc()
     reg = _reg(svc)
@@ -317,6 +438,22 @@ async def test_openbear_control_restart_drain_maps_web_internal_chat_to_owner(tm
     raw = json.loads(restart_notification_path(svc.config).read_text(encoding="utf-8"))
     assert raw[0]["chatId"] == 424242424
     assert raw[0]["reason"] == "Web 重启"
+
+
+async def test_restart_timer_keeps_requested_delay_without_coalescing(monkeypatch):
+    commands = []
+
+    async def fake_create(*args, **kwargs):
+        commands.append(args)
+        return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b'', b'')))
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', fake_create)
+    await schedule_openbear_restart()
+    await schedule_openbear_restart(delay_s=12.5)
+    for command, delay in zip(commands, ('1', '12.5'), strict=True):
+        assert '--timer-property=AccuracySec=100ms' in command
+        assert f'--on-active={delay}s' in command
+        assert command[-3:] == ('/bin/systemctl', 'restart', 'openbear.service')
 
 
 async def test_schedule_openbear_restart_raises_on_systemd_run_failure(monkeypatch):

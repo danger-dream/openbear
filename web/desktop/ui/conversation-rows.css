@@ -36,14 +36,16 @@
 .conversation-search-panel .search-result .search-result-link:is(:hover, :focus-visible) { background: transparent; }
 .conversation-search-panel .search-result .search-result-link:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: -2px; }
 
-/* Keep tree indentation and drop targets distinct from the row's own controls. */
+/* Directory rows own an inset surface. Flat lists and older pages paint the row itself. */
 .conversation-tree .tree-row-wrap:not(.drop-inside):has(> .tree-node-main):is(:has(:focus-visible), :has(> .is-folder-target)) {
-  background-color: var(--ob-chat-hover);
+  --tree-row-fill: var(--ob-chat-hover);
 }
 @media (hover: hover) {
-  .conversation-tree .tree-row-wrap:not(.drop-inside):has(> .tree-node-main):hover { background-color: var(--ob-chat-hover); }
+  .conversation-tree .tree-row-wrap:not(.drop-inside):has(> .tree-node-main):hover { --tree-row-fill: var(--ob-chat-hover); }
 }
 .conversation-tree .tree-row-wrap.is-chat-active-row:not(.drop-inside):has(> .tree-node-main.conversation) {
-  background-color: var(--ob-chat-selected);
+  --tree-row-fill: var(--ob-chat-selected);
 }
+.conversation-tree .tree-row-wrap:not(.drop-inside):not(:has(> .tree-row-surface)),
+.conversation-tree .tree-row-wrap > .tree-row-surface { background-color: var(--tree-row-fill); }
 .conversation-tree .tree-row-wrap > .tree-node-main:is(:hover, .is-chat-active, .is-folder-target) { background: transparent; }

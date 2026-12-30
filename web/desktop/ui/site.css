@@ -1,0 +1,25 @@
+* { box-sizing:border-box }
+html { color-scheme:light }
+html.dark { color-scheme:dark }
+body { margin:0; font:var(--ob-size-body)/var(--ob-line-body) var(--ob-font-ui); color:var(--ob-text); background:var(--ob-bg); overflow:hidden; user-select:none }
+header { display:flex; height:44px; align-items:center; gap:2px; padding:0 10px; background:var(--ob-sidebar); border-bottom:1px solid var(--ob-border); -webkit-app-region:drag }
+.win header { padding-right:calc(100vw - env(titlebar-area-width, calc(100vw - 138px)) + 10px) }
+.mac header { padding-left:84px }
+button { background:none; color:var(--ob-text-subtle); border:0; cursor:pointer; border-radius:7px; min-width:32px; height:32px; display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 7px; font:var(--ob-size-control)/var(--ob-line-control) var(--ob-font-ui); white-space:nowrap; -webkit-app-region:no-drag }
+button:hover:enabled { background:var(--ob-hover); color:var(--ob-text-strong) }
+button:active:enabled { background:var(--ob-selected) }
+button:focus-visible { outline:2px solid var(--ob-blue); outline-offset:0 }
+button:disabled { cursor:default; color:var(--ob-text-disabled) }
+svg { width:var(--ob-icon-toolbar); height:var(--ob-icon-toolbar); fill:none; stroke:currentColor; stroke-width:var(--ob-icon-stroke); stroke-linecap:round; stroke-linejoin:round }
+#origin { margin:0 12px; flex:1; min-width:0; font-size:var(--ob-size-control); text-align:center; font-weight:var(--ob-weight-medium); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#origin span { color:var(--ob-text-subtle); font-weight:var(--ob-weight-regular) }
+#failure { position:absolute; inset:44px 0 0; display:grid; align-content:center; justify-items:center; gap:12px; color:var(--ob-text-subtle) }
+#failure button { color:var(--ob-text); border:1px solid var(--ob-border-strong); padding:0 14px }
+[hidden] { display:none !important }
+@media (max-width:730px) { header button span { display:none } header { gap:0; padding-left:6px } #origin { margin:0 6px } }
+#brand { min-width:0; max-width:min(23vw,230px); display:flex; align-items:center; gap:8px; font-weight:var(--ob-weight-title); padding:0 14px 0 5px; margin-right:6px; border-right:1px solid var(--ob-border-strong); color:var(--ob-text-strong) }
+#brand img,#brand svg { flex:none; width:18px; height:18px; object-fit:contain; border-radius:4px }
+#brand b { font-weight:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+@media(max-width:620px) { #brand { padding:0 7px 0 2px; margin-right:2px; max-width:105px; gap:6px } #origin { margin:0 3px } button { min-width:28px; padding:0 5px } #origin span { display:none } }
+header i, #brand span { display:flex }
+#copy i { color:var(--ob-success) }

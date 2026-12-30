@@ -72,6 +72,7 @@ class BrowserPush:
         self.task = None
         self.http = None
         self.presence: dict[int, dict[str, tuple[str, float]]] = {}
+        self.read_snapshots: dict[tuple[int, str], str] = {}  # N-1 read-all receipts
 
     async def key_pair(self) -> tuple[str, str]:
         async with self.db.write_transaction(label="browser-push-key") as conn:
@@ -186,8 +187,8 @@ class BrowserPush:
         if not root or not conversation:
             return
         if kind in {'task_notification', 'tool_result', 'tool_progress'}:
-            from app.web_task_telegram import agent_event, _AGENT_TERMINAL
-            agent = agent_event(event)
+            from app.web_task_telegram import _AGENT_TERMINAL, observed_agent
+            agent = await observed_agent(self.db.conn, event)
             if (agent and agent['status'] in _AGENT_TERMINAL and not agent['taskUuid'].startswith('collab:')
                     and not any(event.get(k) for k in ('taskNotificationSilent', 'hidden', 'internal'))):
                 task = agent['taskUuid']
@@ -279,6 +280,12 @@ class BrowserPush:
                 # updated_at_ms which may change with later operation patches.
                 payload = json.loads(row["operation_payload"])
                 ended = int(payload.get("terminalAtMs") or 0) // 1000
+                # Push recovery precedes TG startup. Restore the same ordering
+                # as live publication: TG settles first, then the journal links
+                # its receipt (or creates a safe summary if explicitly needed).
+                telegram = getattr(self.host, 'web_task_telegram', None)
+                if telegram:
+                    await telegram.recover_run(row['root_uuid'], row['terminal_status'], ended)
                 async with self.db.write_transaction(label="browser-push-recover") as conn:
                     changed = await conn.execute("UPDATE web_push_runs SET status=? WHERE root_uuid=? AND status='running'",
                                                  (status, row["root_uuid"]))

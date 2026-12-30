@@ -373,7 +373,8 @@ async def test_desktop_deadlines_and_partial_input(tmp_path, monkeypatch):
     assert (await call('key', key='Enter'))[0]['ok']
     assert service._node_call.await_args.kwargs['timeout'] >= 85
     service.hub.sessions['pc'].features.add(desktop.INPUT_FEATURE)
-    _, out = await call('key', text='hello')
+    partial, out = await call('key', text='hello')
+    assert '一部分' in partial['message'] and '连接中断' not in partial['message']
     assert service._node_call.await_args.kwargs['timeout'] > 45
     assert out.effect_state == 'unknown' and service._log.await_args.args[-2]['outcome'] == 'unknown'
 
@@ -399,3 +400,120 @@ async def test_chunked_clipboard_writes_have_one_receipt_and_abort_on_failure(tm
     assert service._log.await_args.args[-2] == {'outcome': 'unknown'}
     assert calls[-1] == {'op': 'clipboard_abort', 'session': info['session'], 'chunkId': calls[0]['chunkId']}
     assert not service.hub.sessions['pc'].desktop_users
+
+
+async def test_clipboard_expected_version_reaches_node(tmp_path, monkeypatch):
+    service, info, _, call = setup_tool(tmp_path, monkeypatch)
+    service.hub.sessions['pc'].features.add(desktop.INPUT_FEATURE)
+    expected = 'a' * 32
+
+    async def read(owner, sid, method, params, timeout):
+        if method == 'desktop.userInfo':
+            return info
+        if params.get('clipboardVersion') == expected:
+            raise InstanceError('desktop_clipboard_changed')
+        raise InstanceError('invalid_offset')
+
+    service._node_call.side_effect = read
+    result, _ = await call('clipboard_read', offset=22528, clipboardVersion=expected)
+    assert result['error'] == 'desktop_clipboard_changed'
+    # A legacy reply is complete; compare its version before the old byte position.
+    service.hub.sessions['pc'].features.remove(desktop.INPUT_FEATURE)
+    service._node_call.side_effect = [info, {'done': True, 'text': 'short'}]
+    result, _ = await call('clipboard_read', offset=22528, clipboardVersion=expected)
+    assert result['error'] == 'desktop_clipboard_changed'
+    assert service._node_call.await_args.args[3] == {'session': info['session'], 'op': 'clipboard_read'}
+
+
+@pytest.mark.parametrize('prefix', [22521, 22524, 22523, 22522, 22520])
+async def test_clipboard_joined_emoji_across_rpc_pages(tmp_path, monkeypatch, prefix):
+    service, info, _, call = setup_tool(tmp_path, monkeypatch)
+    service.hub.sessions['pc'].features.add(desktop.INPUT_FEATURE)
+    original = 'a' * prefix + '👩‍💻👩‍👩‍👧‍👦x\u200dy'
+    raw = original.encode()
+
+    async def read(owner, sid, method, params, timeout):
+        if method == 'desktop.userInfo':
+            return info
+        start = params['offset']
+        part = raw[start:start + params['maxBytes']].decode(errors='ignore')
+        return {'done': True, 'offset': start, 'totalBytes': len(raw), 'text': part, 'clipboardVersion': 'a' * 32}
+
+    service._node_call.side_effect = read
+    first, _ = await call('clipboard_read')
+    second, _ = await call('clipboard_read', offset=first['nextOffset'], clipboardVersion=first['clipboardVersion'])
+    assert second['eof'] and first['text'] + second['text'] == servers._clean(original)
+
+
+async def test_windows_special_chord_uses_dispatched_system_action(tmp_path, monkeypatch):
+    service, info, _, call = setup_tool(tmp_path, monkeypatch)
+    node = service.hub.sessions['pc']
+    info.update(kind='windows', home='C:/home', downloads='C:/downloads', desktop='C:/desktop')
+    # An old worker accepting ordinary chords must not silently inject CAD.
+    for modern in (False, True):
+        if modern:
+            node.features.add(desktop.INPUT_FEATURE)
+        service._node_call.side_effect = [info]
+        result, _ = await call('key', key='Ctrl+Alt+Delete')
+        assert result['error'] == 'node_update_required'
+        assert service._node_call.await_args.args[2] == 'desktop.userInfo'
+    info.update(inputSAS=True)
+    for key in ('Ctrl+Alt+Delete', 'AltRight+ControlLeft+Del'):
+        service._node_call.side_effect = [info, {'done': True, 'sas': True}]
+        result, _ = await call('key', key=key)
+        assert result['ok'] and result['sas'] == 'dispatched'
+        assert service._node_call.await_args.args[3] == {
+            'session': info['session'], 'op': 'key', 'key': desktop._key_chord(key)}
+        assert service._node_call.await_args.kwargs['timeout'] == 55
+    for error in ('desktop_sas_unsupported', 'desktop_sas_policy_denied'):
+        service._node_call.side_effect = [info, InstanceError(error)]
+        result, out = await call('key', key='Ctrl+Alt+Delete')
+        assert result['error'] == error and 'Ctrl+Alt+Del' in result['message']
+        assert '远程桌面' not in result['message'] and out.effect_state == 'not_started'
+        assert service._log.await_args.args[-2]['outcome'] == 'refused'
+    service._node_call.side_effect = [info, {'done': True}]
+    result, out = await call('key', key='Ctrl+Alt+Delete')
+    assert result['error'] == 'invalid_desktop_receipt' and out.effect_state == 'unknown'
+    for key in ('Ctrl+S', 'Ctrl+Shift+Alt+Delete'):
+        service._node_call.side_effect = [info, {'done': True}]
+        assert (await call('key', key=key))[0]['ok']
+    service.exec.assert_not_awaited()
+
+
+async def test_unsupported_handler_explains_arguments(tmp_path, monkeypatch):
+    service, info, _, call = setup_tool(tmp_path, monkeypatch)
+    service.hub.sessions['pc'].features.add(desktop.INPUT_FEATURE)
+    service._node_call.side_effect = [info, InstanceError('desktop_app_args_unsupported')]
+    result, _ = await call('open_app', app='demo.desktop', args=['--option'])
+    assert result['error'] == 'desktop_app_args_unsupported' and 'URI' in result['message']
+    assert '--option' not in result['message']
+
+
+def test_mac_text_events_and_failed_prefix():
+    """Run only the embedded JavaScript against fake event callbacks, never CoreGraphics."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which('node'):
+        pytest.skip('requires Node.js')
+    source = (Path(__file__).resolve().parents[1] / 'node/obd_user_darwin.go').read_text()
+    action = source[source.index('function act()'):source.index('JSON.stringify(act())')]
+    mock = r'''
+const ObjC = {unwrap: x => x};
+let input, index, fail, sent;
+const $ = {
+  NSFileHandle: {fileHandleWithStandardInput: {}},
+  NSString: {alloc: {initWithDataEncoding: () => JSON.stringify({op:'key', text:input})},
+    stringWithString: v => ({length:v.length, dataUsingEncoding: () => ({bytes:v})})},
+  AXIsProcessTrusted: () => true, CGPreflightPostEventAccess: () => true,
+  CGEventCreateKeyboardEvent: (_, k, down) => ++index === fail ? null : {k, down},
+  CGEventKeyboardSetUnicodeString: (e,n,text) => {e.text=text;},
+  CGEventPost: (_,e) => {if (e.down) sent.push(e.text ?? e.k);},
+};
+const run = (text, at) => { input=text; index=0; fail=at; sent=[]; return [act().error, sent]; };
+console.log(JSON.stringify([run('a\rb\r\n🐻'), run('x\ny',1), run('x\ny',3), run('\tX',4)]));
+'''
+    result = subprocess.run(['node', '-e', action + mock], capture_output=True, text=True, check=True, timeout=10)
+    assert json.loads(result.stdout) == [[None, ['a', 36, 'b', 36, '🐻']], ['desktop_input_denied', []],
+                                        ['desktop_input_incomplete', ['x']], ['desktop_input_incomplete', [48]]]

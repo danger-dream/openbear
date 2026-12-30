@@ -407,7 +407,7 @@ function assistantVisibilityTarget(turn) {
 
 function assistantMetaVisible(turn, turnIndex) {
 	if (!hasAssistantContent(turn) && displayEvents(turn).some(visibility.isHidden)) return false;
-	if (turnInProgress(turnIndex)) return false;
+	if (turn.resumeResults || turnInProgress(turnIndex)) return false;
 	if (turn?.stats?.live) return false;
 	if (turnView(turn).liveAnswer) return false;
 	// Completion statistics belong to the whole turn, even when compaction or
@@ -556,7 +556,7 @@ async function copyMessage(content, key) {
 					</div>
 				</template>
 				</ConversationWorkBlock>
-				<div v-if="!turnWorking(turn, turnIndex) && turnTaskChips(turn).length" class="wi-turn-chips">
+				<div v-if="!turn.resumeResults && !turnWorking(turn, turnIndex) && turnTaskChips(turn).length" class="wi-turn-chips">
 					<button v-for="chip in turnTaskChips(turn)" :key="chip.number" type="button" class="wi-turn-chip" @click="workItems.open(chip.number)">
 						<ListChecks :stroke-width="1.7" aria-hidden="true"/><b>任务 #{{ chip.number }}</b><span>{{ chip.done }}/{{ chip.total }} 完成</span>
 						<template v-if="chip.range && chip.left"><span class="wi-turn-sep">·</span><span class="wi-turn-warn">本轮范围 {{ chip.range }} 还剩 {{ chip.left }} 项没收尾</span></template>

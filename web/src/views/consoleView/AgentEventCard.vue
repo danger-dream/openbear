@@ -143,13 +143,20 @@ const instanceView = computed(() => currentAgentInstanceView({
 	currentTask: loadedCurrentTask.value || immediateTask.value,
 	currentSession: effectiveAgentSession.value,
 }));
-const assignmentStatusLabel = computed(() => isActiveLiveAgent.value
-	? "本轮执行中"
-	: instanceView.value.statusView.label || agentState.value.summary.label);
-const panelTitle = computed(() => isActiveLiveAgent.value ? "Agent 运行中" : agentState.value.summary.title);
-const panelSubtitle = computed(() => isActiveLiveAgent.value
-	? "正在等待子 Agent 返回结果"
-	: `${agentState.value.subtitle} · ${assignmentStatusLabel.value}`);
+const isQueued = computed(() => isActiveLiveAgent.value && immediateTask.value.status === "queued");
+const assignmentStatusLabel = computed(() => {
+	if (isQueued.value) return "排队中";
+	if (isActiveLiveAgent.value) return "本轮执行中";
+	return instanceView.value.statusView.label || agentState.value.summary.label;
+});
+const panelTitle = computed(() => {
+	if (isQueued.value) return "Agent 排队中";
+	return isActiveLiveAgent.value ? "Agent 运行中" : agentState.value.summary.title;
+});
+const panelSubtitle = computed(() => {
+	if (isQueued.value) return immediateTask.value.currentStatus || "等待调度";
+	return isActiveLiveAgent.value ? "正在等待子 Agent 返回结果" : `${agentState.value.subtitle} · ${assignmentStatusLabel.value}`;
+});
 const summaryTitle = computed(() => {
 	if (!isSingleAgentSummary.value) return panelTitle.value;
 	const name = agentState.value.summary.toolName;
@@ -164,6 +171,7 @@ const panelStatusClass = computed(() => isActiveLiveAgent.value ? "running" : ag
 const isLaunchRow = computed(() => props.processRow && isSingleAgentSummary.value);
 const launchStartedAt = computed(() => Number(immediateTask.value?.startedAtMs || immediateTask.value?.started_at_ms || props.event?.operation?.createdAtMs || 0) || 0);
 const launchStatus = computed(() => {
+	if (isQueued.value) return {label: "排队中", tone: "pending"};
 	if (isActiveLiveAgent.value) return {label: "运行中", tone: "running"};
 	const view = instanceView.value.statusView || {};
 	if (view.tone === "ok") return {label: "已完成", tone: "ok"};
@@ -890,7 +898,7 @@ watch(agentPushKey, (value, oldValue) => {
 					<div class="agent-identity">
 						<div class="agent-orb" :class="panelStatusClass"><Cpu/></div>
 						<div class="min-w-0">
-							<div class="agent-title-row"><span class="agent-title">{{ panelTitle }}</span><span class="agent-state" :class="panelStatusClass">{{ panelStatusLabel }}</span></div>
+							<div class="agent-title-row"><span class="agent-title">{{ panelTitle }}</span><span v-if="!isQueued" class="agent-state" :class="panelStatusClass">{{ panelStatusLabel }}</span></div>
 							<div class="agent-subtitle">{{ agentState.subtitle || '后台 Agent 任务' }}</div>
 						</div>
 					</div>
@@ -899,6 +907,7 @@ watch(agentPushKey, (value, oldValue) => {
 					</div>
 				</header>
 
+				<div v-if="isQueued" class="agent-queue-note" role="status">{{ panelSubtitle }}</div>
 				<div v-if="activeAgentRetry" class="agent-retry-toolbar" role="status" aria-live="polite">
 					<span>Agent 模型调用失败 · 等待重试 {{ activeAgentRetry.attempt }}/{{ activeAgentRetry.maxRetries }}</span>
 					<div>
@@ -1108,6 +1117,7 @@ watch(agentPushKey, (value, oldValue) => {
 .agent-launch-title { min-width: 0; overflow: hidden; color: var(--work-text, var(--ob-text)); text-overflow: ellipsis; white-space: nowrap; }
 .agent-launch-status { display: inline-flex; align-items: center; flex: none; color: var(--work-faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .agent-launch-sep { margin: 0 4px; }
+.agent-queue-note { padding: 8px 12px; color: var(--ob-text); font-size: var(--ob-size-control); line-height: var(--ob-line-control); }
 .agent-launch-status.tone-ok { color: var(--ob-success); }
 .agent-launch-status.tone-error { color: var(--ob-danger); }
 .agent-launch-status.tone-stopped, .agent-launch-status.tone-pending, .agent-launch-status.tone-partial { color: var(--ob-warning); }

@@ -261,6 +261,40 @@ for (const problem of ['timeout', 'Opening handshake failed.']) {
   });
 }
 
+test('a failed handoff keeps probing at a capped interval; online and visible wake it early', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = new EventTarget(), win = new EventTarget();
+  replace(t, 'document', doc);
+  for (const name of ['addEventListener', 'removeEventListener']) replace(t, name, win[name].bind(win));
+  let attempts = 0;
+  const { paths, ctl } = fixture(t, status('granted'), async () => {
+    attempts++;
+    throw new Error('timeout');
+  }, { lan: [{ url: 'one', pin: 'A'.repeat(43) }], mesh: undefined }, { failedHandoffs: new Map([['lan', 15000]]) });
+  assert.equal(await paths.start(500), null);
+  paths.upgrade(assert.fail);
+  paths.relayVideo();
+  const advance = async (ms, expected) => {
+    t.mock.timers.tick(ms);
+    await flush();
+    assert.equal(attempts, expected);
+  };
+  for (const [i, delay] of [15000, 30000, 60000, 120000, 240000, 300000, 300000].entries()) {
+    await advance(delay - 1, i);
+    await advance(1, i + 1);
+  }
+  win.dispatchEvent(new Event('online'));
+  await advance(250, 8);
+  doc.hidden = true;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  await advance(600000, 8);
+  doc.hidden = false;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  await advance(250, 9);
+  ctl.abort();
+  await advance(600000, 9);
+});
+
 test('a persistently unreachable private network stops after a bounded recovery window; hidden or closed pages stay quiet', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const doc = new EventTarget();

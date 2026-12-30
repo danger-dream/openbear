@@ -171,19 +171,38 @@ module.exports=async({win,js,until,pause,log,capture,visit})=>{
   await click('.notes-entry');wc.sendInputEvent({type:'mouseMove',x:200,y:300});await measure('sticky','.notes-sticky-popover');await click('[aria-label="关闭便签"]');
   if(!await visible('#conversation-apps-tab'))await click('.console-header .mobile-sidebar-toggle');
   await pause(300);await click('#conversation-apps-tab');await click('.app-sidebar-list .open-app');
-  await wait('.ia-pane .ia-frame');await pause(320);
-  if(await visible('.ia-pane.split')){
-    await measure('split','.ia-pane.split');await click('.ia-pane [data-maximize]');
+  const independent=await js(`!!document.querySelector('.ia-frame.inline [aria-label="独立打开"]')`);
+  async function checkAppWindow(label){
+    const tool=await until(()=>require('electron').BrowserWindow.getAllWindows().find(w=>w.isVisible()&&w.webContents.getURL().includes('page=inner-app')));
+    const check=async name=>{
+      await until(()=>tool.webContents.executeJavaScript(`!!document.querySelector('.ia-frame.window iframe')`));
+      await pause(320);await capture(tool,name);
+      const state=await tool.webContents.executeJavaScript(`(${inspect})('.ia-pane.full')`);
+      assert.deepEqual(state.blocked,[]);assert.ok(!await visible('.ia-pane'));
+    };
+    await check(label);tool.setSize(510,640);await check(label+'-narrow');
+    tool.close();await until(()=>tool.isDestroyed());win.focus();await until(()=>win.isFocused());
   }
-  await measure('full','.ia-pane.full');
-  await click('.ia-pane [aria-label="更多操作"]');await wait('.ia-sheet[open]');
-  for(const type of ['keyDown','keyUp'])wc.sendInputEvent({type,keyCode:'Escape'});
-  await until(async()=>!await visible('.ia-sheet[open]'));
-  win.setSize(510,640);await measure('full-narrow','.ia-pane.full');
-  await click('.ia-pane .ia-close');await until(async()=>!await visible('.ia-pane'));
-  win.setSize(w,h);await pause(400);
-  await visit('?page=apps');await click('.ia-entry-open');await measure('library','.ia-pane.full');
-  await click('.ia-pane .ia-close');await until(async()=>!await visible('.ia-pane'));
+  if(independent)await checkAppWindow('independent');
+  else{
+    await wait('.ia-pane .ia-frame');await pause(320);
+    if(await visible('.ia-pane.split')){
+      await measure('split','.ia-pane.split');await click('.ia-pane [data-maximize]');
+    }
+    await measure('full','.ia-pane.full');
+    await click('.ia-pane [aria-label="更多操作"]');await wait('.ia-sheet[open]');
+    for(const type of ['keyDown','keyUp'])wc.sendInputEvent({type,keyCode:'Escape'});
+    await until(async()=>!await visible('.ia-sheet[open]'));
+    win.setSize(510,640);await measure('full-narrow','.ia-pane.full');
+    await click('.ia-pane .ia-close');await until(async()=>!await visible('.ia-pane'));
+    win.setSize(w,h);await pause(400);
+  }
+  await visit('?page=apps');await click('.ia-entry-open');
+  if(independent)await checkAppWindow('library');
+  else{
+    await measure('library','.ia-pane.full');
+    await click('.ia-pane .ia-close');await until(async()=>!await visible('.ia-pane'));
+  }
   await click('.ia-entry [title="管理应用"]');await measure('manager','.ia-center',true);
   await click('.ia-center .el-drawer__close-btn');await until(async()=>!await visible('.ia-center'));
   await visit('chat?id=manual');return {admin};

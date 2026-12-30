@@ -138,7 +138,11 @@ async function run(){
   note('flush '+Math.round(performance.now()-transferStart)+' ms');
   await until(()=>js(main,`obd.downloadState().count===0`));
   assert.equal(fs.statSync(file).size,8388608);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(profile,'downloads.json'))).length,1);
+  const {partitionFor}=require(path.join(core,'src/policy.cjs'));
+  const {workspaces}=JSON.parse(fs.readFileSync(path.join(profile,'desktop.json')));
+  const historyFile=workspaces?
+    `downloads-${partitionFor(origin).slice('persist:'.length)}.json`:'downloads.json';
+  assert.equal(JSON.parse(fs.readFileSync(path.join(profile,historyFile))).length,1);
   assert.equal(find('downloads.html'),undefined);
   const memory=app.getAppMetrics().reduce((sum,item)=>sum+item.memory.workingSetSize,0);
   note('working set '+memory+' KiB');
@@ -172,13 +176,13 @@ async function run(){
     assert.equal(await create({...spec,route:'https://outside.example/'}),false);
     assert.equal(await create(spec),true);
     const child=await until(()=>find('/notes?mode=sample'));
-    assert.equal(child.getTitle(),spec.title);
+    const prefix=workspaces?workspaces.find(row=>row.origin===origin).name+' · ':'';
+    await until(()=>child.getTitle()===prefix+spec.title);
     assert.ok(Math.abs(child.getBounds().width-620)<=1);await close(child);
     note('SDK create and routing OK');
   }else note('inactive desktop: gesture-only SDK check skipped');
   const registry=require(path.join(core,'src/surface.cjs'));
   assert.equal(registry.rules('downloads').save.directory,'documents');
-  const {partitionFor}=require(path.join(core,'src/policy.cjs'));
   const account={directory:profile,account:partitionFor(origin,111),trust:()=>trust};
   registry.connect(account);
   assert.equal(registry.rules('downloads').save.directory,'documents');

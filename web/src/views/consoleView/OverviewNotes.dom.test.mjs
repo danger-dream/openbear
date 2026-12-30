@@ -2,7 +2,7 @@ import '../../domTestEnv.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp, h, nextTick, ref } from 'vue';
-import 'element-plus';
+import { ElMessage } from 'element-plus';
 import { registerVueLoader } from '../../testing/vueLoader.mjs';
 import { Api } from '../../api.js';
 import { createUserNotesStore } from './notesStore.js';
@@ -112,6 +112,44 @@ test('overview notes: share the chosen global sheet, cross-chat destination and 
   conversation.value = 'b';
   await settle();
   assert.equal(get('.note-detail'), null);
+});
+
+test('overview note actions reuse the chosen global sheet, keep the original and forward its source for notebook capture', async t => {
+  const source = { conversationUuid: 'a', conversationTitle: '旅程', quote: '摘录', content: '批注', opId: 'msg:1', turnUuid: 't1', turnNumber: 1 };
+  const note = { ...source, noteUuid: 'n1', scope: 'session' };
+  const { store, events, panel } = await mount(t, async () => ({ sessionNotes: [note], globalSheets: [
+    { sheetUuid: 'other', title: '默认', notes: [] }, { sheetUuid: 'chosen', title: '资料', notes: [] },
+  ] }));
+  const captures = [];
+  const capture = event => captures.push(event.detail);
+  window.addEventListener('openbear:capture-to-kb-note', capture);
+  t.after(() => window.removeEventListener('openbear:capture-to-kb-note', capture));
+  t.mock.method(ElMessage, 'success', () => {});
+  const copy = t.mock.method(Api, 'copyNoteToGlobal', async () => ({ note: { ...note, noteUuid: 'n2', sheetUuid: 'chosen', scope: 'global' } }));
+  copy.mock.mockImplementationOnce(async () => { throw new Error('转存失败'); });
+  store.state.activeSheetUuid = 'chosen';
+  await click('[aria-label="管理便签"]');
+  assert.ok(store.desktopOpen.value && store.desktopPinned.value);
+  await click('[aria-label="引用到输入框"]');
+  assert.deepEqual(events.at(-1), ['insert', '> 摘录\n批注']);
+  await click('.note-preview');
+  await click('[aria-label="存入全局笔记"]');
+  assert.deepEqual(captures, [source]);
+  await click('[aria-label="转存到全局便签"]');
+  assert.match(get('.note-error').textContent, /转存失败/);
+  await click('[aria-label="转存到全局便签"]');
+  assert.deepEqual(copy.mock.calls[1].arguments, ['n1', { sheetUuid: 'chosen' }]);
+  assert.equal(store.state.sessionNotes[0].noteUuid, 'n1');
+  assert.equal(store.state.activeScope, 'session');
+  assert.equal(store.activeSheet.value.notes[0].noteUuid, 'n2');
+  assert.equal(get('.note-error'), null);
+  panel.value.back();
+  store.state.activeScope = 'global';
+  await settle();
+  await click('.note-preview');
+  assert.equal(get('[aria-label="转存到全局便签"]'), null);
+  await click('[aria-label="存入全局笔记"]');
+  assert.deepEqual(captures, [source, source]);
 });
 
 test('shared notes isolate delayed captures and reads, including local chats and a return while saving', async t => {

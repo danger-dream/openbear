@@ -71,18 +71,36 @@ export function excerpt(text) {
   return (text || '').slice(0, 600).replace(/^#+\s*/gm, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/[*_`>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 180);
 }
-export function grouped(items) {
-  const groups = new Map();
+const byTitle = new Intl.Collator('zh-CN', {numeric: true, sensitivity: 'base'});
+export function orderedAssets(items, order) {
+  if (order === 'manual') return items;
+  if (order === 'name' || order === 'reverse') {
+    const direction = order === 'name' ? 1 : -1;
+    return [...items].sort((a, b) => direction * byTitle.compare(assetTitle(a), assetTitle(b)));
+  }
+  const stamp = order === 'used' ? row => row.last_used_at
+    : order === 'created' ? row => row.createdAt ?? row.created_at : row => row.updatedAt ?? row.updated_at;
+  return [...items].sort((a, b) => (Number(stamp(b)) || 0) - (Number(stamp(a)) || 0));
+}
+export function grouped(items, kind, order = 'manual') {
+  const groups = new Map(), pinned = [];
   for (const item of items) {
+    if (kind === 'mem' && status(kind, item) === 'always') {
+      pinned.push(item);
+      continue;
+    }
     const name = item.grp || '';
-    if (!groups.has(name)) groups.set(name, { name, items: [] });
+    if (!groups.has(name)) groups.set(name, { key: `group:${name}`, name, items: [] });
     groups.get(name).items.push(item);
   }
-  return [...groups.values()];
+  const sections = [...groups.values()];
+  if (pinned.length) sections.unshift({ key: 'pinned', pinned: true, name: statuses.always, items: pinned });
+  for (const section of sections) section.items = orderedAssets(section.items, order);
+  return sections;
 }
 export function reorderPayload(kind, groups) {
   // The existing reorder endpoint also writes expanded; never infer it from a drop target.
-  return groups.flatMap(group => group.items.map(item => ({ id: item.id, grp: group.name,
+  return groups.flatMap(group => group.items.map(item => ({ id: item.id, grp: group.pinned ? (item.grp || '') : group.name,
     ...(kind === 'mem' ? { expanded: Number(!!item.expanded) } : {}),
   }))).map((row, i) => ({ ...row, sort: (i + 1) * 10 }));
 }

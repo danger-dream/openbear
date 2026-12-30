@@ -367,7 +367,7 @@ class ClientUpdates:
                 await asyncio.sleep(300)
             await asyncio.sleep(releases.SWITCH_POLL)
 
-    async def check(self, *, force=True, installed='', downloads=False):
+    async def check(self, *, force=True, installed='', downloads=False, pending=''):
         before = self.state().get('checkedAtMs')
         async with self._checking:
             last = self.state()
@@ -415,6 +415,8 @@ class ClientUpdates:
                         watch = set(known)
                         if installed in tags and valid_version(installed):
                             watch.add(installed)
+                        if pending and valid_version(pending) and not versioning.is_dev(pending):
+                            watch.add(pending)
                         for version in watch - visited:
                             await _release(api, public, version, state, metadata_only=True)
                         state['historyAtMs'] = state['checkedAtMs']
@@ -441,11 +443,11 @@ class ClientUpdates:
                         path.unlink(missing_ok=True)
             return state
 
-    def _selected(self, state, dev):
+    def _selected(self, state, dev, dev_key=None):
         public = _cached(state.get('release'), self.prerelease())
         if public and public['target']['version'] in (state.get('withdrawn') or []):
             public = None
-        if dev and (local := _local()):
+        if dev and (local := _development(dev_key) if dev_key is not None else _local()):
             if not public or (versioning.newer(local['target']['version'], public['target']['version'])
                               and local['target']['sha256'] != public['target']['sha256']):
                 return local
@@ -570,7 +572,7 @@ class ClientUpdates:
 
     def offer(self, installed):
         state = self.state()
-        return self._offer(installed, state, self._selected(state, installed['dev']))
+        return self._offer(installed, state, self._selected(state, installed['dev'], installed.get('devKeyId')))
 
     def _offer(self, installed, state, record):
         target = record['target'] if record else None
@@ -585,9 +587,15 @@ class ClientUpdates:
             status = 'available'
         else:
             status = 'current' if target['sha256'] == installed['sha256'] else 'mismatch'
-        return {'ok': True, 'state': status, 'target': target, 'notes': record.get('notes', '') if record else '',
+        result = {'ok': True, 'state': status, 'target': target, 'notes': record.get('notes', '') if record else '',
                 'prerelease': self.prerelease(),
                 **({'retryAfterSeconds': RETRY_SECONDS} if state.get('error') == 'github_unreachable' else {})}
+        if installed.get('devKeyId'):
+            result['devKeyId'] = installed['devKeyId']
+        pending = installed.get('pending')
+        if pending and pending in (state.get('withdrawn') or []):
+            result['pendingWithdrawn'] = pending
+        return result
 
     async def update(self, query):
         suffix = query.get('installer')
@@ -595,15 +603,18 @@ class ClientUpdates:
                 or query.get('dev', '0') not in ('0', '1') or query.get('check', '0') not in ('0', '1')):
             raise InstanceError('invalid_client_build')
         installed = dict(query, dev=query.get('dev') == '1', runtime=int(query['runtime']))
-        if not valid_build(installed):
+        dev_key = installed.get('devKeyId')
+        pending = query.get('pending', '')
+        if (not valid_build(installed) or pending and not valid_version(pending)
+                or dev_key is not None and (not installed['dev'] or not digest(dev_key))):
             raise InstanceError('invalid_client_build')
         manual = query.get('check') == '1'
         # A fresh desktop can sign in before the controller's startup check finishes.
         # Join that check rather than reporting no update for the next 24 hours.
-        if manual or (self.stale() and not (installed['dev'] and _local())):
-            await self.check(force=manual, installed=installed['version'])
+        if manual or (self.stale() and (pending or dev_key or not (installed['dev'] and _local()))):
+            await self.check(force=manual, installed=installed['version'], pending=pending)
         state = self.state()
-        selected = self._selected(state, installed['dev'])
+        selected = self._selected(state, installed['dev'], dev_key)
         result = self._offer(installed, state, selected)
         if result['state'] != 'runtime':
             return result
@@ -614,6 +625,10 @@ class ClientUpdates:
         # The installed runtime accepts only a different, newer factory. A
         # newer ASAR may refer to a base older than the running client.
         target = selected['target']
+        # Older development clients auto-install the public launcher and lose
+        # their local trust identity. They can still fetch the package manually.
+        if installed['dev'] and not selected['local'] and query.get('confirmPackage') != '1':
+            return result
         if (suffix not in INSTALLERS or target['runtimeHash'] == installed['runtimeHash']
                 or not versioning.newer(target['runtimeVersion'], installed['version'])):
             return result
@@ -632,14 +647,16 @@ class ClientUpdates:
 
     async def installer(self, sha, query):
         """Return a checked, rewound open file and its exact signed byte count."""
-        if (not digest(sha) or len(query) != 3 or set(query) != {'dev', 'installer', 'target'}
+        dev_key = query.get('devKeyId')
+        if (not digest(sha) or len(query) != len(set(query)) or set(query) - {'devKeyId'} != {'dev', 'installer', 'target'}
+                or dev_key is not None and (not digest(dev_key) or query.get('dev') != '1')
                 or not digest(query['target']) or query['installer'] not in INSTALLERS or query['dev'] not in ('0', '1')):
             raise InstanceError('invalid_client_installer')
         dev, suffix = query['dev'] == '1', query['installer']
 
         def current():
             state = self.state()
-            selected = self._selected(state, dev)
+            selected = self._selected(state, dev, dev_key)
             if selected and selected['target']['sha256'] == query['target']:
                 package = self._package(state, selected, suffix)
                 if package and package[1]['sha256'] == sha:
@@ -647,7 +664,7 @@ class ClientUpdates:
             raise InstanceError('client_installer_unavailable', 404)
 
         async with self._installer_downloads[suffix]:
-            selected = self._selected(self.state(), dev)
+            selected = self._selected(self.state(), dev, dev_key)
             if selected and not selected['local'] and self.stale():
                 await self.check(force=False)
             expected = current()

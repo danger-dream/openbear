@@ -52,6 +52,118 @@ def _confirmation_answer_audit_result(
     return result
 
 
+@dataclasses.dataclass
+class _TurnSuffix:
+    roots: list[str]
+    op_ids: list[str]
+    first_message_id: int
+    version: str
+
+
+async def _turn_suffix(conn, conv_uuid: str, internal_chat_id: int, turn_uuid: str) -> _TurnSuffix | None:
+    """One selection for preview and commit, independent of loaded/hidden UI pages."""
+    cur = await conn.execute(
+        """
+        SELECT op_id, turn_uuid, run_root_turn_uuid, payload_json, display_seq FROM web_operations
+        WHERE conversation_uuid=? AND turn_uuid=? AND op_type='user_message' AND internal=0
+        ORDER BY display_seq ASC, id ASC
+        """,
+        (conv_uuid, turn_uuid),
+    )
+    target = None
+    for candidate in await cur.fetchall():
+        payload = operation_json_loads_dict(str(candidate["payload_json"] or "{}"))
+        if payload.get("queued") or payload.get("interruption") or payload.get("hidden") or payload.get("internal"):
+            continue
+        target = candidate
+        break
+    if target is None:
+        return None
+
+    target_display_seq = int(target["display_seq"] or 0)
+    target_root_turn = str(target["run_root_turn_uuid"] or target["turn_uuid"] or turn_uuid)
+    cur = await conn.execute(
+        """
+        SELECT turn_uuid, run_root_turn_uuid, payload_json, display_seq
+        FROM web_operations
+        WHERE conversation_uuid=? AND op_type='user_message' AND internal=0 AND display_seq>=?
+        ORDER BY display_seq ASC, id ASC
+        """,
+        (conv_uuid, target_display_seq),
+    )
+    deleted_roots: list[str] = []
+    seen_roots: set[str] = set()
+    for candidate in await cur.fetchall():
+        payload = operation_json_loads_dict(str(candidate["payload_json"] or "{}"))
+        if payload.get("queued") or payload.get("interruption") or payload.get("hidden") or payload.get("internal"):
+            continue
+        root = str(candidate["run_root_turn_uuid"] or candidate["turn_uuid"] or "").strip()
+        if root and root not in seen_roots:
+            seen_roots.add(root)
+            deleted_roots.append(root)
+    if target_root_turn not in seen_roots:
+        deleted_roots.insert(0, target_root_turn)
+    root_placeholders = ",".join("?" for _ in deleted_roots)
+
+    cur = await conn.execute(
+        """
+        SELECT MIN(id) AS first_message_id
+        FROM messages
+        WHERE chat_id=? AND conversation_uuid=? AND run_root_turn_uuid=?
+        """,
+        (internal_chat_id, conv_uuid, target_root_turn),
+    )
+    cutoff_row = await cur.fetchone()
+    first_message_id = int((cutoff_row["first_message_id"] if cutoff_row else 0) or 0)
+    if first_message_id <= 0:
+        cur = await conn.execute(
+            """
+            SELECT MIN(link.message_id) AS first_message_id
+            FROM web_operation_messages AS link
+            JOIN messages AS message ON message.id=link.message_id
+            WHERE link.conversation_uuid=? AND link.op_id=? AND message.chat_id=?
+            """,
+            (conv_uuid, str(target["op_id"] or ""), internal_chat_id),
+        )
+        cutoff_row = await cur.fetchone()
+        first_message_id = int((cutoff_row["first_message_id"] if cutoff_row else 0) or 0)
+    root_params = tuple(deleted_roots)
+    cur = await conn.execute(
+        f"""
+        SELECT id, op_id, revision FROM web_operations
+        WHERE conversation_uuid=? AND (
+          turn_uuid IN ({root_placeholders}) OR run_root_turn_uuid IN ({root_placeholders})
+        ) ORDER BY id
+        """,
+        (conv_uuid, *root_params, *root_params),
+    )
+    operations = await cur.fetchall()
+    cur = await conn.execute("SELECT COUNT(*), MAX(id) FROM messages WHERE chat_id=? AND id>=?",
+                             (internal_chat_id, first_message_id))
+    tail = tuple(await cur.fetchone())
+    # Bind the exact target and roots, not just a count: another window can
+    # restart and append an equally long but different suffix while confirming.
+    version = hashlib.sha256(json.dumps([
+        conv_uuid, turn_uuid, target["op_id"], deleted_roots, first_message_id, tail,
+        [(op["id"], op["revision"]) for op in operations],
+    ]).encode()).hexdigest()
+    return _TurnSuffix(deleted_roots, [str(op["op_id"]) for op in operations if op["op_id"]], first_message_id, version)
+
+
+def _suffix_error(scope: _TurnSuffix | None) -> web.Response | None:
+    if scope is None:
+        return web.json_response({"ok": False, "error": "turn_not_found"}, status=404)
+    if scope.first_message_id <= 0:
+        return web.json_response({"ok": False, "error": "turn_not_traceable",
+                                  "message": "这轮属于旧历史，缺少精确 DB 绑定，已拒绝模糊删除。"}, status=409)
+    return None
+
+
+def _suffix_changed() -> web.Response:
+    return web.json_response({"ok": False, "error": "turn_suffix_changed",
+                              "message": "待删除的历史已变化，未删除任何内容。请重新确认删除范围。"}, status=409)
+
+
 class WebAdminChatHandlersMixin:
     _WEB_DEFAULT_FIELDS = {
         "contextStrategy": "context_strategy",
@@ -561,10 +673,30 @@ class WebAdminChatHandlersMixin:
         if not op_id or len(op_id) > 512:
             return web.json_response({"ok": False, "error": "invalid_operation_id"}, status=400)
         cur = await self.db.conn.execute(
-            "SELECT display_seq FROM web_operations WHERE conversation_uuid=? AND op_id=? AND op_type IN ('user_message','assistant_message')",
+            """SELECT display_seq FROM web_operations o WHERE conversation_uuid=? AND op_id=? AND (
+                 op_type IN ('user_message','assistant_message') OR
+                 (op_type IN ('tool','agent','run') AND internal=0 AND NOT EXISTS (
+                    SELECT 1 FROM web_hidden_operations h
+                    WHERE h.conversation_uuid=o.conversation_uuid AND h.op_id=o.op_id)))""",
             (conv_uuid, op_id),
         )
         target = await cur.fetchone()
+        anchor = op_id
+        if target is None and op_id.startswith("run:") and request.query.get("sourceTurn") == op_id[4:]:
+            # Some imported/branched turns have no run operation. Only the
+            # explicit turn-only resource locator can request this fallback.
+            cur = await self.db.conn.execute(
+                """SELECT op_id, display_seq FROM web_operations o
+                   WHERE conversation_uuid=? AND (turn_uuid=? OR run_root_turn_uuid=?) AND internal=0
+                     AND op_type IN ('user_message','assistant_message') AND json_valid(payload_json)
+                     AND NOT COALESCE(json_extract(payload_json,'$.hidden'),0)
+                     AND NOT COALESCE(json_extract(payload_json,'$.internal'),0)
+                     AND NOT EXISTS (SELECT 1 FROM web_hidden_operations h
+                         WHERE h.conversation_uuid=o.conversation_uuid AND h.op_id=o.op_id)
+                   ORDER BY display_seq, id LIMIT 1""", (conv_uuid, op_id[4:], op_id[4:]))
+            target = await cur.fetchone()
+            if target is not None:
+                anchor = str(target["op_id"])
         if target is None:
             return web.json_response({"ok": False, "error": "operation_not_found"}, status=404)
         seq = int(target["display_seq"])
@@ -601,7 +733,7 @@ class WebAdminChatHandlersMixin:
         from app.instances.presentation import enrich_operations as enrich_instance_operations
         await enrich_instance_operations(self.db.conn, operations, conv_uuid)
         return web.json_response({"ok": True, "conversationUuid": conv_uuid, "operations": operations,
-                                  "nextBeforeDisplaySeq": min(op["displaySeq"] for op in operations)})
+                                  "anchorOpId": anchor, "nextBeforeDisplaySeq": min(op["displaySeq"] for op in operations)})
 
     async def handle_api_conversation_operation_detail(self, request: web.Request) -> web.Response:
         """Return one full tool snapshot after conversation ownership validation."""
@@ -1281,6 +1413,19 @@ class WebAdminChatHandlersMixin:
         )
         return web.json_response({"ok": True, "conversation": self._web_conversation_json(new_row, live=live), "state": await self._chat_payload(int(new_row["internal_chat_id"]), new_row)})
 
+    async def handle_api_conversation_turn_suffix_preview(self, request: web.Request) -> web.Response:
+        row = await self._conversation_from_request(request)
+        conv_uuid = str(row["conversation_uuid"])
+        turn_uuid = request.match_info["turn_uuid"].strip()
+        async with self._web_operation_lock(conv_uuid):
+            scope = await _turn_suffix(self.db.conn, conv_uuid, int(row["internal_chat_id"]), turn_uuid)
+        error = _suffix_error(scope)
+        if error is not None:
+            return error
+        assert scope is not None
+        return web.json_response({"ok": True, "turnCount": len(scope.roots), "version": scope.version},
+                                 headers={"Cache-Control": "no-store"})
+
     async def handle_api_conversation_turn_suffix_delete(self, request: web.Request) -> web.Response:
         """Delete one visible user turn and every later model/UI fact atomically."""
         session: WebSession = request[_WEB_SESSION_KEY]
@@ -1310,92 +1455,18 @@ class WebAdminChatHandlersMixin:
                 )
 
             async with self._web_operation_lock(conv_uuid):
-                cur = await self.db.conn.execute(
-                    """
-                    SELECT * FROM web_operations
-                    WHERE conversation_uuid=? AND turn_uuid=? AND op_type='user_message' AND internal=0
-                    ORDER BY display_seq ASC, id ASC
-                    """,
-                    (conv_uuid, turn_uuid),
-                )
-                target = None
-                for candidate in await cur.fetchall():
-                    payload = operation_json_loads_dict(str(candidate["payload_json"] or "{}"))
-                    if payload.get("queued") or payload.get("interruption") or payload.get("hidden") or payload.get("internal"):
-                        continue
-                    target = candidate
-                    break
-                if target is None:
-                    return web.json_response({"ok": False, "error": "turn_not_found"}, status=404)
-
-                target_display_seq = int(target["display_seq"] or 0)
-                target_root_turn = str(target["run_root_turn_uuid"] or target["turn_uuid"] or turn_uuid)
-                cur = await self.db.conn.execute(
-                    """
-                    SELECT turn_uuid, run_root_turn_uuid, payload_json, display_seq
-                    FROM web_operations
-                    WHERE conversation_uuid=? AND op_type='user_message' AND internal=0 AND display_seq>=?
-                    ORDER BY display_seq ASC, id ASC
-                    """,
-                    (conv_uuid, target_display_seq),
-                )
-                deleted_roots: list[str] = []
-                seen_roots: set[str] = set()
-                for candidate in await cur.fetchall():
-                    payload = operation_json_loads_dict(str(candidate["payload_json"] or "{}"))
-                    if payload.get("queued") or payload.get("interruption") or payload.get("hidden") or payload.get("internal"):
-                        continue
-                    root = str(candidate["run_root_turn_uuid"] or candidate["turn_uuid"] or "").strip()
-                    if root and root not in seen_roots:
-                        seen_roots.add(root)
-                        deleted_roots.append(root)
-                if target_root_turn not in seen_roots:
-                    deleted_roots.insert(0, target_root_turn)
-                root_placeholders = ",".join("?" for _ in deleted_roots)
-
-                cur = await self.db.conn.execute(
-                    """
-                    SELECT MIN(id) AS first_message_id
-                    FROM messages
-                    WHERE chat_id=? AND conversation_uuid=? AND run_root_turn_uuid=?
-                    """,
-                    (internal_chat_id, conv_uuid, target_root_turn),
-                )
-                cutoff_row = await cur.fetchone()
-                first_message_id = int((cutoff_row["first_message_id"] if cutoff_row else 0) or 0)
-                if first_message_id <= 0:
-                    cur = await self.db.conn.execute(
-                        """
-                        SELECT MIN(link.message_id) AS first_message_id
-                        FROM web_operation_messages AS link
-                        JOIN messages AS message ON message.id=link.message_id
-                        WHERE link.conversation_uuid=? AND link.op_id=? AND message.chat_id=?
-                        """,
-                        (conv_uuid, str(target["op_id"] or ""), internal_chat_id),
-                    )
-                    cutoff_row = await cur.fetchone()
-                    first_message_id = int((cutoff_row["first_message_id"] if cutoff_row else 0) or 0)
-                if first_message_id <= 0:
-                    return web.json_response(
-                        {
-                            "ok": False,
-                            "error": "turn_not_traceable",
-                            "message": "这轮属于旧历史，缺少精确 DB 绑定，已拒绝模糊删除。",
-                        },
-                        status=409,
-                    )
-
+                scope = await _turn_suffix(self.db.conn, conv_uuid, internal_chat_id, turn_uuid)
+                expected = request.query.get("expectedVersion")  # Absent on legacy clients.
+                if expected is not None and (scope is None or expected != scope.version):
+                    return _suffix_changed()
+                error = _suffix_error(scope)
+                if error is not None:
+                    return error
+                assert scope is not None
+                deleted_roots, deleted_op_ids = scope.roots, scope.op_ids
+                first_message_id = scope.first_message_id
                 root_params = tuple(deleted_roots)
-                cur = await self.db.conn.execute(
-                    f"""
-                    SELECT op_id FROM web_operations
-                    WHERE conversation_uuid=? AND (
-                      turn_uuid IN ({root_placeholders}) OR run_root_turn_uuid IN ({root_placeholders})
-                    )
-                    """,
-                    (conv_uuid, *root_params, *root_params),
-                )
-                deleted_op_ids = [str(item["op_id"] or "") for item in await cur.fetchall() if item["op_id"]]
+                root_placeholders = ",".join("?" for _ in deleted_roots)
                 cur = await self.db.conn.execute(
                     f"""
                     SELECT task_uuid FROM rath_tasks
@@ -1435,6 +1506,12 @@ class WebAdminChatHandlersMixin:
                                               "message": str(exc), "originalContextPreserved": True}, status=409)
                 now = now_ts()
                 async with self.db.conn.transaction(label="delete-web-turn-suffix") as conn:
+                    # Restart preparation above can await external services. Revalidate
+                    # inside the transaction, before writing even the first tombstone.
+                    if expected is not None:
+                        current = await _turn_suffix(conn, conv_uuid, internal_chat_id, turn_uuid)
+                        if current is None or current.version != expected:
+                            return _suffix_changed()
                     await conn.execute(
                         f"""
                         UPDATE web_artifacts SET deleted_at=?

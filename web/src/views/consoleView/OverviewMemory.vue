@@ -1,6 +1,6 @@
 <script setup>
 import {computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue';
-import {Bookmark, Brain, Maximize2, Plus, SquarePen} from '@lucide/vue';
+import {Bookmark, Brain, Maximize2, Plus, RefreshCw, SquarePen, Trash2} from '@lucide/vue';
 import {Api} from '../../api.js';
 import InteractionMarkdown from './InteractionMarkdown.vue';
 import OverviewGroup from './OverviewGroup.vue';
@@ -8,7 +8,7 @@ import {createTaskMemoryRequestGate} from './taskMemoryRequestGate.js';
 import {TASK_MEMORY_CHANGED_EVENT_KEY, createTaskMemoryChangedEventGate} from './taskMemoryUiState.js';
 
 const props = defineProps({conversationUuid: String, expanded: Boolean, visible: Boolean});
-const emit = defineEmits(['toggle', 'manage', 'edit', 'detail']);
+const emit = defineEmits(['toggle', 'manage', 'edit', 'delete', 'detail']);
 const identity = computed(() => ({
 	conversationUuid: props.conversationUuid?.startsWith('local:') ? '' : props.conversationUuid || '',
 	scopeType: 'conversation',
@@ -26,7 +26,7 @@ const visibleItems = computed(() => showAll.value ? items.value : items.value.sl
 const detail = ref(null);
 const reading = ref(false);
 const readFailed = ref(false);
-const rows = ref([]);
+const rows = ref([]), manageButton = ref(null);
 
 async function loadList() {
 	if (!props.visible || !identity.value.conversationUuid) return;
@@ -79,7 +79,9 @@ function back() {
 	detail.value = null;
 	emit('detail', '');
 	nextTick(() => {
-		if (props.visible && !detail.value) rows.value.find(row => row.dataset.memory === uuid)?.focus({preventScroll: true});
+		if (!props.visible || detail.value) return;
+		const origin = rows.value.find(row => row.dataset.memory === uuid) || manageButton.value;
+		origin?.focus({preventScroll: true});
 	});
 }
 
@@ -112,8 +114,11 @@ defineExpose({back});
 			<button type="button" class="ov-action" :disabled="reading || readFailed" aria-haspopup="dialog" @click="emit('edit', detail)">
 				<SquarePen class="ob-action-icon" aria-hidden="true"/>编辑
 			</button>
+			<button type="button" class="ov-icon memory-delete" title="删除会话记忆" aria-label="删除会话记忆" aria-haspopup="dialog"
+			        :disabled="reading || readFailed" @click="emit('delete', detail)"><Trash2 class="ob-action-icon" aria-hidden="true"/></button>
 		</div>
 		<p v-if="detail.description" class="memory-description">{{ detail.description }}</p>
+		<p v-if="!reading && !readFailed" class="memory-description">{{ detail.autoReinjectCatalog ? '自动提供给模型' : '按需读取' }} · {{ detail.visibleToAgents ? 'Agent 可读取' : '不向 Agent 共享' }}</p>
 		<div v-if="readFailed" class="ov-muted" role="alert">
 			暂时无法读取正文。<button type="button" class="ov-action" @click="view(detail)">重试</button>
 		</div>
@@ -123,7 +128,9 @@ defineExpose({back});
 	</article>
 	<OverviewGroup v-else name="memory" title="会话记忆" :icon="Brain" :count="count" :expanded="expanded" @toggle="emit('toggle')">
 		<template #actions>
-			<button type="button" class="ov-icon" title="打开完整记忆管理" aria-label="打开完整记忆管理" aria-haspopup="dialog"
+			<button type="button" class="ov-icon" title="刷新会话记忆" aria-label="刷新会话记忆" :disabled="!identity.conversationUuid || loading"
+			        @click="loadList"><RefreshCw class="ob-action-icon" aria-hidden="true"/></button>
+			<button ref="manageButton" type="button" class="ov-icon" title="打开完整记忆管理" aria-label="打开完整记忆管理" aria-haspopup="dialog"
 				:disabled="!identity.conversationUuid" @click="emit('manage')"><Maximize2 class="ob-action-icon" aria-hidden="true"/></button>
 			<button type="button" class="ov-icon" title="新增会话记忆" aria-label="新增会话记忆" aria-haspopup="dialog"
 				:disabled="!identity.conversationUuid" @click="emit('edit', null)"><Plus class="ob-action-icon" aria-hidden="true"/></button>
@@ -147,6 +154,7 @@ defineExpose({back});
 .memory-title { display: flex; align-items: flex-start; gap: 8px; }
 .memory-title h3 { flex: 1; min-width: 0; margin: 4px 0; overflow-wrap: anywhere; color: var(--ob-text-strong); font-size: var(--ob-size-body); line-height: var(--ob-line-body); font-weight: var(--ob-weight-title); }
 .memory-title .ov-action { flex: none; }
+.ov-detail .memory-title .memory-delete:not(:disabled):hover { color: var(--ob-danger); background: var(--ob-danger-soft); }
 .memory-description { margin: 4px 0 0; color: var(--ob-text-subtle); font-size: var(--ob-size-control); line-height: var(--ob-line-control); overflow-wrap: anywhere; white-space: pre-wrap; }
 .memory-body { margin-top: 12px; color: var(--ob-text); font-size: var(--ob-size-body); line-height: var(--ob-line-body); }
 </style>

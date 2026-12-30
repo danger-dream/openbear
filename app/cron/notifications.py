@@ -23,7 +23,8 @@ async def deliver(s, row):
     try:
         tg = getattr(s.host, 'web_task_telegram', None)
         if (tg and conversation and not quiet and policy.mode in ('inherit', 'telegram', 'both')
-                and await notifications.telegram_allowed(s.db.conn, owner, notice_type, override_key)):
+                and (await notifications.telegram_allowed(s.db.conn, owner, notice_type, override_key)
+                     if policy.mode == 'inherit' else await notifications.enabled(s.db.conn, owner, 'tg'))):
             override = tg._direct_reply_config() if policy.mode != 'inherit' else None
             await tg.register(event, owner_chat_id=row['owner_chat_id'], internal_chat_id=conversation['internal_chat_id'],
                               title=conversation['title'], model=conversation['model'], config_override=override)
@@ -41,7 +42,8 @@ async def deliver(s, row):
                 'completed' if status == 'completed' else 'failed', host=s.host, notice_type=notice_type,
                 task_title=f'定时任务：{row["job_name"]}', elapsed_seconds=elapsed, tg_root=root,
                 mode=policy.mode if conversation else 'unavailable', override=override_key,
-                suppressed=('静默' if policy.mode == 'silent' else '仅通知异常') if quiet else '')
+                suppressed=('静默' if policy.mode == 'silent' else '仅通知异常') if quiet else
+                           '原会话不可用' if not conversation and policy.mode != 'inherit' else '')
             channels += int(bool(queued))
         await patch(s, row['run_id'], notification_state='enqueued' if channels else 'suppressed' if conversation or quiet else 'unavailable')
     except Exception:

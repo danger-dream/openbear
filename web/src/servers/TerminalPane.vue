@@ -44,6 +44,8 @@ function connect() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(`${proto}//${location.host}/api/servers/${encodeURIComponent(props.serverId)}/terminal?cols=${term.cols}&rows=${term.rows}`);
   socket.binaryType = 'arraybuffer';
+  const pause = () => socket.close();
+  window.addEventListener('obd:workspace-pause', pause, {once:true});
   ws = socket;
   let reason = '';
   socket.onmessage = event => {
@@ -56,6 +58,7 @@ function connect() {
     } catch { /* ignore malformed control text */ }
   };
   socket.onclose = () => {
+    window.removeEventListener('obd:workspace-pause', pause);
     if (disposed || ws !== socket) return;
     setState('closed', reason);
     term.write(`\r\n\x1b[90m[${terminalReason(reason)}，按 Enter 重新连接]\x1b[0m\r\n`);

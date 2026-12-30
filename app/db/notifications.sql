@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS notification_rules (
     owner INTEGER NOT NULL,
     rule_key TEXT NOT NULL,
     targets_json TEXT NOT NULL,
+    inherit_tg INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(owner,rule_key)
 );
 CREATE TABLE IF NOT EXISTS notification_events (
@@ -34,8 +35,11 @@ CREATE TABLE IF NOT EXISTS notification_events (
     UNIQUE(owner,source_key)
 );
 CREATE INDEX IF NOT EXISTS notification_recent ON notification_events(owner,created_ms DESC);
+-- SQLite appends rowid; a stable insertion-order watermark needs no history sort.
+CREATE INDEX IF NOT EXISTS notification_snapshot ON notification_events(owner);
 CREATE INDEX IF NOT EXISTS notification_conversation ON notification_events(owner,conversation,version) WHERE read_ms=0;
 CREATE INDEX IF NOT EXISTS notification_pending ON notification_events(owner,interaction) WHERE interaction<>'' AND resolved_ms=0;
+CREATE INDEX IF NOT EXISTS notification_unread ON notification_events(owner,created_ms DESC) WHERE read_ms=0;
 CREATE TABLE IF NOT EXISTS notification_deliveries (
     id TEXT NOT NULL PRIMARY KEY,
     event_id TEXT NOT NULL,
@@ -47,11 +51,14 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
     status TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
     created_ms INTEGER NOT NULL,
+    explicit_target INTEGER NOT NULL DEFAULT 0,
     UNIQUE(event_id,target_id)
 );
 CREATE INDEX IF NOT EXISTS notification_history ON notification_deliveries(owner,created_ms DESC);
 CREATE INDEX IF NOT EXISTS notification_transport ON notification_deliveries(transport,transport_id);
 CREATE INDEX IF NOT EXISTS notification_outstanding ON notification_deliveries(owner,target_id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS notification_desktop ON notification_deliveries(owner,target_id)
+    WHERE transport='desktop' AND status IN ('pending','sent');
 
 -- Keep historical delivery outcomes after the shorter-lived private outboxes
 -- are pruned. No provider error text or payload is copied to the public ledger.
@@ -68,12 +75,17 @@ CREATE TRIGGER IF NOT EXISTS notification_push_removed AFTER DELETE ON web_push_
     UPDATE notification_deliveries SET status='skipped',reason='订阅或提醒已失效'
     WHERE transport='browser' AND transport_id=OLD.id AND status='pending';
 END;
+-- A summary shares one transport across several journal events. A member
+-- skipped after grouping must stay skipped across claims, retries and ACKs.
+DROP TRIGGER IF EXISTS notification_tg_outcome;
 CREATE TRIGGER IF NOT EXISTS notification_tg_outcome AFTER UPDATE OF state ON web_tg_notification_outbox BEGIN
     UPDATE notification_deliveries SET status=CASE NEW.state
         WHEN 'processing' THEN 'pending' WHEN 'cancelled' THEN 'skipped' WHEN 'unknown' THEN 'failed' ELSE NEW.state END,
         reason=CASE NEW.state WHEN 'failed' THEN 'Telegram 发送失败' WHEN 'unknown' THEN '回执未知，请先核实，不能直接重试'
         WHEN 'cancelled' THEN '提醒已取消或目标已停用' ELSE '' END
-    WHERE transport='tg' AND transport_id=NEW.id;
+    WHERE transport='tg' AND transport_id=NEW.id AND status<>'skipped'
+      AND NOT (status='failed' AND EXISTS(SELECT 1 FROM notification_events e
+               WHERE e.id=event_id AND (e.read_ms>0 OR e.resolved_ms>0)));
 END;
 CREATE TRIGGER IF NOT EXISTS notification_interaction_outcome AFTER UPDATE OF state ON interaction_tg_outbox BEGIN
     UPDATE notification_deliveries SET status=CASE NEW.state

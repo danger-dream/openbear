@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 FEATURE = 'client.core'
 REPORT = {'serverId', 'enrolledAtMs', 'installId', 'version', 'sha256', 'runtime', 'runtimeHash', 'dev', 'pending'}
 UPDATABLE = {'available', 'mismatch'}
+MAX_REPORT_AGE = 7 * 24 * 3600 * 1000
 
 
 def _now():
@@ -32,7 +33,9 @@ def _now():
 
 
 def _valid(data):
-    return (set(data) - {'blockedSha256'} == REPORT and valid_build(data) and type(data['dev']) is bool
+    return (set(data) - {'blockedSha256', 'devKeyId', 'trial'} == REPORT and valid_build(data) and type(data['dev']) is bool
+            and ('devKeyId' not in data or data['dev'] and digest(data['devKeyId']))
+            and ('trial' not in data or type(data['trial']) is bool)
             and ('blockedSha256' not in data or digest(data['blockedSha256']))
             and isinstance(data['serverId'], str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', data['serverId'])
             and type(data['enrolledAtMs']) is int and 0 < data['enrolledAtMs'] < 2**53
@@ -100,7 +103,8 @@ class ClientManagement:
             # A regular heartbeat from the still-running version does not undo
             # the node's receipt. A new install, activation or channel change does.
             intent = previous.get('intent')
-            if (intent and not data['pending'] and all(previous.get(k) == data[k] for k in REPORT - {'pending'})):
+            if (intent and not data['pending'] and not data.get('trial') and previous.get('devKeyId') == data.get('devKeyId')
+                    and all(previous.get(k) == data[k] for k in REPORT - {'pending'})):
                 # The ticket also pins the full digest for pre-upgrade intents.
                 # Do not compare just the version, or today's (possibly newer) offer.
                 rejected = data.get('blockedSha256')
@@ -112,6 +116,11 @@ class ClientManagement:
 
     def _blocked(self, node, stored):
         sid = node['server_id']
+        client = stored['client']
+        if client.get('trial'):
+            return 'client_trial'
+        if _now() - client.get('reportedAtMs', 0) > MAX_REPORT_AGE:
+            return 'client_report_stale'
         if sid in self.service.removals.active:
             return 'node_removal_active'
         session = self.service.hub.sessions.get(sid)
@@ -132,7 +141,9 @@ class ClientManagement:
         target = offer['target'] or {}
         intent = client.get('intent') or {}
         blocked = self._blocked(node, stored)
-        phase = 'pending' if client['pending'] else intent.get('phase', '')
+        phase = 'trial' if client.get('trial') else 'pending' if client['pending'] else intent.get('phase', '')
+        if offer.get('pendingWithdrawn') or phase == 'staged' and intent.get('version') in self.updates.state().get('withdrawn', []):
+            blocked, phase = 'client_withdrawn', 'withdrawn'
         ticket = _ticket(client, target)
         if offer['state'] in UPDATABLE and target['sha256'] == client.get('blockedSha256'):
             blocked = 'client_core_blocked'
@@ -180,8 +191,12 @@ class ClientManagement:
             if ticket and not params.get('check'):
                 devices.append({'serverId': sid, 'ticket': ticket})
             else:
-                blocked = not params.get('check') and view['state'] in UPDATABLE and bool(view['error'])
-                items.append({'serverId': sid, 'ok': not blocked, **view})
+                skipped = not params.get('check') and view['phase'] not in ('queued', 'staged', 'pending', 'trial')
+                if skipped and not view['phase']:
+                    view['phase'] = 'skipped'
+                    if view['state'] == 'runtime':
+                        view['error'] = 'client_runtime_mismatch'
+                items.append({'serverId': sid, 'ok': not skipped or (not view['error'] and view['state'] in {'current', 'ahead'}), **view})
         if devices:
             items.extend((await self.prepare(owner, devices))['items'])
         return {**result, 'items': items}

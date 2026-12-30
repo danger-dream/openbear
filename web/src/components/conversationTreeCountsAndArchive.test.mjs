@@ -1,3 +1,4 @@
+import {createConversationLayout} from '../conversationLayout.js';
 import * as promptPolicy from './promptPolicy.js';
 import * as conversationActivity from '../conversationActivity.js';
 import test from 'node:test';
@@ -11,7 +12,7 @@ import * as conversationGroupsTree from './conversationGroupsTree.js';
 const source=fs.readFileSync(new URL('./ConversationTree.vue',import.meta.url),'utf8');
 const script=source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import[\s\S]*?;\n/gm,'');
 function harness(Api={}){
- const events=[];const context=vm.createContext({window:{dispatchEvent:e=>events.push(e.type)},CustomEvent:class{constructor(type){this.type=type;}},...conversationGroupsTree,...promptPolicy,...conversationActivity,useRecentConversationRows,computed,nextTick,reactive,ref,rowId,treeItemParent,compareTreeItems,resolveTreeDrop,Api,apiError:String,referenceCatalog:{connected:false,ready:false},
+ const events=[];const context=vm.createContext({window:{dispatchEvent:e=>events.push(e.type)},CustomEvent:class{constructor(type){this.type=type;}},...conversationGroupsTree,...promptPolicy,...conversationActivity,useConversationLayout:createConversationLayout, useRecentConversationRows,computed,nextTick,reactive,ref,rowId,treeItemParent,compareTreeItems,resolveTreeDrop,Api,apiError:String,referenceCatalog:{connected:false,ready:false},
  // Stub only the new UI import seam; all original tree/count/archive assertions remain intact.
  defineLazyView:()=>({}),
  defineProps:()=>({activeConversationUuid:'',draftConversation:null}),defineEmits:()=>()=>{},defineExpose(){},watch(){},onMounted(){},onBeforeUnmount(){},ElMessage:{error(){},warning(){}},document:{querySelector:()=>null},CSS:{escape:s=>s}});

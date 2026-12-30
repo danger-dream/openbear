@@ -35,16 +35,33 @@ function sample() {
   }));
   const globalSheets = [{sheetUuid: 'global', title: '出行', notes: [{scope: 'global', noteUuid: 'g', content: '下载离线地图'}]}];
   const ok = json => ({status: 200, json: {ok: true, ...json}});
-  return {socket: base.socket, handle(request) {
+  const reads = [];
+  const prior = {...app, appId: 'prior', title: '历史骑行里程表', snapshot: 'route1', html: '<p>往返 16 公里</p>'};
+  return {socket: base.socket, reads, handle(request) {
     const {path, body, method, query} = request;
-    if (path === file) return ok({artifact: {conversationUuid: uuid, artifactUuid: fileId, fileName: '行程单.md', mimeType: 'text/markdown',
-      sizeBytes: 32, contentUrl: `${file}/content`, downloadUrl: `${file}/content?download=1`}});
-    if (path === `${file}/content`) return {status: 200, headers: {'content-type': 'text/markdown; charset=utf-8'}, body: '# 假日骑行清单'};
-    if (path === `${root}/resources`) return ok({view: 'files', items: [
-      {id: fileId, fileName: '行程单.md', group: 'generated', canOpen: true, snapshot: true},
-      {id: 'photo', fileName: '洱海.png', image: true, group: 'uploaded', canOpen: true},
-    ]});
+    const resource = `${root}/resources/${fileId}`;
+    if (path === file || path === resource) return ok({artifact: {conversationUuid: uuid, artifactUuid: fileId, fileName: '行程单.md', mimeType: 'text/markdown',
+      source: path === resource ? 'resource' : 'artifact', sizeBytes: 32, snapshot: true,
+      contentUrl: `${path}/content`, downloadUrl: `${path}/content?download=1`}});
+    if ([`${file}/content`, `${resource}/content`].includes(path)) return {status: 200, headers: {'content-type': 'text/markdown; charset=utf-8'}, body: '# 假日骑行清单'};
+    if (path === `${root}/resources`) {
+      reads.push(query);
+      if (query.cursor) return ok({view: 'files', total: 3, items: [
+        {id: 'earlier', fileName: '上周的路线.txt', group: 'generated', canOpen: true, operationId: 'msg:before', turnUuid: 'before'},
+      ]});
+      return ok({view: 'files', total: 3, nextCursor: 'older', items: [
+        {id: fileId, fileName: '行程单.md', path: 'workspace/artifacts/行程单.md', group: 'generated', canOpen: true, snapshot: true},
+        {id: 'photo', fileName: '洱海.png', image: true, group: 'uploaded', canOpen: true, createdAt: 2000},
+      ], apps: query.overview ? [
+        {appId: app.appId, title: app.title},
+        {appId: prior.appId, title: prior.title, operationId: 'presentation:prior', turnUuid: 'prior', createdAt: 1000},
+      ] : undefined});
+    }
     if (path === `${root}/resources/photo/thumbnail`) return base.handle({path: `${root}/operations/tool%3Acall-read/file/content`});
+    if (path === `${root}/operations/msg%3Abefore/window`) return ok({operations: [
+      {...data.operations[1], opId: 'msg:before', displaySeq: 1, turnUuid: 'before', turnId: 'before', runRootTurnId: 'before',
+        runId: 'before', targetId: 'before', payload: {text: '上周已上传路线文件。'}},
+    ]});
     if (path === `${root}/state`) return ok(data);
     if (path === `/api/conversations/${other}/state`) return ok({conversationUuid: other, conversation: recent[1], operations: [], messages: [], pinnedApps: []});
     if (path === '/api/settings') return ok({values: {'ui.notesEnabled': true, 'assistant.enabled': true}});
@@ -61,7 +78,7 @@ function sample() {
       return ok({note});
     }
     if (path === '/api/notes') return ok({globalSheets, sessionNotes: query.conversationUuid === uuid ? notes : []});
-    if (path === '/api/inner-apps') return ok({doc: app, apps: [app], versions: [app], pinned: []});
+    if (path === '/api/inner-apps') return ok({doc: body.appId === prior.appId ? prior : app, apps: [app], versions: [app], pinned: []});
     return base.handle(request);
   }};
 }
@@ -87,6 +104,14 @@ test('conversation overview: live sections, stored layout, split handoff and pho
   await panel.locator('[data-memory=memo0]').waitFor({timeout: 30000});
   await panel.getByText(app.title, {exact: true}).waitFor();
   assert.equal(await panel.locator('.ov-group').count(), 4);
+  const files = panel.locator('[data-section=files]');
+  await files.getByText('洱海.png', {exact: true}).scrollIntoViewIfNeeded();
+  await files.locator('.product img.ready').waitFor();
+  assert.equal(await files.locator('.ov-fold small').innerText(), '5');
+  assert.equal(await files.locator('.product').count(), 3);
+  assert.equal(backend.reads.length, 1);
+  assert.equal(backend.reads[0].view, 'files');
+  assert.equal(backend.reads[0].overview, '1');
   for (const [selector, main] of [['.product:has(.ov-icon)', '.ov-row'], ['.note-row:has(.ov-icon)', '.note-preview'], ['.ov-heading', '.ov-fold']]) {
     const row = panel.locator(selector).first();
     for (const part of [main, '.ov-icon']) {
@@ -133,24 +158,53 @@ test('conversation overview: live sections, stored layout, split handoff and pho
   await preview.getByText('假日骑行清单', {exact: true}).first().waitFor();
   await button('关闭附件预览', preview).click();
   await preview.waitFor({state: 'hidden'});
-  await button('加载历史文件').click();
-  await panel.locator('.product img.ready').waitFor();
-  assert.equal(await panel.getByText('行程单.md', {exact: true}).count(), 1);
+  await button('查看更多（2）', files).click();
+  await files.getByText('上周的路线.txt').waitFor();
+  assert.equal(backend.reads.at(-1).cursor, 'older');
+  assert.equal(await files.locator('.product').count(), 5);
+  assert.equal(await files.getByText('行程单.md', {exact: true}).count(), 1);
+  assert.equal(await files.getByText(app.title, {exact: true}).count(), 1);
+  await button('定位来源消息：历史骑行里程表', files).waitFor();
+  assert.equal(await page.locator('[data-search-op-id="msg:before"]').count(), 0);
+  const beforeLocate = backend.reads.length;
+  await button('定位来源消息：上周的路线.txt', files).click();
+  await page.locator('.search-hit-highlight[data-search-op-id="msg:before"]').waitFor();
+  assert.equal(backend.reads.length, beforeLocate, 'seeking a history window reuses the current product index');
+  await button('更多操作：行程单.md', files).click();
+  const details = page.locator('.resource-info-body');
+  await details.getByText('下载', {exact: true}).waitFor();
+  await button('引用到输入框', details).click();
+  await page.locator('.reference-editor-content').getByText(/workspace\/artifacts\/行程单.md/).waitFor();
+  await button('打开完整会话资源', files).click();
+  await button('关闭资源面板', page).click();
+  await files.getByText('历史骑行里程表').click();
+  await page.locator('.ia-pane.split .ia-id').getByText('历史骑行里程表').waitFor();
+  await button('关闭右栏', page.locator('.ia-pane')).click();
+  await panel.waitFor();
   await panel.getByText(app.title, {exact: true}).click();
   await page.locator('.ia-pane.split').waitFor();
   await panel.waitFor({state: 'hidden'});
   await button('关闭右栏', page.locator('.ia-pane')).click();
   await panel.waitFor();
   await panel.locator('[data-section=memory] .ov-fold').click();
+  await files.locator('.ov-fold').click();
   await close();
+  const beforeReload = backend.reads.length;
   await page.reload({timeout: 30000});
   await open();
+  await panel.locator('[data-memory=memo0]').waitFor({state: 'hidden'});
+  assert.equal(backend.reads.length, beforeReload, 'closed or folded history stays idle');
+  await files.locator('.ov-fold').click();
+  await files.getByText('洱海.png', {exact: true}).scrollIntoViewIfNeeded();
+  await files.locator('.product img.ready').waitFor();
+  assert.equal(backend.reads.length, beforeReload + 1);
   assert.equal(await panel.locator('[data-section=memory] .ov-fold').getAttribute('aria-expanded'), 'false');
   await panel.locator('[data-section=memory] .ov-fold').click();
   await page.locator('.recent-list').getByText('项目笔记', {exact: true}).last().click();
   await page.waitForURL(`**/chat?id=${other}`);
   await panel.getByText('暂无会话记忆').waitFor();
-  assert.doesNotMatch(await panel.innerText(), /才村|带上帽子|周末行程|慢节奏|大理/);
+  await files.getByText('暂无会话产物').waitFor();
+  assert.doesNotMatch(await panel.innerText(), /才村|带上帽子|周末行程|慢节奏|大理|洱海|历史骑行/);
   await page.setViewportSize({width: 1180, height: 740});
   await panel.waitFor({state: 'hidden'});
   const width = async () => (await page.locator('.conversation-column').boundingBox()).width;

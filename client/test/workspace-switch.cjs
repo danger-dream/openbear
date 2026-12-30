@@ -40,8 +40,28 @@ async function run(){
   await click(win,'.obd-label');assert.ok(await opened(),'dedicated switch menu');
   win.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
   await until(async()=>!await opened());
-  await click(win,'.sidebar-brand-logo');assert.ok(await opened());
-  await click(win,'.sidebar-brand-logo');assert.ok(!await opened(),'same trigger toggles closed');
+  await click(win,'.sidebar-brand-logo');assert.ok(!await opened(),'the bear is a drag region, not a switch');
+  assert.equal(await js(win,`(()=>{
+    const logo=document.querySelector('.sidebar-brand-logo');
+    return logo.tabIndex<0&&!logo.hasAttribute('role')&&!logo.hasAttribute('aria-expanded')&&
+      getComputedStyle(logo).webkitAppRegion!=='no-drag'&&getComputedStyle(logo.parentElement).webkitAppRegion==='drag';
+  })()`),true);
+  if(process.platform==='linux'&&process.env.OBD_TEST_POINTER){
+    const mouse=(...args)=>require('node:child_process').execFileSync('xdotool',args.map(String));
+    const [x,y]=await js(win,`(()=>{const r=document.querySelector('.sidebar-brand-logo').getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()`);
+    const start=win.getContentBounds();
+    mouse('mousemove',start.x+x,start.y+y,'click',1);await pause(400);
+    assert.ok(!await opened());
+    mouse('mousedown',1);
+    try{for(let i=0;i<8;i++){mouse('mousemove_relative','--',-9,5);await pause(30)}}
+    finally{mouse('mouseup',1)}
+    await pause(200);
+    const end=win.getContentBounds();
+    console.log(`Bear drag: ${start.x},${start.y} -> ${end.x},${end.y}`);
+    assert.ok(start.x-end.x>30&&end.y>start.y&&!await opened());
+  }
+  await click(win,'.obd-label');assert.ok(await opened());
+  await click(win,'.obd-label');assert.ok(!await opened(),'same trigger toggles closed');
   await click(win,'.obd-label');assert.ok(await opened());
   await click(win,'.tree',300);await until(async()=>!await opened());
   await js(win,`document.querySelector('textarea').value='草稿';document.querySelector('.tree').scrollTop=130`);

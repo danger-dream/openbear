@@ -29,6 +29,7 @@ type packet struct {
 }
 
 type call struct {
+	slot            *slot
 	ctx             context.Context
 	cancel          context.CancelFunc
 	ws              *endpoint

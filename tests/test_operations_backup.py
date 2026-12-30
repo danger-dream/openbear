@@ -67,6 +67,27 @@ async def test_startup_marks_stale_running_operations_interrupted(tmp_path):
         await svc.mem.close()
 
 
+async def test_startup_looks_up_live_operations_without_scanning_historical_payloads(db, monkeypatch):
+    plans = []
+    execute = db.conn.execute
+
+    async def inspect(sql, *args):
+        if sql.lstrip().startswith('SELECT') and 'FROM web_operations' in sql:
+            plan = await execute('EXPLAIN QUERY PLAN ' + sql, *args)
+            plans.append([row['detail'] for row in await plan.fetchall()])
+        return await execute(sql, *args)
+
+    monkeypatch.setattr(db.conn, 'execute', inspect)
+    svc = SimpleNamespace(db=db)
+    assert await Services._mark_interrupted_web_agent_operations(svc) == 0
+    assert await Services._mark_interrupted_web_runtime_operations(svc) == 0
+    agents, runtime = plans
+    assert any('idx_web_operations_internal_status' in step for step in agents)
+    for plan in (agents, runtime):
+        assert any('idx_web_operations_active_conversation' in step for step in plan)
+        assert not any(step == 'SCAN web_operations' or 'idx_web_operations_conv_display' in step for step in plan)
+
+
 async def test_startup_reconciles_interrupted_rath_agent_web_operation(tmp_path):
     svc = Services(_cfg(tmp_path), SimpleNamespace())  # type: ignore[arg-type]
     await svc.db.connect()

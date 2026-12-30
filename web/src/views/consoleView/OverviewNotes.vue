@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue';
-import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus';
-import { Check, ChevronDown, CornerUpRight, ExternalLink, Pencil, Plus, StickyNote, TextQuote, Trash2 } from '@lucide/vue';
+import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage } from 'element-plus';
+import { Check, ChevronDown, CornerUpRight, ExternalLink, FilePlus2, Globe, Maximize2, Pencil, Plus, StickyNote, TextQuote, Trash2 } from '@lucide/vue';
 import { apiError } from '../../api.js';
 import { notesSettings } from '../../notesSettings.js';
 import { useUserNotes } from './notesStore.js';
@@ -119,6 +119,31 @@ function locate(note) {
     reopenMobile: false,
   });
 }
+async function copyToGlobal(note) {
+  if (busy.value || !session.value || note.scope !== 'session' || conversation.value !== props.conversationUuid) return;
+  const panel = detail.value;
+  panel.pending = true;
+  panel.error = '';
+  try {
+    const created = await store.copyToGlobal(note.noteUuid);
+    if (panel !== detail.value) return;
+    const target = store.state.globalSheets.find(page => page.sheetUuid === created?.sheetUuid);
+    ElMessage.success(target ? `已转存到「${target.title}」` : '已转存到全局便签');
+  } catch (err) {
+    panel.error = apiError(err);
+  } finally {
+    panel.pending = false;
+  }
+}
+function captureToNotebook(note) {
+  window.dispatchEvent(new CustomEvent('openbear:capture-to-kb-note', {
+    detail: {
+      quote: note.quote || '', content: note.content || '',
+      conversationUuid: note.conversationUuid || conversation.value, conversationTitle: note.conversationTitle || '',
+      opId: note.opId || '', turnUuid: note.turnUuid || '', turnNumber: note.turnNumber || 0,
+    },
+  }));
+}
 function insertText(note) {
   const quote = note.quote?.split('\n').map(line => `> ${line}`).join('\n');
   const text = [quote, note.content].filter(Boolean).join('\n').trim();
@@ -146,10 +171,13 @@ function insertText(note) {
       <button ref="cancelDelete" type="button" class="ov-action" :disabled="detail.pending" @click="openNote(selected)">取消</button>
       <button type="button" class="ov-action note-danger" :disabled="busy" @click="submit">确认删除</button>
     </div>
-    <div v-else-if="selected" class="note-tools">
+    <div v-else-if="selected" class="note-tools note-actions">
       <button type="button" class="ov-action" @click="insertText(selected)"><TextQuote class="ob-action-icon" aria-hidden="true"/>插入会话</button>
-      <button type="button" class="ov-icon" title="编辑便签" aria-label="编辑便签" @click="openNote(selected, true)"><Pencil class="ob-action-icon" aria-hidden="true"/></button>
-      <button type="button" class="ov-icon note-danger" title="删除便签" aria-label="删除便签" @click="confirmDelete"><Trash2 class="ob-action-icon" aria-hidden="true"/></button>
+      <button type="button" class="ov-icon" title="存入全局笔记" aria-label="存入全局笔记" aria-haspopup="dialog" @click="captureToNotebook(selected)"><FilePlus2 class="ob-action-icon" aria-hidden="true"/></button>
+      <button v-if="session && selected.scope === 'session'" type="button" class="ov-icon" :disabled="busy" aria-label="转存到全局便签"
+              :title="store.activeSheet.value ? `转存到全局便签「${store.activeSheet.value.title}」` : '转存到全局便签'" @click="copyToGlobal(selected)"><Globe class="ob-action-icon" aria-hidden="true"/></button>
+      <button type="button" class="ov-icon" title="编辑便签" aria-label="编辑便签" :disabled="busy" @click="openNote(selected, true)"><Pencil class="ob-action-icon" aria-hidden="true"/></button>
+      <button type="button" class="ov-icon note-danger" title="删除便签" aria-label="删除便签" :disabled="busy" @click="confirmDelete"><Trash2 class="ob-action-icon" aria-hidden="true"/></button>
     </div>
     <p v-if="detail.error" class="note-error" role="alert">{{ detail.error }}</p>
     <button v-if="locationLabel(selected)" type="button" class="note-source" @click="locate(selected)">
@@ -165,7 +193,10 @@ function insertText(note) {
     <template #actions>
       <ElDropdown ref="dropdown" trigger="click" placement="bottom-end" max-height="min(340px, 60vh)" @command="chooseScope">
         <button type="button" class="note-scope" :aria-label="`便签范围：${scopeName}`" :title="`${scopeName} · 切换范围或管理便签`">
-          <span>{{ !session && store.state.globalSheets.length === 1 ? '全局' : scopeName }}</span>
+          <template v-if="!session && sheet && store.state.globalSheets.length > 1">
+            <Globe class="ob-action-icon" aria-hidden="true"/><span>{{ sheet.title }}</span>
+          </template>
+          <span v-else>{{ session ? '本会话' : '全局' }}</span>
           <ChevronDown class="ob-action-icon" aria-hidden="true"/>
         </button>
         <template #dropdown>
@@ -182,6 +213,9 @@ function insertText(note) {
           </ElDropdownMenu>
         </template>
       </ElDropdown>
+      <button type="button" class="ov-icon" title="管理便签" aria-label="管理便签" aria-haspopup="dialog" @click="emit('manage')">
+        <Maximize2 class="ob-action-icon" aria-hidden="true"/>
+      </button>
       <button ref="addButton" type="button" class="ov-icon" aria-label="新增便签" title="新增便签" :disabled="store.state.loading || (!session && !sheet)" @click="openNote()">
         <Plus class="ob-action-icon" aria-hidden="true"/>
       </button>
@@ -194,6 +228,9 @@ function insertText(note) {
       <button ref="rows" type="button" class="note-preview" :data-note="note.noteUuid" @click="openNote(note)"><span>{{ note.content || note.quote }}</span></button>
       <button v-if="locationLabel(note)" type="button" class="ov-icon" :title="locationLabel(note)" :aria-label="locationLabel(note)" @click="locate(note)">
         <component :is="crossConversation(note) ? ExternalLink : CornerUpRight" class="ob-action-icon" aria-hidden="true"/>
+      </button>
+      <button type="button" class="ov-icon" title="引用到输入框" aria-label="引用到输入框" @click="insertText(note)">
+        <TextQuote class="ob-action-icon" aria-hidden="true"/>
       </button>
     </div>
     <button v-if="notes.length > previewCount" type="button" class="ov-more" :aria-expanded="showAll" @click="showAll = !showAll">
@@ -215,7 +252,7 @@ function insertText(note) {
   line-height: var(--ob-line-caption);
   text-align: left;
 }
-.note-scope { max-width: 104px; }
+.note-scope { max-width: 82px; padding-inline: 2px; gap: 2px; }
 .note-scope span, .note-option { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-option { flex: 1; max-width: 15em; margin-right: 8px; font-size: var(--ob-size-control); }
 .note-scope:hover, .note-source:hover { background: var(--ob-hover); color: var(--ob-text-strong); }
@@ -251,6 +288,7 @@ function insertText(note) {
 }
 .note-detail { display: flex; flex-direction: column; gap: 12px; }
 .note-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: var(--ob-size-control); }
+.note-actions { gap: 4px; }
 .note-tools > :first-child:not(:last-child) { margin-right: auto; }
 .note-detail .note-tools .note-danger:not(:disabled):hover, .note-detail .ov-action.note-danger:not(:disabled) { color: var(--ob-danger); background: var(--ob-danger-soft); }
 .note-source { margin-left: -5px; align-self: flex-start; max-width: 100%; }

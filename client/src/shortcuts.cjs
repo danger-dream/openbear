@@ -101,9 +101,13 @@ function shortcuts(globalShortcut,prefs,actions,notify){
       if(conflict)return messages.conflict.replace('{label}',()=>labels[conflict].label);
       Object.assign(next,prefs.state.keys,{[input.key]:value});
     }
+    return replaceKeys(next,!input||input.key==='toggle');
+  }
+  function replaceKeys(next,acquire=true){
+    const {messages}=policy();
     if(!validKeys(next))return messages.invalid;
     // Acquire the replacement before releasing the old key; a conflict must not disable the old one.
-    const replace=bound!==next.toggle&&(!input||input.key==='toggle');
+    const replace=bound!==next.toggle&&acquire;
     if(replace&&(paused()||!register(next.toggle)))return messages.occupied;
     try{prefs.save({keys:next})}catch(e){if(replace)globalShortcut.unregister(next.toggle);throw e}
     if(replace){
@@ -112,6 +116,6 @@ function shortcuts(globalShortcut,prefs,actions,notify){
     }
     notify();
   }
-  return {sync,change,suspend,get warning(){return warning},close(){closed=true;sync()}};
+  return {sync,change,replace:next=>replaceKeys(next),suspend,get warning(){return warning},close(){closed=true;sync()}};
 }
 module.exports={defaults,validKeys,accelerator,descriptor,shortcuts,downloadsShortcut,windowBindings};

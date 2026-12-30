@@ -68,6 +68,8 @@ class WebAdminAppMixin:
         install_inner_apps(app, self)
         from app.web_console.work_device import install as install_work_device
         install_work_device(app, self)
+        from app.web_console.client_preferences import install as install_client_preferences
+        install_client_preferences(app, self)
         if getattr(self, "managed_runtime", None) is not None:
             from app.managed.http import install as install_managed
             install_managed(app, self, self.managed_runtime)
@@ -256,6 +258,7 @@ class WebAdminAppMixin:
             web.post("/api/conversations/{conversation_uuid}/context-strategy", self.handle_api_conversation_context_strategy),
             web.post("/api/conversations/{conversation_uuid}/image-one-turn", self.handle_api_conversation_image_one_turn),
             web.post("/api/conversations/{conversation_uuid}/prompt-template", self.handle_api_conversation_prompt_template),
+            web.get("/api/conversations/{conversation_uuid}/turns/{turn_uuid}/suffix", self.handle_api_conversation_turn_suffix_preview),
             web.delete("/api/conversations/{conversation_uuid}/turns/{turn_uuid}/suffix", self.handle_api_conversation_turn_suffix_delete),
             web.delete("/api/conversations/{conversation_uuid}", self.handle_api_conversation_delete),
             web.get("/api/audit-logs", self.handle_api_audit),

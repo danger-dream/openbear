@@ -11,7 +11,7 @@
 - 历史冻结候选若仍包含 `evals/`，导出、续跑复用及发布前校验均拒绝；不会静默删项后沿用旧指纹、提交或验收。需先形成符合当前边界的已审阅候选。源码缓存若额外残留 `evals/` 也不得复用；已公开运行的状态查询／清理不会改写旧公开历史。
 - 公开源代码不等于开放服务器上的执行入口。维护者在自己的受控环境执行脚本，使用本地凭据及明确的本轮授权；应用登录用户和 Agent 没有发布工具。
 - 发布不更新本机在线前端、不重启正在运行的 OpenBear。公开仓库的源码、用户安装 ZIP 与维护者本地状态是三个不同边界。
-- 服务器节点 `node/` 的源码随公开源码导出，但只保留 `.go`、`go.mod`、`go.sum`、`.md`、`VERSION`、`LICENSE`、`node/browser/resources/` 与 `node/mesh/wintun/` 下的内嵌资源，以及 `node/third_party/` 下内嵌模块自己的 `go.mod`、`go.sum`、`LICENSE`；另外精确纳入组网测试资源 `sim-links.json`、`contract_configs.py`、`hostfw_container.sh` 和 WireGuard 上游的 `.gitignore`、`Makefile`、`tests/netns.sh`；`node/bin/` 和任何 `openbear-node*` 构建产物不公开，被跟踪时冻结直接拒绝。**主控安装 ZIP 不含 `node/` 的任何内容，也不含节点程序**；主控运行时在本地没有节点程序时从节点自己的 GitHub Release 下载。节点按下文“服务器节点单独发布”独立发版。
+- 服务器节点 `node/` 的源码随公开源码导出，但只保留 `.go`、`go.mod`、`go.sum`、`.md`、`VERSION`、`LICENSE`、`node/browser/resources/` 与 `node/mesh/wintun/` 下的内嵌资源，以及 `node/third_party/` 下内嵌模块自己的 `go.mod`、`go.sum`、`LICENSE`；另外精确纳入组网测试资源 `sim-links.json`、`contract_configs.py`、`hostfw_container.sh` 和 WireGuard 上游的 `.gitignore`、`Makefile`、`tests/netns.sh`；`node/bin/` 和任何 `openbear-node*` 构建产物不公开，被跟踪时冻结直接拒绝。**主控安装 ZIP 不含 `node/` 的任何内容，也不含节点程序**；主控按兼容性、撤回状态及版本选择本地或公开节点程序，详见节点发布的“续跑与边界”。节点按下文“服务器节点单独发布”独立发版。
 
 - OBd 桌面客户端只公开 `scripts/release_support/candidate.py` 中 `CLIENT_FILES` 逐项列出的 `client/` 源文件；新增源文件需同步审阅名单。`client/bin/`、`dist/`、`.generated/`、依赖、密钥及任何其他未列明文件不能随源码发布。主控安装 ZIP 不带 `client/`、`scripts/build_client.py`、核心或安装件；主控仍带自己的更新验签代码和公开密钥。
 - 网关的 `openbear-push-sw.js` 是编译内嵌资源，随源码导出。`benchmark-package/` 仅允许已列明工具的 recipe、版本 manifest、许可证、补丁及具体脚本/数据路径，禁止二进制归档、缓存和运行报告；这些必要资源也进入安装 ZIP，打包时核对 manifest 摘要，更新器按后端资源更新处理。
@@ -47,7 +47,7 @@
 - 开发版只在本地使用，**永远不发布**：三条线的 `start` 与预检都拒绝 `-dev.N`。目标版本必须比这条线上已发布的全部版本（对应 `v*`、`node-v*` 或 `client-v*` tag，含 beta／rc）都新；GitHub 上意外出现的开发版 tag 不计入。本机当前的开发版号不是下限，例如本机已是 `1.3.0-dev.1` 时仍可发布 `1.2.0-beta.2` 或 `1.2.0`。
 - beta 和 rc 在 GitHub 上是预发布（prerelease），从不标为 Latest；主控正式版是普通发布并标为 Latest；节点、客户端的任何版本都不标 Latest。主控 beta／rc 的升级验收仍从最新正式版（`/releases/latest`）开始，即默认用户实际安装的版本。
 - 发布公开后，脚本把本机版本改成下一个补丁版本的 `dev.1`，并单独做一次只含版本文件的本地提交（`release: start <版本> development`、`release: start node <版本> development` 或 `release: start client <版本> development`），**不推送**。发正式版和发 beta、rc 都一样：发完 `1.1.0` 或 `1.2.0-beta.1`，分别改成 `1.1.1-dev.1`、`1.2.1-dev.1`；下一次发补丁版、次版本还是 beta／rc，在发布时由脚本写入。开发版号不会出现在 tag 或 Release 中，但会出现在之后推送的公开源码历史里。若版本文件有未提交的改动、本机版本已被改成别的值或 HEAD 在中途移动，脚本不强改，以退出码 2 停下；处理后 `resume` 只补做这一步，不再重新发布。
-- 开发期间每次构建，dev 序号自动加 1：节点是每次运行 `scripts/build_node.py`（只改 `node/VERSION`）；主控是每次前端构建 `npm run build`（`web/package.json` 的 `prebuild` 运行 `web/scripts/bump-dev-version.mjs`，只用 Node，同步五处版本文件）。只改后端、没有构建前端时，主控序号不变。beta、rc、正式版构建（包括发布容器里的构建）不加号；五处版本不一致时前端构建报错，只复制了部分文件的构建（如 Dockerfile 的前端阶段）保持原号。从源码安装不算开发构建：`scripts/install.sh` 以 `OPENBEAR_SKIP_DEV_BUMP=1 npm run build` 构建，版本号不变；其他场景的 `npm run build` 照常加号。更新器安装发行包自带的 `web/dist`，不构建前端。
+- 开发期间三条线分别递增 dev 序号。OBd 仅在实际构建新核心时递增，复用候选、补签安装件不加号；节点是每次运行 `scripts/build_node.py`（只改 `node/VERSION`）；主控是每次前端构建 `npm run build`（`web/package.json` 的 `prebuild` 运行 `web/scripts/bump-dev-version.mjs`，只用 Node，同步五处版本文件）。只改后端、没有构建前端时，主控序号不变。beta、rc、正式版构建（包括发布容器里的构建）不加号；五处版本不一致时前端构建报错，只复制了部分文件的构建（如 Dockerfile 的前端阶段）保持原号。从源码安装不算开发构建：`scripts/install.sh` 以 `OPENBEAR_SKIP_DEV_BUMP=1 npm run build` 构建，版本号不变；其他场景的 `npm run build` 照常加号。更新器安装发行包自带的 `web/dist`，不构建前端。
 - `uv.lock` 中项目自身版本写 uv 的 PEP 440 规范写法（`1.2.0b1`、`1.2.0rc1`、`1.2.0.dev3`），其余四处写原样；`bump_version.py --check` 与发行包校验按此比较。
 - 节点是可选功能：主控预检查看 GitHub 上有没有与这个主控兼容（协议范围与 `REQUIRED_FEATURES`）且主控用户会收到的节点版本（按 `node-v` 前缀读全部 tag，再按 tag 取 Release，和主控挑节点的方式一致），没有时只在输出和 `report.json` 的 `nodeCompatibility` 中给警告，不阻止发布。
 - 用户默认只收正式版；`updates.prerelease`（设置里的“接收测试版”）打开后才收 beta 和 rc。主控的更新提示默认读 `/releases/latest`（它不返回预发布）；打开后逐页读完 Release 列表，取主控用户会收到的最新版本（第一页用 ETag 条件请求，没变时不再读后面的页；任何一页失败都保留上次结果）。主控给节点挑版本遵循同一设置。
@@ -65,7 +65,7 @@
 ## 固定执行链
 
 1. 核实本轮授权、工具链与 GitHub 权限；目标须为 beta、rc 或正式版，且比已有的全部 `v*` 版本新；锁定真实上一正式版、对应 tag 的源码提交和公开历史衔接点；检查有无兼容的已发布节点版本（只警告）。
-2. 在本机同步版本、提交审阅过的修改；只从该提交导出允许公开的同源内容。公开提交可以有不同 SHA，但不能包含本机私有开发历史、真实配置或运行数据。导出后立即把公开提交推到公开仓库的临时分支 `release-candidate/<run>-<提交前 12 位>`（阶段 `candidate-push`），让 GitHub 的推送规则（密钥扫描、推送权限）在第一分钟就作出判断，而不是等测试和验收都结束后在公开 `main` 上才拒绝；被拒时运行暂停，错误里附 GitHub 给出的原因（密钥扫描会写明文件位置和放行入口），处理后 `resume`。候选更换时删除旧的临时分支；发布完成后，或对运行执行 `cleanup` 时（需要 `GH_TOKEN`），删除本运行创建的全部临时分支，不触碰其他分支。
+2. 在本机同步版本、提交审阅过的修改；只从该提交导出允许公开的同源内容。公开提交可以有不同 SHA，但不能包含本机私有开发历史、真实配置或运行数据。此时只在本地冻结和导出候选。预检、查询上版和下载资产会读取 GitHub，但不会提前推送该候选。独立的主控 `verify` 不访问 GitHub。
 3. 自动准备／复用匹配锁文件的独立 Python 3.11、3.12、3.13 环境和统一 Node 依赖。
 4. 按上一正式版源码与候选的实际内容分类。三版后端和前端分别执行或复用匹配的通过证据；证据缺失时自动补测。核对用例集合、通过／跳过／失败及未处理后台异常。既有真实上游和私有数据库条件跳过保留；评测真实环境测试只允许 `test_servers_bench_live` 中原因是 `set OPENBEAR_BENCH_LIVE=1 to run a real benchmark` 的跳过，不在发布矩阵中执行真实外部评测；需要 Go 或 Chrome 的节点集成测试（`test_servers`、`test_servers_desktop`、`test_servers_front`、`test_servers_transfers`、`test_node_browser`、`test_browser_engine_parity`、`test_browser_observe_steps`）在测试镜像里按缺少工具链跳过，需要已构建网关程序的 `test_gateway_update`、`test_instance_hardening` 用例（`gateway/bin/` 是构建产物，不在导出源码中）按缺少网关程序跳过，`test_servers_hardening` 中需要 `ssh-keygen` 的用例按缺少该命令跳过，节点自身的 Go 测试由节点发布在 Go 容器里执行；其他意外跳过停止放行，三个版本中的全部意外跳过在同一次报错里一并列出。发布容器里每个 Python 测试限时 120 秒（`pytest-timeout`，signal 方式；最慢的正常测试约 11 秒）：卡住的测试单独失败并带出用例名和堆栈，不再把整个阶段拖到容器超时；这个插件只装在发布测试镜像里（`images/python-env.sh` 固定版本），开发期的 `check.py` 不受影响。
    - 内应用预览用例需要 Chromium 和 Python Playwright。提供浏览器的镜像中，`test_node_browser` 的普通浏览器操作必须实际通过，才接受同一环境里 `test_node_starts_its_own_browser_as_an_unprivileged_account` 的精确跳过原因 `需 --run-live`。该项需在能切换系统账号的环境中单独验证，不能将容器的跳过记为通过。
@@ -75,8 +75,8 @@
 6. 包内 HTTP／WebSocket 冒烟、A、B 三者并行，任意失败均阻止公开发布。
 7. A：新临时容器运行实际安装器，真实 systemd 启动服务并验证业务与资源。
 8. B：另一个容器安装真实上一正式版，建立完整合法数据种子，通过旧 updater 的 transient unit 升级到与 A 相同的 ZIP，验证保留、实际前端标识及刷新／重启分支；重启分支须有可读数据库备份，仅前端更新须保持服务进程身份不变。四次同源探针可能触发登录限流；确认码登录收到 429 时按 `Retry-After`（1–60 秒）等待并重试一次，时限无效或重试仍失败则验收失败，不重试旧版密钥登录。
-9. 快进推送同源公开源码，创建 annotated tag 和草稿 Release（推送 main 和 tag 后，在 60 秒内每 3 秒向 GitHub 查询一次：GitHub 接口的返回会比成功的推送晚几秒，新 tag 甚至会先返回 404；超时仍不一致才暂停）；上传四项原始资产，下载核对字节数／SHA256 后公开并验证下载入口。正式版验证已是 Latest；beta／rc 以预发布公开（`make_latest=false`），验证没有变成 Latest。
-10. 定向回收本轮临时资源，自动输出状态、阶段耗时和结果报告。
+9. 所需测试、构建和验收全部通过后，复核本机候选未变，再将公开提交推到临时分支 `release-candidate/<run>-<提交前 12 位>`（`candidate-push`）。GitHub 拒绝推送时暂停，查明原因并处理后用原运行 `resume`。临时分支通过后，快进推送同源公开源码，创建 annotated tag 和草稿 Release（推送 main 和 tag 后，在 60 秒内每 3 秒向 GitHub 查询一次：GitHub 接口的返回会比成功的推送晚几秒，新 tag 甚至会先返回 404；超时仍不一致才暂停）；上传四项原始资产，下载核对字节数／SHA256 后公开并验证下载入口。正式版验证已是 Latest；beta／rc 以预发布公开（`make_latest=false`），验证没有变成 Latest。
+10. 定向回收本轮临时资源，自动输出状态、阶段耗时和结果报告。新候选推送成功后清理本轮旧候选分支；发布完成或执行 `cleanup` 时凭 `GH_TOKEN` 清理本运行创建的临时分支，不触碰其他分支。
 11. 本机版本改为下一个补丁版本的 `dev.1` 并做一次本地提交（不推送）。
 
 开发期的 `scripts/check.py` 观察 Python 依赖配置及评测资源：实质依赖变更交给 testmon 选择，项目自身版本号变化不触发 Python 重跑；评测资源变化映射到包校验、运行合同与打包测试，不强制跑全集。
@@ -169,6 +169,7 @@
 
 - 版本、明确纳入的文件和中文发布说明仍由维护者／模型审阅后填写，不让脚本从提交标题拼凑用户说明。
 - 面向实际使用者说明相对上一正式版的变化，按有内容的栏目组织 `### ✨ 新功能`、`### 🔧 优化修复`、必要的升级注意和 `### 🧪 质量`；不硬凑栏目、不写 commit 流水。质量部分不声称未经验证的结果。
+- 主控发布前，对照上一主控正式版核对 `prompts/openbear-{system,assistant,agent}.tpl`。若有行为优化，在 `--notes` 的升级说明中写明具体改进，推荐旧版用户按需升级：在「提示词模板」中「导入随版本模板」后分别启用，或将需要的改进合并到自定义模板。说明已有会话需另选「更新系统提示词…」。升级建议只写在更新日志里，不自动切换模板或另外弹窗提示。
 - 脚本把同一正文写入 annotated tag 与 Release，控制台继续采用这份权威正文；不另维护不同的纯文本说明。
 - 不凭路径或手工文案断言“只需刷新／必须重启”；现场 updater 仍按实际差异决定生效方式。已有自定义模板、配置及用户数据不因升级而被默认内容覆盖。
 
@@ -210,10 +211,10 @@
 
 1. 校验版本格式，拒绝开发版；预检核实 GitHub 推送权限，目标 tag／Release 不存在，且版本**比远端已有的全部 `node-v*` 版本新**（按版本号规则比较，非版本形状的 tag 与开发版 tag 忽略）。有上一节点版本时自动补上 `node-v旧...node-v新` 的 Full Changelog（正式版从上一正式版算起）。
 2. 写入 `node/VERSION`，连同 `--files` 明确列出的文件在本机 `main` 提交（`release: prepare node <版本>`）。未列出的改动、非公开路径同样拒绝。首次发布时若已提交的 `node/VERSION` 恰为目标版本且没有改动，直接以当前 HEAD 为候选，不做空提交。
-3. 用与主控相同的导出机制生成公开源码（节点源码必须在其中），后续 tag 指向这个公开提交；导出后同样先推临时分支 `release-candidate/<run>-<提交前 12 位>`，规则与主控相同。导出的是本机 `main` 上全部允许公开的已提交内容，不只 `node/`；内容与公开 `main` 完全相同（例如主控刚发布过同一份源码）时不做空提交，直接给公开 `main` 当前提交打 tag。
+3. 用与主控相同的导出机制生成公开源码（节点源码必须在其中），后续 tag 指向这个公开提交，此时不推送。导出的是本机 `main` 上全部允许公开的已提交内容，不只 `node/`；内容与公开 `main` 完全相同（例如主控刚发布过同一份源码）时不做空提交，直接给公开 `main` 当前提交打 tag。
 4. 在与网关构建相同的 Go 基础镜像（`GO_BASE`）中：联网只做 `go mod download`／`go mod verify`，结果按镜像与 `go.mod`／`go.sum` 缓存在 `.release-runs/cache/go-node/`；测试和构建均断网运行，执行 `go test -race ./...`。节点阶段逐个单独执行、不与主控矩阵并行，测试和构建容器给 6 核；测试容器在去掉全部特权后只加回 `CHOWN`、`FOWNER`、`DAC_OVERRIDE`，让把目录移交给其他账号的测试像服务器上的 root 节点一样真实执行（只加前两项时这些测试会执行但因无法进入移交后的目录而失败）。测试失败时，按包取出失败的顶层测试，单独用 `-count=2` 重跑；两次都通过记为不稳定、放行并列入报告（`flakyTests`）。输出含 DATA RACE、行首 `panic:`（包括测试超时）、编译或准备失败、包失败却找不到失败测试，或失败超过 10 个时不重跑，直接拦下。
 5. 断网交叉构建四个目标：`CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w -X openbear/node.Version=<版本>'`。校验文件头与目标平台一致（ELF／Mach-O／PE 及架构），运行 linux-amd64 产物的 `version` 子命令确认报出本版本（因此发布机需为 amd64），再生成 `manifest.json`。
-6. 发布前再次确认本机 HEAD 与候选文件未变。沿用主控发布的同一条推送路径：快进推送公开 main、推送 annotated tag、建草稿 Release（beta／rc 为预发布）、上传五个附件、逐个下载核对字节数和 SHA256，然后公开（`make_latest=false`）并检查下载入口。
+6. 所需测试、构建和产物校验通过后，再次确认本机 HEAD 与候选文件未变。沿用主控的推送路径：先推本次临时候选分支，再快进推送公开 main、推送 annotated tag、建草稿 Release（beta／rc 为预发布）、上传五个附件、逐个下载核对字节数和 SHA256，然后公开（`make_latest=false`）并检查下载入口。
 7. `node/VERSION` 改为下一个补丁版本的 `dev.1` 并做一次本地提交（不推送），规则同主控。
 
 节点发布**不打 ZIP，也不跑 A/B 安装验收**；也不会改动主控版本文件。主控发布也不改 `node/VERSION`。
@@ -223,12 +224,12 @@
 - 各阶段与主控相同：结果写入阶段证据，同输入且证据有效时复用；`resume` 继续同一次运行，不重新 `start` 同一版本。只改与节点无关的文件时，节点测试与构建按节点源码指纹复用。
 - 创建、上传或公开的响应丢失时，续跑先按 tag、已保存的 Release ID 或 Release 列表（草稿不能按 tag 查询）核实远端真实状态，补做缺项，不重复创建 Release、不重复上传已确认的附件；已公开的运行再次续跑只返回结果。
 - 远端 main 已被他人移动、远端 tag 指向其他对象、Release 中有外来附件时停止，不强推、不移动 tag、不删除未知资产。
-- 节点发布与主控发布共用仓库锁、本机 `main` 和公开 `main`，不要交错执行：任何一方暂停期间另一方提交或推送，会让暂停的一方在续跑时因本机 HEAD 或公开 main 变化而停止。先完成或明确放弃一方，再开始另一方。
-- 主控只在本地没有节点程序时从 GitHub 获取节点 Release。先发主控、再发节点时，两次发布之间升级的主控在服务器页显示“GitHub 上还没有可用的节点版本”，暂时无法安装节点；节点 Release 公开后，安装节点时会重新检查并获取，也可在服务器设置中手动检查。先发节点则会把尚未发版的主控源码一并推到公开 `main`。
+- 主控、节点、OBd 三条线共用仓库锁、本机 `main` 和公开 `main`，不要交错执行。某一条线暂停时，其他提交或推送可能使本机 HEAD 或公开 main 变化，导致续跑停止。先完成或明确放弃当前运行。
+- 主控优先使用清单有效、未撤回、协议和能力兼容、且不比已选公开版本旧的本地节点。否则使用选中的公开版。两者都不可用时，主控可正常运行，但暂时无法安装节点；可在服务器设置中重新检查。先发节点则会把尚未发版的主控合规源码一并推到公开 `main`。
 
 ## OBd 桌面客户端单独发布
 
-**日常只发签名核心；首次发布、无可复用的已签名底座或底座变化时，另发八份安装件和安装件清单、签名。** 先审阅中文说明与文件列表。只在获得正式发布授权后启动；三条发行线使用同一个 `.release-runs/lock`、本机及公开 `main`，不得交错。客户端发行也会公开本机 `main` 已提交的全部合规源码，而不只是 `client/`。
+**日常只发一份跨平台签名核心；只改主控页面时走主控 Web 发布，无需启动客户端发行。** 首次发布、没有可复用的签名底座、底座不兼容或明确要刷新安装件时，使用 `--with-installers` 发布完整十三件。先审阅中文说明与文件列表。只在获得正式发布授权后启动；三条发行线使用同一个 `.release-runs/lock`、本机及公开 `main`，不得交错。客户端发行也会公开本机 `main` 已提交的全部合规源码，而不只是 `client/`。
 
 ```bash
 # 常规核心更新（示例版本，并非发布授权）
@@ -242,34 +243,60 @@
 # 新底座示例；也可以在首次判定需要安装件而暂停后，用 client resume 补入这些参数
 .venv/bin/python scripts/release.py client start 1.3.0-beta.1 \
   --notes /absolute/path/client-notes.md --files client/runtime/launch.cjs \
-  --node-version 1.1.0 --mac-builder /absolute/path/approved-mac-adapter \
+  --with-installers --node-version 1.1.0 --mac-builder /absolute/path/approved-mac-adapter \
   --mac-public-key /absolute/path/adapter.pub --detach
 ```
 
 - 运行 ID：`client-<版本>-<12 位十六进制>`。版本由脚本同步写 `client/package.json` 和 `client/package-lock.json`（含 `packages[""].version`），不改主控或节点版本。开发构建 `.venv/bin/python scripts/build_client.py` 仅在本机递增开发序号，默认只构建核心，`--runtime` 才同时构建本地安装件；本机 `client/bin/` 和 `node/bin/` 都不是正式发行输入。
 - 发布机使用项目 Python 环境和 Node.js 22.12+、npm。`GH_TOKEN`／`GITHUB_TOKEN` 只供发行进程使用。`OPENBEAR_CLIENT_SIGNING_KEY` 是**仓库外**正式 Ed25519 PKCS8 PEM 文件的绝对路径（权限 0600，非符号链接），须匹配冻结源码 `app/update/client_key.py` 的 `RELEASE_KEY`；仅本机核心和安装件清单这两个签名子进程通过环境变量接收该路径；npm、打包工具、Mac 适配器和工作机不接收。不把凭据放进命令行、源码、发行说明、运行证据或 Mac 构建输入。此发行线不读 `.release-remote.json`。
-- 首次冻结前，先检查同线版本、权限和底座。若需要安装件，先核对兼容的正式节点和 Mac 适配器参数，再锁定公开 `main`、写本机版本并提交。若预检因节点不兼容失败且尚未冻结，可先按另行授权完成节点发布，再对原客户端运行 `resume`；没有有效 `nodePin` 时可用 `--node-version` 纠正误填的版本号。已冻结的运行不接纳外部提交，锁定后的节点和 Mac 适配器也不可替换。仅核心版不要求新节点和 Mac 构建环境。
+- 首次冻结前，先检查同线版本、权限和底座。`client status` 中的 `clientPlan` 列出 `--files` 的用途和影响平台、计划发布的文件及安装版：`core-only` 复用已验签安装版，`new-runtime` 表示无可复用的签名底座，`refresh-installers` 表示兼容但显式刷新。文件分类只供审阅，不能替代实际指纹和验签。需要全包却未选择时，在写版本之前暂停，核对后再 `client resume <运行ID> --with-installers ... --detach`。已冻结的仅核心计划不能补选全包。若需要安装件，先核对兼容的正式节点和 Mac 适配器参数，再锁定公开 `main`、写本机版本并提交。若预检因节点不兼容失败且尚未冻结，可先按另行授权完成节点发布，再对原客户端运行 `resume`；没有有效 `nodePin` 时可用 `--node-version` 纠正误填的版本号。已冻结的运行不接纳外部提交，锁定后的节点和 Mac 适配器也不可替换。仅核心版不要求新节点和 Mac 构建环境。
 - 冻结候选并导出公开源码后，按实际导出内容复核底座和依赖；在独立构建目录按冻结锁文件 `npm ci --ignore-scripts --no-audit --no-fund`，运行客户端 `npm test` 和 `scripts/build_client.py --release --output <空目录> --runtime-version <底座版本>`。后者先跑 `node test/core.cjs`，再产出 `core.asar`（最多 8 MiB）、原始 `manifest.json`、`manifest.sig`。脚本用固定公钥校验清单原字节的 Ed25519 签名、字段、版本、核心大小和 SHA256。
-- `client/RUNTIME_VERSION` 和清单中的 `runtime` 均为 1 至 2147483647 的整数，与主控和节点一致。`runtime_hash` 以候选 `client/scripts/runtime.cjs` 与 `client/RUNTIME_VERSION` 为准，覆盖启动器及其信任源、Electron、原生依赖、共用打包配方、扩展和配对安装脚本，不随常规核心、版本号或内置节点二进制变化。Mac 专用的签名策略不改共用配方或运行时输入，不会要求已有客户端为此重装。正式版按上一正式版判定，beta／rc 按此前最新版本判定。底座相同时从上一份已验签核心清单读 `runtimeVersion`，直接核实它指向的**完整安装版**：tag、发布状态、同一底座指纹、签名核心和安装件清单、八件名称、大小、GitHub 摘要、同仓下载 URL 及匿名可下载性。清单和签名同时缺失的旧十一件包仍可手动下载，但不能作为自动升级底座；即使指纹不变，下次也必须重新产出十三件。新包若被剥掉两件也同样不能复用；只缺一件、签名不符、引用失效或指向另一份仅核心版本都报错。发布说明和 annotated tag 自动附上八条实际下载链接；不把 URL 或说明塞入签名清单。
+- **运行兼容性**由 `client/runtime/`、发行公钥、应用身份、Electron、运行依赖及其锁定内容、`client/RUNTIME_VERSION` 决定。代际 `runtime` 是 1 至 2147483647 的整数。`node client/scripts/runtime.cjs --inputs` 输出按键排序的兼容输入摘要表；对不含末尾换行的 JSON 求 SHA256。仅 `6436afafa64d31c79a146358d7da94fc6cd33597bc86a47007432d321d74e430` 对应已发行 0.2.0 启动器的 `runtimeHash` `2a7abb3955b66d6fc7c8ddf5842a1f5e44ad19c5929cb44644f0db963a55c866`；其他输入直接用新摘要，不按版本放行。若改动依赖旧启动器没有的接口或资源，须更改运行代际，不能靠重打包或更换 `runtimeVersion` 冒充兼容。
+- **制作与随包资源**不决定旧设备的兼容性。Windows 配对脚本只影响 Windows，Shell 脚本影响 Linux 和 macOS，扩展及共用打包配方影响全部平台，Mac 签名钩子只影响 Mac。冻结后 `installerInputs` 单独记录制作输入摘要，内置节点另有 `nodePin`。只发核心不会替换这些资源；要把变化交付给新安装用户，启动时显式加 `--with-installers`，仍须全部八件及签名索引，不按单个平台拼接不同版本。新出厂核心的 `runtimeVersion` 等于本次发行版本，兼容指纹不因此变化，已兼容设备仍走 ASAR。
+- 正式版按上一正式版判定，beta／rc 按此前最新版本判定。底座相同时从上一份已验签核心清单读 `runtimeVersion`，直接核实它指向的**完整安装版**：tag、发布状态、同一底座指纹、签名核心和安装件清单、八件名称、大小、GitHub 摘要、同仓下载 URL 及匿名可下载性。清单和签名同时缺失的旧十一件包仍可手动下载，但不能作为自动升级底座；即使指纹不变，下次也必须重新产出十三件。新包若被剥掉两件也同样不能复用；只缺一件、签名不符、引用失效或指向另一份仅核心版本都报错。发布说明和 annotated tag 自动附上八条实际下载链接；不把 URL 或说明塞入签名清单。
 - 首次接入先核对三条线的依赖：网页需要支持四位确认码登录和 `/api/client/` 的主控；安装包需要同时声明 `desktop.user` 和 `client.core` 的正式节点。只通过主控的通用节点兼容检查不够：不支持 `pair-check` 的旧程序无法关联电脑。不能用开发节点替代或改写清单版本。关联是可选的，未启用主机功能也能从主控下载签名核心。
 - 新底座的 `runtimeVersion` 等于当前版本。正式安装件另外需要 Linux 跨平台打包环境（包括 electron-builder、Wine、7z、dpkg-deb、tar、rpm2cpio、cpio）与下述 Mac 适配器。`--node-version` 只能指定已公开的兼容正式版节点，省略则固定最新正式节点。检查其 tag、清单、协议与能力、四个平台二进制的长度、摘要及架构；缺失、不兼容或被替换时停止。复用缓存时还检查两个 Linux 节点的执行权限。三项本地任务使用同一个 `OBD_CORE_DIR`，运行 `node scripts/package.cjs win32 x64`、`linux x64`、`linux arm64`，从**实际安装件**解出并核对程序架构、节点、工厂核心、启动器和信任配置，不以同目录未打包文件代替。Linux 包中的主程序和节点必须可执行；旧缓存缺少该项验收记录时仅重新解包检查权限。
-- 普通用户从网页版「版本与更新 → 下载桌面客户端」获取安装件。显示的版本取已验签清单的 `runtimeVersion`；仅核心版必须能直接定位到同一基础环境、当前通道允许的完整安装版。更新与撤回时需保留仍被引用的安装件。安装包名称与 `app/update/client.py` 的 `INSTALLERS` 保持一致。
+- 普通用户从网页版「版本与更新 → 下载桌面客户端」获取安装件。主版本取已验签清单的 `version`，实际安装包文件用 `runtimeVersion`，两者不同时标明登录后的核心更新；仅核心版必须能直接定位到同一基础环境、当前通道允许的完整安装版。更新与撤回时需保留仍被引用的安装件。安装包名称与 `app/update/client.py` 的 `INSTALLERS` 保持一致。
 - 八个安装件名为 `OBd-<版本>-` 加以下后缀：`win-x64.exe`、`linux-amd64.deb`、`linux-x86_64.rpm`、`linux-x86_64.AppImage`、`linux-arm64.deb`、`linux-aarch64.rpm`、`linux-arm64.AppImage`、`mac-arm64.dmg`。发布集合只有两种：**三件**核心，或**十三件**（核心三件、安装件八件、`installers.json`、`installers.sig`）。不上传 `.blockmap`、构建回执或私钥等额外文件。
 - 本机安装件和 Mac 回执都验收通过后，`client-index` 阶段在独立冻结工作目录内复核出厂核心、八件文件格式、字节数及 SHA256 与验收证据一致，再用与核心相同的 Ed25519 私钥签名。`installers.json` 最多 8192 字节，严格字段为 `schema:1`、`kind:"openbear-installers"`、底座 `version`、`runtime`、`runtimeHash`、`coreSha256`（出厂 `core.asar` 的 SHA256）、`keyId`（32 字节公钥的 SHA256）和 `files`。`files` 的键是上述文件名**后缀**，值只含 `sha256` 与整数 `bytes`（1–512 MiB，含两端）；摘要为 64 位小写十六进制。`installers.sig` 是清单原始 UTF-8 字节的签名，标准 Base64，可带末尾 LF。
 - 只有验收完毕且本机和公开候选未变，才进入共用临时分支、快进 main、annotated tag、草稿、上传与逐件回下载验摘要流程。tag 为 `client-v<版本>`；创建及转公开均传 `make_latest=false`，beta／rc 为预发布。完成后仅在本机提交下一个补丁版 `dev.1`。失败查看 `client status`、运行目录下的 `logs/` 和 `report.json`，用同一次 `client resume`；经复验的核心、本地安装件、Mac 结果、安装件清单和签名分阶段复用。全部资产都写入发布意图；意图冻结后不重签、不重建、不替换候选，也不能给旧意图补件。若原产物或 `results/client-mac/` 中的回执暂缺，恢复原文件后再续跑；只接受与最后一次验收的输入、文件和摘要均一致的结果。`cleanup` 仅清本次中断工作和自有临时分支，不删除已发布资产。
+
+### 开发构建与自动生效
+
+```bash
+.venv/bin/python scripts/build_desktop.py --plan
+.venv/bin/python scripts/build_desktop.py
+# 仅在需要新安装件时选择目标，可重复 --target；仍只构建一份出厂核心
+.venv/bin/python scripts/build_desktop.py --runtime --target windows-amd64
+```
+
+`--plan` 只读。`web/desktop` 业务页面和规则走 Web；客户端本地窗口、逻辑和 `pair/index.cjs` 走核心。安装材料变化单独按平台提示，不自动重打；旧候选没有材料记录时先建立比对起点。无兼容底座时要显式选择 `--runtime`。实际构建核心才递增客户端 `dev.N`；只构建 Web 由主控前端自行加号。普通构建通过检查后复用主控网页切换逻辑，保留上一代资源，并自动更新开发通道。只构建客户端用 `scripts/build_client.py`，不切换网页。两种入口都按签名 `runtimeVersion` 找到出厂版，不能把仅核心版当作安装版。
+
+联合切换时，网页写入器持有写锁，直到安装指针及客户端核心指针都已写入。分发写入异常时恢复原网页文件和旧指针，重跑普通构建即可复用候选。`--plan` 核查出厂版各平台安装件并预览清理容量。正常构建成功后才清理过期的本地开发产物，保留当前和上次启用版本、最近两份旧核心、上一份网页、较新候选、过渡核心及其依赖的出厂版和安装件。独立客户端构建不清理网页。无法核实引用时跳过清理。
+
+需要隔离试构建时加 `--stage-only`，保留 `client/bin/web-<版本>/` 与 `client/bin/candidate-<版本>/`，不切换在线页面或开发通道。之后运行普通构建会复用通过核对的产物。仅在需要精确指定已验收文件时使用以下维护命令：
+
+```bash
+.venv/bin/python scripts/build_client.py --activate "$DEV_VERSION" \
+  --sha256 "$REVIEWED_CORE_SHA256" --factory-sha256 "$REVIEWED_FACTORY_SHA256"
+```
+
+脚本核对本机开发身份与候选公钥、核心签名和字节、代际、兼容指纹、版本、防降级、出厂版 `runtime/<runtimeHash>.json` 及安装清单签名，逐项复查已列安装件。开发版允许缺平台，例如 `0.1.1-dev.9` 核心引用 `0.1.1-dev.3` 的七件时不补入其他版本的 DMG。核验后先写对应的运行指针，最后切换 `current.json`，不签名、不构建、不加号，也不会让已安装的新版降级。
+
+安装材料不齐、只需启用已验收的核心更新时，用 `--core-only` 替代 `--factory-sha256 ...`，不改变安装指针；附有安装索引的出厂版不能借此跳过校验。常规核心更新不重新制作安装件；已有设备不因安装件版本变化而重装。
 
 ### 开发安装件与补签
 
 `.venv/bin/python scripts/build_client.py --runtime` 递增开发版本，按选定平台生成安装件，用本机独立开发密钥签名。安装件留在 `client/dist/<平台>/OBd-<版本>-<后缀>`；`client/bin/<出厂核心SHA256>/` 除核心三件还含 `installers.json` 和 `installers.sig`，允许仅包含本次构建的平台。`client/bin/runtime/<runtimeHash>.json` 记录 `{"sha256":"<出厂核心SHA256>"}`。后续仅构建核心时沿用 `runtimeVersion`，不覆盖这个指针，也不复制安装件清单。
 
-需合入另一台机器生成的开发包时，先独立验收同一版本、同一出厂核心和平台内容，记录验收时确认的 SHA256。Mac 还必须按下节检查 Ad-hoc 身份、镜像及实际启动。将核验过的文件放回对应平台目录（如 `client/dist/darwin-arm64/`），在**仍为当前开发出厂版本**时执行：
+需合入另一台机器生成的开发包时，先独立验收同一版本、同一出厂核心和平台内容，记录验收时确认的 SHA256。Mac 还必须按下节检查 Ad-hoc 身份、镜像及实际启动。当前核心更新后仍可给它引用的出厂版补包。若 `current.json` 已指向仅核心更新，从已验签清单的 `runtimeHash` 查 `client/bin/runtime/<runtimeHash>.json`，在构建机将 `OBD_CORE_DIR` 指向该摘要的出厂核心目录，复用对应开发公钥。将核验过的文件放回对应平台目录（如 `client/dist/darwin-arm64/`），用当前核心签名清单中的 `runtimeVersion` 作为出厂版本执行：
 
 ```bash
-.venv/bin/python scripts/build_client.py --sign-installers "$DEV_VERSION" \
+.venv/bin/python scripts/build_client.py --sign-installers "$FACTORY_VERSION" \
   --installer "mac-arm64.dmg=$REVIEWED_DMG_SHA256"
 ```
 
-每个新增文件都要显式给出 `--installer 后缀=已核验的SHA256`，可重复。脚本不遍历目录找包；它验证当前核心签名、版本和底座，再复查文件格式、长度和摘要，保留并复核已有签名清单中的安装件。首次给旧开发包补签时需列出所有要合入的文件。不会递增版本、生成新密钥、重建核心或替换已签名安装件，不能对正式版、历史版本或仅核心更新补签。补签不代替原生安装验收，不能直接拿待审文件现算的摘要冒充验收记录。
+每个新增文件都要显式给出 `--installer 后缀=已核验的SHA256`，可重复。脚本不遍历目录找包；它验证当前核心签名、版本和底座，再复查文件格式、长度和摘要，保留并复核已有签名清单中的安装件。首次给旧开发包补签时需列出所有要合入的文件。不会递增版本、生成新密钥、重建核心或替换已签名安装件，不能对正式版、未被当前核心引用的历史版本或仅核心更新本身补签。补签不代替原生安装验收，不能直接拿待审文件现算的摘要冒充验收记录。
 
 ### Mac 专有适配器接口
 
@@ -304,4 +331,4 @@ macOS 代码签名、OBd 核心签名、构建回执签名相互独立。Ad-hoc 
 
 ## 给模型的简短规范
 
-> 发布能力只保留为独立维护脚本，不注册产品工具。核心入口是 `.venv/bin/python scripts/release.py`；可选 `scripts/release_local.py` 提供前台适配和摘要。凭据仅通过维护进程环境传入，容器权限只按已获得的本轮授权传参。正常阶段连续推进；失败看摘要、修正具体问题并 resume 同一运行，不重新 start，不降低验证门禁，不手工升版、重复全测或另跑演练。发布不更新在线前端、不重启本机服务。公开源码及注释不包含私有维护资料。服务器节点用 `scripts/release.py node start|status|resume|cleanup` 单独发布（tag `node-v<版本>`、五个固定附件、永不 Latest），主控 ZIP 不带节点程序。版本只发 beta、rc 或正式版（`X.Y.Z-beta.N`／`X.Y.Z-rc.N`／`X.Y.Z`，由脚本写入），须比该线已发布的都新，比较一律用 `app/versioning.py`；beta／rc 是 GitHub 预发布；发布后本机自动改为下一个补丁版本的 `dev.1` 并本地提交，不推送。
+> 发布能力只保留为独立维护脚本，不注册产品工具。核心入口是 `.venv/bin/python scripts/release.py`；可选 `scripts/release_local.py` 提供前台适配和摘要。凭据仅通过维护进程环境传入，容器权限只按已获得的本轮授权传参。正常阶段连续推进；失败看摘要、修正具体问题并 resume 同一运行，不重新 start，不降低验证门禁，不手工升版、重复全测或另跑演练。发布不更新在线前端、不重启本机服务。公开源码及注释不包含私有维护资料。主控、节点、OBd 分别使用 `release.py`、`release.py node`、`release.py client` 的 `start`／`resume --detach` 和对应的 `wait`，同一时间只走一条线。预检读 GitHub，所需验证通过后才推临时分支。节点和客户端的 tag 分别为 `node-v<版本>`、`client-v<版本>`，均不标 Latest；主控安装 ZIP 不带节点或客户端程序。版本只发 beta、rc 或正式版（`X.Y.Z-beta.N`／`X.Y.Z-rc.N`／`X.Y.Z`，由脚本写入），须比该线已发布的都新，比较一律用 `app/versioning.py`；beta／rc 是 GitHub 预发布；发布后本机自动改为下一个补丁版本的 `dev.1` 并本地提交，不推送。

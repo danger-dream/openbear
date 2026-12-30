@@ -14,10 +14,9 @@ const emit = defineEmits(['open']);
 const open = ref(false), filter = ref('all'), list = ref(null), expanded = ref('');
 const {phone, sheetStyle, sheetDragging, sheetClosed, dragStart, dragMove, dragEnd, dragCancel} = useDrawerSheet(open);
 const inbox = createInbox(Api, (rows, departed) => retractReadPush(window, rows, departed));
-const {items, unread, pending, error, loading, writing, legacy} = inbox;
+const {items, unread, pending, error, loading, writing, legacy, canMarkAll} = inbox;
 const filters = [['all','全部'],['unread','未读'],['pending','待处理'],['read','历史']];
 const filtered = computed(() => items.value.filter(row => matchesFilter(row, filter.value)));
-const canMarkAll = computed(() => items.value.some(item => !item.read && !item.pending));
 const description = computed(() => `通知中心，${unread.value} 条未读，${pending.value} 条待处理`);
 let timer, activityTimer, stopped = false, pushSequence = 0;
 async function refresh(replace = false) {
@@ -56,6 +55,7 @@ function show() {
   emit('open');
   filter.value = 'all';
   expanded.value = '';
+  if (!open.value) inbox.begin();
   open.value = true;
   void refresh();
 }

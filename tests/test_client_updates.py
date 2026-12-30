@@ -264,6 +264,42 @@ async def test_signed_development_pointer_is_separate(tmp_path, repo):
         await updates.envelope(local['sha256'])
 
 
+async def test_development_publisher_and_pending_receipts(tmp_path, repo):
+    updates = client.ClientUpdates(tmp_path / 'official', lambda: False)
+    stable = repo.publish('1.0.0')
+    local = repo.local('1.1.0-dev.1')
+    await updates.check()
+    other = dict(INSTALLED, dev=True, devKeyId='2' * 64)
+    assert updates.offer(other)['target']['version'] == stable['version']
+    own = dict(other, devKeyId=local['keyId'])
+    assert updates.offer(own)['target']['version'] == local['version']
+    query = dict(own, dev='1', runtime='1', installer='win-x64.exe')
+    assert (await updates.update(dict(query, devKeyId=other['devKeyId'])))['target']['version'] == stable['version']
+    newer = repo.publish('1.2.0')
+    await updates.check()
+    assert updates.offer(own)['target']['version'] == newer['version']
+    repo.rows['client-v1.2.0']['draft'] = True
+    withdrawn = await updates.update(dict(query, check='1', pending='1.2.0'))
+    assert withdrawn['pendingWithdrawn'] == '1.2.0'
+    assert withdrawn['target']['version'] == local['version']
+    again = await updates.update(dict(query, pending='1.0.0'))
+    assert 'pendingWithdrawn' not in again
+    with pytest.raises(InstanceError, match='invalid_client_build'):
+        await updates.update(dict(query, devKeyId='invalid'))
+
+
+async def test_legacy_development_install_does_not_silently_change_trust(tmp_path, repo):
+    updates = client.ClientUpdates(tmp_path, lambda: False)
+    factory = repo.publish('1.0.0')
+    _publish_catalog(repo, factory)
+    await updates.check()
+    query = _runtime_query(dev=True)
+    old = await updates.update(query)
+    assert old['state'] == 'runtime' and 'installer' not in old
+    assert 'installer' in await updates.update(dict(query, confirmPackage='1'))
+    assert 'installer' in await updates.update(dict(query, dev='0'))
+
+
 async def test_corrupt_or_oversized_assets_never_served(tmp_path, repo):
     updates = client.ClientUpdates(tmp_path, lambda: False)
     repo.publish('1.0.5', bytes=client.MAX_CORE + 1)
@@ -408,6 +444,11 @@ async def test_signed_installer_owner_stream_and_current_target(env, repo, monke
             assert await response.read() == data
 
     await asyncio.gather(fetch(), fetch())
+    async with env.app.get(path, cookies=env.cookies, headers={**env.origin, 'Range': 'bytes=128-',
+            'If-Range': '"' + hashlib.sha256(data).hexdigest() + '"'}, auto_decompress=False) as response:
+        assert response.status == 206
+        assert response.headers['Content-Range'] == f'bytes 128-{len(data)-1}/{len(data)}'
+        assert await response.read() == data[128:]
     assert sum(p.endswith('win-x64.exe') for p in repo.hits) == 1
     updates = env.servers.client_updates
     cached, = updates.cache.rglob('*.bin')

@@ -131,6 +131,7 @@ function Check-Download {
   if ([IO.FileInfo]::new($p.file).Length -ne $p.bytes -or [IO.File]::Exists($p.resultPath)) { throw 'Invalid staging' }
   Check-Path $root
   Check-Tree ([IO.DirectoryInfo]::new($root))
+  if ((Get-FileHash -LiteralPath $factory -Algorithm SHA256).Hash -ine $p.previousFactory) { throw 'Installation changed' }
 }
 `;
 const probe=checks+String.raw`
@@ -214,27 +215,13 @@ async function detect(){
     return suffix;
   }catch{return ''}
 }
-// Windows PowerShell 5.1 can exit 0 without executing anything in a detached
-// console. Use the system command processor to create its console, with a
-// fixed command line. Paths and plan data remain outside both interpreters.
-function commandLine(script){
-  let text='';
-  for(const row of script.split('\n')){
-    const line=row.trim();
-    if(!line||line.startsWith('#'))continue;
-    const join=/(?:\{|\||-or|-and)$/.test(text)||/^(?:catch|finally|else|\})/.test(line);
-    text+=(text?(join?' ':'; '):'')+line;
-  }
-  if(text.length>7950||/["%\r\n]/.test(text))throw unavailable();
-  return `"WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -Command "${text}""`;
-}
+// A detached process gets a new console and Windows PowerShell 5.1 can even
+// exit 0 without running the script. Start hidden with no inherited console
+// handles; unref, not DETACHED_PROCESS, lets Electron exit independently.
 function start(data,dir){
-  const cwd=path.join(process.env.SystemRoot,'System32');
-  const args=['/d','/v:off','/s','/c',commandLine(handoff)];
-  const options={cwd,windowsVerbatimArguments:true,windowsHide:true,env:{...process.env,OBD_WIN_INSTALL:JSON.stringify(data)},
-    detached:true,stdio:'ignore'};
+  const [file,args,options]=command(handoff,data);
   return new Promise((resolve,reject)=>{
-    const child=spawn(path.join(cwd,'cmd.exe'),args,options);
+    const child=spawn(file,args,{...options,detached:false,stdio:'ignore'});
     const deadline=Date.now()+15000;
     let timer,finished=false;
     function fail(){
@@ -244,29 +231,30 @@ function start(data,dir){
       if(finished)return;
       if(!child.pid||Date.now()>=deadline)return fail();
       if(!fs.existsSync(path.join(dir,'ready'))){timer=setTimeout(check,60);return}
-      child.unref();
       let launched=false;
       resolve(()=>{
         if(launched)return;
         if(finished)throw unavailable();
         fs.writeFileSync(path.join(dir,'install'),'',{flag:'wx'});
         launched=true;
+        return child.pid;
       });
     }
     child.once('error',fail);
     child.once('exit',fail);
+    child.unref(); // The readiness timer, not an unresponsive helper, keeps us alive.
     check();
   });
 }
 async function prepare(plan){
   const {exe,user}=installation();
-  const {file,dir,resultPath,sha256,bytes,version,coreSha256,pid,relaunch}=plan;
+  const {file,dir,resultPath,sha256,bytes,version,coreSha256,previousFactory,pid,relaunch}=plan;
   if(plan.suffix!==suffix||plan.exe!==exe||pid!==process.pid||typeof relaunch!=='boolean'||
-      !digest(sha256)||!digest(coreSha256)||!Number.isSafeInteger(bytes)||bytes<(1<<20)||bytes>(512<<20)||
+      !digest(sha256)||!digest(coreSha256)||!digest(previousFactory)||!Number.isSafeInteger(bytes)||bytes<(1<<20)||bytes>(512<<20)||
       typeof version!=='string'||!/^\d+\.\d+\.\d+(?:-(?:dev|beta|rc)\.\d+)?$/.test(version)||
       !local(file)||!local(dir)||!local(resultPath)||!inside(dir,user)||!inside(file,dir)||
       !/\.exe$/i.test(file)||!inside(resultPath,dir))throw unavailable();
-  const data={file,resultPath,sha256,bytes,version,coreSha256,exe,pid,relaunch};
+  const data={file,resultPath,sha256,bytes,version,coreSha256,previousFactory,exe,pid,relaunch};
   data.scope=await inspect(data);
   return start(data,dir);
 }

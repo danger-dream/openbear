@@ -14,6 +14,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,13 +26,16 @@ import (
 
 var (
 	// Different nodes (or a restarted node) can have the same local seat ID.
-	obdInstance   = rand.Text()
-	obdNoSession  = errors.New("desktop_no_active_session")
-	obdDenied     = errors.New("desktop_permission_denied")
-	obdChanged    = errors.New("desktop_session_changed")
-	obdLocked     = errors.New("desktop_session_locked")
-	obdBadRequest = errors.New("invalid_params")
-	obdLost       = errors.New("desktop_worker_lost")
+	obdInstance        = rand.Text()
+	obdNoSession       = errors.New("desktop_no_active_session")
+	obdDenied          = errors.New("desktop_permission_denied")
+	obdChanged         = errors.New("desktop_session_changed")
+	obdLocked          = errors.New("desktop_session_locked")
+	obdBadRequest      = errors.New("invalid_params")
+	obdUnsupportedArgs = errors.New("desktop_app_args_unsupported")
+	obdInputBusy       = errors.New("desktop_input_busy")
+	obdNoSAS           = errors.New("desktop_sas_unsupported")
+	obdLost            = errors.New("desktop_worker_lost")
 )
 
 const obdClipboardPageBytes = 4 << 20
@@ -44,21 +48,34 @@ type obdUser struct {
 	Session   string `json:"session"`
 	Kind      string `json:"kind"`
 	Locked    bool   `json:"locked"`
+	InputSAS  bool   `json:"inputSAS,omitempty"`
 }
 
 type obdOperation struct {
-	Op         string   `json:"op"`
-	App        string   `json:"app,omitempty"`
-	Args       []string `json:"args,omitempty"`
-	Text       string   `json:"text,omitempty"`
-	Key        string   `json:"key,omitempty"`
-	X          *float64 `json:"x,omitempty"`
-	Y          *float64 `json:"y,omitempty"`
-	Offset     int      `json:"offset,omitempty"`
-	MaxBytes   int      `json:"maxBytes,omitempty"`
-	ChunkID    string   `json:"chunkId,omitempty"`
-	ChunkIndex int      `json:"chunkIndex,omitempty"`
-	EOF        *bool    `json:"eof,omitempty"`
+	ClipboardVersion string   `json:"clipboardVersion,omitempty"`
+	Op               string   `json:"op"`
+	CheckHeld        bool     `json:"checkHeld,omitempty"` // set locally for a standalone desktop share
+	App              string   `json:"app,omitempty"`
+	Args             []string `json:"args,omitempty"`
+	Text             string   `json:"text,omitempty"`
+	Key              string   `json:"key,omitempty"`
+	X                *float64 `json:"x,omitempty"`
+	Y                *float64 `json:"y,omitempty"`
+	Offset           int      `json:"offset,omitempty"`
+	MaxBytes         int      `json:"maxBytes,omitempty"`
+	ChunkID          string   `json:"chunkId,omitempty"`
+	ChunkIndex       int      `json:"chunkIndex,omitempty"`
+	EOF              *bool    `json:"eof,omitempty"`
+}
+
+// Distinguish URI handlers (including mailto: and ms-settings:) from
+// executables. A Windows drive letter is not a URI scheme.
+func (op obdOperation) isURI() bool {
+	if runtime.GOOS == "windows" && filepath.VolumeName(op.App) != "" {
+		return false
+	}
+	target, err := url.Parse(op.App)
+	return strings.Contains(op.App, "://") || err == nil && target.Scheme != ""
 }
 
 func (op obdOperation) validApp() bool {
@@ -98,6 +115,21 @@ func obdValidChord(key string) bool {
 	return true
 }
 
+func (op obdOperation) isSAS() bool {
+	if op.Op != "key" || op.Text != "" {
+		return false
+	}
+	parts := strings.Split(op.Key, "+")
+	if len(parts) != 3 || parts[2] != "Delete" {
+		return false
+	}
+	one, two := parts[0], parts[1]
+	if strings.HasPrefix(one, "Alt") {
+		one, two = two, one
+	}
+	return (one == "ControlLeft" || one == "ControlRight") && (two == "AltLeft" || two == "AltRight")
+}
+
 func (op obdOperation) valid() bool {
 	if op.Op != "open_app" && (op.App != "" || op.Args != nil) {
 		return false
@@ -105,7 +137,7 @@ func (op obdOperation) valid() bool {
 	if op.Op != "clipboard_write" && (op.ChunkID != "" || op.ChunkIndex != 0 || op.EOF != nil) {
 		return false
 	}
-	if op.Op != "clipboard_read" && (op.Offset != 0 || op.MaxBytes != 0) {
+	if op.Op != "clipboard_read" && (op.Offset != 0 || op.MaxBytes != 0 || op.ClipboardVersion != "") {
 		return false
 	}
 	switch op.Op {
@@ -214,6 +246,31 @@ func obdClipboardVersion(session, full string) string {
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
+func (answer *obdReply) pageClipboard(p obdRequest) error {
+	if answer.Text == "" || !utf8.ValidString(answer.Text) || strings.ContainsRune(answer.Text, 0) {
+		return errors.New("desktop_clipboard_unavailable")
+	}
+	// Check the version before interpreting a byte offset from a different
+	// clipboard. It may now be past EOF or inside a UTF-8 code point.
+	version := obdClipboardVersion(p.Session, answer.Text)
+	if p.ClipboardVersion != "" && p.ClipboardVersion != version {
+		return errors.New("desktop_clipboard_changed")
+	}
+	slice, total, next, eof, sliceErr := obdSliceClipboard(answer.Text, p.Offset, p.MaxBytes)
+	if sliceErr != nil {
+		return sliceErr
+	}
+	if p.Offset > 0 || p.MaxBytes > 0 || !eof {
+		answer.ClipboardVersion = version
+		answer.Offset = p.Offset
+		answer.TotalBytes = total
+		answer.NextOffset = next
+		answer.EOF = &eof
+	}
+	answer.Text = slice
+	return nil
+}
+
 func obdSliceClipboard(full string, offset, maxBytes int) (text string, total, next int, eof bool, err error) {
 	total = len(full)
 	if offset < 0 || offset > total || (offset < total && !utf8.RuneStart(full[offset])) {
@@ -258,7 +315,29 @@ type obdRequest struct {
 	obdOperation
 }
 
+// A viewer can interrupt a slow startup or a running text operation. After
+// committing a tap/click to the pipe, never kill it between down and up.
+type obdInputTurn struct {
+	once    sync.Once
+	cancel  context.CancelFunc
+	typing  bool
+	aborted bool
+}
+
+func (t *obdInputTurn) interrupt() {
+	t.once.Do(func() { t.aborted = true })
+	if t.aborted || t.typing {
+		t.cancel()
+	}
+}
+
+func (t *obdInputTurn) commit() bool {
+	t.once.Do(func() {})
+	return !t.aborted
+}
+
 type obdJob struct {
+	turn   *obdInputTurn // local only, not part of a worker request
 	Method string
 	User   obdUser
 	Params obdRequest
@@ -277,6 +356,7 @@ type obdReply struct {
 	NextOffset       int              `json:"nextOffset,omitempty"`
 	EOF              *bool            `json:"eof,omitempty"`
 	Done             bool             `json:"done,omitempty"`
+	SAS              bool             `json:"sas,omitempty"`
 	Prepared         *obdCorePrepared `json:"prepared,omitempty"`
 }
 
@@ -287,7 +367,46 @@ func (r obdReply) skippedForDesktopChange(err error) bool {
 	return err == nil && !r.Done && r.Error == obdSwitchedToDefault
 }
 
-func desktopUserCall(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+// Old standalone helpers cannot participate in the host queue. Wait on
+// native state in the selected desktop instead of treating a share as busy.
+func obdWaitIdle(ctx context.Context, idle func() (bool, error)) error {
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	for wait.Err() == nil {
+		ok, err := idle()
+		if err != nil {
+			return obdDenied
+		}
+		if ok && wait.Err() == nil {
+			return nil
+		}
+		select {
+		case <-wait.Done():
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	return obdInputBusy
+}
+
+func (m *desktopManager) dispatchSAS(ctx context.Context, check func() error) (obdReply, error) {
+	if m.options.OnSAS == nil {
+		return obdReply{}, obdNoSAS
+	}
+	if err := check(); err != nil {
+		return obdReply{}, err
+	}
+	if ctx.Err() != nil {
+		return obdReply{}, obdInputBusy
+	}
+	// Use exactly the existing service callback. Its void OS API reports
+	// dispatch only, not a verified transition of the interactive desktop.
+	if m.options.OnSAS(ctx) != nil {
+		return obdReply{}, obdNoSAS
+	}
+	return obdReply{Done: true, SAS: true}, nil
+}
+
+func (a *Agent) desktopUserCall(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	var p obdRequest
 	var core *obdCoreInbox
 	// The signed inbox is not an exec or interaction request, even partially.
@@ -334,18 +453,34 @@ func desktopUserCall(ctx context.Context, method string, raw json.RawMessage) (a
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
+	var turn *obdInputTurn
+	if method == "desktop.interact" && (p.Op == "key" || p.Op == "click") {
+		turn = &obdInputTurn{cancel: cancel, typing: p.Text != ""}
+		release, legacy, err := a.desktopMgr().waitInput(ctx, p.Op == "click", turn.interrupt)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		p.CheckHeld = legacy
+	}
 	s, err := obdLogin(ctx)
+	if err != nil && ctx.Err() != nil && turn != nil {
+		return nil, obdInputBusy
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer s.close()
-	job := obdJob{Method: method, User: s.obdUser, Params: p, Core: core}
+	job := obdJob{Method: method, User: s.obdUser, Params: p, Core: core, turn: turn}
 	if err := job.pinSession(); err != nil {
 		return nil, err
 	}
 	if method == "desktop.interact" {
 		if s.Kind == "wayland" {
 			return nil, errors.New("desktop_wayland_unsupported")
+		}
+		if s.Kind == "windows" && p.isSAS() {
+			return a.desktopMgr().dispatchSAS(ctx, s.checkSAS)
 		}
 		if job.Params.Op == "clipboard_write" && job.Params.ChunkID != "" {
 			ready, err := obdAssembleClipboardChunk(job.Params.Session, &job.Params.obdOperation)
@@ -357,9 +492,18 @@ func desktopUserCall(ctx context.Context, method string, raw json.RawMessage) (a
 			}
 		}
 	}
+	if turn != nil && ctx.Err() != nil {
+		return nil, obdInputBusy
+	}
 	reply, err := s.run(ctx, job)
+	if turn != nil && !turn.commit() {
+		return nil, obdInputBusy
+	}
 	if err != nil {
 		return nil, err
+	}
+	if method == "desktop.userInfo" && reply.User != nil && s.Kind == "windows" {
+		reply.User.InputSAS = a.desktopMgr().options.OnSAS != nil
 	}
 	return job.result(reply)
 }
@@ -425,6 +569,9 @@ func (p obdRequest) clipboardWrite(method string) bool {
 }
 
 func writeOBDJob(out io.Writer, j obdJob) error {
+	if j.turn != nil && !j.turn.commit() {
+		return obdInputBusy
+	}
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(j)
@@ -507,21 +654,9 @@ func (j obdJob) perform(ctx context.Context) (obdReply, error) {
 			return obdReply{}, errors.New("desktop_result_too_large")
 		}
 		if p.Op == "clipboard_read" {
-			if answer.Text == "" || !utf8.ValidString(answer.Text) || strings.ContainsRune(answer.Text, 0) {
-				return obdReply{}, errors.New("desktop_clipboard_unavailable")
+			if err := answer.pageClipboard(p); err != nil {
+				return obdReply{}, err
 			}
-			slice, total, next, eof, sliceErr := obdSliceClipboard(answer.Text, p.Offset, p.MaxBytes)
-			if sliceErr != nil {
-				return obdReply{}, sliceErr
-			}
-			if p.Offset > 0 || p.MaxBytes > 0 || !eof {
-				answer.ClipboardVersion = obdClipboardVersion(p.Session, answer.Text)
-				answer.Offset = p.Offset
-				answer.TotalBytes = total
-				answer.NextOffset = next
-				answer.EOF = &eof
-			}
-			answer.Text = slice
 		}
 		answer.Done = true
 		return answer, nil

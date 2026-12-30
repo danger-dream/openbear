@@ -101,7 +101,7 @@ function showWindow(win,inactive=false){
   // Cocoa can omit 'show' while a window is occluded, including on the lock screen.
   reveals.get(win)?.();
 }
-function auxiliaryLayout(key,options,screen,prefs,pathname,main,remember=true){
+function auxiliaryLayout(key,options,screen,prefs,pathname,main,remember=true,restorePosition=false){
   const region=main&&popupRegion(screen,main());
   const fallback=region?.display||(valid(options)?screen.getDisplayMatching(options):screen.getDisplayNearestPoint(screen.getCursorScreenPoint()));
   // Older callers pass a combined id:path. Never include query parameters or fragments in preferences.
@@ -111,10 +111,10 @@ function auxiliaryLayout(key,options,screen,prefs,pathname,main,remember=true){
   const combined=prefix&&Object.hasOwn(surface.rules('windows').windows,prefix);
   const id=combined?prefix:plain;
   const path=pathname??(combined?plain.slice(split+1):'');
-  return trackLayout(options,fallback,screen,remember?prefs:null,id,path.split(/[?#]/,1)[0],region,main);
+  return trackLayout(options,fallback,screen,remember?prefs:null,id,path.split(/[?#]/,1)[0],region,main,restorePosition);
 }
 function mainLayout(options,fallback,screen,prefs){return trackLayout(options,fallback,screen,prefs,'main')}
-function trackLayout(options,fallback,screen,prefs,id,path='',region,main){
+function trackLayout(options,fallback,screen,prefs,id,path='',region,main,restorePosition=false){
   function memoryKey(rule){
     let pattern=rule.memoryKey??rule.memory?.key;
     if(!path&&pattern?.includes('{path}'))pattern=rule.memory?.key;
@@ -122,6 +122,8 @@ function trackLayout(options,fallback,screen,prefs,id,path='',region,main){
   }
   const opening=windowRule(id),key=memoryKey(opening);
   const saved=memoryEnabled(prefs,opening)?(key==null?prefs.state.layout:prefs.state.windowLayouts?.[key]):null;
+  // Independent tools start near their owner, but a saved position belongs to the tool's display.
+  if(restorePosition&&valid(saved?.bounds))region=null;
   const display=region?.display||savedDisplay(screen,saved,opening)||fallback;
   const defaults={...options},fixed=defaults.resizable===false;
   function fit(layout,monitor){
@@ -141,7 +143,7 @@ function trackLayout(options,fallback,screen,prefs,id,path='',region,main){
       const {x,y,width,height}=valid(options)?options:target;
       placeBounds(win,{x,y,width,height},display,fixed);
     }
-    if(region)bindPopup(win,screen,main,region,next=>{
+    if(region&&!restorePosition)bindPopup(win,screen,main,region,next=>{
       const monitor=next.display;
       if(!fixed)win.setMinimumSize(Math.min(minWidth,monitor.workArea.width),Math.min(minHeight,monitor.workArea.height));
       placeBounds(win,popupBounds(next,win.getBounds(),id),monitor,fixed);
@@ -214,7 +216,7 @@ function trackLayout(options,fallback,screen,prefs,id,path='',region,main){
       if(started||win.isDestroyed())return;
       started=true;reveals.delete(win);
       const rule=windowRule(id);
-      if(!rule.memory?.saveOnShow||fractional(display)&&saved){
+      if(!rule.memory?.saveOnShow&&!restorePosition||fractional(display)&&saved){
         const bounds=win.getBounds(),monitor=screen.getDisplayMatching(bounds);
         normal={bounds,displayId:monitor.id,area:monitor.workArea};
         last={...normal,maximized:false};

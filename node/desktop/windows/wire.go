@@ -49,6 +49,7 @@ type message struct {
 	Down    *bool     `json:"down"`
 	Code    string    `json:"code"`
 	Text    *string   `json:"text"`
+	ClipID  uint64    `json:"clipId,omitempty"`
 }
 
 func (m message) validConfig() bool {

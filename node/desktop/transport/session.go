@@ -252,7 +252,7 @@ func (s *call) session(ws *WorkerSession) {
 	}
 	send := func(p []byte) error { return sendPacket(writer, s.tx, p) }
 	status := func(v any) error { return send(append([]byte{3}, JSONBytes(v)...)) }
-	policy := Envelope{"t": "policy", "platform": runtime.GOOS, "control": s.control, "displayIds": true}
+	policy := Envelope{"t": "policy", "platform": runtime.GOOS, "control": s.control, "displayIds": true, "clipIds": true}
 	if s.opts.Capabilities != nil {
 		for k, v := range s.opts.Capabilities() {
 			policy[k] = v
@@ -283,6 +283,7 @@ func (s *call) session(ws *WorkerSession) {
 		defer close(done)
 		var codec IMA
 		var display displayStream
+		var target inputTarget
 		b := bufio.NewReaderSize(out, 65536)
 		for {
 			var hdr [5]byte
@@ -348,6 +349,9 @@ func (s *call) session(ws *WorkerSession) {
 				}
 				cursor <- p
 				continue
+			}
+			if s.slot != nil && target.changed(p[1:]) {
+				s.slot.input.invalidate()
 			}
 			p, single := display.observe(p, displayIDs.Load())
 			if single {
@@ -482,8 +486,17 @@ func (s *call) session(ws *WorkerSession) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	last := time.Now()
-	var held heldInputs
-	defer held.clear()
+	var held viewerInput
+	if s.slot != nil {
+		held.gate = &s.slot.input
+	}
+	defer func() { held.reset(); held.yield() }()
+	notifyLate := func() {
+		select {
+		case events <- append([]byte{3}, JSONBytes(Envelope{"t": "error", "message": "桌面已切换或等待输入超时，已取消过期操作，请确认当前窗口。"})...):
+		default:
+		}
+	}
 	lastIDR := time.Time{}
 	var active, desired Config
 	var budget FrameBudget
@@ -520,17 +533,42 @@ func (s *call) session(ws *WorkerSession) {
 		}
 	}
 	for {
+		held.yield()
+		// Process already buffered releases and control changes first.
+		ready := held.ready
+		if len(s.in) > 0 {
+			ready = nil
+		}
 		select {
 		case <-s.ctx.Done():
 			return
+		case <-ready:
+			select {
+			case <-s.replaced:
+				held.reset()
+				continue
+			default:
+			}
+			if finishing.Load() {
+				held.reset()
+				continue
+			}
+			if !held.flush(s.ctx, write, notifyLate) {
+				return
+			}
+		case <-held.expires:
+			held.expire(notifyLate)
 		case <-held.timeout:
-			held.clear()
+			held.reset()
 			if !write([]byte(`{"t":"release"}`)) {
 				return
 			}
 		case <-onlyPrimary:
 			// The worker moved to the only remaining screen. Congestion and
 			// recovery must not replay an unplugged monitor from either copy.
+			if active.Monitor != 0 && held.ready != nil {
+				held.reset()
+			}
 			active.Monitor, desired.Monitor = 0, 0
 		case <-retryIDR:
 			retryIDR = nil
@@ -668,7 +706,7 @@ func (s *call) session(ws *WorkerSession) {
 				bad, good = 0, 0
 				prevDrop = q.Dropped.Load()
 				lastChange = time.Now()
-				held.clear()
+				held.reset()
 				if !write(JSONBytes(Envelope{"t": "pause", "paused": *msg.Paused})) {
 					return
 				}
@@ -707,7 +745,7 @@ func (s *call) session(ws *WorkerSession) {
 				c.Limit(s.control)
 				c.Metrics = lines
 				if active.Control && (!c.Control || c.Monitor != desired.Monitor) {
-					held.clear()
+					held.reset()
 					write([]byte(`{"t":"release"}`))
 				}
 				keepRate := c.FPS == desired.FPS && c.Kbps == desired.Kbps && c.Monitor == desired.Monitor && c.Height == desired.Height
@@ -728,7 +766,9 @@ func (s *call) session(ws *WorkerSession) {
 				bad, good = 0, 0
 				p = JSONBytes(c)
 			case "release":
-				held.clear()
+				// A normal all-up discards unsent viewer events but does not
+				// invalidate a tool waiting for this very release.
+				held.release()
 				p = []byte(`{"t":"release"}`)
 			case "idr":
 				askIDR()
@@ -736,6 +776,9 @@ func (s *call) session(ws *WorkerSession) {
 			case "sas":
 				if !active.Control || !s.control {
 					continue
+				}
+				if held.ready != nil {
+					held.reset()
 				}
 				if s.opts.OnSAS != nil {
 					if err := s.opts.OnSAS(s.ctx); err != nil {
@@ -753,6 +796,9 @@ func (s *call) session(ws *WorkerSession) {
 				}
 				if msg.Action != "attach" && msg.Action != "console" && msg.Action != "default" {
 					continue
+				}
+				if held.ready != nil {
+					held.reset()
 				}
 				if s.opts.OnSessionAction != nil {
 					if err := s.opts.OnSessionAction(s.ctx, msg.Action, msg.SessionID); err != nil {
@@ -772,8 +818,16 @@ func (s *call) session(ws *WorkerSession) {
 				if json.Unmarshal(p, &obj) != nil || obj["t"] != msg.T {
 					continue
 				}
-				held.observe(msg.T, msg.Code, obj)
 				p = JSONBytes(obj)
+				if msg.T != "clipGet" && msg.T != "clipSet" {
+					if q.paused.Load() {
+						continue
+					}
+					if !held.send(msg.T, msg.Code, obj, p, write, notifyLate) {
+						return
+					}
+					continue
+				}
 			default:
 				continue
 			}

@@ -1035,10 +1035,14 @@ def settle(plan: Plan, web: WebGraph, lanes: dict[str, Lane], passed: dict[str, 
 def client_notice(plan: Plan, limit: int | None = None) -> str:
     if plan.manual:
         extra = f" 等 {len(plan.manual)} 个" if limit and len(plan.manual) > limit else ""
-        return "以下客户端变更无普通 Node 契约覆盖，需另做 Electron 图形或平台验收：" + "、".join(plan.manual[:limit]) + extra
-    if any(f.startswith(check_client.DESKTOP_DIRS) or f == "client/src/surface.cjs" for f in plan.changed):
-        return "客户端 Node 契约不验证 Electron 图形交互，需另行验收"
-    return ""
+        notice = "以下客户端变更无普通 Node 契约覆盖，需另做 Electron 图形或平台验收：" + "、".join(plan.manual[:limit]) + extra
+    elif any(f.startswith(check_client.DESKTOP_DIRS) or f == "client/src/surface.cjs" for f in plan.changed):
+        notice = "客户端 Node 契约不验证 Electron 图形交互，需另行验收"
+    else:
+        return ""
+    if sys.platform == 'linux' and Path('/run/systemd/system').is_dir():
+        notice += "\nLinux 隔离图形验收：.venv/bin/python scripts/run_obd_gui.py <用例.cjs> [场景]（见 client/README.md）"
+    return notice
 
 
 def report(plan: Plan, lanes: dict[str, Lane], notes: list[str], logs: Path, ref: str) -> int:

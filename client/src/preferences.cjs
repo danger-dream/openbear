@@ -18,12 +18,88 @@ function validPreference(name,value,rules=surface.rules('preferences')){
 function localPreferences(config,rules=surface.rules('preferences')){
   return Object.fromEntries(Object.keys(fields).map(key=>[key,validPreference(key,config[key],rules)?config[key]:rules.defaults[key]]));
 }
+const desktopLimit=4<<20;
+const validSlot=slot=>slot===0||slot===1;
+function write(file,json,flush=true){
+  const temp=file+'.new';
+  try{
+    fs.writeFileSync(temp,json,{mode:0o600,flush});
+    fs.renameSync(temp,file);
+  }catch(error){
+    try{fs.unlinkSync(temp)}catch{}
+    throw error;
+  }
+}
 function preferences(app){
-  const file=path.join(app.getPath('userData'),'desktop.json');
-  let config={};
-  try { config=JSON.parse(fs.readFileSync(file,'utf8'))||{}; } catch {}
+  const directory=app.getPath('userData'),file=path.join(directory,'desktop.json');
+  const snapshots=slot=>path.join(directory,`sync-snapshots-${slot}.json`);
+  let config={},size=0;
+  try{const data=fs.readFileSync(file);config=JSON.parse(data)||{};size=data.length}catch{}
+  // dev.11 owns sync-profiles-{0,1}.json. Never reuse those names: a
+  // rollback through that core may move our inline records into either slot.
+  const legacySlot=config.syncProfilesSlot;
+  let legacy=!Object.hasOwn(config,'syncProfiles')&&validSlot(legacySlot)
+    ?path.join(directory,`sync-profiles-${legacySlot}.json`):null;
+  delete config.syncProfilesSlot;
+  let slot,inline=config.syncProfiles||{},unreadable,repack=false;
+  try{
+    if(legacy)inline=JSON.parse(fs.readFileSync(legacy));
+    let extra;
+    config.syncProfiles=Object.fromEntries(Object.entries(inline).map(([id,record])=>{
+      if(!validSlot(record?.snapshotSlot))return [id,record];
+      const {snapshotSlot,...settings}=record;
+      slot??=snapshotSlot;
+      extra??=JSON.parse(fs.readFileSync(snapshots(slot)));
+      // Restore only explicitly referenced accounts, not deleted records or
+      // stray slots left behind by a failed write. Older edits take priority.
+      if(slot!==snapshotSlot||!Object.hasOwn(extra,id))throw Error('Incomplete sync snapshot');
+      const saved=extra[id];
+      // An old sync pass can supersede the stored baseline. Its predecessor's
+      // patch receipts no longer describe that account's current state.
+      if(Object.hasOwn(settings,'base')){delete saved.receipts;repack=true}
+      return [id,{...saved,...settings}];
+    }));
+    // An older core may have erased an account without touching our file.
+    if(extra&&Object.keys(extra).some(id=>inline[id]?.snapshotSlot!==slot))repack=true;
+  }catch(error){unreadable=error;config.syncProfiles={}}
+  let migrate=!unreadable&&(!!legacy||repack||size>desktopLimit);
+  function persist({syncProfiles,...desktop},changed){
+    if(unreadable&&changed)throw unreadable;
+    let next=changed?undefined:slot,records=changed?syncProfiles:inline,extra;
+    if(unreadable&&legacy){desktop.syncProfilesSlot=legacySlot;records=undefined}
+    let json=JSON.stringify({...desktop,syncProfiles:records});
+    if(!unreadable&&next===undefined&&Buffer.byteLength(json)>desktopLimit){
+      // dev.9 discards new top-level fields but preserves each account's
+      // record. Keep its choices inline and move only the bulky snapshots.
+      next=slot===0?1:0;
+      extra=Object.create(null);
+      records=Object.fromEntries(Object.entries(syncProfiles).map(([id,record])=>{
+        const {deviceId,enabled,joining,groups,retire,...saved}=record;
+        extra[id]=saved;
+        return [id,{deviceId,enabled,joining,groups,retire,snapshotSlot:next}];
+      }));
+      json=JSON.stringify({...desktop,syncProfiles:records});
+    }
+    if(Buffer.byteLength(json)>desktopLimit)throw Error('Desktop preferences exceed launcher limit');
+    fs.mkdirSync(directory,{recursive:true});
+    if(extra)write(snapshots(next),JSON.stringify(extra));
+    // Commit the new references, account removals and syncSource together.
+    try{write(file,json,changed||next!==slot)}
+    catch(error){
+      if(extra)try{fs.unlinkSync(snapshots(next))}catch{}
+      throw error;
+    }
+    if(unreadable)return;
+    if(legacy)try{fs.unlinkSync(legacy)}catch{}
+    if(next!==slot&&slot!==undefined)try{fs.unlinkSync(snapshots(slot))}catch{}
+    inline=records;slot=next;legacy=null;migrate=false;
+  }
+  // Restore rollback compatibility before the first edit. On a failed
+  // migration the old desktop and its referenced files remain authoritative.
+  if(migrate)try{persist(config,true)}catch{}
   const rules=surface.rules('preferences');
   const state={...localPreferences(config,rules),appearance:themes.has(config.appearance)?config.appearance:rules.defaults.appearance,
+    syncSource:typeof config.syncSource==='string'?config.syncSource:'',syncProfiles:config.syncProfiles||{},
     ...workspacePreferences(config),device:config.device||null,accounts:config.accounts||{},desktopSizes:config.desktopSizes||{},
     workspaceSizes:config.workspaceSizes||{},workspaceLayouts:config.workspaceLayouts||{},
     layout:config.layout||null,windowLayouts:config.windowLayouts||{},keys:shortcuts.validKeys(config.keys)?config.keys:{...shortcuts.defaults}};
@@ -39,10 +115,7 @@ function preferences(app){
   }
   refreshStartup();
   return {state,refreshStartup,get startHint(){return startHint},save(values){
-    const data={...state,...values};
-    fs.mkdirSync(path.dirname(file),{recursive:true});
-    fs.writeFileSync(file+'.new',JSON.stringify(data),{mode:0o600});
-    fs.renameSync(file+'.new',file);
+    persist({...state,...values},migrate||Object.hasOwn(values,'syncProfiles'));
     Object.assign(state,values);
   }};
 }

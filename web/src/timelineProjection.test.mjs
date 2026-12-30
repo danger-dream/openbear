@@ -1904,6 +1904,11 @@ test("a root turn waiting on Agents names each awaited task once", () => {
   const continued = {opId: "tool:call-2", opType: "tool", turnId: "turn-root", displaySeq: 22, lifecycle: "active", status: "running", createdAtMs: 2100, payload: {name: "AgentContinue", taskUuid: "task-2", args: JSON.stringify({description: "复查一致性测试"})}};
   const supervision = {opId: "agent-supervision:root", opType: "agent_supervision", turnId: "turn-root", displaySeq: 30, lifecycle: "active", status: "running", createdAtMs: 3000, payload: {active: true, statusText: "等待 Agent 事件"}};
 
+  const queued = {...task, status: "queued", payload: {task: {...task.payload.task, status: "queued"}}};
+  const mixed = deriveOperationRunState([activeRun, mergedCall, queued, continued, supervision]);
+  assert.match(mixed.waitingLabel, /1 个运行中.*1 个排队中/);
+  assert.equal(mixed.waitingAgents[0].title, "Go 浏览器引擎（排队中）");
+  assert.match(deriveOperationRunState([queued]).statusLabel, /排队中/);
   const waiting = deriveOperationRunState([activeRun, mergedCall, task, continued, supervision]);
   assert.deepEqual(waiting.waitingAgents, [{key: "task-1", title: "Go 浏览器引擎"}, {key: "task-2", title: "复查一致性测试"}]);
   const turns = [{turnUuid: "turn-root", events: []}];

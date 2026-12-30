@@ -7,18 +7,18 @@ const {format}=require('./menus.cjs');
 const {localPreferences}=require('./preferences.cjs');
 const {auxiliaryLayout,showWindow,popupRegion}=require('./main-layout.cjs');
 const {settingsHost,target:destination}=require('./settings-host.cjs');
-const updateActions=['check','pause','resume','download','auto','dev','installer','rollback','restart'];
+const updateActions=['check','pause','resume','download','auto','dev','installer','rollback','restart','cancel'];
 
-function settingsWindow({windowFor,main=()=>null,prefs,updates,hotkeys,apply,dark,interruption,controller,workspaces,external,expired,sessionChanged,quitting,reconnect,checkEditor,logout}){
-  let host;
+function settingsWindow({windowFor,main=()=>null,prefs,updates,hotkeys,apply,dark,interruption,controller,workspaces,sync,external,expired,sessionChanged,quitting,reconnect,checkEditor,logout}){
+  let host,catalog,rules,documentFile;
   let window,ready=false,recording=false,section;
   function snapshot(){
-    const rules=surface.rules('preferences');
+    const active=controller();
     const displays=screen.getAllDisplays().map(({id,label,size},i)=>[String(id),format(rules.displayLabel.template,
       {index:i+1,name:label||rules.displayLabel.unnamed,width:size.width,height:size.height})]);
-    return {...localPreferences(prefs.state,rules),keys:prefs.state.keys,keyWarning:hotkeys.warning,
-      controller:controller().status,appearance:controller().theme,displays,canStart:app.isPackaged,startHint:prefs.startHint,dark:dark(),
-      update:updates.snapshot(),workspaces:workspaces?.()};
+    return {...localPreferences(prefs.state,rules),targetedNotices:true,keys:prefs.state.keys,keyWarning:hotkeys.warning,
+      controller:active.status,appearance:active.theme,displays,canStart:app.isPackaged,startHint:prefs.startHint,dark:dark(),
+      update:updates.snapshot(),sync:sync?.(),workspaces:workspaces?.(),surface:{...surface.status(documentFile),frameChanged:active.frameChanged}};
   }
   function publish(){
     if(!ready||!window||window.isDestroyed())return;
@@ -34,6 +34,20 @@ function settingsWindow({windowFor,main=()=>null,prefs,updates,hotkeys,apply,dar
   async function update(win,name,value){
     const data=updates.snapshot();
     if(['auto','dev'].includes(name)&&(typeof value!=='boolean'||name==='dev'&&!data.canDev))return {error:'该设置不可用。'};
+    if(name==='download'&&data.state==='runtime'){
+      const stale={error:'安装包已变更，请重新检查更新。'};
+      if(!data.packageId||!data.canInstall||value&&value!==data.packageId)return stale;
+      const mb=(data.packageBytes/1048576).toFixed(1);
+      const detail=['当前启动器无法直接使用新核心。确认后将获取完整安装包，退出客户端时安装。',
+        data.changesTrust?'这是公开版安装包。安装后将无法再开启开发通道；要保留开发能力，请改用可信的开发安装包。':'',
+        '恢复上个核心版本不能撤销完整安装。'].filter(Boolean).join('\n\n');
+      const {response}=await dialog.showMessageBox(win,{type:'warning',title:'OpenBear Desktop',
+        message:`下载 ${data.target} 完整安装包（${mb} MB）？`,detail,buttons:['取消','下载并在退出时安装'],cancelId:0,defaultId:0});
+      if(response!==1||win.isDestroyed())return {};
+      const next=updates.snapshot();
+      if(next.packageId!==data.packageId||!next.canInstall||next.state!=='runtime'||next.pending)return stale;
+      value=data.packageId;
+    }
     if(name==='restart'||name==='rollback'){
       const restart=name==='restart';
       const version=restart?data.pending:data.previous;
@@ -53,11 +67,15 @@ function settingsWindow({windowFor,main=()=>null,prefs,updates,hotkeys,apply,dar
     return result.runtime?{}:{message:result.message};
   }
   function open(target,setting){
-    const request=destination(target,setting);
+    if(!alive()){
+      catalog=surface.rules('settings');rules=surface.rules('preferences');
+      documentFile=surface.file('settings.html');
+    }
+    const request=destination(target,setting,false,catalog);
     if(request)section=request;
     if(window&&!window.isDestroyed())return reveal();
     const {area}=popupRegion(screen,main());
-    const file=surface.file('settings.html'),url=pathToFileURL(file).href;
+    const file=documentFile,url=pathToFileURL(file).href;
     const options=windowOptions('settings',area);
     const bindLayout=auxiliaryLayout('settings',options,screen,prefs,'',main);
     const win=window=windowFor(options,'settings-preload.cjs',{partition:'obd-settings',additionalArguments:['--obd-settings-url='+url]},true);
@@ -85,7 +103,7 @@ function settingsWindow({windowFor,main=()=>null,prefs,updates,hotkeys,apply,dar
     wc.ipc.handle('obd:settings-read',e=>{
       if(!local(e))return null;
       const initialSection=section;section=null;
-      return {...snapshot(),initialSection,catalog:surface.rules('settings'),preferences:surface.rules('preferences')};
+      return {...snapshot(),initialSection,catalog,preferences:rules};
     });
     wc.ipc.handle('obd:settings-change',async(e,name,value)=>{
       if(!local(e)||!win.isFocused())return null;

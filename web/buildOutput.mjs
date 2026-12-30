@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from "node:fs";
+import {copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from "node:fs";
 import {dirname, join, relative, resolve} from "node:path";
 
 const INDEX = "index.html", INFO = "build-info.json", MARKER = ".openbear-assets.json";
@@ -33,7 +33,7 @@ function files(dir, prefix = "") {
   });
 }
 
-function publish(stage, dist) {
+function publish(stage, dist, expected) {
   const incoming = new Set(files(stage));
   const {buildId} = JSON.parse(readFileSync(join(stage, INFO), "utf8"));
   if (!buildId || !readFileSync(join(stage, INDEX), "utf8").includes(buildId)) throw new Error("Mismatched frontend entry and build identity");
@@ -46,8 +46,14 @@ function publish(stage, dist) {
   // Same contract as scripts/release_validation.py: retain only the previous
   // active files, including lazy chunks and their .br/.gz representations.
   let prior;
-  try { prior = JSON.parse(readFileSync(join(dist, MARKER), "utf8")).active; } catch { /* legacy dist */ }
-  const old = new Set(Array.isArray(prior) ? prior : previous);
+  try { prior = JSON.parse(readFileSync(join(dist, MARKER), "utf8")); } catch { /* legacy dist */ }
+  const old = new Set(Array.isArray(prior?.active) ? prior.active : previous);
+  // Repairing the same prepared bundle is not a new asset generation. If
+  // the previous writer already committed its marker, keep its retained set.
+  if (expected === buildId && Array.isArray(prior?.active) && Array.isArray(prior.retained)
+      && prior.active.length === active.length && active.every((name, i) => name === prior.active[i])) {
+    for (const name of prior.retained) old.add(name);
+  }
   const replaced = name => incoming.has("assets/" + name.replace(/\.(br|gz)$/, ""));
   const retained = previous.filter(name => old.has(name) && !replaced(name));
   const keep = new Set([...active, ...retained]);
@@ -86,6 +92,59 @@ function publish(stage, dist) {
     for (const name of previous) if (!keep.has(name) && !replaced(name)) rmSync(join(dist, "assets", name));
   } catch (error) {
     console.warn("Frontend asset cleanup failed:", error.message);
+  }
+}
+
+// publish() uses renames, so old links remain valid until the client pointer commits.
+function publishTogether(stage, dist, commit, expected) {
+  const backup = stage + '-prior';
+  const prior = new Set(existsSync(dist) ? files(dist) : []);
+  let restored = true;
+  try {
+    for (const name of prior) {
+      const saved = join(backup, name);
+      mkdirSync(dirname(saved), {recursive: true});
+      try { linkSync(join(dist, name), saved); }
+      catch { copyFileSync(join(dist, name), saved); }
+    }
+    try {
+      publish(stage, dist, expected);
+      commit();
+    } catch (error) {
+      restored = false;
+      const restore = name => { if (prior.has(name)) renameSync(join(backup, name), join(dist, name)); };
+      for (const name of prior) if (name !== INDEX && name !== INFO) restore(name);
+      restore(INFO);
+      restore(INDEX);
+      if (existsSync(dist)) {
+        for (const name of files(dist)) if (!prior.has(name)) rmSync(join(dist, name));
+      }
+      restored = true;
+      throw error;
+    }
+  } finally {
+    if (restored) {
+      try { rmSync(backup, {recursive: true, force: true}); }
+      catch (error) { console.warn('Cannot remove previous build links:', error.message); }
+    } else console.error(`Previous frontend preserved in ${backup}`);
+  }
+}
+
+export function publishPrepared(source, expected, root = process.cwd(), commit) {
+  const dist = resolve(root, "dist");
+  const stage = resolve(root, `.dist-build-${process.pid}-${randomUUID()}`);
+  try {
+    claim(stage);
+    const info = join(dist, INFO);
+    const live = existsSync(info) ? JSON.parse(readFileSync(info, "utf8")).buildId : "";
+    if (live !== expected) throw new Error("Frontend changed during desktop build");
+    if (!lstatSync(source).isDirectory()) throw new Error("Expected a prepared frontend");
+    cpSync(source, stage, {recursive: true});
+    if (commit) publishTogether(stage, dist, commit, expected);
+    else publish(stage, dist, expected);
+  } finally {
+    try { rmSync(stage, {recursive: true, force: true}); }
+    catch (error) { console.warn(`Cannot remove ${stage}: ${error.message}`); }
   }
 }
 

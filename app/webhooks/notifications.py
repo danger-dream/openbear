@@ -47,18 +47,29 @@ async def _deliver_stages(s, conn):
         name = json.loads(revision['config_json']).get('name') or '触发器'
         push = getattr(s.host, 'browser_push', None)
         subs = await push.subscriptions(owner) if hasattr(push, 'subscriptions') else []
-        events = await many(conn, '''SELECT * FROM notification_hook_stages WHERE endpoint_id=? AND revision=?
-            AND failed=? AND due_ms<=? ORDER BY due_ms LIMIT 100''', (endpoint, rev, failed, end))
-        for row in events[:1] if digest else events:
-            stage = '后置' if row['stage'] == 'post' else '前置'
-            body = f'{stage}脚本异常，处理结果需核实' if failed else '前置脚本已处理'
+        window = 'FROM notification_hook_stages WHERE endpoint_id=? AND revision=? AND failed=? AND due_ms<=?'
+        params = (endpoint, rev, failed, end)
+        if digest:
+            # The batch bound applies to individual dispatches, not to the
+            # members of one digest. Count and consume the same window inside
+            # the webhook transaction without materializing all stage rows.
+            events = await many(conn, 'SELECT MIN(source_key) AS source_key,COUNT(*) AS total ' + window, params)
+        else:
+            events = await many(conn, 'SELECT * ' + window + ' ORDER BY due_ms LIMIT 100', params)
+        for row in events:
             if digest:
-                body = f'触发器脚本异常汇总（{len(events)}项）'
+                body = f'触发器脚本异常汇总（{row["total"]}项）'
+            else:
+                stage = '后置' if row['stage'] == 'post' else '前置'
+                body = f'{stage}脚本异常，处理结果需核实' if failed else '前置脚本已处理'
             payload = dict(title='OpenBear', body=f'{name[:80]}\n{body}', kind='failed' if failed else 'completed',
                            createdAt=notifications.now_ms() // 1000)
             await notifications.publish(conn, s.host, owner, '', row['source_key'], kind, payload, subs,
-                title=name, body=body, override='webhook:' + endpoint, suppressed=quiet, merged=len(events) if digest else 0)
-        await conn.executemany('DELETE FROM notification_hook_stages WHERE source_key=?', [(r['source_key'],) for r in events])
+                title=name, body=body, override='webhook:' + endpoint, suppressed=quiet, merged=row['total'] if digest else 0)
+        if digest:
+            await conn.execute('DELETE ' + window, params)
+        else:
+            await conn.executemany('DELETE FROM notification_hook_stages WHERE source_key=?', [(r['source_key'],) for r in events])
         if subs:
             push.wake.set()
 

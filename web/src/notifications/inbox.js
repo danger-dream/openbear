@@ -33,7 +33,19 @@ export function createInbox(api, reconcile) {
   const items = shallowRef([]), unread = ref(0), error = ref('');
   const loading = ref(false), writing = ref(false), legacy = ref(false);
   const pending = computed(() => items.value.filter(row => matchesFilter(row, 'pending')).length);
-  let generation = 0;
+  let generation = 0, through, loaded = false;
+  // Polling keeps the list live, not the range of the bulk action. An empty
+  // first response is a real boundary; only an unloaded inbox waits for one.
+  const opening = ref();
+  function begin() {
+    if (!loaded) { opening.value = null; return; }
+    const rows = items.value.filter(row => !row.read);
+    // A bounded operation also covers unread history outside the first page.
+    opening.value = {through, more:typeof through === 'string' && unread.value > rows.length,
+      ids:new Set(rows.filter(row => !row.pending).map(row => row.id))};
+  }
+  const canMarkAll = computed(() => !!opening.value && (opening.value.more || opening.value.ids.size > 0)
+    && items.value.some(row => !row.read && !row.pending));
   async function refresh(replace = false) {
     if ((loading.value && !replace) || writing.value) return;
     const id = ++generation;
@@ -46,8 +58,14 @@ export function createInbox(api, reconcile) {
       // An old request may drop off the first page as soon as it is resolved.
       const visible = new Set(data.items.map(row => row.id));
       const departed = items.value.filter(row => row.pending && !visible.has(row.id));
+      through = data.readThrough;
       items.value = data.items;
       unread.value = data.unread;
+      loaded = true;
+      if (opening.value === null) begin();
+      else if (opening.value) {
+        for (const row of data.items) if (row.pending || row.read) opening.value.ids.delete(row.id);
+      }
       error.value = '';
       legacy.value = false;
       reconcile(data.items, departed);
@@ -59,17 +77,28 @@ export function createInbox(api, reconcile) {
     } finally { if (id === generation) loading.value = false; }
   }
   async function read(item) {
-    if (writing.value || item?.read) return;
+    if (writing.value || item?.read || (!item && !canMarkAll.value)) return;
+    const batch = opening.value;
     const id = ++generation;
     loading.value = false;
     writing.value = true;
     try {
-      await api.readNotifications(item ? {id:item.id} : {all:true});
+      if (item) await api.readNotifications({id:item.id});
+      else if (typeof batch.through === 'string' && typeof through === 'string') {
+        await api.readNotifications({all:true, through:batch.through});
+      } else {
+        // N-1 ignores through, so acknowledge only the opening IDs by name.
+        for (const noticeId of batch.ids) {
+          if (id !== generation) break;
+          await api.readNotifications({id:noticeId});
+        }
+      }
+      if (!item && opening.value === batch) opening.value = undefined;
     } finally {
       writing.value = false;
       if (id === generation) void refresh();
     }
   }
-  function dispose() { generation++; items.value = []; unread.value = 0; }
-  return {items, unread, pending, error, loading, writing, legacy, refresh, read, dispose};
+  function dispose() { generation++; loaded = false; opening.value = undefined; items.value = []; unread.value = 0; }
+  return {items, unread, pending, error, loading, writing, legacy, canMarkAll, begin, refresh, read, dispose};
 }

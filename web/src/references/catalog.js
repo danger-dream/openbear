@@ -10,6 +10,7 @@ const records = new Map();
 let searchIndex = new Fuse([], {includeScore:true,threshold:0.32,ignoreLocation:true,keys:[{name:'normalized',weight:0.6},{name:'pinyin',weight:0.2},{name:'initials',weight:0.12},{name:'pathText',weight:0.08}]});
 let socket = null, timer = null, heartbeat = null, stopped = true, retry = 0, lastMessageAt = 0;
 let networkDown = false, pingAt = 0, deferIndex = false;
+let wakePreferences;
 const FOREGROUND_RETRY = 3000;
 let overviewSubscription = null, overviewSerial = 0;
 let scopeSync = null, scopeSyncTimer = null;
@@ -268,6 +269,11 @@ function connect() {
     let packet;try{packet=JSON.parse(event.data);}catch{return;}
     if(packet.type==='reconnect'){dropConnection(1012);return;}
     if(packet.type==='conversation-overview'){applyConversationOverviewPacket(packet);return;}
+    if (packet.type === 'preference-sync') {
+      // Device changes can use the same revision. The core reads the actual data.
+      if (Number.isSafeInteger(packet.revision) && packet.revision >= 0) wakePreferences?.();
+      return;
+    }
     if(packet.type==='ping'){current.send(JSON.stringify({type:'ping'}));return;}
     if(packet.type==='resource-changed'){window.dispatchEvent(new CustomEvent('openbear:resource-changed',{detail:packet}));return;}
     if(packet.type==='resync'||packet.type==='stale'){referenceCatalog.stale=true;sendScope();return;}
@@ -279,7 +285,9 @@ function connect() {
       if (applyCatalogPacket(packet)) {
         retry = 0;
         networkDown = false;
+        const reconnected = ['retrying', 'restarting'].includes(referenceCatalog.connection);
         Object.assign(referenceCatalog, {connected:true, syncing:false, connection:'online'});
+        if (reconnected) wakePreferences?.();
       }
       else sendScope(); // An old scope completed; send the newest user choice once.
       return;
@@ -321,9 +329,10 @@ function checkHeartbeat() {
   }
 }
 onSessionEnd(() => stopReferenceCatalog({clear:true}));
-export function startReferenceCatalog({deferHiddenIndex = false} = {}) {
+export function startReferenceCatalog({deferHiddenIndex = false, onPreferenceSync} = {}) {
   if(!stopped || typeof window==='undefined')return;
   deferIndex = deferHiddenIndex;
+  wakePreferences = onPreferenceSync;
   stopped=false;retry=0;networkDown=window.navigator?.onLine === false;
   referenceCatalog.connection=networkDown?'offline':'connecting';
   if (!networkDown) connect();
@@ -333,6 +342,7 @@ export function startReferenceCatalog({deferHiddenIndex = false} = {}) {
 }
 export function stopReferenceCatalog({clear=false}={}) {
   stopped=true;cancelRetry();clearInterval(heartbeat);clearScopeSync();
+  wakePreferences = undefined;
   const old=socket;socket=null;old?.close();
   Object.assign(referenceCatalog,{connected:false,syncing:false,connection:'idle'});
   if(typeof window!=='undefined'){

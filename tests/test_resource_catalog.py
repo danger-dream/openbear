@@ -134,6 +134,55 @@ async def test_history_incremental_revision_and_context_editor_provenance(site, 
     assert await content(site, inherited) == b'verified'
 
 
+async def test_overview_reads_only_visible_conversation_displays_and_sources(site, monkeypatch):
+    # A library association can survive a failed delivery, hiding or deleting the source.
+    store = SimpleNamespace(associated=Mock(return_value=['map', 'early', 'unpublished', 'private']))
+    apps = SimpleNamespace(resources=SimpleNamespace(owner=site.chat['owner_chat_id']), store=store)
+    monkeypatch.setattr(site.server, 'inner_apps', apps, raising=False)
+    other = await site.server._create_web_conversation(123, title='elsewhere')
+
+    async def answer(op, app, *, chat=site.chat, internal=False, **payload):
+        display = dict(intent='inline', appId=app, title=op, displayId=op, version=1, snapshot='digest')
+        complete = payload.get('complete', True)
+        await site.server._publish_operation(chat['conversation_uuid'], internal_chat_id=chat['internal_chat_id'],
+            op_id=op, op_type='assistant_message', action='end' if complete else 'append', turn_uuid='before-window',
+            status='completed' if complete else 'running', lifecycle='terminal' if complete else 'active',
+            source='assistant', internal=internal,
+            payload={'text': '正文不会返回', 'complete': True, 'presentations': [display], **payload})
+
+    await answer('first', 'early')
+    await answer('older', 'map')
+    await answer('presentation:newer', 'map', presentationOnly=True)
+    await answer('internal', 'private', internal=True)
+    await answer('hidden', 'private', hidden=True)
+    await answer('edited', 'private', contextEdited=True)
+    await answer('failed', 'private', error=True)
+    await answer('partial', 'private', complete=False)
+    await answer('unassociated', 'not-here')
+    await answer('other', 'private', chat=other)
+    await answer('invalid', 'private', presentations=[{'appId': 'private', 'intent': 'inline'}])
+    await answer('concealed', 'private')
+    async with site.db.write_transaction() as conn:
+        await conn.execute('INSERT INTO web_hidden_operations VALUES(?,?,1)', (site.conv, 'concealed'))
+    assert 'apps' not in await get(site, view='files')
+    assert not store.associated.called
+    query = dict(view='files', overview=1, limit=1)
+    result = await get(site, **query)
+    store.associated.assert_called_once_with(site.conv)
+    assert result['items'] == [] and result['total'] == 0  # File counts and cursors stay file-only.
+    assert [(a['appId'], a['title'], a['operationId'], a['turnUuid']) for a in result['apps']] == [
+        ('map', 'presentation:newer', 'presentation:newer', 'before-window'),
+        ('early', 'first', 'first', 'before-window')]
+    assert all(set(a) == {'appId', 'title', 'operationId', 'turnUuid', 'createdAt'} for a in result['apps'])
+    async with site.db.write_transaction() as conn:
+        await conn.execute('DELETE FROM web_operations WHERE conversation_uuid=? AND op_id=?',
+                           (site.conv, 'presentation:newer'))
+        await conn.execute('DELETE FROM web_hidden_operations WHERE conversation_uuid=?', (site.conv,))
+    assert [a['title'] for a in (await get(site, **query))['apps']] == ['concealed', 'older', 'first']
+    apps.resources.owner += 1
+    assert not (await get(site, **query)).get('apps')
+
+
 async def test_snapshot_visibility_and_reply_binding(site):
     path = site.workspace / 'artifacts' / 'published.txt'
     path.parent.mkdir(exist_ok=True)
@@ -144,6 +193,15 @@ async def test_snapshot_visibility_and_reply_binding(site):
         lifecycle='terminal', payload={'text': stored['contentUrl']})
     [entry] = (await get(site))['items']
     assert entry['operationId'] == 'answer'
+    assert (await get(site, view='files', overview=1))['items'][0]['id'] == entry['id']
+    async with site.db.write_transaction() as conn:
+        await conn.execute('INSERT INTO web_hidden_operations VALUES(?,?,1)', (site.conv, 'answer'))
+    assert not (await get(site, view='files', overview=1))['items']
+    assert (await get(site, view='files'))['items'][0]['id'] == entry['id']
+    async with site.db.write_transaction() as conn:
+        await conn.execute('DELETE FROM web_hidden_operations WHERE conversation_uuid=?', (site.conv,))
+        await conn.execute("UPDATE web_operations SET internal=1 WHERE conversation_uuid=?", (site.conv,))
+    assert not (await get(site, view='files', overview=1))['items']
     async with site.db.write_transaction() as conn:
         await conn.execute("UPDATE web_artifacts SET source_path='/tmp/uploads/draft',turn_uuid='',op_id='' WHERE artifact_uuid=?",
                            (entry['id'],))
@@ -157,3 +215,30 @@ async def test_snapshot_visibility_and_reply_binding(site):
         await conn.execute('UPDATE web_artifacts SET owner_chat_id=789 WHERE artifact_uuid=?', (entry['id'],))
     assert not (await get(site))['items']
     await content(site, entry, 404)
+
+
+async def test_overview_repeat_delivery_falls_back_to_visible_source_only(site):
+    path = site.workspace / 'artifacts' / 'day.txt'
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('same bytes')
+    register = site.server._register_web_artifact_from_path
+    stored = await register(path, conversation=site.chat, turn_uuid='turn-first')
+    assert (await register(path, conversation=site.chat, turn_uuid='turn-second'))['artifactUuid'] == stored['artifactUuid']
+    for key in ['first', 'second', 'upload', 'internal', 'hidden']:
+        upload = key == 'upload'
+        payload = {'attachments': [stored]} if upload else {'text': stored['contentUrl'], 'hidden': key == 'hidden'}
+        await site.server._publish_operation(site.conv, internal_chat_id=site.chat['internal_chat_id'],
+            op_id=key, op_type='user_message' if upload else 'assistant_message', action='end', turn_uuid='turn-' + key,
+            status='completed', lifecycle='terminal', internal=key == 'internal', payload=payload)
+    query = dict(view='files', overview=1)
+    for key, source in [('first', 'upload'), ('upload', 'second'), ('second', None)]:
+        async with site.db.write_transaction() as conn:
+            await conn.execute('INSERT INTO web_hidden_operations VALUES(?,?,1)', (site.conv, key))
+        result = await get(site, **query)
+        assert [(item['operationId'], item['turnUuid']) for item in result['items']] == (
+            [(source, 'turn-' + source)] if source else [])
+        assert result['total'] == len(result['items'])
+        assert (await get(site, view='files'))['items'][0]['operationId'] == 'first'
+    async with site.db.write_transaction() as conn:
+        await conn.execute('DELETE FROM web_hidden_operations WHERE conversation_uuid=? AND op_id=?', (site.conv, 'second'))
+    assert (await get(site, **query))['items'][0]['operationId'] == 'second'

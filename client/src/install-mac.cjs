@@ -56,7 +56,9 @@ cleanup() {
       if [ -n "$replacement" ] && [ "$(identity "$target")" = "$replacement" ]; then
         mv "$target" "$stage/rejected.app"
       fi
-      if [ ! -e "$target" ] && [ ! -L "$target" ]; then mv "$stage/previous.app" "$target"; fi
+      if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+        mv "$stage/previous.app" "$target" || return 1
+      fi
     fi
   fi
   rm -rf "$stage/next.app" "$stage/rejected.app"
@@ -90,6 +92,7 @@ device=''
 replacement=$(identity "$stage/next.app")
 bundle "$target"
 codesign --verify --deep --strict "$target"
+[ "$(digest "$core")" = "$previous  -" ]
 unchanged
 mv "$target" "$stage/previous.app"
 [ ! -e "$target" ] && [ ! -L "$target" ] || exit 1

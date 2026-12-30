@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createApp, nextTick, shallowReactive} from 'vue';
 import {Api} from '../../api.js';
+import {provideNative} from '../../native/index.js';
+import {appWindowOwner, discardAppDraft, openAppWindow, trackAppDraft, windowTarget} from './appWindow.js';
 import {answerDisplays, panelWidth} from './answer.js';
 import {useAppDocument} from './useAppDocument.js';
 import {useAppOperations} from './useAppOperations.js';
@@ -15,6 +17,47 @@ test('only valid registered inline references, latest edit per application, repl
   assert.deepEqual(answerDisplays([null, {}, first, other, second, first]), [second, other]);
   assert.deepEqual(answerDisplays([{...first, version:0}, {...other, snapshot:''}, {...first, intent:'other'}]), []);
   assert.deepEqual(answerDisplays('text'), []);
+});
+
+test('window owners are scoped by draft and app; deletion and late creation never rebind a later draft', async t => {
+  let target, accepted = true;
+  const restore = provideNative({role:'application', window:{onInnerEvent(){}, create({route}) {
+    target = windowTarget(new URL(route, location.href).hash).conversationUuid;
+    return accepted;
+  }}});
+  t.after(() => { discardAppDraft(); restore(); });
+  const launch = async appId => { assert.equal(await openAppWindow({appId}, 'local:new'), true); return target; };
+  const promote = trackAppDraft();
+  const original = await launch('first');
+  assert.notEqual(original, 'local:new');
+  assert.equal(appWindowOwner('first', original), 'local:new');
+  assert.equal(appWindowOwner('second', original), null);
+  assert.equal(await launch('second'), original);
+  promote('server-id');
+  assert.equal(appWindowOwner('first', original), 'server-id');
+  assert.equal(appWindowOwner('second', original), 'server-id');
+  const removed = await launch('second');
+  const late = trackAppDraft();
+  discardAppDraft();
+  const next = await launch('second');
+  late('too-late');
+  assert.equal(appWindowOwner('first', original), 'server-id');
+  assert.equal(appWindowOwner('second', original), null);
+  assert.equal(appWindowOwner('second', removed), null);
+  assert.equal(appWindowOwner('second', 'local:new'), null);
+  assert.equal(appWindowOwner('second', next), 'local:new');
+  accepted = false;
+  assert.equal(await openAppWindow({appId:'first'}, 'other'), false);
+  assert.equal(appWindowOwner('first', original), 'server-id');
+  let finish;
+  accepted = new Promise(resolve => { finish = resolve; });
+  const opening = openAppWindow({appId:'first'}, 'local:new');
+  accepted = true;
+  await openAppWindow({appId:'first'}, 'other');
+  finish(true);
+  await opening;
+  assert.equal(appWindowOwner('first', next), null);
+  assert.equal(appWindowOwner('first', original), null);
 });
 
 test('the split is based on usable width and leaves 540 px for chat', () => {
@@ -71,6 +114,9 @@ test('only the active ready revision can save/call; preview never inherits curre
   const old = view.stages.value.at(-1);
   assert.deepEqual(old.state, {});
   view.ready(old);
+  const count = calls.length;
+  await app.savedElsewhere({version:2, stateRevision:12});
+  assert.equal(calls.length, count, 'history stays at the selected read-only snapshot');
   view.state(old, {budget:10});
   assert.deepEqual(app.viewState, {budget:60});
   await assert.rejects(request(ops, old, 'read'));
@@ -96,6 +142,38 @@ test('a failed replacement leaves the last picture in place, retry only reads, l
   view.ready(view.stages.value.at(-1));
   assert.equal(view.doc.value.version, 2);
   assert.ok(calls.every(p => p.action === 'get'));
+});
+
+test('a peer save wins over a stale initial read but not a newer edit during the replacement mount', async t => {
+  let firstReply, revision = 1;
+  const {app, view, calls} = mount(t, input => {
+    if (input.action === 'state') throw {response:{data:{code:'state_conflict'}}};
+    if (revision === 1) return new Promise(resolve => { firstReply = resolve; });
+    return {doc, state:{n:revision}, stateRevision:revision};
+  });
+  await settle();
+  const refresh = n => app.savedElsewhere({version:1,stateRevision:n});
+  await refresh(++revision);
+  const current = view.stages.value[0];
+  view.ready(current);
+  firstReply({doc, state:{n:1}, stateRevision:1});
+  await settle();
+  assert.deepEqual(current.state, {n:2});
+  assert.deepEqual(view.stages.value, [current]);
+  await refresh(2);
+  assert.equal(calls.length, 2, 'duplicate notifications never trigger another read');
+  await refresh(++revision);
+  const preparing = view.stages.value[1];
+  assert.ok(preparing);
+  const saved = new Promise(resolve => view.state(current, {n:4}, resolve));
+  view.ready(preparing);
+  await refresh(3);
+  assert.deepEqual(view.stages.value, [current]);
+  app.flush();
+  assert.equal(await saved, false);
+  assert.equal(calls.at(-1).stateRevision, 2);
+  assert.deepEqual(app.drafts.get(1).value, {n:4});
+  assert.match(app.drafts.get(1).warning, /其他位置/);
 });
 
 test('reopen uses the latest server state; edits are conditional and a conflict keeps local input', async t => {

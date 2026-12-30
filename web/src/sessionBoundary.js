@@ -112,6 +112,12 @@ export function contextWebSocket(url, protocols) {
   if (isGateway()) {
     sockets.add(socket);
     socket.addEventListener('close', () => { sockets.delete(socket); void validatePageSession(); }, {once: true});
+  } else if (win?.addEventListener && socket.addEventListener) {
+    // Chromium's HTTP connection pool does not own upgraded sockets. A native
+    // workspace pause also covers the timeline, assistant and send/ACK channels.
+    const pause = () => socket.close(1000, 'workspace paused');
+    win.addEventListener('obd:workspace-pause', pause, {once:true});
+    socket.addEventListener('close', () => win.removeEventListener('obd:workspace-pause', pause), {once:true});
   }
   return socket;
 }

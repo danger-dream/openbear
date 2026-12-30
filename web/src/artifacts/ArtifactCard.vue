@@ -48,7 +48,7 @@ onBeforeUnmount(() => observer?.disconnect());
 </script>
 
 <template>
-	<div ref="root" class="artifact-card" :class="[`artifact-card--${presentation.category}`, {'has-thumbnail': presentation.category === 'image' || playableVideo, 'has-player': playableAudio || playableVideo, 'media-inline': inlineMedia, 'is-unavailable': record?.metadataError, 'has-shared-path': sharedPath}]" :data-artifact-id="identity?.artifactUuid">
+	<div ref="root" class="artifact-card" :class="[`artifact-card--${presentation.category}`, {'has-thumbnail': presentation.category === 'image' || playableVideo, 'has-player': playableAudio || playableVideo, 'media-inline': inlineMedia, 'is-unavailable': record?.metadataError, 'has-shared-path': sharedPath, 'opens-window': nativePage}]" :data-artifact-id="identity?.artifactUuid">
 		<MediaSurface v-if="inlineMedia" :kind="presentation.category" :record="record" :href="identity.contentUrl" :label="title">
 			<div v-if="playableVideo" class="artifact-card-thumbnail is-video">
 				<!-- The media fragment makes iOS Safari paint the first frame instead of a blank box. -->
@@ -120,6 +120,14 @@ onBeforeUnmount(() => observer?.disconnect());
 .artifact-card-type { color: var(--ob-text-subtle); }
 .artifact-card-intent { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; color: var(--artifact-accent); }
 .artifact-card-actions { display: flex; align-self: start; gap: 2px; padding: 12px 10px 0 0; }
+/* Let the metadata row span the card; only the text above it needs to clear the actions. */
+.artifact-card.opens-window .artifact-card-open { grid-area: 1 / 1 / 2 / -1; }
+.artifact-card.opens-window .artifact-card-actions { grid-area: 1 / 2; }
+.artifact-card.opens-window .artifact-card-copy { align-self: stretch; justify-content: space-between; }
+.artifact-card.opens-window .artifact-card-copy > :not(.artifact-card-meta) { margin-right: 62px; }
+.artifact-card.opens-window.has-shared-path .artifact-card-copy > :not(.artifact-card-meta) { margin-right: 94px; }
+.artifact-card.opens-window .artifact-card-meta { flex-wrap: nowrap; align-items: flex-end; }
+.artifact-card.opens-window .artifact-card-intent { margin: 0 2px 0 auto; white-space: nowrap; }
 .artifact-card-source, .artifact-card-copy-path, .artifact-card-download { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--ob-text-subtle); text-decoration: none !important; cursor: pointer; }
 .artifact-card-source:hover, .artifact-card-copy-path:hover, .artifact-card-download:hover { background: var(--ob-surface-soft); color: var(--ob-text-strong); }
 .artifact-card-open:focus-visible, .artifact-card-source:focus-visible, .artifact-card-copy-path:focus-visible, .artifact-card-download:focus-visible { outline: 2px solid var(--ob-blue); outline-offset: -3px; }

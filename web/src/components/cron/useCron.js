@@ -80,7 +80,14 @@ export function createCronEditor(api, {requestId, withNotifications = true} = {}
     if (config.allowServerChanges === false) delete config.allowServerChanges;
     // An unset retention is omitted so the payload stays valid for a backend without the field.
     if (config.conversationRetention.keepLast == null && config.conversationRetention.keepDays == null) delete config.conversationRetention;
-    const body=intents.body('save',{name:draft.name.trim(),description:draft.description,enabled:draft.enabled,config,...(id ? {expectedRevision:job.value.revision} : {folderId:draft.folderId})});
+    let modeOnly=false;
+    if (id && job.value.canUpdateNotificationMode && config.notifications.mode!==job.value.config.notifications.mode) {
+      const next=draftOf(job.value);
+      next.config.notifications.mode=config.notifications.mode;
+      modeOnly=JSON.stringify(next)===submitted;
+    }
+    const body=intents.body('save',modeOnly ? {expectedRevision:job.value.revision,notificationMode:config.notifications.mode}
+      : {name:draft.name.trim(),description:draft.description,enabled:draft.enabled,config,...(id ? {expectedRevision:job.value.revision} : {folderId:draft.folderId})});
     saving.value=true;error.value='';
     try {
       if (!id || configDirty.value || !notifications.dirty.value) {
@@ -92,6 +99,7 @@ export function createCronEditor(api, {requestId, withNotifications = true} = {}
         adopt(data.job);if (later) Object.assign(draft,later);
       }
       // A retry after a routing failure must not create a second job/revision.
+      if (!['silent','inherit'].includes(config.notifications.mode)) notifications.discard();
       if (notifications.dirty.value) {
         try { await notifications.commit(job.value.id); }
         catch (exception) { error.value=`定时任务已保存，但接收目标未能保存：${message(exception)}。请重新保存。`;return false; }

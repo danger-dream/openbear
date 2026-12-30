@@ -111,3 +111,51 @@ test('generating an install command again after it failed does not add the serve
   await h.context.makeCommand();
   assert.equal(created.length, 2);
 });
+
+test('a slow live poll still applies, but replies from a hidden page do not', async t => {
+  const pending = [];
+  const h = harness('../views/ServersView.vue', {
+    onActivated() {}, onDeactivated() {}, clearInterval() {}, useReloadBlocker() {}, useWorkspaceRefresh() {},
+    storedRates: () => ({}), openRequest: Vue.ref(), ddnsRequest: Vue.ref(),
+    Api: {serversLive() { const d = deferred(); pending.push(d); return d.promise; }},
+  });
+  t.after(() => h.unmount());
+  h.run("items.value = [{id:'pc', node:{online:true}, live:{at:1}}]");
+  const poll = h.context.refreshLive();
+  void h.context.refreshLive(); // the next interval fires before this reply
+  pending[0].resolve({items:{}});
+  await poll;
+  assert.equal(h.run('items.value[0].node.online'), false);
+  assert.equal(pending.length, 1);
+  const stale = h.context.refreshLive();
+  h.context.document.hidden = true;
+  h.context.syncVisibility();
+  h.context.document.hidden = false;
+  const fresh = h.context.refreshLive();
+  pending[2].resolve({items:{pc:{at:3}}});
+  await fresh;
+  pending[1].resolve({items:{pc:{at:2}}});
+  await stale;
+  assert.equal(h.run('items.value[0].live.at'), 3);
+});
+
+for (const state of ['job_not_found', 'exited', 'running', 'node_offline']) {
+  test(`showing a job log resumes only pending work: ${state}`, async t => {
+    let count = 0;
+    const h = harness('./ServerJobs.vue', {...jobLog, defineProps: () => ({serverId:'S', active:false}),
+      setTimeout: () => 1, clearTimeout() {}, Api: {serverJob: async () => {
+        count++;
+        if (state.includes('_')) throw new Error(state);
+        return {job:{id:'job', state},log:{offset:0,first:0,next:0,size:0,data:''}};
+      }}});
+    t.after(() => h.unmount());
+    h.context.open({id:'job'});
+    await flush();
+    for (const hidden of [true, false]) { h.context.document.hidden = hidden; h.context.syncVisibility(); }
+    await flush();
+    const expected = ['running','node_offline'].includes(state) ? 2 : 1;
+    assert.equal(count, expected);
+    h.context.retryLog();
+    assert.equal(count, expected + 1);
+  });
+}

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ref, nextTick} from 'vue';
 import {assetRuntime} from '../testing/mobileAssets.mjs';
-import {grouped, matchesTab, matchSummary, reorderPayload, searchable, statusPatch} from './assetLibrary.js';
+import {grouped, matchesTab, matchSummary, orderedAssets, reorderPayload, searchable, statusPatch} from './assetLibrary.js';
 
 const deferred = () => {let resolve, reject; const promise = new Promise((yes,no) => {resolve=yes;reject=no});return {resolve,reject,promise}};
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -47,6 +47,29 @@ test('credential searches never inspect values and preserve usage and never-used
   assert.ok(matchesTab('secret',row,'never'));assert.ok(matchesTab('secret',row,'stale'));
   row.last_used_at=Date.now()/1000;assert.ok(matchesTab('secret',row,'recent'));assert.ok(!matchesTab('secret',row,'stale'));
   assert.match(matchSummary('手册',searchable('doc',{},'正文中的关键词'),'关键词'),/关键词/);
+});
+
+test('view sorts use both API timestamp formats, numeric names and stable ties without changing manual order',()=>{
+  const rows=[{id:1,name:'指南 10',created_at:10,updated_at:30}, {id:2,title:'指南 2',createdAt:20,updatedAt:30,last_used_at:25}, {id:3,name:'指南 3',updated_at:40,last_used_at:10}];
+  const order=key=>orderedAssets(rows,key).map(item=>item.id);
+  assert.deepEqual(order('name'),[2,3,1]);assert.deepEqual(order('reverse'),[1,3,2]);
+  assert.deepEqual(order('created'),[2,1,3]);assert.deepEqual(order('updated'),[3,1,2]);
+  assert.deepEqual(order('used'),[2,3,1]);assert.deepEqual(order('manual'),[1,2,3]);
+});
+
+test('pin only active always-carried memories and sort inside stable groups, without changing membership',()=>{
+  const rows=[
+    {id:1,grp:'日常',enabled:1,name:'指南 3'}, {id:2,grp:'项目',enabled:1,expanded:1,name:'指南 4'},
+    {id:3,grp:'项目',enabled:0,expanded:1,name:'指南 1'}, {id:4,grp:'日常',enabled:1,name:'指南 2'},
+    {id:5,grp:'',enabled:1,expanded:1,name:'指南 1'},
+  ];
+  const ids=groups=>groups.map(g=>g.items.map(r=>r.id));
+  assert.deepEqual(ids(grouped(rows,'mem','manual')),[[2,5],[1,4],[3]]);
+  const groups=grouped(rows,'mem','name');
+  assert.deepEqual(ids(groups),[[5,2],[4,1],[3]]);
+  assert.deepEqual(reorderPayload('mem',groups).map(r=>[r.id,r.grp,r.expanded]),[[5,'',1],[2,'项目',1],[4,'日常',0],[1,'日常',0],[3,'项目',1]]);
+  for(const kind of ['secret','doc']) assert.deepEqual(ids(grouped(rows,kind,'name')),[[4,1],[3,2],[5]]);
+  assert.deepEqual(ids(grouped(rows.map(r=>({...r,archived:1})),'mem','manual')),[[1,4],[2,3],[5]]);
 });
 
 test('group and row ordering change only position and group, never memory expansion or secret fields',()=>{

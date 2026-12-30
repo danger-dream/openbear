@@ -161,11 +161,23 @@ class WebAdminConversationFilesMixin:
                 raise ValueError
         except ValueError:
             raise web.HTTPBadRequest(text='invalid_resource_query') from None
+        cursor = request.query.get('cursor')
+        overview = view == 'files' and not q and request.query.get('overview') == '1'
+        associated, unavailable = (), False
+        apps = getattr(self, 'inner_apps', None)
+        if (overview and not cursor and apps and chat['owner_chat_id'] == apps.resources.owner
+                and not chat.get('assistant')):
+            try:
+                associated = await asyncio.to_thread(lambda: apps.store.associated(chat['conversation_uuid']))
+            except (ValueError, OSError):
+                unavailable = True  # App storage must not block access to files.
         try:
             page = await asyncio.to_thread(catalog, self.db.path, chat, self._files_workspace(), self._files_history(),
-                                           group, q, request.query.get('cursor'), limit, view=view)
+                                           group, q, cursor, limit, view=view, overview=overview, associated=associated)
         except PageChanged:
             raise web.HTTPConflict(text='resource_page_changed') from None
+        if unavailable:
+            page['partial'] = True
         return web.json_response(page, headers={'Cache-Control': 'no-store'})
 
     async def _resolve_resource(self, request):

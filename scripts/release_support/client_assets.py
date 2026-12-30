@@ -104,9 +104,10 @@ def verify_core(data: dict[str, bytes], version: str, public: bytes, *, developm
             or type(m["bytes"]) is not int or m["bytes"] != len(core)):
         raise ReleaseError("OBd signed manifest does not match the release, key or core bytes")
     if development:
-        # Supplemental signing is only for the current factory, never a later core-only build.
-        if len(version) > 64 or m["runtimeVersion"] != version:
-            raise ReleaseError("Development core is not the requested installer runtime")
+        base = m["runtimeVersion"]
+        if (len(version) > 64 or not versions.written(base) or len(base) > 64 or not versions.versioning.is_dev(base)
+                or versions.versioning.newer(base, version)):
+            raise ReleaseError("Invalid development runtime reference")
         return m
     base = versions.target(m["runtimeVersion"], "Runtime version")
     if (len(base) > 64 or len(version) > 64 or versions.versioning.newer(base, version)
@@ -165,6 +166,9 @@ def local_core(directory: Path, version: str, public: bytes, runtime: int, diges
     m = verify_core({f: (directory / f).read_bytes() for f in CORE}, version, public, development=development)
     if (m["runtime"], m["runtimeHash"]) != (runtime, digest):
         raise ReleaseError("OBd release does not match the frozen runtime")
+    if development and m["runtimeVersion"] != version:
+        # Supplemental signing and packager acceptance are factory-only.
+        raise ReleaseError("Development core is not the requested installer runtime")
     return m
 
 

@@ -114,6 +114,34 @@ function harness(path,{props={},Api={},...extra}={}){
   vm.createContext(context);vm.runInContext(source,context);
   return {context,events,messages,cleanup,run:code=>vm.runInContext(code,context)};
 }
+test('a fixed route remains selectable until the user saves a switch to managed delivery',async()=>{
+  const io=fixture({notificationSettings:async()=>({targets:[],overrides:{}})});
+  io.job.config.notifications={mode:'telegram',errorsOnly:true};
+  const h=harness('./CronEditor.vue',{props:{jobId:'J1',folderId:'F1'},Api:io.api});await flush();
+  assert.equal(h.run('dirty.value'),false);
+  h.run("draft.config.notifications.mode='inherit'");
+  assert.ok(h.run("notificationModes.value.some(item=>item.value==='telegram')"));
+  assert.ok(!h.run("notificationModes.value.some(item=>item.value==='both')"));
+  h.run("draft.config.notifications.mode='telegram'");assert.equal(h.run('dirty.value'),false);
+  h.run("draft.config.notifications.mode='inherit'");assert.equal(await h.run('save()'),true);
+  assert.deepEqual(io.calls[0][2].config.notifications,{mode:'inherit',errorsOnly:true});
+  assert.equal(h.run("notificationModes.value.some(item=>item.value==='telegram')"),false);
+  h.cleanup.forEach(fn=>fn());
+});
+test('a route-only edit never resubmits the instructions on a supporting controller',async()=>{
+  const io=fixture();
+  io.job.canUpdateNotificationMode=true;
+  io.job.config.notifications={mode:'telegram',errorsOnly:true};
+  io.job.config.instructions='Keep all original text.';
+  await io.editor.load('J1');
+  io.editor.draft.config.notifications.mode='inherit';
+  assert.equal(await io.editor.save(),true);
+  assert.deepEqual(io.calls[0][2],{notificationMode:'inherit',expectedRevision:1,requestId:'request-1'});
+  io.editor.draft.config.notifications.mode='silent';io.editor.draft.name='New name';
+  assert.equal(await io.editor.save(),true);
+  assert.equal(io.calls[1][2].config.instructions,io.job.config.instructions);
+  assert.equal(io.calls[1][2].name,'New name');io.editor.dispose();
+});
 test('actual CronEditor keeps cancelled-close draft and navigates invalid fields without saving',async()=>{
   const io=fixture(),h=harness('./CronEditor.vue',{props:{jobId:'J1',folderId:'F1'},Api:io.api});await flush();h.run("draft.name='Local'");
   h.context.ElMessageBox.confirm=async()=>{throw Error('cancel');};assert.equal(await h.run('canLeave()'),false);await h.run('close()');assert.equal(h.events.length,0);

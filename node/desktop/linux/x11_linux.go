@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -92,10 +93,10 @@ type x11Session struct {
 	atomString  xproto.Atom
 	atomTargets xproto.Atom
 	atomProp    xproto.Atom
-	clipRespCh  chan string
+	clipRead    atomic.Pointer[selectionRead]
+	readMu      sync.Mutex
 	clipLimit   int
 	atomIncr    xproto.Atom
-	clipParts   []byte
 	stopEvents  chan struct{}
 	stopSharing chan struct{}
 }
@@ -148,7 +149,6 @@ func openX11WithLimit(display string, clipboardLimit int) (*x11Session, error) {
 		root:        screen.Root,
 		heldKeys:    map[byte]bool{},
 		heldButtons: map[byte]bool{},
-		clipRespCh:  make(chan string, 1),
 		clipLimit:   clipboardLimit,
 		stopEvents:  make(chan struct{}),
 		stopSharing: make(chan struct{}, 1),
@@ -212,21 +212,30 @@ func (s *x11Session) Still() ([]byte, int, int, error) {
 
 func HasUserKey(code string) bool { return domKeyToX11[code] != 0 }
 
-func (s *x11Session) tapChord(chord string) (err error) {
+func (s *x11Session) tapChord(chord string) error {
+	return postChord(chord, func(kind, detail byte) error {
+		return xtest.FakeInputChecked(s.conn, kind, detail, 0, s.root, 0, 0, 0).Check()
+	})
+}
+
+func postChord(chord string, post func(byte, byte) error) (err error) {
 	codes := strings.Split(chord, "+")
 	for _, code := range codes {
 		if !HasUserKey(code) {
 			return errors.New("desktop_input_denied")
 		}
 	}
-	for _, code := range codes {
+	for i, code := range codes {
 		detail := domKeyToX11[code]
-		if xtest.FakeInputChecked(s.conn, xproto.KeyPress, detail, 0, s.root, 0, 0, 0).Check() != nil {
+		if post(xproto.KeyPress, detail) != nil {
+			if i > 0 {
+				return ErrInputIncomplete
+			}
 			return errors.New("desktop_input_denied")
 		}
 		defer func() {
-			if xtest.FakeInputChecked(s.conn, xproto.KeyRelease, detail, 0, s.root, 0, 0, 0).Check() != nil {
-				err = errors.New("desktop_input_incomplete")
+			if post(xproto.KeyRelease, detail) != nil {
+				err = ErrInputIncomplete
 			}
 		}()
 	}
@@ -270,18 +279,32 @@ func (s *x11Session) initClipboard() {
 	s.atomProp = s.internAtom("BEARDESK_CLIP")
 	s.atomIncr = s.internAtom("INCR")
 
+	s.clipWin, _ = s.clipboardWindow()
+	go s.eventLoop()
+}
+
+func (s *x11Session) clipboardWindow() (xproto.Window, error) {
 	wid, err := xproto.NewWindowId(s.conn)
 	if err != nil {
-		return
+		return 0, err
 	}
-	s.clipWin = wid
-	_ = xproto.CreateWindowChecked(
+	err = xproto.CreateWindowChecked(
 		s.conn, s.screen.RootDepth, wid, s.root,
 		0, 0, 1, 1, 0, xproto.WindowClassInputOutput,
 		s.screen.RootVisual, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange},
 	).Check()
+	if err != nil {
+		return 0, err
+	}
+	return wid, nil
+}
 
-	go s.eventLoop()
+// A late SelectionNotify or INCR chunk belongs to its requestor window,
+// never to the next clipboard read after a timeout.
+type selectionRead struct {
+	win    xproto.Window
+	result chan string
+	parts  []byte // only used by the X event loop
 }
 
 func (s *x11Session) eventLoop() {
@@ -309,13 +332,13 @@ func (s *x11Session) eventLoop() {
 		case xproto.SelectionRequestEvent:
 			s.handleSelectionRequest(e)
 		case xproto.SelectionNotifyEvent:
-			if e.Requestor == s.clipWin && e.Selection == s.atomClip {
-				s.clipParts = nil
-				s.receiveClipboard(e.Property)
+			if r := s.clipRead.Load(); r != nil && e.Requestor == r.win && e.Selection == s.atomClip {
+				r.parts = nil
+				s.receiveClipboard(r, e.Property)
 			}
 		case xproto.PropertyNotifyEvent:
-			if s.clipParts != nil && e.Window == s.clipWin && e.Atom == s.atomProp && e.State == xproto.PropertyNewValue {
-				s.receiveClipboard(e.Atom)
+			if r := s.clipRead.Load(); r != nil && r.parts != nil && e.Window == r.win && e.Atom == s.atomProp && e.State == xproto.PropertyNewValue {
+				s.receiveClipboard(r, e.Atom)
 			}
 		}
 	}
@@ -356,48 +379,48 @@ func (s *x11Session) handleSelectionRequest(e xproto.SelectionRequestEvent) {
 
 // Deleting the property acknowledges each INCR chunk. A UTF-8 character can
 // straddle chunks, so validate the completed selection, not the pieces.
-func (s *x11Session) receiveClipboard(property xproto.Atom) {
+func (s *x11Session) receiveClipboard(read *selectionRead, property xproto.Atom) {
 	if property == 0 || property != s.atomProp {
-		s.finishClipboard(nil)
+		read.finish(nil)
 		return
 	}
 	unlimited := s.clipLimit <= 0
 	longLen := uint32(0x1fffffff)
 	remaining := 0
 	if !unlimited {
-		remaining = s.clipLimit - len(s.clipParts)
+		remaining = s.clipLimit - len(read.parts)
 		if remaining < 0 {
-			s.finishClipboard(nil)
+			read.finish(nil)
 			return
 		}
 		longLen = uint32(remaining/4 + 1)
 	}
-	r, err := xproto.GetProperty(s.conn, true, s.clipWin, property, xproto.GetPropertyTypeAny, 0, longLen).Reply()
+	r, err := xproto.GetProperty(s.conn, true, read.win, property, xproto.GetPropertyTypeAny, 0, longLen).Reply()
 	switch {
 	case err != nil || r == nil:
-		s.finishClipboard(nil)
-	case r.Type == s.atomIncr && r.Format == 32 && s.clipParts == nil:
-		s.clipParts = []byte{}
+		read.finish(nil)
+	case r.Type == s.atomIncr && r.Format == 32 && read.parts == nil:
+		read.parts = []byte{}
 	case !unlimited && (r.BytesAfter != 0 || len(r.Value) > remaining):
-		s.finishClipboard(nil)
+		read.finish(nil)
 	case r.Format != 8 || r.Type != s.atomUTF8 && r.Type != s.atomString:
-		s.finishClipboard(nil)
-	case s.clipParts == nil:
-		s.finishClipboard(r.Value)
+		read.finish(nil)
+	case read.parts == nil:
+		read.finish(r.Value)
 	case len(r.Value) == 0:
-		s.finishClipboard(s.clipParts)
+		read.finish(read.parts)
 	default:
-		s.clipParts = append(s.clipParts, r.Value...)
+		read.parts = append(read.parts, r.Value...)
 	}
 }
 
-func (s *x11Session) finishClipboard(data []byte) {
-	s.clipParts = nil
+func (read *selectionRead) finish(data []byte) {
+	read.parts = nil
 	if !utf8.Valid(data) {
 		data = nil
 	}
 	select {
-	case s.clipRespCh <- string(data):
+	case read.result <- string(data):
 	default:
 	}
 }
@@ -416,6 +439,11 @@ func (s *x11Session) GetClipboard(ctx context.Context) (string, error) {
 	if s.clipWin == 0 || s.atomClip == 0 {
 		return "", errors.New("X11 剪贴板未就绪")
 	}
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	// If we currently own CLIPBOARD, return directly.
 	if own, err := xproto.GetSelectionOwner(s.conn, s.atomClip).Reply(); err == nil && own != nil && own.Owner == s.clipWin {
 		s.clipMu.Lock()
@@ -423,16 +451,19 @@ func (s *x11Session) GetClipboard(ctx context.Context) (string, error) {
 		s.clipMu.Unlock()
 		return txt, nil
 	}
-	// Drain stale channel
-	select {
-	case <-s.clipRespCh:
-	default:
+	win, err := s.clipboardWindow()
+	if err != nil {
+		return "", err
 	}
-	if err := xproto.ConvertSelectionChecked(s.conn, s.clipWin, s.atomClip, s.atomUTF8, s.atomProp, xproto.TimeCurrentTime).Check(); err != nil {
+	defer xproto.DestroyWindow(s.conn, win)
+	read := &selectionRead{win: win, result: make(chan string, 1)}
+	s.clipRead.Store(read)
+	defer s.clipRead.Store(nil)
+	if err := xproto.ConvertSelectionChecked(s.conn, win, s.atomClip, s.atomUTF8, s.atomProp, xproto.TimeCurrentTime).Check(); err != nil {
 		return "", err
 	}
 	select {
-	case txt := <-s.clipRespCh:
+	case txt := <-read.result:
 		if txt == "" {
 			return "", errors.New("无法读取剪贴板文本或内容超过传输上限")
 		}

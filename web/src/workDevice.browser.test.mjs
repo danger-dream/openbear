@@ -230,6 +230,148 @@ test('work-device picker on the real conversation page: desktop, folder defaults
     assert.deepEqual(errors, []);
   });
 
+  for (const width of [1240, 390, 320]) await t.test(`running folder path and confirmed device change, ${width}px`, async t => {
+    const phone = width < 760;
+    const context = await browser.newContext({viewport: {width, height: 844}, isMobile: phone, hasTouch: phone});
+    t.after(() => context.close());
+    const page = await context.newPage(), backend = createSelectionBackend(), writes = [];
+    const controller = {name: '主控', online: true, serverId: '', platform: 'linux'};
+    const folder = '/api/conversation-folders/discord/properties';
+    const remote = {name: '工作站', serverId: 'pc-2', online: true, platform: 'linux', enrolledAtMs: 42};
+    const effective = {...controller, cwd: '/old'};
+    const devices = [controller, remote];
+    let version = 0, standalone = false, legacyServer = false;
+    const impact = (override, token) => ({affectedCount: 2, updatableCount: 1, runningCount: 1, deviceChangedCount: 2,
+      runningDeviceChangeCount: 1, deviceChangeVersion: token,
+      deviceChanges: [{before: effective, after: {...remote, ...override}, count: 2, conversations: [
+        {conversationUuid: 'first-123', title: '生成报告', running: true},
+        {conversationUuid: 'second-456', title: '继续工作' + 'A'.repeat(80), running: false},
+      ]}]});
+    page.setDefaultTimeout(10000);
+    await page.addInitScript(phone => {
+      localStorage.setItem('openbear:conversation-sidebar-view', 'folders');
+      localStorage.setItem('openbear.notifications.prompt.v1', 'dismissed');
+      localStorage.setItem('openbear.theme.v1', phone ? 'dark' : 'light');
+    }, phone);
+    await page.route('**/api/**', route => {
+      const req = route.request(), {pathname: path, searchParams} = new URL(req.url());
+      const body = req.postDataJSON(), method = req.method();
+      const ok = json => route.fulfill({json: {ok: true, ...json}});
+      if (path === folder + '/impact') {
+        if (body.workDevice.serverId) return ok(impact(body.workDevice, `v${++version}`));
+        return ok({affectedCount: 2, updatableCount: 1, runningCount: 1, deviceChangedCount: 2,
+          deviceChanges: [{before: effective, after: {...effective, cwd: body.workDevice.cwd}, count: 2}]});
+      }
+      if (path === folder) {
+        if (method === 'PUT') {
+          writes.push(body);
+          if (body.confirmedDeviceChange === 'v2') return route.fulfill({status: 409, json: {ok: false, error: '设备已变化，请重新保存并确认。'}});
+        }
+        return ok({name: 'Discord监控', workspace: {local: '/old'}, ...(!standalone ? {workDevice: {
+          devices, effective, inherited: controller, canBrowseDirectories: true, canConfirmRunningDevice: !legacyServer}} : {})});
+      }
+      if (path === '/api/work-device') {
+        if (method === 'PUT') {
+          if (!body.confirmedDeviceChange) return route.fulfill({status: 409, json: {ok: false,
+            code: 'work_device_confirmation_required', impact: impact(body.override, 'separate')}});
+          writes.push(body);
+        }
+        return ok({devices, effective, canConfirmRunningDevice: true});
+      }
+      const result = backend.handle({path, method, body, query: Object.fromEntries(searchParams)});
+      if (path === '/api/conversations/manual/state') result.json.running = true;
+      if (result.json?.running?.folderRunningCounts) result.json.running.folderRunningCounts.discord = 1;
+      if (result.json?.folderRunningCounts) result.json.folderRunningCounts.discord = 1;
+      return route.fulfill(result);
+    });
+    await page.routeWebSocket('**/api/**', ws => backend.socket({url: ws.url(), onMessage: fn => ws.onMessage(fn), send: text => {
+      const msg = JSON.parse(text);
+      if (msg.treeStatus) msg.treeStatus.folderRunningCounts.discord = 1;
+      ws.send(JSON.stringify(msg));
+    }}));
+    await page.goto(fixture.base + '/chat?id=manual');
+    const direct = page.locator('.work-device-sheet:visible');
+    await page.locator('.composer-shell:not(.is-compact) .work-device-trigger').click({timeout: 30000});
+    await direct.getByText('会话运行中，结束后可以切换设备。').waitFor();
+    assert.ok(await direct.locator('.device-choice').last().isDisabled());
+    assert.ok(await direct.locator('.device-apply').isDisabled());
+    await direct.getByRole('button', {name: '取消'}).click();
+    await direct.waitFor({state: 'hidden'});
+    if (phone) await page.getByRole('button', {name: '打开导航', exact: true}).filter({visible: true}).tap();
+    const openFolder = async () => {
+      if (phone) await page.locator('[data-tree-id="discord"] .tree-touch-more').tap();
+      else await page.locator('[data-tree-id="discord"] .tree-node-main').click({button: 'right'});
+      await page.getByRole('menuitem', {name: '目录属性'}).click();
+    };
+    await openFolder();
+    const properties = page.locator('.folder-properties-dialog:visible');
+    await properties.getByText(/当前任务继续使用原目录/).waitFor({timeout: 8000});
+    assert.ok(await properties.locator('.device-trigger').isEnabled());
+    assert.ok(await properties.getByRole('button', {name: '选择工作目录'}).isEnabled());
+    await properties.locator('.device-field input').fill('/next');
+    const save = properties.getByRole('button', {name: '保存', exact: true});
+    await save.click();
+    const dialog = page.getByRole('dialog', {name: '是否同时更新已有会话的系统提示词？'});
+    await dialog.getByText(/之后：主控 · \/next/).waitFor();
+    await dialog.getByRole('button', {name: '取消'}).click();
+    assert.equal(writes.length, 0);
+    await save.click();
+    await dialog.getByRole('button', {name: '仅保存，不更新'}).click();
+    await properties.waitFor({state: 'hidden'});
+    assert.equal(writes[0].updateSnapshots, false);
+    assert.deepEqual(writes[0].workDevice, {serverId: '', cwd: '/next'});
+    assert.equal('confirmedDeviceChange' in writes[0], false);
+
+    await openFolder();
+    await properties.locator('.device-trigger').click();
+    await properties.locator('.device-choice').filter({hasText: '工作站'}).click();
+    await properties.getByRole('checkbox', {name: '使用节点系统账号'}).check();
+    await properties.locator('.device-field input').fill('/project');
+    await save.click();
+    const confirm = page.getByRole('dialog', {name: '确认工作设备变更'});
+    const details = confirm.locator('.device-impact');
+    assert.match(await details.innerText(), /2 个会话.*[\s\S]*1 个运行中[\s\S]*下一轮[\s\S]*当前任务继续使用原设备/);
+    assert.match(await details.innerText(), /主控.*\/old[\s\S]*工作站.*pc-2.*节点系统账号.*\/project/);
+    assert.match(await details.innerText(), /生成报告.*运行中[\s\S]*继续工作/);
+    assert.ok(await confirm.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await confirm.getByRole('button', {name: '取消'}).click();
+    assert.equal(writes.length, 1);
+    await save.click();
+    await confirm.getByRole('button', {name: '确认保存，不更新提示词'}).click();
+    await page.getByText('设备已变化，请重新保存并确认。').waitFor();
+    assert.equal(await properties.locator('.device-field input').inputValue(), '/project');
+    assert.equal(writes[1].confirmedDeviceChange, 'v2');
+    assert.equal(writes[1].updateSnapshots, false);
+    await save.click();
+    await confirm.getByRole('button', {name: '确认保存并更新提示词'}).click();
+    await properties.waitFor({state: 'hidden'});
+    assert.equal(writes[2].confirmedDeviceChange, 'v3');
+    assert.equal(writes[2].updateSnapshots, true);
+    assert.deepEqual(writes[2].workDevice, {serverId: 'pc-2', enrolledAtMs: 42, asSystem: true, cwd: '/project'});
+
+    legacyServer = true;
+    await openFolder();
+    await properties.locator('.device-trigger').waitFor();
+    assert.ok(await properties.locator('.device-trigger').isDisabled());
+    assert.ok(await properties.locator('.device-field input').isEnabled());
+    await properties.getByRole('button', {name: '取消', exact: true}).click();
+    await properties.waitFor({state: 'hidden'});
+    legacyServer = false;
+    standalone = true;
+    await openFolder();
+    await properties.getByRole('button', {name: '工作设备'}).click();
+    const picker = page.locator('.work-device-sheet:visible');
+    await picker.locator('.device-choice').filter({hasText: '工作站'}).click();
+    await picker.locator('.device-apply').click();
+    await confirm.getByRole('button', {name: '取消'}).click();
+    assert.equal(writes.length, 3);
+    await picker.locator('.device-apply').click();
+    await confirm.getByRole('button', {name: '确认应用'}).click();
+    await picker.waitFor({state: 'hidden'});
+    assert.deepEqual(writes[3], {folderId: 'discord', confirmedDeviceChange: 'separate', override: {
+      serverId: 'pc-2', enrolledAtMs: 42, cwd: ''}});
+  });
+
   for (const width of [1240, 390]) await t.test(`moving a parent updates the active chat, ${width}px`, async t => {
     const phone = width <= 760;
     const context = await browser.newContext({viewport: {width, height: 820}, isMobile: phone, hasTouch: phone});

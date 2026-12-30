@@ -193,6 +193,9 @@ class ToolRuntimeContext:
     receipt_repair_started: float = 0.0
     execution_started: Callable[[Any], Awaitable[None]] | None = None
     finish_policy: Callable[[str], Awaitable[dict[str, Any]]] | None = None
+    # Readiness is checked before opening the restart gate, not after the user agrees.
+    unfinished_work_items: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None
+    restart_blocker: str = ""
     terminal_policy: Callable[[str], Awaitable[None]] | None = None
     # Last dispatch result, including cancellation when the await is interrupted.
     tool_outcome: ToolOutcome | None = None

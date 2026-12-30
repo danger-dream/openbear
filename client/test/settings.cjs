@@ -73,6 +73,100 @@ try{
   startup(app,false,'linux');assert.equal(readStartup(app,'linux').enabled,false);
 }finally{fs.rmSync(folder,{recursive:true,force:true})}
 
+// The installed 0.2 launcher must still see the selected source, even when
+// snapshots of many accounts together exceed its desktop.json read limit.
+const large=fs.mkdtempSync(path.join(os.tmpdir(),'obd-settings-large-'));
+try{
+  const {partitionFor}=require('../src/policy.cjs');
+  const app={getPath:()=>large},desktop=path.join(large,'desktop.json');
+  const sites=Array.from({length:200},(_,i)=>({key:'site-'+require('node:crypto').randomUUID(),label:'Site '+i,
+    url:'https://example.invalid/'+i+'/'+'a'.repeat(3600),icon:'auto',keep:false,external:false}));
+  const workspaces=Array.from({length:6},(_,i)=>({name:'主控'+i,origin:`https://test${i}.invalid`}));
+  const origin=workspaces[0].origin,updateOrigin=workspaces[1].origin,syncSource=partitionFor(updateOrigin,2);
+  const syncProfiles=Object.fromEntries(workspaces.map((w,i)=>[partitionFor(w.origin,i+1),
+    {deviceId:'device-'+i,enabled:true,groups:{sites:true},base:{sites},retire:['old-'+i]}]));
+  const runtime=require('../runtime/store.cjs').store(large,large,{keys:[''],runtimeHash:'b'.repeat(64),factory:'1'.repeat(64)});
+  const read=()=>JSON.parse(fs.readFileSync(desktop));
+  // dev.9 keeps each profile object but drops unknown top-level properties.
+  function saveOld(edit=()=>{}){
+    const {syncProfilesSlot:discarded,syncProfiles={},...known}=read();
+    edit(syncProfiles);
+    fs.writeFileSync(desktop,JSON.stringify({...known,notices:false,syncProfiles}));
+  }
+  const partial={[syncSource]:syncProfiles[syncSource]};
+  const desktopFields={origin,updateOrigin,workspaces,syncSource};
+  const dev11=path.join(large,'sync-profiles-1.json');
+  fs.writeFileSync(dev11,JSON.stringify(partial));
+  fs.writeFileSync(desktop,JSON.stringify({...desktopFields,syncProfilesSlot:1}));
+  fs.mkdirSync(desktop+'.new');
+  const retry=preferences(app);
+  assert.deepEqual(retry.state.syncProfiles,partial);
+  assert.equal(read().syncProfilesSlot,1);assert.ok(fs.existsSync(dev11));
+  fs.rmdirSync(desktop+'.new');retry.save({notices:true});
+  assert.deepEqual(read().syncProfiles,partial,'retry a failed migration on the next save');
+  fs.writeFileSync(dev11,JSON.stringify(partial));
+  fs.writeFileSync(desktop,JSON.stringify({...desktopFields,syncProfilesSlot:1}));
+  assert.deepEqual(preferences(app).state.syncProfiles,partial);
+  assert.ok(read().syncProfiles?.[syncSource]?.groups.sites,'a dev.11 profile must become readable by dev.9 before the first edit');
+  assert.deepEqual(read().syncProfiles,partial);
+  saveOld();assert.deepEqual(preferences(app).state.syncProfiles,partial);
+  preferences(app).save({notices:true});assert.deepEqual(read().syncProfiles,partial);
+  saveOld(p=>delete p[syncSource]);
+  fs.writeFileSync(dev11,JSON.stringify(partial));
+  assert.deepEqual(preferences(app).state.syncProfiles,{},'an unreferenced old slot must never undo a deletion');
+  fs.writeFileSync(desktop,JSON.stringify({...desktopFields,syncProfilesSlot:1}));
+  fs.writeFileSync(dev11,JSON.stringify(syncProfiles));
+  assert.deepEqual(preferences(app).state.syncProfiles,syncProfiles);
+  saveOld();assert.equal(runtime.updateOrigin(),updateOrigin);
+  assert.deepEqual(preferences(app).state.syncProfiles,syncProfiles,'recover oversized dev.11 snapshots after an old-core save');
+  const previous=JSON.stringify({...desktopFields,syncProfiles});
+  fs.writeFileSync(desktop,previous);assert.ok(Buffer.byteLength(previous)>4<<20);assert.equal(runtime.updateOrigin(),'');
+  fs.mkdirSync(desktop+'.new');
+  const prefs=preferences(app);
+  assert.deepEqual(prefs.state.syncProfiles,syncProfiles);
+  assert.equal(fs.readFileSync(desktop,'utf8'),previous,'failed migration must preserve the legacy file');
+  fs.rmdirSync(desktop+'.new');
+  const migrated=preferences(app);
+  assert.equal(runtime.updateOrigin(),updateOrigin);
+  assert.ok(fs.statSync(desktop).size<4<<20);assert.equal(read().syncProfiles[syncSource].deviceId,'device-1');
+  migrated.save({notices:false});saveOld();
+  assert.equal(runtime.updateOrigin(),updateOrigin);
+  const slot=read().syncProfiles[syncSource].snapshotSlot;
+  const snapshot=n=>path.join(large,`sync-snapshots-${n}.json`);
+  fs.renameSync(snapshot(slot),snapshot(slot)+'.offline');
+  const unavailable=preferences(app);
+  unavailable.save({notices:true});assert.equal(read().syncProfiles[syncSource].snapshotSlot,slot);
+  assert.throws(()=>unavailable.save({syncProfiles:{}}));
+  fs.renameSync(snapshot(slot)+'.offline',snapshot(slot));
+  const after=preferences(app);
+  assert.deepEqual(after.state.syncProfiles,syncProfiles);assert.equal(after.state.syncSource,syncSource);
+  fs.mkdirSync(snapshot(1-slot)+'.new');
+  assert.throws(()=>after.save({syncProfiles,syncSource:''}));
+  assert.equal(after.state.syncSource,syncSource);
+  fs.rmdirSync(snapshot(1-slot)+'.new');
+  fs.mkdirSync(desktop+'.new');
+  assert.throws(()=>after.save({syncProfiles:partial,syncSource:''}));
+  assert.throws(()=>after.save({syncProfiles:{...syncProfiles,[syncSource]:{...partial[syncSource],enabled:false}}}));
+  fs.rmdirSync(desktop+'.new');
+  assert.deepEqual(preferences(app).state.syncProfiles,syncProfiles,'a failed pointer write must not change the active snapshot');
+  after.save({syncProfiles:partial});
+  assert.deepEqual(read().syncProfiles,partial);
+  assert.deepEqual(preferences(app).state.syncProfiles,partial);
+  after.save({syncProfiles:{},syncSource:''});
+  assert.deepEqual(preferences(app).state.syncProfiles,{});
+  assert.ok(!fs.readdirSync(large).some(name=>/^sync-(?:profiles|snapshots)-/.test(name)));
+  after.save({syncProfiles,syncSource});
+  assert.equal(runtime.updateOrigin(),updateOrigin);assert.deepEqual(preferences(app).state.syncProfiles,syncProfiles);
+  const deleted=Object.keys(syncProfiles)[0];
+  saveOld(p=>{delete p[deleted];p[syncSource].groups.sites=false});
+  const recovered=preferences(app);
+  assert.ok(!Object.hasOwn(recovered.state.syncProfiles,deleted),'do not restore a deleted account from a shared snapshot');
+  assert.equal(recovered.state.syncProfiles[syncSource].groups.sites,false);
+  assert.deepEqual(recovered.state.syncProfiles[Object.keys(syncProfiles)[2]],syncProfiles[Object.keys(syncProfiles)[2]]);
+  assert.ok(read().syncProfiles[syncSource].base,'a deletion in dev.9 leaves enough space to inline all remaining snapshots');
+  recovered.save({updateOrigin:''});assert.equal(runtime.updateOrigin(),'','explicit removal must still deny all sources');
+}finally{fs.rmSync(large,{recursive:true,force:true})}
+
 for(const mac of [false,true])for(const value of [...Object.values(defaults),'Alt+F10','CommandOrControl+Alt+Shift+3']){
   assert.equal(accelerator(descriptor(value,mac),mac),value);
 }
@@ -85,6 +179,7 @@ const prefs={state:{keys:defaults,rememberMain:true},save(values){Object.assign(
 const keys=shortcuts(registry,prefs,()=>{},()=>{});
 keys.sync();assert.deepEqual([...held],[defaults.toggle]);
 const assign=(key,value)=>keys.change({key,...descriptor(value)});
+assert.match(keys.replace({...defaults,toggle:blocked}),/占用/);assert.ok(held.has(defaults.toggle));
 assert.match(assign('toggle',blocked),/占用/);assert.ok(held.has(defaults.toggle));
 assert.match(assign('settings','CommandOrControl+W'),/常用操作/);
 assert.match(assign('newChat',defaults.settings),/客户端设置/);
@@ -175,6 +270,19 @@ current=bounds;
   assert.deepEqual(popupBounds(region,size,'downloads'),{...size,x:716,y:321});
   assert.deepEqual(popupBounds(region,size,'notifications'),{...size,x:716,y:321});
   const opts=fileOptions(),pref={state:{windowLayouts:{file:{...layout,bounds:{...bounds,...size}}},rememberAux:true},save:prefs.save};
+  const restoreTool=(id,displays=monitors)=>{
+    const options=fileOptions();
+    auxiliaryLayout('page',options,displays,pref,'@inner-'+id,()=>host,true,true);
+    return Object.fromEntries(['x','y','width','height'].map(k=>[k,options[k]]));
+  };
+  pref.state.windowLayouts['page:@inner-alpha']={...layout,maximized:false};
+  assert.deepEqual(restoreTool('alpha'),bounds,'independent app restores on its own screen');
+  assert.deepEqual(restoreTool('beta'),{x:317,y:122,width:680,height:510},'a different app starts at the owner');
+  assert.deepEqual(restoreTool('alpha',{...monitors,getAllDisplays:()=>[right]}),{x:175,y:25,width:1000,height:700});
+  assert.deepEqual(restoreTool('alpha',{...monitors,getAllDisplays:()=>[right,scaled]}),scaled.workArea);
+  pref.state.rememberAux=false;
+  assert.deepEqual(restoreTool('alpha'),restoreTool('beta'));
+  pref.state.rememberAux=true;
   const bind=auxiliaryLayout('file',opts,monitors,pref,'',()=>host);
   assert.deepEqual([opts.x,opts.y,opts.width,opts.height],[427,197,460,360]);
   let placed={...opts};

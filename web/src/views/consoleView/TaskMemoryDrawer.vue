@@ -486,12 +486,19 @@ function openEditor(memory) {
 	editorOpen.value = true;
 }
 
-function overviewEdit(item) {
-	if (!usableConversationUuid.value || drawerOpen.value || editorOpen.value || saving.value) return;
+function acceptsOverview(item) {
+	if (!usableConversationUuid.value || drawerOpen.value || editorOpen.value || saving.value) return false;
 	// Only accept the displayed full record, never a list summary without its body.
-	if (item && (item.conversationUuid !== usableConversationUuid.value || item.scopeType !== "conversation"
-		|| item.deletedAt || !item.memoryUuid || !item.revision || typeof item.body !== "string")) return;
-	openEditor(item);
+	return !item || (item.conversationUuid === usableConversationUuid.value && item.scopeType === "conversation"
+		&& !item.deletedAt && item.memoryUuid && item.revision && typeof item.body === "string");
+}
+
+function overviewEdit(item) {
+	if (acceptsOverview(item)) openEditor(item);
+}
+
+function overviewDelete(item) {
+	if (item && acceptsOverview(item)) return deleteMemory(item, {scopeType: "conversation"});
 }
 
 async function editMemory(item) {
@@ -562,7 +569,7 @@ async function saveMemory() {
 	}
 }
 
-async function deleteMemory(item) {
+async function deleteMemory(item, scope = requestScopeParams(currentRequestIdentity())) {
 	const token = beginRequest("mutation");
 	try {
 		await ElMessageBox.confirm(`删除“${item.name}”？可在“显示已删除”后恢复。`, "删除任务记忆", {
@@ -571,13 +578,14 @@ async function deleteMemory(item) {
 		});
 		if (!requestIsCurrent(token)) return;
 		const result = await Api.deleteTaskMemory(token.conversationUuid, item.memoryUuid, {
-			...requestScopeParams(token), revision: Number(item.revision || 0),
+			...scope, revision: Number(item.revision || 0),
 		});
 		if (!requestIsCurrent(token)) return;
 		notifyConversationChange("delete", result?.memory);
 		if (detail.value?.memoryUuid === item.memoryUuid) backToList();
 		ElMessage.success("已删除，可在已删除记录中恢复");
-		await Promise.all([loadCurrent(), loadConversationCount(), loadPreview()]);
+		if (drawerOpen.value) await Promise.all([loadCurrent(), loadConversationCount(), loadPreview()]);
+		else void loadConversationCount();
 	} catch (error) {
 		if (error === "cancel" || error === "close" || !requestIsCurrent(token)) return;
 		if (!(await recoverStaleMutation(error, token))) ElMessage.error(apiError(error));
@@ -648,7 +656,12 @@ watch(page, () => {
 });
 watch(includeDeleted, searchMemories);
 watch(changedEvent, (event) => {
-	if (event) void handleTaskMemoryChanged(event);
+	// Memory changes are transient, not part of the persisted frame replay.
+	if (event?.type === 'task_memory.refresh' && event.reconnect && event.conversationUuid === usableConversationUuid.value) {
+		if (drawerOpen.value) handleWindowFocus();
+		else if (scopeType.value === 'agent_task') void loadScopedCount();
+		else void loadConversationCount();
+	} else if (event) void handleTaskMemoryChanged(event);
 });
 
 onMounted(() => {
@@ -663,7 +676,7 @@ onBeforeUnmount(() => {
 	window.removeEventListener("focus", handleWindowFocus);
 	stopRefreshTimer();
 });
-defineExpose({open: openDrawer, overviewEdit});
+defineExpose({open: openDrawer, overviewEdit, overviewDelete});
 </script>
 
 <template>

@@ -7,6 +7,7 @@
     {"id":"appearance", "title":"外观", "icon":"contrast", "terms":"主题 浅色 深色 跟随系统 配色"},
     {"id":"notifications", "title":"通知", "icon":"bell", "terms":"桌面提醒 任务完成 失败 确认 停留时间 显示屏幕 位置"},
     {"id":"shortcuts", "title":"快捷键", "icon":"keyboard", "terms":"键盘 组合键 呼出 唤起 新会话"},
+    {"id":"sync", "title":"同步设置", "icon":"sync", "terms":"同步设备 快捷站点 排序 收纳 布局 个人偏好"},
     {"id":"cache", "title":"存储与缓存", "icon":"drive", "terms":"清理 空间 公共界面 页面资源"},
     {"id":"about", "title":"关于与更新", "icon":"info", "terms":"版本 开发通道 恢复 更新说明 自动下载 升级 回退 更新来源"}
   ],

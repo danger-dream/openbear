@@ -30,7 +30,7 @@ async function submitTrial() {
   const result = await props.startTrial(agent, text);
   if (!result?.taskUuid) return;
   // Only the launch receipt is known here, not whether the task completed.
-  receipts.value = [{name: agent.name, text, id: result.taskUuid}, ...receipts.value].slice(0, 5);
+  receipts.value = [{name: agent.name, text, id: result.taskUuid, label: result.item?.queue ? '提交时已排队' : '已提交'}, ...receipts.value].slice(0, 5);
   trial.value = null;
 }
 
@@ -93,14 +93,14 @@ async function saveLimit() {
     <h2 class="obd-title">最近试运行</h2>
     <div class="obd-group">
       <div v-for="receipt in receipts" :key="receipt.id" class="extra-row">
-        <div>{{ receipt.name }}<p>{{ receipt.text }}</p><code>{{ receipt.id }}</code></div><span>已启动</span>
+        <div>{{ receipt.name }}<p>{{ receipt.text }}</p><code>{{ receipt.id }}</code></div><span>{{ receipt.label }}</span>
       </div>
     </div>
   </section>
   <section v-if="cooperation?.limit != null" class="extra">
     <h2 class="obd-title">协作设置</h2>
     <div class="obd-group extra-row">
-      <div>Agent 并发上限<p>{{ cooperation.limit }} 个任务</p></div>
+      <div>每个会话的 Agent 并发上限<p>{{ cooperation.limit }} 个任务</p></div>
       <button type="button" class="obd-button" :disabled="changing || busy" @click="adjustLimit"><ChevronRight class="ob-action-icon" aria-hidden="true"/>调整</button>
     </div>
   </section>

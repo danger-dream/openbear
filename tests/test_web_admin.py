@@ -6486,7 +6486,7 @@ async def test_agent_wait_event_only_wakes_for_each_durable_sibling_completion(
         )
         payload = json.loads(str(wait_result["content"]))
         assert payload["wakeReason"] == "task_notification"
-        assert payload["summary"] == {"running": 1 - index, "waitingControl": 0, "terminal": index + 1, "total": 2}
+        assert payload["summary"] == {"running": 1 - index, "queued": 0, "waitingControl": 0, "terminal": index + 1, "total": 2}
         assert not payload["reviewPending"]
         assert all(not item["eventPage"]["hasMore"] for item in payload["agents"])
         finished = next(item for item in payload["agents"] if item["taskUuid"] == task_uuids[index])

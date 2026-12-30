@@ -5,7 +5,7 @@ import {
   Check, Clock, Network as Connection, Trash2 as Delete, Copy as DocumentCopy, SquarePen as EditPen,
   Files, ListChecks as Finished, Folder, FolderPlus as FolderAdd, FolderOpen as FolderOpened,
   Info as InfoFilled, LoaderCircle as Loading, WandSparkles as MagicStick, Ellipsis as MoreFilled,
-  RefreshCw as Refresh, RotateCcw as RefreshLeft, Search, Share2 as Share, Star, Timer,
+  PanelsTopLeft, RefreshCw as Refresh, RotateCcw as RefreshLeft, Search, Share2 as Share, Star, Timer,
   Settings2 as SetUp, Wrench as Tools, UsersRound as UserFilled, UserRound as User,
 } from "@lucide/vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -14,7 +14,7 @@ import {workDeviceError, workDevicesEnabled} from '../workDevice.js';
 import WorkDevicePicker from './WorkDevicePicker.vue';
 import WorkDeviceFields from './WorkDeviceFields.vue';
 import { Api, apiError } from "../api";
-import { userStorage } from '../sessionBoundary.js';
+import {useConversationLayout} from '../conversationLayout.js';
 import { MOBILE_VIEWPORT_QUERY } from "../mobileViewport.js";
 import ModelSettings from "./ModelSettings.vue";
 import PromptPolicyEditor from "./PromptPolicyEditor.vue";
@@ -78,11 +78,10 @@ const recentItems = ref([]);
 const hiddenConversationIds = ref([]);
 const collabGroups = ref({});
 const activityReadBusy = ref(false);
-function savedSidebarView() {
-  try { return userStorage(window.localStorage)?.getItem('openbear:conversation-sidebar-view') === 'folders' ? 'folders' : 'recent'; }
-  catch { return 'recent'; }
-}
-const sidebarView = ref(savedSidebarView());
+const {sidebar: preferredSidebar} = useConversationLayout();
+// The launcher is temporary, not a chat view to store or synchronize.
+const showingApps = ref(false);
+const sidebarView = computed(() => showingApps.value ? 'apps' : preferredSidebar.value);
 const sidebarViews = ['recent', 'folders', 'apps'];
 const appSidebar = ref(null);
 const sidebarScroll = {recent: 0, folders: 0, search: 0};
@@ -136,7 +135,7 @@ const query = ref("");
 const searchInput = ref(null);
 const searchOpen = ref(false);
 async function showSearch() {
-  if (sidebarView.value === 'apps') await switchSidebarView(savedSidebarView());
+  if (sidebarView.value === 'apps') await switchSidebarView(preferredSidebar.value);
   searchOpen.value = true;
   await nextTick();
   searchInput.value?.focus();
@@ -293,7 +292,8 @@ function setTitleGenerating(conversationUuid, generating) {
   titleGenerating.value = next;
 }
 function nodePath(row) { return String(row?.path || (row?.folderId ? folderPath(row.folderId) || '所属目录' : '临时会话')); }
-function indentation(depth) { return `${Math.min(7, Math.max(0, Number(depth || 0))) * 14}px`; }
+const maxTreeIndent = 7;
+function indentation(depth) { return `${Math.min(maxTreeIndent, Math.max(0, Number(depth || 0))) * 14}px`; }
 function rowLoading(row) {
   if (!["folder", "conversation", "system"].includes(row.kind)) return false;
   if (movingRowId.value && movingRowId.value === rowId(row)) return true;
@@ -312,6 +312,23 @@ function withDraft(items, folderId) {
     // A local draft stays below child folders and pinned conversations, at the
     // head of the unpinned group where its first send will persist it.
     rows.sort(compareTreeRows);
+  }
+  return rows;
+}
+// Walk backwards so a branch continues through its descendants only if a sibling follows.
+function addTreeGuides(rows) {
+  const following = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    const depth = Math.min(row.depth, maxTreeIndent);
+    following.length = depth + 1;
+    const guides = [];
+    for (let level = 1; level <= depth; level++) {
+      if (level === depth || following[level]) guides.push(level);
+    }
+    row.guides = guides;
+    row.guideEnd = following[depth] ? 0 : depth;
+    following[depth] = true;
   }
   return rows;
 }
@@ -366,7 +383,7 @@ const visibleRows = computed(() => {
     else if ((branch.loaded || branch.pages > 0) && !branch.items.length) output.push({ kind: "empty", id: "empty:archive", depth: 1, systemNode: "archive" });
     if (branch.hasMore) output.push({ kind: "more", id: "more:archive", depth: 1, systemNode: "archive", cursor: branch.nextCursor });
   }
-  return output;
+  return addTreeGuides(output);
 });
 const isDirectoryView = computed(() => sidebarView.value === 'folders' && !query.value.trim());
 const sidebarScrollKey = computed(() => sidebarView.value === 'apps' ? 'apps' : query.value.trim() ? 'search' : sidebarView.value);
@@ -391,13 +408,19 @@ const workDeviceFolderRunning = computed(() => {
   const id = workDeviceFolder.value ? workDeviceFolder.value.folderId || '__temporary' : propertiesForm.folderId;
   return Boolean(folderActivity.value[id]?.running || displayRows.value.find(row => row.kind === 'folder' && row.folderId === id)?.runningDescendantCount);
 });
+const folderDeviceChangeBlocked = computed(() => {
+  const next = propertiesForm.workDevice;
+  // Older controllers cannot authorize an active-folder switch from the impact dialog.
+  if (next === undefined || !workDeviceFolderRunning.value || propertiesForm.deviceInfo?.canConfirmRunningDevice) return false;
+  const current = propertiesForm.deviceInfo?.effective;
+  return !next || !current || next.serverId !== current.serverId || !!next.asSystem !== !!current.asSystem
+    || next.enrolledAtMs !== current.enrolledAtMs;
+});
 async function switchSidebarView(view) {
   if (!sidebarViews.includes(view)) return;
   closeOverview(); closeMenu(); clearDrag();
-  sidebarView.value = view;
-  // The app launcher is temporary; keep the user's preferred chat view.
-  if (view === 'apps') return nextTick();
-  try { userStorage(window.localStorage)?.setItem('openbear:conversation-sidebar-view', view); } catch { /* storage may be unavailable */ }
+  showingApps.value = view === 'apps';
+  if (!showingApps.value) preferredSidebar.value = view;
   await nextTick();
 }
 async function sidebarTabKeydown(event) {
@@ -1658,7 +1681,7 @@ function navigatePropertiesTab(event) {
   tabs[next].focus();
 }
 function chooseImpact(action, impact) {
-  if (!Number(impact?.affectedCount || 0)) return Promise.resolve(false);
+  if (!Number(impact?.affectedCount || impact?.runningDeviceChangeCount || 0)) return Promise.resolve(false);
   impactState.action = action;
   impactState.impact = impact;
   impactDialog.value = true;
@@ -1673,7 +1696,7 @@ function finishImpact(value) {
 async function saveProperties() {
   if (propertiesSaving.value || webhookEditor.value?.saving || propertiesForm.pickingDirectory) return;
   const deviceChanged = propertiesForm.workDevice !== undefined;
-  if (deviceChanged && (!workDevicesEnabled.value || workDeviceFolderRunning.value)) {
+  if (deviceChanged && (!workDevicesEnabled.value || folderDeviceChangeBlocked.value)) {
     return ElMessage.warning('当前不能切换工作设备，请检查主机功能和会话运行状态。');
   }
   // Context-only edits must not revalidate/rewrite stored defaults that became
@@ -1701,7 +1724,10 @@ async function saveProperties() {
     if (request !== propertiesRequestGeneration || !propertiesDialog.value) return;
     const choice = await chooseImpact("保存", impact);
     if (choice === null || request !== propertiesRequestGeneration || !propertiesDialog.value) return;
-    const result = await Api.updateConversationFolderProperties(folderId, { ...payload, updateSnapshots: choice === true });
+    const result = await Api.updateConversationFolderProperties(folderId, {
+      ...payload, updateSnapshots: choice === true,
+      ...(impact.runningDeviceChangeCount ? {confirmedDeviceChange: impact.deviceChangeVersion} : {}),
+    });
     window.dispatchEvent(new CustomEvent("openbear:folder-properties-changed", { detail: { folderId } }));
     // Saved only with the rest of the dialog, after its impact is confirmed.
     if (folderExtensionsLoaded.value && JSON.stringify(folderExtensions.value) !== folderExtensionsBaseline.value) {
@@ -2099,6 +2125,9 @@ onBeforeUnmount(() => {
           @pointerenter="enterOverview($event, row)" @pointerleave="leaveOverview"
           @dragstart="dragStart($event, row)" @dragover="dragOver($event, row)" @drop="drop($event, row)" @dragend="clearDrag"
         >
+          <span v-if="isDirectoryView" class="tree-row-surface" aria-hidden="true"></span>
+          <span v-for="level in row.guides" :key="level" class="tree-guide" aria-hidden="true"
+            :class="{ 'ends-branch': level === row.guideEnd }" :style="{ '--guide': indentation(level) }"></span>
           <template v-if="['folder','system'].includes(row.kind)">
             <button class="tree-chevron" type="button" :aria-label="isExpanded(row.kind === 'system' ? row.id : row.folderId) ? '折叠' : '展开'" @click.stop="toggleRow(row)">
               <el-icon><ArrowRight /></el-icon>
@@ -2195,6 +2224,9 @@ onBeforeUnmount(() => {
             </template>
           </template>
           <template v-else-if="menu.row?.kind === 'app'">
+            <button role="menuitem" @click="runMenuAction('open')"><el-icon><PanelsTopLeft /></el-icon><span>打开</span></button>
+            <button v-if="menu.row.originConversation?.conversationUuid" role="menuitem" :title="menu.row.originConversation.title" @click="runMenuAction('origin')"><el-icon><ChatLineRound /></el-icon><span>跳转到原会话</span></button>
+            <hr />
             <button role="menuitem" @click="runMenuAction('rename')"><el-icon><EditPen /></el-icon><span>重命名</span></button>
             <button role="menuitem" @click="runMenuAction('share')"><el-icon><Share /></el-icon><span>分享</span></button>
             <hr />
@@ -2227,6 +2259,7 @@ onBeforeUnmount(() => {
 
     <WorkDevicePicker v-if="workDevicesEnabled && workDeviceFolder" :folder-id="workDeviceFolder.folderId || '__temporary'"
       :folder-name="workDeviceFolder.path || workDeviceFolder.name" :running="workDeviceFolderRunning"
+      :confirm-folder-change="impact => chooseImpact('应用', {...impact, deviceOnly: true})"
       @closed="workDeviceFolder = null" />
     <ConversationPromptDialog v-model="promptDialog" :conversation="promptRow" />
 
@@ -2312,7 +2345,7 @@ onBeforeUnmount(() => {
             <span class="property-footer-note" :title="propertiesForm.temporary ? '每项独立设置，未设置时使用原有默认；只影响以后新建的临时会话，不影响项目目录。' : '每项独立向上继承；跟随主模型、模型默认和跟随主会话都是明确设置，不等于继承。仅影响以后新建的会话，不会批量更改已有会话。'"><el-icon><InfoFilled /></el-icon>仅新会话生效</span>
             <el-button link :disabled="!hasLocalRunDefaults || propertiesLoading || !propertyModelsLoaded || propertiesSaving" @click="clearRunDefaults">{{ propertiesForm.temporary ? '全部使用原有默认' : '全部恢复继承' }}</el-button>
           </div>
-          <div class="property-footer-buttons"><el-button :disabled="propertiesSaving" @click="closeProperties">取消</el-button><el-button type="primary" :loading="propertiesSaving" :disabled="propertiesLoading || propertiesForm.pickingDirectory || (propertiesForm.workDevice !== undefined && workDeviceFolderRunning)" @click="saveProperties">保存</el-button></div>
+          <div class="property-footer-buttons"><el-button :disabled="propertiesSaving" @click="closeProperties">取消</el-button><el-button type="primary" :loading="propertiesSaving" :disabled="propertiesLoading || propertiesForm.pickingDirectory || folderDeviceChangeBlocked" @click="saveProperties">保存</el-button></div>
         </div>
       </template>
     </el-dialog>
@@ -2378,10 +2411,10 @@ button.activity-cell { padding:0 6px; cursor:pointer; }
 .tree-search button { display:grid; place-items:center; width:20px; height:20px; padding:0; border:0; border-radius:5px; background:transparent; color:var(--ob-text-muted); cursor:pointer; }
 .tree-search button:hover,.tree-search button.active { background:var(--ob-surface-soft); color:var(--ob-blue); }
 .tree-list { min-height:0; flex:1; overflow:auto; padding:0 0 16px; scrollbar-width:thin; overscroll-behavior:contain; }
-.tree-row-wrap { position:relative; display:flex; width:100%; min-height:38px; align-items:center; padding-left:var(--indent); border-radius:8px; outline:none; }
+.tree-row-wrap { --row-indent:var(--indent); position:relative; display:flex; width:100%; min-height:38px; align-items:center; padding-left:var(--row-indent); border-radius:8px; outline:none; }
 .tree-row-wrap:focus-visible { box-shadow:inset 0 0 0 2px rgb(var(--ob-blue-rgb) / .45); }
 .tree-row-wrap.drop-inside { background:rgb(var(--ob-blue-rgb) / .13); box-shadow:inset 0 0 0 1px rgb(var(--ob-blue-rgb) / .48); }
-.tree-row-wrap.drop-before::before,.tree-row-wrap.drop-after::after { content:""; position:absolute; z-index:2; left:calc(var(--indent) + 7px); right:7px; height:2px; border-radius:2px; background:var(--ob-blue); }
+.tree-row-wrap.drop-before::before,.tree-row-wrap.drop-after::after { content:""; position:absolute; z-index:2; left:calc(var(--row-indent) + 7px); right:7px; height:2px; pointer-events:none; border-radius:2px; background:var(--ob-blue); }
 .tree-row-wrap.drop-before::before { top:-1px; }.tree-row-wrap.drop-after::after { bottom:-1px; }
 .tree-chevron { display:grid; width:24px; height:27px; place-items:center; border:0; border-radius:7px; background:transparent; color:var(--ob-text-muted); cursor:pointer; }
 .tree-chevron { flex:0 0 auto; }
@@ -2430,10 +2463,18 @@ button.activity-cell { padding:0 6px; cursor:pointer; }
 .recent-list :is(.running-leaf,.conversation-unread-dot) { margin-top:7px; }
 .recent-list .recent-row-status { margin-top:2px; line-height:16px; }
 .recent-list .node-star { margin-top:4px; }
-.tree-row-wrap[aria-level]:not([aria-level="1"],.drop-after)::after {
-  content:""; position:absolute; top:0; bottom:0; left:calc(var(--indent) - 3px); width:1px;
-  background:var(--ob-rail-divider); pointer-events:none;
+/* The desktop shell can inject older whole-row backgrounds after the page loads. */
+.tree-row-wrap[aria-level] { isolation:isolate; background:transparent !important; box-shadow:none; }
+.tree-row-surface { position:absolute; z-index:-1; inset:2px 0; border-radius:8px; pointer-events:none; }
+.tree-row-wrap:not([aria-level="1"]) > .tree-row-surface { left:calc(var(--row-indent) + 3px); }
+.tree-row-wrap.is-chat-active-row:not(.drop-inside) > .tree-row-surface { background:var(--ob-chat-selected); }
+.tree-row-wrap:focus-visible > .tree-row-surface { box-shadow:inset 0 0 0 2px rgb(var(--ob-blue-rgb) / .45); }
+.tree-row-wrap.drop-inside > .tree-row-surface { background:rgb(var(--ob-blue-rgb) / .13); box-shadow:inset 0 0 0 1px rgb(var(--ob-blue-rgb) / .48); }
+.tree-guide {
+  position:absolute; top:0; bottom:0; left:calc(var(--guide) - 3px); width:1px;
+  border-left:1px solid var(--ob-rail-divider); pointer-events:none;
 }
+.tree-guide.ends-branch { bottom:50%; width:4px; border-bottom:1px solid var(--ob-rail-divider); border-bottom-left-radius:4px; }
 .tree-find-enter-active { transition:opacity .15s ease, transform .15s ease; }
 .tree-find-enter-from { opacity:0; transform:translateY(-4px); }
 @media (prefers-reduced-motion: reduce) {
@@ -2498,8 +2539,8 @@ button.activity-cell { padding:0 6px; cursor:pointer; }
   .sidebar-activity { column-gap:2px; }
   .tree-list .tree-leaf-spacer { width:14px; }
   .tree-node-main { gap:4px; }
-  .tree-row-wrap { padding-left:min(var(--indent), 16%); }
-  .tree-row-wrap[aria-level]:not([aria-level="1"],.drop-after)::after { left:calc(min(var(--indent), 16%) - 3px); }
+  .tree-row-wrap { --row-indent:min(var(--indent), 16%); }
+  .tree-guide { left:calc(min(var(--guide), 16%) - 3px); }
   .tree-check { width:32px; height:44px; }
   .tree-check > span { width:18px; height:18px; font-size:12px; }
 }

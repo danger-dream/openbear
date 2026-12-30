@@ -19,6 +19,9 @@ void BDError(uint64_t g, NSString *message) { abort(); }
 
 int main(void) {
     @autoreleasepool {
+        NSDictionary *reply = clipboardReply(@{@"clipId":@23}, @"New");
+        assert([reply[@"clipId"] isEqual:@23] && [reply[@"text"] isEqual:@"New"]);
+        assert(clipboardReply(@{}, @"Legacy")[@"clipId"] == nil);
         BDInput *input = [BDInput new];
         input.bounds = CGRectMake(-1920, 12, 1920, 1080);
         void (^send)(NSDictionary *) = ^(NSDictionary *v) { [input apply:v generation:1]; };

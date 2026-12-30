@@ -209,3 +209,89 @@ func TestMappedTextDeadlineAndRestore(t *testing.T) {
 		t.Fatal("release error did not restore the mapping", keys, err)
 	}
 }
+
+func TestSingleChordPartialInput(t *testing.T) {
+	for _, failure := range []int{0, 1, 2, 3} {
+		var posted []byte
+		err := postChord("ControlLeft+KeyS", func(kind, code byte) error {
+			posted = append(posted, code)
+			if len(posted) == failure {
+				return context.Canceled
+			}
+			return nil
+		})
+		if failure == 0 && err != nil || failure == 1 && (err == nil || err.Error() != "desktop_input_denied") || failure > 1 && err != ErrInputIncomplete {
+			t.Errorf("failed event %d: %v", failure, err)
+		}
+		if failure != 1 && posted[len(posted)-1] != domKeyToX11["ControlLeft"] {
+			t.Fatal("modifier not released")
+		}
+	}
+}
+
+func TestViewerClipboardSlowSelection(t *testing.T) {
+	var reader viewerClipboard
+	defer reader.clear()
+	start := time.Now()
+	reader.request(t.Context(), 42, func(ctx context.Context) (string, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || deadline.Before(start.Add(10*time.Second)) || deadline.After(time.Now().Add(10*time.Second)) {
+			t.Errorf("selection deadline: %v after request, want 10s", deadline.Sub(start))
+		}
+		select {
+		case <-time.After(3500 * time.Millisecond):
+			return "slow selection", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	})
+	if time.Since(start) >= 3500*time.Millisecond {
+		t.Fatal("clipboard read blocked the viewer loop")
+	}
+	select {
+	case p := <-reader.reply:
+		if !bytes.Contains(p.data, []byte(`"clipId":42`)) || !bytes.Contains(p.data, []byte(`"text":"slow selection"`)) {
+			t.Fatal(string(p.data))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reply for slow selection")
+	}
+}
+
+func TestViewerClipboardRetryReplacesDelayedSelection(t *testing.T) {
+	var reader viewerClipboard
+	defer reader.clear()
+	done := make(chan struct{})
+	reader.request(t.Context(), 1, func(ctx context.Context) (string, error) {
+		defer close(done)
+		<-ctx.Done()
+		return "stale", nil
+	})
+	reader.request(t.Context(), 2, func(context.Context) (string, error) { return "new", nil })
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("previous request was not cancelled")
+	}
+	select {
+	case p := <-reader.reply:
+		if !bytes.Contains(p.data, []byte(`"clipId":2`)) || !bytes.Contains(p.data, []byte(`"text":"new"`)) {
+			t.Fatal(string(p.data))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no reply")
+	}
+	reader.request(t.Context(), 3, func(context.Context) (string, error) { return "", context.DeadlineExceeded })
+	select {
+	case p := <-reader.reply:
+		if !bytes.Contains(p.data, []byte(`"clipId":3`)) || !bytes.Contains(p.data, []byte(`"message"`)) {
+			t.Fatal(string(p.data))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("error was not matched")
+	}
+	reader.clear()
+	if reader.reply != nil {
+		t.Fatal("reply retained after control disabled")
+	}
+}

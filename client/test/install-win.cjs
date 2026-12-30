@@ -17,15 +17,17 @@ const exe=String.raw`D:\Custom Apps\OpenBear Desktop\OpenBear Desktop.exe`;
 function plan(home=user,program=exe,pid=123){
   const dir=path.join(home,'installers','update-123abc');
   return {file:path.join(dir,`OBd-${version}-${suffix}`),dir,resultPath:path.join(dir,'result.json'),
-    exe:program,pid,version,suffix,sha256:hash(payload),bytes:payload.length,coreSha256:hash('new factory'),relaunch:false};
+    exe:program,pid,version,suffix,sha256:hash(payload),bytes:payload.length,coreSha256:hash('new factory'),previousFactory:hash('old factory'),relaunch:false};
 }
-function fixture({home=user,packaged=true,proc={},cp,probeError,output='/currentuser'}={}){
+function fixture({home=user,packaged=true,proc={},cp,probeError,output='/currentuser',earlyExit=false}={}){
   const probes=[],starts=[];
   const fake={
     execFile(file,args,options,callback){probes.push({file,args,options});callback(probeError,output)},
     spawn(file,args,options){
       const child=new EventEmitter();child.pid=789;child.unref=()=>child.unreferenced=true;
-      starts.push({file,args,options,child});return child;
+      starts.push({file,args,options,child});
+      if(earlyExit)queueMicrotask(()=>child.emit('exit',0));
+      return child;
     },
   };
   const signals=[];
@@ -33,17 +35,22 @@ function fixture({home=user,packaged=true,proc={},cp,probeError,output='/current
     argv:[exe,'--obd-autostart','--delete-app-data'],...proc},require(name){
     if(name==='electron')return {app:{isPackaged:packaged,getPath:key=>{assert.equal(key,'userData');return home}}};
     if(name==='node:child_process')return cp||fake;
-    if(name==='node:fs')return cp?fs:{existsSync:()=>true,writeFileSync:file=>signals.push(file)};
+    if(name==='node:fs')return cp?fs:{existsSync:()=>!earlyExit,writeFileSync:file=>signals.push(file)};
     assert.equal(name,'node:path');return require(name);
   }};
-  const script=cp?source.replace('commandLine(handoff)','commandLine(isolated([handoff])[0])'):source;
-  if(cp)assert.notEqual(source,script);
-  vm.runInNewContext(script+';module.exports.text=handoff;',context);
+  vm.runInNewContext(source+';module.exports.text=handoff;',context);
   return {...context.module.exports,probes,starts,signals};
 }
 async function contracts(){
   const f=fixture();assert.equal(await f.detect(),suffix);
   assert.equal(f.probes.length,1);assert.equal(f.starts.length,0);
+  assert.equal(f.probes[0].options.windowsHide,true);
+  const silent=fixture({earlyExit:true});
+  await assert.rejects(silent.prepare(plan()),/原地更新/,'exit 0 without a ready marker is not a handoff');
+  assert.deepEqual(silent.signals,[]);
+  const interrupted=fixture(),confirm=await interrupted.prepare(plan());
+  interrupted.starts[0].child.emit('exit',1);assert.throws(confirm,/原地更新/);
+  assert.deepEqual(interrupted.signals,[]);
   for(const options of [{packaged:false},{proc:{arch:'ia32'}},{proc:{platform:'linux'}},
     {proc:{execPath:exe.replace('Custom',"O'Brien")}},{proc:{execPath:'OpenBear Desktop.exe'}},
     {proc:{env:{SystemRoot:'..'}}},{home:path.dirname(exe)}]){
@@ -54,7 +61,7 @@ async function contracts(){
     assert.equal(bad.starts.length,0);
   }
   const p=plan();
-  for(const bad of [{exe:exe.replace('D:','C:')},{pid:99},{sha256:'a'},{coreSha256:''},{relaunch:'false'},
+  for(const bad of [{exe:exe.replace('D:','C:')},{pid:99},{sha256:'a'},{coreSha256:''},{previousFactory:''},{relaunch:'false'},
     {suffix:'win-ia32.exe'},{bytes:0},{bytes:(512<<20)+1},{version:'1.0.0 --force-run'},
     {file:p.file+'.cmd'},{file:p.file+':x.exe'},{file:p.dir+'\\..\\bad.exe'},{file:p.dir+'2\\x.exe'},
     {resultPath:p.dir+'\\..\\bad'},{resultPath:'bad'},{dir:'\\\\other\\share'}]){
@@ -67,17 +74,19 @@ async function contracts(){
     const launch=await current.prepare(input);
     assert.equal(current.probes.length,1);assert.equal(current.starts.length,1);assert.deepEqual(current.signals,[]);
     input.relaunch=!relaunch;input.file='modified';
-    assert.equal(launch(),undefined);launch();assert.equal(current.starts.length,1);
+    assert.equal(launch(),789);launch();assert.equal(current.starts.length,1);
     assert.deepEqual(current.signals,[path.join(p.dir,'install')]);
     const {child,options,args,file}=current.starts[0];
-    assert.equal(file,String.raw`C:\Windows\System32\cmd.exe`);
-    assert.equal(options.detached,true);assert.equal(options.stdio,'ignore');assert.ok(!options.shell);
+    assert.equal(file,String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`);
+    assert.equal(current.probes[0].file,file);
+    assert.equal(options.detached,false);assert.equal(options.windowsHide,true);
+    assert.equal(options.stdio,'ignore');assert.ok(!options.shell&&!options.windowsVerbatimArguments);
     assert.ok(child.unreferenced);child.emit('error',Error('blocked'));
-    assert.deepEqual(Array.from(args.slice(0,-1)),['/d','/v:off','/s','/c']);
+    assert.deepEqual(Array.from(args.slice(0,-1)),['-NoProfile','-NonInteractive','-Command']);
     const {dir,suffix,...expected}=p;
     assert.deepEqual(JSON.parse(options.env.OBD_WIN_INSTALL),{...expected,relaunch,scope});
     assert.ok(!args.join(' ').includes(user)&&!args.join(' ').includes(exe));
-    assert.ok(args.at(-1).length<8100&&options.windowsVerbatimArguments);
+    assert.equal(args.at(-1),current.text);
     if(sourceText)assert.equal(sourceText,current.text);
     sourceText=current.text;
   }
@@ -161,7 +170,7 @@ async function windows(){
   try{
     const unavailable=['wrong','dual','uninstall','system','standard','credentials','active'];
     const entitled=['user-exit','user-restart','exit','restart','groups-restart','consent-exit','elevated-exit','elevated-restart'];
-    for(const mode of [...unavailable,...entitled,'digest','size','error','cancel','unchanged','version','busy','late-conflict']){
+    for(const mode of [...unavailable,...entitled,'digest','size','error','cancel','unchanged','version','busy','late-conflict','replaced','no-confirm']){
       const root=path.join(base,mode,'Custom apps','OpenBear Desktop');
       const home=path.join(base,mode,"A & B's data");
       const program=path.join(root,'OpenBear Desktop.exe'),remove=path.join(root,'Uninstall OpenBear Desktop.exe');
@@ -188,7 +197,7 @@ async function windows(){
         const env={...process.env,SystemRoot:process.env.SystemRoot,OBD_WIN_TEST:JSON.stringify(test)};
         const w=fixture({home,proc:{execPath:program,pid:parent.pid,env},
           cp:{execFile:(file,args,opts,cb)=>cp.execFile(file,isolated(args),opts,cb),
-            spawn(file,args,opts){assert.doesNotMatch(args.at(-1),/Start-Process|Get-CimInstance|WindowsIdentity|Registry/i);child=cp.spawn(file,args,opts);done=once(child,'close');return child}}});
+            spawn(file,args,opts){child=cp.spawn(file,isolated(args),opts);done=once(child,'close');return child}}});
         if(unavailable.includes(mode)){
           assert.equal(await w.detect(),'',mode);assert.equal(child,undefined);continue;
         }
@@ -197,7 +206,8 @@ async function windows(){
           await assert.rejects(w.prepare(p));assert.equal(child,undefined);continue;
         }
         const launch=await w.prepare(p);
-        launch();child.ref();
+        if(mode!=='no-confirm')launch();
+        child.ref();
         // Exercise both a parent that has already exited, and an actual wait.
         if(mode==='restart'||mode==='digest'){
           const until=Date.now()+20000;
@@ -206,13 +216,14 @@ async function windows(){
         }
         if(mode==='digest')fs.writeFileSync(p.file,Buffer.alloc(p.bytes,43));
         if(mode==='size')fs.truncateSync(p.file,128);
+        if(mode==='replaced')fs.writeFileSync(factory,'newer factory');
         assert.ok(!fs.existsSync(test.installed));parent.stdin.end();
         const [code]=await done,ok=mode.endsWith('exit')||mode.endsWith('restart');
         assert.equal(code,ok?0:1,mode);assert.deepEqual(JSON.parse(fs.readFileSync(p.resultPath)),{ok},mode);
         const log=file=>fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';
-        assert.equal(log(test.installed),['digest','size','busy','late-conflict'].includes(mode)?'':'/S|--updated|'+scope,mode);
+        assert.equal(log(test.installed),['digest','size','busy','late-conflict','replaced','no-confirm'].includes(mode)?'':'/S|--updated|'+scope,mode);
         assert.equal(log(test.started),mode.endsWith('restart')?'--updated':'',mode);
-        if(!ok)assert.equal(log(factory),'old factory',mode);
+        if(!ok)assert.equal(log(factory),mode==='replaced'?'newer factory':'old factory',mode);
       }finally{
         if(!parent.stdin.writableEnded)parent.stdin.end();
         await closed;await done;

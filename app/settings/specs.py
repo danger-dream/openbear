@@ -391,8 +391,8 @@ SPECS: dict[str, SettingSpec] = {
     ),
     "rath.maxConcurrentTasks": _s(
         "rath.maxConcurrentTasks",
-        "Agent 并发上限",
-        "Rath Agent task 的全局并发槽数量；同一轮多个 Agent 调用会在该上限内并行执行，过量任务显示为排队中。",
+        "每个会话的 Agent 并发上限",
+        "各会话独立计算，互不占用名额。同一会话超出上限的任务会排队，有空位时自动执行。",
         "int",
         "rath",
         "下一轮生效",

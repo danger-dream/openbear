@@ -1297,7 +1297,7 @@ class WebAdminConversationTreeMixin:
             where.append("COALESCE(folder_uuid,'') IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(sorted(folder_ids)))
         cur = await self.db.conn.execute(
-            f"""SELECT conversation_uuid,owner_chat_id,internal_chat_id,folder_uuid,assistant,origin_kind,
+            f"""SELECT conversation_uuid,owner_chat_id,internal_chat_id,folder_uuid,assistant,origin_kind,title,
                        archived_at,status,current_status,last_error
                 FROM web_conversations WHERE {' AND '.join(where)}""",
             tuple(params),
@@ -1316,6 +1316,7 @@ class WebAdminConversationTreeMixin:
         prompt_policy: dict | None = None,
         force_snapshot: bool = False,
         device_binding=...,
+        legacy_workspace: bool = False,
     ) -> dict[str, Any]:
         folders_before = await self._tree_context_folders(owner_chat_id)
         folders_after = {key: dict(value) for key, value in folders_before.items()}
@@ -1352,14 +1353,19 @@ class WebAdminConversationTreeMixin:
             conversation_uuid=item_id if kind == "conversation" else "",
             folder_ids=candidates if kind != 'conversation' else None,
         )
-        from app.web_console.work_device import summarize_changes, tree_device_changes
+        from app.web_console.work_device import (
+            folder_device_impact,
+            summarize_changes,
+            tree_device_changes,
+        )
         destinations = {}
         for row in candidate_rows:
             old = str(row.get('folder_uuid') or '')
             direct = kind == 'conversation' or (kind == 'delete' and old == item_id)
             destinations[row['conversation_uuid']] = (old, target_folder_id if direct else old)
         changes, workspaces = await tree_device_changes(self, owner_chat_id, candidate_rows, folders_before, folders_after,
-            destinations, edited_folder=item_id if kind == 'properties' else '', binding=device_binding)
+            destinations, edited_folder=item_id if kind == 'properties' else '', binding=device_binding,
+            legacy_workspace=legacy_workspace)
         for row in candidate_rows:
             folder_id, new_folder = destinations[row['conversation_uuid']]
             old_values = self._tree_effective_from_map(folder_id, folders_before, str(getattr(self, "workspace_dir", "") or ""))[:2]
@@ -1388,7 +1394,8 @@ class WebAdminConversationTreeMixin:
         return {
             "rows": changed,
             "affectedCount": len(changed),
-            **summarize_changes(changes.values()),
+            **(folder_device_impact(owner_chat_id, item_id, changes, changed) if kind == 'properties'
+               else summarize_changes(changes.values())),
             "archivedCount": archived,
             "runningCount": running,
             "updatableCount": max(0, len(changed) - running),
@@ -1420,6 +1427,7 @@ class WebAdminConversationTreeMixin:
             int(session.chat_id), kind="properties",
             item_id=str(request.match_info.get("folder_uuid") or ""),
             workspace_dir=workspace, prompt_markdown=prompt, prompt_policy=value, device_binding=binding,
+            legacy_workspace='workspaceDir' in body,
         )
         return web.json_response({"ok": True, **self._tree_public_impact(impact)})
 
@@ -1490,11 +1498,22 @@ class WebAdminConversationTreeMixin:
             impact = await self._tree_change_impact(
                 owner, kind="properties", item_id=folder_id,
                 workspace_dir=workspace, prompt_markdown=prompt, prompt_policy=value, device_binding=binding,
+                legacy_workspace='workspaceDir' in body,
             )
+            from app.web_console.work_device import (
+                check_folder_targets,
+                folder_binding,
+                folder_targets,
+                require_device_confirmation,
+            )
+            confirmed = body.get('confirmedDeviceChange')
+            require_device_confirmation(self._tree_public_impact(impact), confirmed)
 
             async def mutate(conn: Any) -> None:
+                targets = None
+                if 'workDevice' in body or 'workspaceDir' in body:
+                    targets = await folder_targets(self, conn, owner, folder_id)
                 if 'workDevice' in body:
-                    from app.web_console.work_device import folder_binding
                     await folder_binding(self, owner, folder_id, body['workDevice'], conn=conn)
                 elif 'workspaceDir' in body:
                     # A legacy editor updates only the controller path. Never
@@ -1521,6 +1540,8 @@ class WebAdminConversationTreeMixin:
                        WHERE owner_chat_id=? AND folder_uuid=?""",
                     (workspace, prompt, json.dumps(run_defaults) if run_defaults is not None else None, int(body["hideFromRecent"]) if "hideFromRecent" in body else None, now_ts(), owner, folder_id),
                 )
+                if targets is not None:
+                    await check_folder_targets(self, conn, owner, folder_id, targets, confirmed)
 
             result = await self._tree_apply_snapshot_updates_locked(
                 impact, update_snapshots=update_snapshots, mutate=mutate
